@@ -16,6 +16,7 @@ File format (.fsdn):
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import ftplib
@@ -26,6 +27,7 @@ import json
 import logging
 import os
 import posixpath
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -33,13 +35,14 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 from uuid import UUID, uuid4
 
 import anyio.from_thread
 import anyio.to_thread
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.backup_artifacts import (
@@ -74,6 +77,7 @@ from app.services.backup_contributors.restore_helpers import (
     dropping,
 )
 from app.services.backup_retention import (
+    DELETE_UNANSWERED,
     newer_whole_vaults,
     newest_complete_per_schedule,
     older_archives_of_schedules_without_a_complete_one,
@@ -86,6 +90,7 @@ from app.services.backup_transport import (
     StorageConfigurationView,
     confine_local_backup_path,
     ftps_connection,
+    may_be_an_earlier_host,
     remote_path,
     sftp_connection,
     validate_policy,
@@ -99,7 +104,11 @@ class BackupInputError(ValueError):
 
 
 class StorageLocationInUse(BackupInputError):
-    """A backup schedule still names the location to be deleted."""
+    """A backup schedule still names the location to be deleted, or stored backups need it."""
+
+
+class StorageLoginWouldMove(BackupInputError):
+    """A location's address changed without its login: the stored one is not sent there."""
 
 
 class BackupRecoveryError(RuntimeError):
@@ -576,6 +585,21 @@ class StorageDeleteUnsupported(Exception):
     """
 
 
+class StoredFileMissingError(FileNotFoundError):
+    """The storage answered that it does not have the file of a backup.
+
+    No proof that the file is gone: a server that was replaced, under the same name or
+    behind a new address, has none of the older backups either, and their files may still be
+    on the old one. The record stays; the operator can forget it (``forget_backup``).
+    """
+
+
+class StoredFileUnseenError(PermissionError):
+    """S3 refused the look-up of an object (403). Either the key may not read, or it may not
+    list the bucket and the object is missing: S3 says "not found" only to a key that may
+    list. Which one it is, only another look-up tells (``BackupService._key_reads``)."""
+
+
 class BackupStorageBackend(ABC):
     """Abstract base for all backup storage backends."""
 
@@ -593,7 +617,11 @@ class BackupStorageBackend(ABC):
 
     @abstractmethod
     async def delete(self, path: str) -> bool:
-        """Acknowledge deletion (or confirmed absence); false is an unconfirmed failure."""
+        """Acknowledge deletion; false is an unconfirmed failure.
+
+        A folder of this server also acknowledges a file that is not there. A remote storage
+        raises then: ``StoredFileMissingError``, or its own error where that does not say
+        for certain that the file is missing."""
 
     @abstractmethod
     async def exists(self, path: str) -> bool:
@@ -654,8 +682,53 @@ class LocalStorageBackend(BackupStorageBackend):
         return await anyio.to_thread.run_sync(self._files().get_size, path)
 
 
-class S3StorageBackend(BackupStorageBackend):
-    """Store backups in S3 / S3-compatible storage."""
+#: Cloud SDK calls out at once in this process (S3, Google Drive, Dropbox): each
+#: holds a worker thread while it waits on the provider, and the default pool serves the
+#: rest of the API's thread work.
+_CLOUD_SDK_THREADS = anyio.CapacityLimiter(4)
+
+
+class _BlockingSdk:
+    """Runs a cloud SDK's blocking calls off the event loop.
+
+    The S3, Google Drive and Dropbox SDKs do their HTTP (and a download's chunk reads)
+    synchronously; called from the backends' async methods they held the event loop,
+    and every request of the API worker waited on the storage provider (baseline review
+    B39; S3: E922). Each step runs in a worker thread, one at a time per backend: the SDK clients
+    are not thread-safe."""
+
+    _sdk_lock: Any = None
+
+    async def _blocking[T](self, work: Callable[[], T]) -> T:
+        import asyncio
+
+        if self._sdk_lock is None:
+            self._sdk_lock = asyncio.Lock()
+        async with self._sdk_lock:
+            return await anyio.to_thread.run_sync(work, limiter=_CLOUD_SDK_THREADS)
+
+
+def _s3_key(bucket: str, path: str) -> str:
+    """The key of a stored ``s3://bucket/key``, or ``path`` itself when it is just a key.
+
+    A file of another bucket is refused. S3 acknowledges the deletion of an object it does
+    not have, so after the bucket of a location was changed the record of a backup went
+    while its file stayed in the old bucket (E925).
+    """
+    if not path.startswith("s3://"):
+        return path
+    stored_in, _, key = path.removeprefix("s3://").partition("/")
+    if stored_in != bucket or not key:
+        raise StorageConfigurationError("Backup URL does not match this storage destination.")
+    return key
+
+
+class S3StorageBackend(_BlockingSdk, BackupStorageBackend):
+    """Store backups in S3 / S3-compatible storage.
+
+    The client resolves names and reads files when it is made: async code makes it with
+    ``open_storage_backend``, not on the event loop (E922).
+    """
 
     def __init__(self, config: dict[str, Any]):
         from urllib.parse import urlparse, urlunparse
@@ -664,13 +737,21 @@ class S3StorageBackend(BackupStorageBackend):
         from botocore.config import Config
 
         self.bucket = config["bucket"]
-        self.prefix = config.get("path_prefix", "backups")
+        prefix = config.get("path_prefix", "backups")
+        self.prefix = "" if prefix == "/" else prefix  # "/" is the top folder
         kwargs: dict[str, Any] = {
             "region_name": config.get("region", "us-east-1"),
             # force path-style so boto3 does not rewrite netloc back
             # to a hostname-based form (virtual-hosted style would re-introduce
             # a second DNS lookup that bypasses our pin).
-            "config": Config(s3={"addressing_style": "path"}),
+            # A server that does not answer holds a worker thread no longer than this,
+            # twice at most (E922).
+            "config": Config(
+                s3={"addressing_style": "path"},
+                connect_timeout=10,
+                read_timeout=60,
+                retries={"total_max_attempts": 2, "mode": "standard"},
+            ),
         }
         # resolve_and_pin_host once at __init__ time and rebuild
         # endpoint_url from the returned IP literal so boto3 never performs
@@ -716,7 +797,9 @@ class S3StorageBackend(BackupStorageBackend):
         if config.get("access_key"):
             kwargs["aws_access_key_id"] = config["access_key"]
             kwargs["aws_secret_access_key"] = config.get("secret_key", "")
-        self.client = boto3.client("s3", **kwargs)
+        # A session of its own: boto3's shared one is not made for several threads, and the
+        # clients are made in threads (E922).
+        self.client = boto3.session.Session().client("s3", **kwargs)
         if self._sni_hostname:
             self._verify_hostname(self._sni_hostname)
         if hostname:
@@ -764,34 +847,90 @@ class S3StorageBackend(BackupStorageBackend):
 
     async def save(self, backup_id: str, data: bytes, filename: str) -> str:
         key = self._key(backup_id, filename)
-        self.client.put_object(Bucket=self.bucket, Key=key, Body=data)
+        await self._blocking(lambda: self.client.put_object(Bucket=self.bucket, Key=key, Body=data))
         return f"s3://{self.bucket}/{key}"
 
     async def load(self, path: str) -> bytes:
-        # path may be "s3://bucket/key" or just "key"
-        if path.startswith("s3://"):
-            _, _, key = path.partition(f"s3://{self.bucket}/")
-        else:
-            key = path
-        resp = self.client.get_object(Bucket=self.bucket, Key=key)
-        return bytes(resp["Body"].read())
+        key = _s3_key(self.bucket, path)
 
-    async def delete(self, path: str) -> bool:
-        key = path.replace(f"s3://{self.bucket}/", "") if path.startswith("s3://") else path
-        self.client.delete_object(Bucket=self.bucket, Key=key)
-        return True
+        def _download() -> bytes:
+            resp = self.client.get_object(Bucket=self.bucket, Key=key)
+            return bytes(resp["Body"].read())
 
-    async def exists(self, path: str) -> bool:
-        key = path.replace(f"s3://{self.bucket}/", "") if path.startswith("s3://") else path
+        return await self._blocking(_download)
+
+    def _look_up(self, key: str) -> None:
+        """Raise unless S3 says that it has this object: ``StoredFileMissingError`` when it
+        says that it does not, ``StoredFileUnseenError`` when it refuses to say."""
+        from botocore.exceptions import ClientError
+
         try:
             self.client.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as error:
+            code = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code == 404:
+                raise StoredFileMissingError("S3 does not have this object") from None
+            if code == 403:
+                raise StoredFileUnseenError("S3 refused to look this object up") from None
+            raise
+
+    async def delete(self, path: str, *, unseen: bool = False) -> bool:
+        """``unseen`` deletes without a look-up, for a key that may delete but not read. S3
+        acknowledges that also for an object it does not have."""
+        key = _s3_key(self.bucket, path)
+
+        def _delete() -> None:
+            if not unseen:
+                self._look_up(key)
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+
+        await self._blocking(_delete)
+        return True
+
+    async def may_look_up(self) -> bool | None:
+        """Whether this key can look up an object that is there: a small one is written, looked
+        up and deleted. None when the key may not write or delete either. Its name is a new one
+        each time: with a fixed name two of these questions would delete each other's object."""
+        from botocore.exceptions import ClientError
+
+        name = ("test_" + uuid4().hex, "look_up_test.txt")
+        try:
+            # First, while nothing has that name: a key that may write but not delete would
+            # leave an object behind at every question.
+            await self.delete(f"s3://{self.bucket}/{self._key(*name)}", unseen=True)
+            path = await self.save(name[0], b"freesdn", name[1])
+        except ClientError as error:
+            if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 403:
+                return None
+            raise
+        try:
+            if not await self.exists(path):
+                raise RuntimeError("S3 does not have an object that it has just taken")
             return True
-        except Exception:
+        except StoredFileUnseenError:
             return False
+        finally:
+            try:
+                await self.delete(path, unseen=True)
+            except Exception as exc:
+                logger.warning("Test object %s was not removed (%s)", path, type(exc).__name__)
+
+    async def exists(self, path: str) -> bool:
+        key = _s3_key(self.bucket, path)
+
+        def _exists() -> bool:
+            # A refused look-up, or a server that does not answer, is no "not there" (E1041).
+            try:
+                self._look_up(key)
+            except StoredFileMissingError:
+                return False
+            return True
+
+        return await self._blocking(_exists)
 
     async def get_size(self, path: str) -> int:
-        key = path.replace(f"s3://{self.bucket}/", "") if path.startswith("s3://") else path
-        resp = self.client.head_object(Bucket=self.bucket, Key=key)
+        key = _s3_key(self.bucket, path)
+        resp = await self._blocking(lambda: self.client.head_object(Bucket=self.bucket, Key=key))
         return int(resp["ContentLength"])
 
 
@@ -866,8 +1005,11 @@ class _RemoteFileStorageBackend(BackupStorageBackend):
         self._path(self.remote_path.rstrip("/") + "/.validation")
         self.config = config
 
-    def _path(self, path: str) -> str:
-        return remote_path(path, self.remote_path, self.hostname, self.host, self.port)
+    def _path(self, path: str, *, this_host_only: bool = False) -> str:
+        scheme = None if this_host_only else self.scheme
+        return remote_path(
+            path, self.remote_path, self.hostname, self.host, self.port, scheme=scheme
+        )
 
     def _new_path(self, backup_id: str, filename: str) -> str:
         for component in (backup_id, filename):
@@ -882,6 +1024,19 @@ class _RemoteFileStorageBackend(BackupStorageBackend):
     def _url(self, path: str) -> str:
         authority = f"[{self.host}]" if ":" in self.host else self.host
         return f"{self.scheme}://{authority}:{self.port}{path}"
+
+    def _stored_url(self, path: str) -> str:
+        """What the backup keeps: the host as configured, not the address it has today.
+
+        The address was kept, and with a new one behind the name every older backup was
+        refused (E919). The write journal still records the address that was written to.
+        """
+        authority = f"[{self.hostname}]" if ":" in self.hostname else self.hostname
+        url = f"{self.scheme}://{authority}:{self.port}{path}"
+        with contextlib.suppress(ValueError):
+            if self._path(url, this_host_only=True) == path:
+                return url
+        return self._url(path)  # a host that was not entered as a plain name
 
     async def _run_bounded(
         self, operation: str, path: str, data: bytes | None, *, temporary: str | None = None
@@ -945,7 +1100,7 @@ class _RemoteFileStorageBackend(BackupStorageBackend):
         ):
             raise StorageConfigurationError("Remote write no longer matches its retained plan")
         await self._run_bounded("save", plan.path, data, temporary=plan.temporary)
-        return plan.location
+        return self._stored_url(plan.path)
 
     @complete_before_cancellation
     async def save(self, backup_id: str, data: bytes, filename: str) -> str:
@@ -1040,7 +1195,7 @@ class SFTPStorageBackend(_RemoteFileStorageBackend):
                     return True if operation == "exists" else size
                 except FileNotFoundError:
                     if operation == "delete":
-                        return True  # the server specifically confirmed absence
+                        raise StoredFileMissingError("The server does not have it") from None
                     if operation == "exists":
                         return False
                     raise
@@ -1100,7 +1255,13 @@ class FTPStorageBackend(_RemoteFileStorageBackend):
                     client.retrbinary(f"RETR {path}", receive)
                     return buf.getvalue()
                 if operation == "delete":
-                    client.delete(path)
+                    try:
+                        client.delete(path)
+                    except ftplib.error_perm as error:
+                        # A 550 is a refused access as well. Many servers add the reason.
+                        if "no such file" not in str(error).replace(path, "").lower():
+                            raise
+                        raise StoredFileMissingError("The server does not have it") from None
                     return True
                 client.voidcmd("TYPE I")
                 # FTP 550 conflates missing files with permission errors. Never turn
@@ -1113,32 +1274,6 @@ class FTPStorageBackend(_RemoteFileStorageBackend):
             if operation == "save" and mutation_attempted:
                 raise RemotePublicationError(self._url(path), self._url(temporary)) from error
             raise
-
-
-#: Cloud SDK calls out at once in this process (Google Drive, Dropbox): each holds a
-#: worker thread while it waits on the provider, and the default pool serves the rest of
-#: the API's thread work.
-_CLOUD_SDK_THREADS = anyio.CapacityLimiter(4)
-
-
-class _BlockingSdk:
-    """Runs a cloud SDK's blocking calls off the event loop.
-
-    The Google Drive and Dropbox SDKs do their HTTP (and a download's chunk reads)
-    synchronously; called from the backends' async methods they held the event loop,
-    and every request of the API worker waited on the storage provider (baseline review
-    B39). Each step runs in a worker thread, one at a time per backend: the SDK clients
-    are not thread-safe."""
-
-    _sdk_lock: Any = None
-
-    async def _blocking[T](self, work: Callable[[], T]) -> T:
-        import asyncio
-
-        if self._sdk_lock is None:
-            self._sdk_lock = asyncio.Lock()
-        async with self._sdk_lock:
-            return await anyio.to_thread.run_sync(work, limiter=_CLOUD_SDK_THREADS)
 
 
 class GoogleDriveStorageBackend(_BlockingSdk, BackupStorageBackend):
@@ -1219,7 +1354,14 @@ class GoogleDriveStorageBackend(_BlockingSdk, BackupStorageBackend):
         file_id = path.replace("gdrive://", "")
 
         def _delete() -> None:
-            self._get_service().files().delete(fileId=file_id).execute()
+            from googleapiclient.errors import HttpError
+
+            try:
+                self._get_service().files().delete(fileId=file_id).execute()
+            except HttpError as error:
+                if error.status_code != 404:
+                    raise
+                raise StoredFileMissingError("Google Drive does not have this file") from None
 
         await self._blocking(_delete)
         return True
@@ -1252,7 +1394,8 @@ class DropboxStorageBackend(_BlockingSdk, BackupStorageBackend):
     def __init__(self, config: dict[str, Any]):
         import dropbox as dbx
 
-        self.folder_path = config.get("folder_path", "/freesdn-backups")
+        folder = config.get("folder_path", "/freesdn-backups")
+        self.folder_path = "" if folder == "/" else folder  # "/" is the top folder
         access_token = config.get("access_token")
         refresh_token = config.get("refresh_token")
         app_key = config.get("app_key")
@@ -1287,7 +1430,19 @@ class DropboxStorageBackend(_BlockingSdk, BackupStorageBackend):
 
     async def delete(self, path: str) -> bool:
         remote = path.replace("dropbox://", "")
-        await self._blocking(lambda: self.dbx.files_delete_v2(remote))
+
+        def _delete() -> None:
+            from dropbox.exceptions import ApiError
+
+            try:
+                self.dbx.files_delete_v2(remote)
+            except ApiError as error:
+                why = error.error
+                if not (why.is_path_lookup() and why.get_path_lookup().is_not_found()):
+                    raise
+                raise StoredFileMissingError("Dropbox does not have this file") from None
+
+        await self._blocking(_delete)
         return True
 
     async def exists(self, path: str) -> bool:
@@ -1389,6 +1544,7 @@ class WebDAVStorageBackend(BackupStorageBackend):
         default_port = 443 if parsed_raw.scheme == "https" else 80
         routing_host = f"[{raw_host}]" if ":" in raw_host else raw_host
         host_header = routing_host if port in (None, default_port) else f"{routing_host}:{port}"
+        self._configured_authority = host_header
         # Constructing a backend must not allocate an unowned network client.
         # Operations reuse their own client for related requests and close it
         # before returning; independent concurrent operations share no pool.
@@ -1442,8 +1598,11 @@ class WebDAVStorageBackend(BackupStorageBackend):
 
         return self._origin + quote(self._base_path + self._checked_path(path), safe="/")
 
-    def _object_url(self, locator: str) -> str:
-        """A stored locator identifies an object, never a new destination."""
+    def _object_url(self, locator: str, *, this_host_only: bool = False) -> str:
+        """A stored locator identifies an object, never a new destination.
+
+        It may name another host, one the location had before: only its path is used (E919).
+        """
         from ipaddress import ip_address
         from urllib.parse import quote, urlsplit
 
@@ -1464,7 +1623,9 @@ class WebDAVStorageBackend(BackupStorageBackend):
                     return host.encode("idna").decode("ascii").lower()
 
             allowed = {normalized_host(self._orig_hostname), normalized_host(self._pinned_ip)}
-            if normalized_host(parsed.hostname or "") not in allowed:
+            if normalized_host(parsed.hostname or "") not in allowed and (
+                this_host_only or not may_be_an_earlier_host(parsed.hostname)
+            ):
                 raise ValueError("WebDAV locator does not match the configured destination")
             default_port = 443 if self._origin.startswith("https:") else 80
             locator_port = parsed.port if parsed.port is not None else default_port
@@ -1650,7 +1811,8 @@ class WebDAVStorageBackend(BackupStorageBackend):
                 "PUT", url, content=data, extensions=self._sni_extensions
             ) as response:
                 self._require_status(response, {200, 201, 204})
-        return f"webdav://{url.split('://', 1)[-1]}"
+        # The host as configured, not the address it has today (E919).
+        return f"webdav://{self._configured_authority}{url.removeprefix(self._origin)}"
 
     async def load(self, path: str) -> bytes:
         url = self._object_url(path)
@@ -1664,7 +1826,7 @@ class WebDAVStorageBackend(BackupStorageBackend):
         async with self._session() as client:
             async with client.stream("DELETE", url, extensions=self._sni_extensions) as response:
                 if response.status_code == 404:
-                    return True  # Backend contract: already absent is complete.
+                    raise StoredFileMissingError("The server does not have it")
                 self._require_status(response, {200, 204})
                 return True
 
@@ -1690,7 +1852,7 @@ class WebDAVStorageBackend(BackupStorageBackend):
         if parsed.scheme:
             if parsed.scheme != urlsplit(self._origin).scheme:
                 raise ValueError("WebDAV metadata has a different origin")
-            resolved = self._object_url("webdav" + href[len(parsed.scheme) :])
+            resolved = self._object_url("webdav" + href[len(parsed.scheme) :], this_host_only=True)
         else:
             if parsed.netloc or not parsed.path.startswith("/"):
                 raise ValueError("Invalid WebDAV metadata reference")
@@ -1834,7 +1996,8 @@ class TrueNASStorageBackend(BackupStorageBackend):
     async def _adapter(self) -> Any:
         from sqlalchemy import select
 
-        from app.db.session import AsyncSessionLocal
+        # Not the pool of the web process: each Celery task has an event loop of its own.
+        from app.db.session import CelerySessionLocal
         from app.models.core import Controller, Site
         from app.services.adapter_truenas_storage import build_truenas_adapter
 
@@ -1845,7 +2008,7 @@ class TrueNASStorageBackend(BackupStorageBackend):
         except (TypeError, ValueError, AttributeError):
             raise ValueError(f"TrueNAS controller {self.controller_id} not found") from None
 
-        async with AsyncSessionLocal() as db:
+        async with CelerySessionLocal() as db:
             row = (
                 await db.execute(
                     select(Controller, Site.organization_id)
@@ -1893,15 +2056,35 @@ class TrueNASStorageBackend(BackupStorageBackend):
             raise ValueError(f"malformed TrueNAS storage key: {key!r}")
         return segment, filename
 
-    async def save(self, backup_id: str, data: bytes, filename: str) -> str:
+    async def save(
+        self,
+        backup_id: str,
+        data: bytes,
+        filename: str,
+        *,
+        on_dataset: Callable[[str], None] | None = None,
+    ) -> str:
+        """``on_dataset`` gets the storage key before the upload, once the backup's dataset
+        is on the appliance or may be: the dataset of an upload that then failed stayed
+        there with nothing that named it (E905)."""
+        from app.adapters.exceptions import AdapterConnectionError, AdapterTimeoutError
+
         # One dataset per backup, so it can be pruned by destroying the dataset.
         token = "".join(c for c in str(backup_id) if c.isalnum() or c in "-_")
         key = f"{token}/{filename}"
         adapter = await self._adapter()
         try:
-            await adapter.ensure_backup_dataset(
-                base_dataset_path=self.dataset_path, backup_id=backup_id
-            )
+            try:
+                await adapter.ensure_backup_dataset(
+                    base_dataset_path=self.dataset_path, backup_id=backup_id
+                )
+            except (AdapterConnectionError, AdapterTimeoutError):
+                # Asked and not answered: the appliance may have made it.
+                if on_dataset is not None:
+                    on_dataset(key)
+                raise
+            if on_dataset is not None:
+                on_dataset(key)
             await adapter.put_data_file(
                 dataset_path=self._child_mount(backup_id), filename=filename, blob=data
             )
@@ -1922,16 +2105,31 @@ class TrueNASStorageBackend(BackupStorageBackend):
                 await adapter.disconnect()
 
     async def delete(self, path: str) -> bool:
+        from app.adapters.truenas.client import TrueNASAPIError
+
         # Destroys the backup's dataset -- the only recursive delete in the
         # storage code. The adapter rebuilds the target name from the validated
         # base plus a single sanitised id token, so it can never escape the
         # operator-nominated backup dataset.
-        backup_id, _ = self._split_key(path)
+        backup_id, filename = self._split_key(path)
         adapter = await self._adapter()
         try:
             return await adapter.remove_backup_dataset(
                 base_dataset_path=self.dataset_path, backup_id=backup_id
             )
+        except TrueNASAPIError:
+            # Refused. The words or the error name that it has for a missing dataset are in no
+            # recording, so a look says whether it is missing. A copy in a plain folder has no
+            # dataset that could be deleted, but it can be restored.
+            gone = False
+            with contextlib.suppress(Exception):
+                datasets = await adapter.backup_datasets(base_dataset_path=self.dataset_path)
+                gone = backup_id not in datasets and not await adapter.stat_data_file(
+                    dataset_path=self._child_mount(backup_id), filename=filename
+                )
+            if not gone:
+                raise
+            raise StoredFileMissingError("The appliance does not have it") from None
         finally:
             with contextlib.suppress(Exception):
                 await adapter.disconnect()
@@ -1948,6 +2146,49 @@ class TrueNASStorageBackend(BackupStorageBackend):
         finally:
             with contextlib.suppress(Exception):
                 await adapter.disconnect()
+
+    async def holds(self, paths: list[str]) -> dict[str, bool | None]:
+        """Whether this appliance has these files: True for one that it can read now, False
+        where it has neither the file nor its dataset, None where it does not say.
+
+        A dataset is not the file: it can be empty, or not mounted. And a file that was copied
+        here by hand can be in a plain folder, from which it is read all the same. So the files
+        are looked up, those without a dataset first, in ``_STORAGE_ANSWER_SECONDS`` for all.
+        When that is too short, a dataset stands for its file if the file of another one was
+        found. Raises when the appliance cannot say (``TrueNASAdapter.backup_datasets``).
+        """
+        adapter: Any = None
+        datasets: dict[str, bool] = {}
+        seen: dict[str, bool] = {}
+        ids = {path: self._split_key(path)[0] for path in paths}
+        try:
+            async with asyncio.timeout(_STORAGE_ANSWER_SECONDS):
+                adapter = await self._adapter()
+                datasets = await adapter.backup_datasets(base_dataset_path=self.dataset_path)
+                readable = [path for path in paths if datasets.get(ids[path])]
+                others = [path for path in paths if ids[path] not in datasets]
+                for path in dict.fromkeys([*readable[:1], *others, *readable]):
+                    backup_id, filename = self._split_key(path)
+                    row = await adapter.stat_data_file(
+                        dataset_path=self._child_mount(backup_id), filename=filename
+                    )
+                    seen[path] = row is not None
+        except TimeoutError:
+            if not datasets:
+                raise
+        finally:
+            # A dead connection takes long to close, and the location is locked meanwhile.
+            if adapter is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(adapter.disconnect(), 1)
+        found = any(there and ids[path] in datasets for path, there in seen.items())
+        said: dict[str, bool | None] = {}
+        for path in paths:
+            if path in seen:
+                said[path] = seen[path] or (None if ids[path] in datasets else False)
+            else:
+                said[path] = (found and datasets.get(ids[path])) or None
+        return said
 
     async def get_size(self, path: str) -> int:
         backup_id, filename = self._split_key(path)
@@ -1981,6 +2222,66 @@ def get_storage_backend(storage_type: str, config: dict[str, Any]) -> BackupStor
     if not cls:
         raise ValueError(f"Unsupported storage type: {storage_type}")
     return cls(config)  # type: ignore[abstract]
+
+
+async def open_storage_backend(storage_type: str, config: dict[str, Any]) -> BackupStorageBackend:
+    """``get_storage_backend`` for async code: the S3 client is made in a thread (E922)."""
+    if storage_type != "s3":
+        return get_storage_backend(storage_type, config)
+    return await anyio.to_thread.run_sync(
+        get_storage_backend, storage_type, config, limiter=_CLOUD_SDK_THREADS
+    )
+
+
+def _stored_object(kind: str, config: dict[str, Any], path: str) -> tuple[str, ...] | None:
+    """Which file a location with this configuration opens for a stored path (E925).
+
+    None when it refuses the path. The address of the server is left out: the same server at
+    a new address still has the files (E919). Nothing is contacted.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        if kind == "s3":
+            bucket = str(config.get("bucket"))
+            return kind, bucket, _s3_key(bucket, path)
+        if kind in ("sftp", "ftp"):
+            backend = SFTPStorageBackend if kind == "sftp" else FTPStorageBackend
+            host = urlsplit(path).hostname or str(config.get("host"))
+            root = config.get("remote_path", "/backups").rstrip("/") or "/"
+            port = int(config.get("port", backend.default_port))
+            return kind, remote_path(path, root, host, host, port, scheme=backend.scheme)
+        if kind == "webdav":
+            webdav = WebDAVStorageBackend.__new__(WebDAVStorageBackend)
+            _, endpoint = webdav._parse_endpoint(config)
+            webdav._configure_endpoint(config, endpoint, endpoint.hostname or "")
+            return kind, urlsplit(webdav._object_url(path)).path
+        if kind == "truenas":
+            dataset = str(config.get("dataset_path") or "").strip().removeprefix("/mnt/")
+            return kind, str(config.get("controller_id")).lower(), dataset.strip("/"), path
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return kind, path
+
+
+def _login_address(kind: str, config: dict[str, Any]) -> tuple[Any, ...]:
+    """The scheme, host and port to which a location sends its stored login (E924)."""
+    from urllib.parse import urlsplit
+
+    from app.core.device_slot import normalize_host
+
+    try:
+        if kind in ("sftp", "ftp"):
+            backend = SFTPStorageBackend if kind == "sftp" else FTPStorageBackend
+            port = int(config.get("port") or backend.default_port)
+            return kind, normalize_host(config.get("host")), port
+        if kind in ("webdav", "s3"):
+            url = urlsplit(str(config.get("url" if kind == "webdav" else "endpoint_url") or ""))
+            port = url.port or (80 if url.scheme == "http" else 443)
+            return kind, url.scheme, normalize_host(url.hostname), port
+    except ValueError:
+        return kind, None
+    return (kind,)
 
 
 # =============================================================================
@@ -2265,7 +2566,6 @@ SUPPORTED_STORAGE_TYPES = [
             "retention prunes it by destroying that dataset -- clean, and you get "
             "per-backup ZFS visibility as a side effect."
         ),
-        "supports_delete": True,
         "icon": "Server",
         "fields": [
             {
@@ -2362,6 +2662,10 @@ class BackupService:
         # What the row of the last full backup says, with the names of those records, for
         # the super administrator who made it; None when it lacks nothing.
         self.notes_by_name: str | None = None
+        # The expired backups that the running cleanup may delete, and what it found out
+        # about the S3 keys, by storage location (``_key_reads``).
+        self._expired: set[UUID] = set()
+        self._reading_keys: dict[UUID | None, bool | None] = {}
         from app.services.backup_contributors.vault_settings import VaultSecrets
 
         # What the last ``collect_backup_data`` opened, and what it could not.
@@ -2955,7 +3259,7 @@ class BackupService:
         decrypt with a hardcoded null salt and always silently failed.
         """
         kind, config, location_id = await self._storage_settings(storage_type, storage_location_id)
-        return get_storage_backend(kind, config), location_id
+        return await open_storage_backend(kind, config), location_id
 
     async def _storage_settings(
         self, storage_type: str, storage_location_id: UUID | None
@@ -3508,6 +3812,8 @@ class BackupService:
             expires_at=datetime.now(UTC) + timedelta(days=retention_days),
         )
         self.db.add(backup)
+        # From here to the commit this row holds the key of its location: nobody deletes that,
+        # or changes where it points (``_lock_storage_location``).
         await self.db.flush()
 
         remote_write = None
@@ -3695,7 +4001,19 @@ class BackupService:
                 else:
                     if before_transfer is not None:
                         await before_transfer()
-                    storage_path = await backend.save(str(backup.id), final_data, filename)
+                    if isinstance(backend, TrueNASStorageBackend):
+                        # Kept on the row of a backup that fails from here on, so that
+                        # deleting it removes the dataset made for it (E905).
+                        def possible_location(key: str) -> None:
+                            backup.storage_path = key  # possible, not verified
+                            if loc_id:
+                                backup.storage_location_id = loc_id
+
+                        storage_path = await backend.save(
+                            str(backup.id), final_data, filename, on_dataset=possible_location
+                        )
+                    else:
+                        storage_path = await backend.save(str(backup.id), final_data, filename)
             except BackupPublicationError as error:
                 # The final file exists, but fsync/close acknowledgement failed.
                 # Retain its locator in the FAILED catalog row for inspection;
@@ -5716,9 +6034,10 @@ class BackupService:
         # Delete from storage
         if backup.storage_path:
             try:
-                backend, _ = await self._resolve_storage(
-                    backup.storage_type, backup.storage_location_id
-                )
+                where = backup.storage_type, backup.storage_location_id
+                location = where[1] and await self.db.get(StorageLocation, where[1])
+                in_a_folder = (location or backup).storage_type in LOCAL_PATH_STORAGE_TYPES
+                backend = None if in_a_folder else (await self._resolve_storage(*where))[0]
                 if not getattr(backend, "SUPPORTS_DELETE", True):
                     # A destination that cannot prune. Removing the record while the file
                     # stays on the appliance is an orphan, and doing it in a
@@ -5733,7 +6052,23 @@ class BackupService:
                         backup.storage_path,
                     )
                     raise StorageDeleteUnsupported(backup.storage_type)
-                if await backend.delete(backup.storage_path) is not True:
+                if backend is None:
+                    kind, config, _ = await self._storage_settings(*where)
+                    deleted = await _delete_in_folder(kind, config, backup.storage_path)
+                else:
+                    try:
+                        deleted = await backend.delete(backup.storage_path)
+                        if isinstance(backend, S3StorageBackend):
+                            # It looked the file up first, so the key may read.
+                            self._reading_keys[backup.storage_location_id] = True
+                    except StoredFileUnseenError:
+                        if await self._key_reads(backup):
+                            raise StoredFileMissingError("S3 does not have this object") from None
+                        # The key only writes, so nothing can be told about the file. One that
+                        # may delete still can.
+                        backend = cast(S3StorageBackend, backend)
+                        deleted = await backend.delete(backup.storage_path, unseen=True)
+                if deleted is not True:
                     raise RuntimeError("Storage did not acknowledge deletion")
             except StorageDeleteUnsupported:
                 # Deliberately NOT deleting the record: the file is still there,
@@ -5748,6 +6083,17 @@ class BackupService:
                         "orphaned."
                     ),
                 )
+            except _FolderBusyError:
+                # The page offers to forget the record after a 409 or a 503. This file was not
+                # even asked for, so its record is needed.
+                raise HTTPException(
+                    status.HTTP_423_LOCKED,
+                    detail=(
+                        "Other backups in this folder are still being deleted, and it was not "
+                        "the turn of this one yet. Its file and its record are as before; "
+                        "try again in a moment."
+                    ),
+                ) from None
             except Exception as exc:
                 # Keep the catalog row so an unconfirmed file is still visible
                 # and retryable. Provider exceptions may contain credentials or
@@ -5757,6 +6103,29 @@ class BackupService:
                     backup_id,
                     type(exc).__name__,
                 )
+                if isinstance(exc, StoredFileMissingError) or (
+                    isinstance(exc, _FolderSilentError) and exc.begun
+                ):
+                    # Retention may not rely on this file any more.
+                    await self.db.execute(
+                        update(Backup)
+                        .where(Backup.id == backup_id)
+                        .values(
+                            metadata_json=Backup.metadata_json.concat({DELETE_UNANSWERED: True})
+                        )
+                        .execution_options(synchronize_session=False)
+                    )
+                    await self.db.commit()
+                if isinstance(exc, _FolderSilentError):
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=(
+                            "The folder of this backup does not answer, as when the server of "
+                            "a network mount is down. The backup record is retained. Try "
+                            "again once the folder can be read: if the file is gone by then, "
+                            "that removes the record."
+                        ),
+                    ) from None
                 raise HTTPException(
                     status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=(
@@ -5774,9 +6143,10 @@ class BackupService:
         """Remove a backup's record and leave its storage file alone; the caller commits.
 
         For a record the delete cannot remove: one on a destination that cannot prune,
-        or one whose file an earlier delete removed before its commit failed, on Google
-        Drive, Dropbox or FTPS. Their "not found" also covers a refused read, so the
-        delete never takes it as done and answers 503 on every retry. The operator
+        or one whose file a remote storage does not have, as after a delete whose commit
+        failed. Its "not found" also covers a refused read (Google Drive, Dropbox, FTPS)
+        and a server that was replaced (``StoredFileMissingError``), so the delete
+        never takes it as done and answers 503 on every retry. The operator
         decides the file is gone, or removes it by hand; nothing here reaches the
         destination.
 
@@ -6162,7 +6532,8 @@ class BackupService:
         # credential-key validator on ``config``.
         from app.core.crypto import encrypt_credential
 
-        cfg = dict(kwargs.get("config") or {})
+        storage_type = (kwargs.get("storage_type") or "").lower()
+        cfg = self._without_blanks(storage_type, kwargs.get("config") or {})
         # SSRF guard at create time: backends re-check at client-construction
         # but rejecting at create-time gives the operator immediate feedback
         # and prevents persisting a stash of internal-IP locations that fail
@@ -6170,11 +6541,12 @@ class BackupService:
         # - webdav uses ``url``
         # - s3 uses ``endpoint_url`` (optional S3-compatible override)
         # - ftp / sftp use ``host``
-        storage_type = (kwargs.get("storage_type") or "").lower()
         _ssrf_validate_storage_cfg(storage_type, cfg)
         validate_policy(storage_type, cfg, creating=True)
         if storage_type in LOCAL_PATH_STORAGE_TYPES:
             confine_local_backup_path(cfg.get("path"))
+        if storage_type == "truenas":
+            await self._require_truenas_key(cfg, kwargs.get("organization_id"))
 
         public, sensitive = self._extract_sensitive(cfg)
         kwargs["config"] = public
@@ -6184,7 +6556,7 @@ class BackupService:
         explicit_creds: dict[str, Any] = kwargs.pop("credentials", None) or {}
         if any(key not in self._SENSITIVE_STORAGE_FIELDS for key in explicit_creds):
             raise StorageConfigurationError("Credentials contain unsupported fields.")
-        sensitive.update(explicit_creds)
+        sensitive.update(self._without_blanks(None, explicit_creds))
 
         if sensitive:
             kwargs["encrypted_credentials"] = encrypt_credential(
@@ -6198,6 +6570,167 @@ class BackupService:
         await self.db.refresh(loc)
         return loc
 
+    @staticmethod
+    def _without_blanks(storage_type: str | None, values: dict[str, Any]) -> dict[str, Any]:
+        """``values`` without the optional fields that were sent blank.
+
+        A form sends a field nobody filled in as "". That was stored, and it hid the
+        default: port "" failed every connection (E928). A blank required field stays, for
+        the checks that refuse it; without a type (credentials) no field is required.
+        """
+        required = {
+            field["name"]
+            for kind in SUPPORTED_STORAGE_TYPES
+            if kind["id"] == storage_type
+            for field in kind["fields"]
+            if field["required"]
+        }
+        return {
+            key: value
+            for key, value in values.items()
+            if key in required or not (isinstance(value, str) and not value.strip())
+        }
+
+    async def _require_truenas_key(
+        self, config: dict[str, Any], organization_id: UUID | None
+    ) -> None:
+        """Refuse an appliance that FreeSDN signs in to with a login password (E926).
+
+        TrueNAS takes files on an HTTPS channel that accepts only an API key: every backup
+        failed there with 401, after the location had been saved without a word.
+        """
+        from app.adapters.truenas.client import _may_be_an_api_key
+        from app.models.core import Controller, Site
+
+        try:
+            controller_id = UUID(str(config.get("controller_id")))
+        except ValueError:
+            return  # refused where the destination is opened, as before
+        found = (
+            await self.db.execute(
+                select(Controller, Site.organization_id)
+                .join(Site, Site.id == Controller.site_id)
+                .where(Controller.id == controller_id, Controller.deleted_at.is_(None))
+            )
+        ).first()
+        # Another organization's is refused where the destination is opened, as before.
+        secret = found[0].password if found is not None and found[1] == organization_id else None
+        if secret and not _may_be_an_api_key(secret):
+            raise StorageConfigurationError(
+                "FreeSDN signs in to this TrueNAS with a password, and TrueNAS accepts backup "
+                "files only with an API key. Create an API key in TrueNAS and enter it as the "
+                "password of the controller, then choose it here."
+            )
+
+    @staticmethod
+    async def _held_on_truenas(
+        loc: StorageLocation, config: dict[str, Any], paths: list[str]
+    ) -> dict[str, bool | None] | None:
+        """What this appliance says about these files (``TrueNASStorageBackend.holds``).
+
+        Empty when it says nothing: it does not answer in time, or was deleted in FreeSDN.
+        None when it cannot read the dataset of the location now.
+        """
+        from app.adapters.truenas.adapter import BackupBaseUnreadableError
+
+        try:
+            backend = TrueNASStorageBackend(
+                {**config, "_organization_id": str(loc.organization_id)}
+            )
+            return await backend.holds(paths)
+        except Exception as exc:
+            logger.info("TrueNAS did not say which backups it has (%s)", type(exc).__name__)
+            return None if isinstance(exc, BackupBaseUnreadableError) else {}
+
+    async def _backups_left_behind(
+        self, loc: StorageLocation, kind: str, config: dict[str, Any]
+    ) -> tuple[int, str]:
+        """How many stored backups could not be reached with this new configuration (E925), and
+        what the operator has to know about the TrueNAS appliances that were asked.
+
+        Not counted: a backup that the location does not reach now either, and one held for
+        the recovery of a remote write, which can be neither deleted nor forgotten.
+        """
+        rows = await self.db.scalars(
+            select(Backup).where(
+                Backup.storage_location_id == loc.id, Backup.storage_path.is_not(None)
+            )
+        )
+        paths = [row.storage_path for row in rows if not row.remote_write_recovery_required]
+        old_kind, old = (loc.storage_type or "").lower(), loc.config or {}
+        if {old_kind, kind} <= LOCAL_PATH_STORAGE_TYPES:
+            if not paths or os.path.normpath(old.get("path") or "/data/backups") == (
+                os.path.normpath(config.get("path") or "/data/backups")
+            ):
+                return 0, ""
+
+            async def missing() -> int:
+                folder = LocalStorageBackend(config)
+                return sum([not await folder.exists(path) for path in paths])
+
+            # The files may have been moved there first. A folder that does not answer, as on
+            # a dead mount, has none of them.
+            with contextlib.suppress(Exception):
+                return await answer_within(_STORAGE_ANSWER_SECONDS, missing), ""
+            return len(paths), ""
+        before = [_stored_object(old_kind, old, path) for path in paths]
+        moved = [
+            path
+            for was, path in zip(before, paths, strict=True)
+            if was is not None and _stored_object(kind, config, path) != was
+        ]
+        if not moved or not old_kind == kind == "truenas":
+            return len(moved), ""
+        # Its paths do not say on which appliance a file is, so both are asked: the chosen
+        # one may be the same appliance, added again, and the present one may never have
+        # had the file. No answer counts as a backup left behind.
+        there = await self._held_on_truenas(loc, config, moved)
+        moved = [path for path in moved if not (there or {}).get(path)]
+        here = await self._held_on_truenas(loc, old, moved) if moved else {}
+        moved = [path for path in moved if (here or {}).get(path) is not False]
+        said = "The chosen TrueNAS did not say that it has them. "
+        if locked := [name for name, on in (("chosen", there), ("current", here)) if on is None]:
+            said += (
+                f"The {' and the '.join(locked)} TrueNAS cannot read the dataset of the "
+                "backups now. If the dataset is locked or its pool is not imported, unlock or "
+                "import it and try again. "
+            )
+        return len(moved), said
+
+    async def _lock_storage_location(self, loc_id: UUID) -> StorageLocation | None:
+        """The location as it is now, locked until the commit; no backup to it can begin.
+
+        A backup being written cannot be counted: its row is not committed yet. That row holds
+        the key of the location, so this lock is refused meanwhile. It does not wait: an
+        upload may take many minutes.
+        """
+        try:
+            async with self.db.begin_nested():
+                found = await self.db.execute(
+                    select(StorageLocation)
+                    .where(StorageLocation.id == loc_id)
+                    .with_for_update(nowait=True)
+                    .execution_options(populate_existing=True)
+                )
+                return found.scalar_one_or_none()
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "55P03":  # lock not available
+                raise
+        raise StorageLocationInUse(
+            "A backup is being written to this location, or another change to it is being "
+            "saved. Try again when that has finished."
+        )
+
+    async def _lock_default_choice(self, organization_id: UUID) -> None:
+        """One request at a time decides which location of the organization is the default."""
+        from app.models.core import Organization
+
+        await self.db.execute(
+            select(Organization.id)
+            .where(Organization.id == organization_id, Organization.deleted_at.is_(None))
+            .with_for_update(key_share=True)
+        )
+
     async def _clear_default_location(self, organization_id: UUID | None) -> None:
         """Take "default" from the location that has it; the caller gives it to another.
 
@@ -6205,15 +6738,9 @@ class BackupService:
         commit: two requests at once would each miss the other's uncommitted choice, and
         a new location has no row of its own to lock yet.
         """
-        from app.models.core import Organization
-
         if organization_id is None:
             return  # the list below would be that of every organization
-        await self.db.execute(
-            select(Organization.id)
-            .where(Organization.id == organization_id, Organization.deleted_at.is_(None))
-            .with_for_update(key_share=True)
-        )
+        await self._lock_default_choice(organization_id)
         for loc in await self.list_storage_locations(organization_id=organization_id):
             # Read again: this session may have loaded it before it had the lock.
             await self.db.refresh(loc, ["is_default"])
@@ -6221,6 +6748,14 @@ class BackupService:
 
     async def update_storage_location(self, loc_id: UUID, **kwargs: Any) -> StorageLocation | None:
         loc = await self.db.get(StorageLocation, loc_id)
+        # The login as well: it is merged with the stored one, which a change of the address
+        # at the same time replaces.
+        if loc is not None and any(kwargs.get(k) is not None for k in ("config", "credentials")):
+            if kwargs.get("is_default") and loc.organization_id is not None:
+                # Before the location, as a request that only chooses the default does:
+                # in the other order two of them could wait for each other.
+                await self._lock_default_choice(loc.organization_id)
+            loc = await self._lock_storage_location(loc_id)
         if not loc:
             return None
         # NOTE C2: encrypted_credentials added to _ALLOWED. The 'config'
@@ -6235,14 +6770,37 @@ class BackupService:
             "encrypted_credentials",
         }
 
+        storage_type = (kwargs.get("storage_type") or loc.storage_type or "").lower()
+        address_changed = False
         if "config" in kwargs and kwargs["config"] is not None:
-            storage_type = (kwargs.get("storage_type") or loc.storage_type or "").lower()
-            config = {**(loc.config or {}), **kwargs["config"]}
+            given = self._without_blanks(storage_type, kwargs["config"])
+            before = dict(loc.config or {})
+            folder = _FOLDER_FIELDS.get(storage_type, "")
+            if before.get(folder) == "":
+                before[folder] = "/"  # what a blank folder meant until now
+            # Without the blanks that were stored before E928, too.
+            config = self._without_blanks(storage_type, {**before, **given})
             _ssrf_validate_storage_cfg(storage_type, config)
             validate_policy(storage_type, config)
             if storage_type in LOCAL_PATH_STORAGE_TYPES:
                 confine_local_backup_path(config.get("path"))
+            if storage_type == "truenas":
+                await self._require_truenas_key(config, loc.organization_id)
             kwargs["config"] = config
+            old_type = (loc.storage_type or "").lower()
+            address_changed = _login_address(storage_type, config) != _login_address(
+                old_type, loc.config or {}
+            )
+            left_behind, said = await self._backups_left_behind(loc, storage_type, config)
+            if left_behind:
+                raise StorageLocationInUse(
+                    f"This change would put {left_behind} stored "
+                    f"{'backup' if left_behind == 1 else 'backups'} of this location out of "
+                    f"reach. {said}"
+                    "Add a new storage location for the new destination instead, move "
+                    "the files of a local or NFS folder to the new folder first, or delete "
+                    f"these backups first. {_FORGET_HINT}"
+                )
 
         # If config is being updated, split out sensitive keys and
         # rotate the encrypted_credentials blob.
@@ -6256,16 +6814,29 @@ class BackupService:
         # StorageLocationUpdate.credentials.  Merge on top of anything split
         # from ``config`` (explicit creds win on key conflicts) so the caller
         # can update just the credential portion without touching ``config``.
-        explicit_creds: dict[str, Any] = kwargs.pop("credentials", None) or {}
-        if any(key not in self._SENSITIVE_STORAGE_FIELDS for key in explicit_creds):
+        # ``{}`` clears them, as the schema says; a blank value was not given (E928, E929).
+        explicit_creds: dict[str, Any] | None = kwargs.pop("credentials", None)
+        clear = explicit_creds == {}
+        if any(key not in self._SENSITIVE_STORAGE_FIELDS for key in explicit_creds or {}):
             raise StorageConfigurationError("Credentials contain unsupported fields.")
-        sensitive.update(explicit_creds)
+        sensitive.update(self._without_blanks(None, explicit_creds or {}))
 
+        credentials: dict[str, Any] = {}
+        if (sensitive or address_changed) and loc.encrypted_credentials and not clear:
+            previous = self._storage_config(loc)
+            credentials = {k: v for k, v in previous.items() if k in self._SENSITIVE_STORAGE_FIELDS}
+        if address_changed and any(credentials[k] and k not in sensitive for k in credentials):
+            # As for a recorder (E168): whoever may edit a location could otherwise point it
+            # at a server of their own and read its login there (E924).
+            raise StorageLoginWouldMove(
+                "Changing this storage location's address or port needs its password or access "
+                "keys again in the same request; a stored password is never sent to a new address."
+            )
+        if clear:
+            loc.encrypted_credentials = None
         if sensitive:
             from app.core.crypto import encrypt_credential
 
-            previous = self._storage_config(loc) if loc.encrypted_credentials else {}
-            credentials = {k: v for k, v in previous.items() if k in self._SENSITIVE_STORAGE_FIELDS}
             credentials.update(sensitive)
             kwargs["encrypted_credentials"] = encrypt_credential(
                 json.dumps(credentials, separators=(",", ":"))
@@ -6282,7 +6853,7 @@ class BackupService:
         return loc
 
     async def delete_storage_location(self, loc_id: UUID) -> bool:
-        loc = await self.db.get(StorageLocation, loc_id)
+        loc = await self._lock_storage_location(loc_id)
         if not loc:
             return False
         # The database would only empty the schedule's location: a local or NFS schedule
@@ -6305,6 +6876,21 @@ class BackupService:
                 f"Backup schedules still use this storage location: {', '.join(names[:5])}{more}. "
                 "Choose another location for them first, or delete them. This includes "
                 "schedules that are turned off."
+            )
+        # Without the location nothing says where the files are, or how to sign in there:
+        # the backups stayed in the list, and none could be restored or deleted (E920). One
+        # held for the recovery of a remote write can be neither deleted nor forgotten, so it
+        # does not keep the location; its record names the file.
+        rows = await self.db.scalars(
+            select(Backup).where(
+                Backup.storage_location_id == loc_id, Backup.storage_path.is_not(None)
+            )
+        )
+        stored = sum(not row.remote_write_recovery_required for row in rows)
+        if stored:
+            raise StorageLocationInUse(
+                f"{stored} {'backup is' if stored == 1 else 'backups are'} still stored at this "
+                f"location. Delete them on the Backups page first. {_FORGET_HINT}"
             )
         await self.db.delete(loc)
         await self.db.commit()
@@ -6329,6 +6915,7 @@ class BackupService:
         remote_write = None
         remote_recovery = None
         authorization_ended = False
+        test_datasets: list[str] = []
         cleanup = "not_created"
         success = False
         message = "Storage verification failed; check destination permissions and connectivity."
@@ -6341,7 +6928,7 @@ class BackupService:
             await checkpoint()
             if loc.is_active is False:
                 raise StorageConfigurationError("Storage location is disabled.")
-            backend = get_storage_backend(loc.storage_type, self._storage_config(loc))
+            backend = await open_storage_backend(loc.storage_type, self._storage_config(loc))
             await checkpoint()
             if isinstance(backend, (SFTPStorageBackend, FTPStorageBackend)):
                 if authorize is None or authorize_native is None:
@@ -6390,6 +6977,13 @@ class BackupService:
                 cleanup = "unknown"
                 path = await backend.save_prepared(plan, payload)
                 await remote_write.acknowledge()
+            elif isinstance(backend, TrueNASStorageBackend):
+                path = await backend.save(
+                    "test_" + uuid4().hex,
+                    payload,
+                    "connectivity_test.txt",
+                    on_dataset=test_datasets.append,
+                )
             else:
                 path = await backend.save("test_" + uuid4().hex, payload, "connectivity_test.txt")
             await checkpoint()
@@ -6400,11 +6994,24 @@ class BackupService:
                 raise StorageConfigurationError(
                     "Downloaded probe content does not match the upload."
                 )
+            hint = ""
+            if isinstance(backend, S3StorageBackend):
+                # Backups work without this right, so no answer here makes the test fail.
+                try:
+                    await backend.exists(f"{path}-{uuid4().hex}")
+                except StoredFileUnseenError:
+                    hint = _KEY_MAY_NOT_LIST
+                except Exception as exc:
+                    logger.info(
+                        "S3 did not say whether the key of location %s may list the bucket (%s)",
+                        loc.id,
+                        type(exc).__name__,
+                    )
             await checkpoint()
             if remote_write is not None:
                 await remote_write.check_destination()
             success = True
-            message = "Upload and byte-for-byte download verified."
+            message = "Upload and byte-for-byte download verified." + hint
         except HTTPException:
             authorization_ended = True
             success = False
@@ -6423,6 +7030,8 @@ class BackupService:
             message = "Probe publication could not be confirmed; storage is not verified."
         except StorageConfigurationError as exc:
             message = str(exc)
+        except StoredFileUnseenError:
+            message = f"This access key may not read objects (GetObject). {_KEY_CANNOT_CONFIRM}"
         except Exception as exc:
             # Provider exceptions may echo a URL, credential or SMTP/HTTP response.
             logger.warning("Storage probe %s failed (%s)", loc.id, type(exc).__name__)
@@ -6437,7 +7046,12 @@ class BackupService:
                     await checkpoint()
                     if remote_write is not None:
                         await remote_write.check_destination()
-                    cleanup = "acknowledged" if await backend.delete(path) else "failed"
+                    if isinstance(backend, S3StorageBackend):
+                        # Written a moment ago, maybe with a key that may not look it up.
+                        deleted = await backend.delete(path, unseen=True)
+                    else:
+                        deleted = await backend.delete(path)
+                    cleanup = "acknowledged" if deleted else "failed"
                     await checkpoint()
                 except HTTPException:
                     success = False
@@ -6447,6 +7061,14 @@ class BackupService:
                 if cleanup != "acknowledged":
                     success = False
                     message += " Probe cleanup failed; remove the test object on the destination."
+        if test_datasets and path is None:
+            # Not removed here: whether the upload went through is not known (E905).
+            cleanup = "unknown"
+            message += (
+                " The test dataset "
+                + test_datasets[0].partition("/")[0]
+                + " may remain in the backup dataset; remove it on the appliance."
+            )
         if remote_recovery is not None:
             # A cleanup response is only a statement about this completed
             # request. The durable acknowledged phase remains conservatively
@@ -6493,11 +7115,16 @@ class BackupService:
             Backup.id.not_in(newest_complete_per_schedule()),
             Backup.id.not_in(older_archives_of_schedules_without_a_complete_one()),
         )
+        # Last those that an earlier run did not find on their storage: they are asked for on
+        # every run, and may not take its time from the others.
+        query = query.order_by(Backup.metadata_json.has_key(DELETE_UNANSWERED))
         result = await self.db.execute(query)
         expired = result.scalars().all()
         vaults = set((await self.db.scalars(whole_vaults())).all())
         silent: set[UUID | None] = set()
         stored: dict[UUID, bool] = {}
+        self._expired = set(expired)
+        self._reading_keys.clear()
 
         deleted = 0
         for backup_id in expired:
@@ -6527,12 +7154,15 @@ class BackupService:
 
         Its storage has to open the way a restore opens it, and has to say that the file is
         there, whole. What cannot be told counts as no. A cleanup asks once: ``stored`` has
-        the answers, ``silent`` the storage locations that gave none.
+        the answers, ``silent`` the storage locations that gave none. A backup that is kept
+        because the file of a newer one was not found says so in its ``error_message``.
         """
         backup = await self.db.get(Backup, backup_id)
         if backup is None:
             return False
-        for newer in (await self.db.scalars(newer_whole_vaults(backup))).all():
+        lost: Backup | None = None
+        newer_ones = (await self.db.scalars(newer_whole_vaults(backup))).all()
+        for newer in newer_ones:
             if newer.storage_location_id in silent:
                 continue
             try:
@@ -6540,6 +7170,7 @@ class BackupService:
                     stored[newer.id] = await self._is_stored(newer)
                 if stored[newer.id]:
                     return True
+                lost = lost or newer
             except Exception as exc:
                 silent.add(newer.storage_location_id)
                 logger.warning(
@@ -6547,12 +7178,76 @@ class BackupService:
                     newer.id,
                     type(exc).__name__,
                 )
+        # Its other notes stay. The one of an earlier cleanup goes, unless none of the newer ones
+        # gave an answer this time and the one that it names is still among them.
+        known = [_kept_because_of(newer) for newer in newer_ones] if lost is None else []
+        notes = (backup.error_message or "").split("\n")
+        notes = [n for n in notes if n and (n in known or not n.startswith(_KEPT))]
+        if lost is not None:
+            notes.append(_kept_because_of(lost))
+        backup.error_message = "\n".join(notes)[:_MAX_NOTES] or None
+        await self.db.commit()
         return False
+
+    async def _key_reads(self, backup: Backup) -> bool:
+        """Whether a refused look-up (403) of this backup's file on S3 means that it is missing.
+
+        It does when the key can look up another file there: then it may read, and only may
+        not list the bucket (E1041, E1047). The newest other backup of the location that is
+        not being deleted is asked for, once in a cleanup. When that one is refused too, or
+        there is none, a test object tells (``S3StorageBackend.may_look_up``). A key that may
+        not read is said in the status of the location. Raises when the key may not write
+        or delete either: nothing can be told then.
+        """
+        place = backup.storage_location_id
+        if place not in self._reading_keys:
+            await self._ask_the_key(backup)
+        reads = self._reading_keys[place]
+        if reads is None:
+            raise StoredFileUnseenError("This key may neither read nor write and delete")
+        return reads
+
+    async def _ask_the_key(self, backup: Backup) -> None:
+        """Find out for ``_key_reads`` what the key of this backup's location may do."""
+        place = backup.storage_location_id
+        other = await self.db.scalar(
+            select(Backup.storage_path)
+            .where(
+                Backup.storage_location_id == place,
+                Backup.id.not_in({backup.id, *self._expired}),
+                Backup.status == BackupStatus.COMPLETED,
+                Backup.storage_path.is_not(None),
+                ~Backup.metadata_json.has_key(DELETE_UNANSWERED),
+            )
+            .order_by(Backup.created_at.desc(), Backup.id.desc())
+            .limit(1)
+        )
+        kind, config, _ = await self._storage_settings(str(backup.storage_type), place)
+
+        async def ask() -> tuple[bool | None, bool]:
+            backend = cast(S3StorageBackend, get_storage_backend(kind, config))
+            if other is not None:
+                # Refused as well, or in a bucket that the location had before: no answer.
+                with contextlib.suppress(StoredFileUnseenError, StorageConfigurationError):
+                    # "Not there" (404) is told only to a key that may list. It would have been
+                    # told so of this backup too: that file is there, and the key is in order.
+                    return await backend.exists(other), True
+            reads = await backend.may_look_up()
+            return reads, bool(reads)
+
+        reads, in_order = await answer_within(_STORAGE_ANSWER_SECONDS, ask)
+        self._reading_keys[place] = reads
+        location = None if in_order else await self.db.get(StorageLocation, place)
+        if location is not None:
+            location.last_test_at = datetime.now(UTC)
+            location.last_test_status = "failed"
+            location.last_test_message = _KEY_CANNOT_CONFIRM + (
+                "" if reads is None else _KEY_ONLY_WRITES
+            )
+            await self.db.commit()
 
     async def _is_stored(self, backup: Backup) -> bool:
         """Whether the storage of this backup has its file, with the size that was recorded."""
-        import asyncio
-
         kind, config, _ = await self._storage_settings(
             str(backup.storage_type), backup.storage_location_id
         )
@@ -6565,12 +7260,117 @@ class BackupService:
 
         if kind == "truenas":  # reads its controller with a database session of this event loop
             return await asyncio.wait_for(ask(), _STORAGE_ANSWER_SECONDS)
-        return await answer_within(_STORAGE_ANSWER_SECONDS, ask)
+        try:
+            return await answer_within(_STORAGE_ANSWER_SECONDS, ask)
+        except StoredFileUnseenError:
+            if await self._key_reads(backup):
+                return False
+            raise
 
 
+#: The field with the folder of a remote storage, where "/" is its top one.
+_FOLDER_FIELDS = {
+    "sftp": "remote_path",
+    "ftp": "remote_path",
+    "webdav": "path",
+    "s3": "path_prefix",
+    "dropbox": "folder_path",
+}
+#: The way out for the backups of a storage that is gone: ``forget_backup``.
+_FORGET_HINT = (
+    "If the old storage is gone for good, deleting a backup fails, and the Backups page then "
+    "offers to forget its record."
+)
+#: In a connection test that passed: what else the key of an S3 location should be allowed.
+_KEY_MAY_NOT_LIST = (
+    " This access key may not list the bucket (ListBucket), though. Backups work without "
+    "that, but S3 then does not say when a stored file is missing, and FreeSDN has to find "
+    "it out with a small test object. Allow it if you can."
+)
+#: The status of an S3 location whose key was refused every look-up.
+_KEY_CANNOT_CONFIRM = (
+    "S3 does not tell this access key whether a stored file is there, so FreeSDN cannot "
+    "confirm what is stored here. Allow the key to read objects (GetObject) and to list the "
+    "bucket (ListBucket), then test the connection again."
+)
+#: What follows from it where the key may write but not read.
+_KEY_ONLY_WRITES = (
+    " Until then the record of a deleted backup goes even if its file was not there, and a "
+    "full backup here does not replace an older one."
+)
+#: How the note begins that tells why an expired full backup is still there.
+_KEPT = "Kept although it has expired"
 #: How long the cleanup waits for a storage to say that a backup is there. Its task has 120
 #: seconds for all of them.
 _STORAGE_ANSWER_SECONDS = 10.0
+#: How long a delete waits for its folder.
+_FOLDER_ANSWER_SECONDS = 20.0
+#: How long it waits before that for its turn. Longer than one delete can take, so that all of
+#: them hear from the first that the folder is dead, and both together stay below what a
+#: request may take.
+_FOLDER_TURN_SECONDS = 30.0
+#: By folder: one delete at a time. The page sends those of a selection all at once.
+_folder_turns: dict[str, asyncio.Lock] = {}
+#: By folder, what says that the delete which got no answer there has ended after all.
+_folders_silent: dict[str, threading.Event] = {}
+
+
+def _kept_because_of(newer: Backup) -> str:
+    """The note of an expired full backup that stays because this newer one is missing."""
+    made = newer.created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    return (
+        f"{_KEPT}: the file of the newer full backup from {made} was not found whole "
+        "on its storage. Make a new full backup; this one goes once that can be read."
+    )
+
+
+class _FolderSilentError(TimeoutError):
+    """A backup folder did not answer in time."""
+
+    def __init__(self, *, begun: bool) -> None:
+        super().__init__()
+        #: This delete was left alone there, so the file may still go; else it never began.
+        self.begun = begun
+
+
+class _FolderBusyError(Exception):
+    """A delete did not get its turn in a folder in time; it never began."""
+
+
+async def _delete_in_folder(kind: str, config: dict[str, Any], path: str) -> bool:
+    """Delete a file in a folder that may be on a server that is gone: the kernel then waits
+    for it without an end. After ``_FOLDER_ANSWER_SECONDS`` the delete is left alone: the file
+    goes when the server is back, or not at all.
+
+    Until it has ended no other one begins in that folder, or each new try would leave one
+    more thread behind.
+    """
+    folder = str(config.get("path"))
+    turn = _folder_turns.setdefault(folder, asyncio.Lock())
+    try:
+        await asyncio.wait_for(turn.acquire(), _FOLDER_TURN_SECONDS)
+    except TimeoutError:
+        raise _FolderBusyError from None
+    try:
+        if (left := _folders_silent.get(folder)) and not left.is_set():
+            raise _FolderSilentError(begun=False)
+        ended = threading.Event()
+
+        async def delete() -> bool:
+            try:
+                return await get_storage_backend(kind, config).delete(path)
+            finally:
+                ended.set()
+
+        try:
+            return await answer_within(_FOLDER_ANSWER_SECONDS, delete)
+        except TimeoutError:
+            if ended.is_set():  # an answer of the folder itself
+                raise
+            _folders_silent[folder] = ended
+            raise _FolderSilentError(begun=True) from None
+    finally:
+        turn.release()
 
 
 _FIRST_INSTALL_UNDO_RETENTION_DAYS = 7

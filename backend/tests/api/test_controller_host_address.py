@@ -9,12 +9,15 @@ Omada and Hikvision take an address as it is, and that keeps working.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 
+from app.adapters.base import validate_host
 from app.adapters.registry import adapter_registry
 from app.core.crypto import encrypt_credential
 from app.models.core import Controller, Site
@@ -482,3 +485,387 @@ async def test_the_pages_reach_a_controller_saved_before(
     else:
         adapter = unifi_deps._build_adapter(row)
     assert str(_base_url(adapter)).rstrip("/") == "https://10.77.0.5:9443"
+
+
+async def test_the_question_about_a_public_address_says_what_it_is(page) -> None:
+    """E724: the page knew this 409 from others by its words alone. The words stay."""
+    row = await _stored(page, "opnsense", "10.77.0.5", 443)
+    async with signed_in(page.admin) as client:
+        new = await client.post(BASE, json=_form(page, "opnsense", "8.8.8.8", 443))
+        login = {"username": "admin", "password": "owned-password"}
+        moved = await client.patch(f"{BASE}{row.id}", json={"host": "8.8.8.8", **login})
+    for asked in (new, moved):
+        assert asked.status_code == 409, asked.text
+        error = asked.json()["error"]
+        assert "confirm_public_host=true" in error["message"]
+        assert error.get("type") == "confirmation_required", asked.text
+
+
+@pytest.fixture
+def probed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The hosts a probe or a test signed in at."""
+    hosts: list[str] = []
+
+    class Adapter:
+        async def __aenter__(self) -> Adapter:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            return False
+
+        async def get_sites(self) -> list[dict[str, str]]:
+            return [{"id": "s-1", "name": "Default"}]
+
+        async def test_connection(self) -> SimpleNamespace:
+            return SimpleNamespace(success=True, data={}, error=None)
+
+    def create(**kwargs: Any) -> Adapter:
+        hosts.append(kwargs["host"])
+        return Adapter()
+
+    monkeypatch.setattr(adapter_registry, "create_adapter", create)
+    return hosts
+
+
+def _probe(host: str, **fields: Any) -> dict[str, Any]:
+    login = {"username": "admin", "password": "typed-password"}
+    return {"controller_type": "omada", "host": host, "port": 8043, **login, **fields}
+
+
+def _names(monkeypatch: pytest.MonkeyPatch, *answers: list[str]) -> list[str]:
+    """What the DNS answers, one lookup after the other; the last answer stays. Returns
+    where each was made: a lookup in the event loop holds every other request up."""
+    left = list(answers)
+    made: list[str] = []
+
+    def look(_name: str) -> list[str]:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            made.append("thread")
+        else:
+            made.append("event loop")
+        return left.pop(0) if len(left) > 1 else left[0]
+
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", look)
+    return made
+
+
+def _is_the_question(answer: Any) -> None:
+    assert answer.status_code == 409, answer.text
+    error = answer.json()["error"]
+    assert error["type"] == "confirmation_required", answer.text
+    assert "confirm_public_host=true" in error["message"]
+    # E1001: the parameter that answers this question, not only in the text.
+    assert error["confirm_with"] == "confirm_public_host", answer.text
+
+
+YES = {"confirm_public_host": "true"}
+
+
+@pytest.mark.parametrize("verify_ssl", [True, False])
+@pytest.mark.parametrize("host", ["8.8.8.8", "https://8.8.8.8:8043/sdn", "[2606:4700:4700::1111]"])
+async def test_the_site_probe_asks_before_the_login_goes_to_a_public_address(
+    page, probed: list[str], host: str, verify_ssl: bool
+) -> None:
+    """E778: the wizard and the add form read an Omada controller's sites before anything
+    else, so the typed login was at a public address before either asked about it."""
+    body = _probe(host, verify_ssl=verify_ssl)
+    async with signed_in(page.admin) as client:
+        asked = await client.post(BASE + "probe-remote-sites", json=body)
+        assert probed == []
+        _is_the_question(asked)
+        confirmed = await client.post(BASE + "probe-remote-sites", json=body, params=YES)
+    assert confirmed.status_code == 200, confirmed.text
+    assert [sites["name"] for sites in confirmed.json()["remote_sites"]] == ["Default"]
+    assert [sent.strip("[]") for sent in probed] == [host.strip("[]")]
+
+
+async def test_the_site_probe_signs_in_at_the_address_it_asked_about(
+    page, probed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E778: the name is handed to no second lookup, which could answer otherwise. The path
+    of an address stays. E830: that one lookup is made in a thread."""
+    body = _probe("https://omada.example.com/sdn", verify_ssl=False)
+    async with signed_in(page.admin) as client:
+        _names(monkeypatch, ["8.8.8.8"], ["10.77.0.5"])
+        _is_the_question(await client.post(BASE + "probe-remote-sites", json=body))
+        assert probed == []
+        made = _names(monkeypatch, ["10.77.0.5"], ["8.8.8.8"])
+        answer = await client.post(BASE + "probe-remote-sites", json=body)
+    assert answer.status_code == 200, answer.text
+    assert probed == ["https://10.77.0.5:8043/sdn"]
+    assert made == ["thread"]
+
+
+async def test_a_verified_name_is_asked_about_when_any_address_of_it_is_public(
+    page, probed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E778: verified TLS needs the name, so the login may go to either address."""
+    _names(monkeypatch, ["10.77.0.5", "8.8.8.8"])
+    body = _probe("omada.example.com", verify_ssl=True)
+    async with signed_in(page.admin) as client:
+        _is_the_question(await client.post(BASE + "probe-remote-sites", json=body))
+        assert probed == []
+        confirmed = await client.post(BASE + "probe-remote-sites", json=body, params=YES)
+    assert confirmed.status_code == 200, confirmed.text
+    assert probed == ["omada.example.com"]
+
+
+@pytest.mark.parametrize("verify_ssl", [True, False])
+async def test_a_name_without_an_address_is_sent_no_login(
+    page, probed: list[str], monkeypatch: pytest.MonkeyPatch, verify_ssl: bool
+) -> None:
+    """E778: there is nothing to ask about yet, and a later lookup may name any address."""
+    _names(monkeypatch, [])
+    body = _probe("omada.example.com", verify_ssl=verify_ssl)
+    async with signed_in(page.admin) as client:
+        answer = await client.post(BASE + "probe-remote-sites", json=body)
+    assert answer.status_code == 502 and probed == []
+    assert "Cannot reach the controller" in answer.json()["error"]["message"]
+
+
+async def test_the_site_probe_of_a_cloud_account_asks_nothing(page, probed: list[str]) -> None:
+    """E778: the cloud is reached at its own address, and is public by its nature."""
+    cloud = {"client_id": "cid", "client_secret": "cs", "omada_id": "oid", "cloud_region": "euw1"}
+    body = _probe("cloud", connection_mode="cloud", **cloud)
+    async with signed_in(page.admin) as client:
+        answer = await client.post(BASE + "probe-remote-sites", json=body)
+    assert answer.status_code == 200, answer.text
+    assert probed == ["euw1-omada-northbound.tplinkcloud.com"]
+
+
+async def test_a_public_ipv6_address_in_brackets_is_asked_about_on_a_save(page) -> None:
+    """E778: the brackets made it a name that no DNS knows, so no save asked about it."""
+    host = "[2606:4700:4700::1111]"
+    row = await _stored(page, "opnsense", "10.77.0.5", 443)
+    async with signed_in(page.admin) as client:
+        login = {"username": "admin", "password": "owned-password"}
+        _is_the_question(await client.patch(f"{BASE}{row.id}", json={"host": host, **login}))
+        _is_the_question(await client.post(BASE, json=_form(page, "opnsense", host, 443)))
+
+
+@pytest.mark.parametrize("answer", [["10.77.0.5", "8.8.8.8"], ["8.8.8.8", "10.77.0.5"]])
+async def test_a_saved_name_is_asked_about_when_any_address_of_it_is_public(
+    page, monkeypatch: pytest.MonkeyPatch, answer: list[str]
+) -> None:
+    """E781: every sync looks the stored name up again, so the login may go to either one,
+    and only the address that happened to come first was judged."""
+    _names(monkeypatch, answer)
+    monkeypatch.setattr("app.services.same_box._lookup", AsyncMock(return_value=answer))
+    row = await _stored(page, "opnsense", "10.77.0.9", 443)
+    host = "firewall.example.com"
+    async with signed_in(page.admin) as client:
+        login = {"username": "admin", "password": "owned-password"}
+        _is_the_question(await client.patch(f"{BASE}{row.id}", json={"host": host, **login}))
+        _is_the_question(await client.post(BASE, json=_form(page, "opnsense", host, 443)))
+
+
+@pytest.mark.parametrize("verify_ssl", [True, False])
+@pytest.mark.parametrize("controller_type", ["omada", "proxmox", "truenas"])
+async def test_the_connection_test_asks_before_the_login_goes_to_a_public_address(
+    page, probed: list[str], controller_type: str, verify_ssl: bool
+) -> None:
+    """E789: "Test connection" comes before "Save" in the dialogs for a controller, a
+    hypervisor and a TrueNAS, so the login was gone before the save asked."""
+    body = _probe("8.8.8.8", controller_type=controller_type, verify_ssl=verify_ssl)
+    async with signed_in(page.admin) as client:
+        asked = await client.post(BASE + "test-connection", json=body)
+        assert probed == []
+        _is_the_question(asked)
+        confirmed = await client.post(BASE + "test-connection", json=body, params=YES)
+    assert confirmed.status_code == 200 and confirmed.json()["success"], confirmed.text
+    assert probed == ["8.8.8.8"]
+
+
+async def test_the_connection_test_signs_in_at_the_address_it_asked_about(
+    page, probed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E789: with verified TLS the name is used, so each address of it counts."""
+    async with signed_in(page.admin) as client:
+        _names(monkeypatch, ["10.77.0.5", "8.8.8.8"])
+        body = _probe("nas.example.com", controller_type="truenas", verify_ssl=True)
+        _is_the_question(await client.post(BASE + "test-connection", json=body))
+        assert probed == []
+        made = _names(monkeypatch, ["10.77.0.5"], ["8.8.8.8"])
+        body = _probe("nas.example.com", controller_type="truenas", verify_ssl=False)
+        answer = await client.post(BASE + "test-connection", json=body)
+    assert answer.status_code == 200, answer.text
+    assert probed == ["10.77.0.5"] and made == ["thread"]
+
+
+@pytest.mark.parametrize("route", ["probe-remote-sites", "test-connection"])
+async def test_the_adapter_of_a_test_looks_its_name_up_in_a_thread_too(
+    page, probed: list[str], monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """E830: verified TLS keeps the name, and the adapter made for it asked the name server
+    again, in the event loop."""
+    made = _names(monkeypatch, ["10.77.0.5"])
+    double = adapter_registry.create_adapter
+
+    def create(**kwargs: Any) -> Any:
+        validate_host(kwargs["host"])  # as every adapter does
+        return double(**kwargs)
+
+    monkeypatch.setattr(adapter_registry, "create_adapter", create)
+    async with signed_in(page.admin) as client:
+        answer = await client.post(BASE + route, json=_probe("omada.example.com", verify_ssl=True))
+    assert answer.status_code == 200 and probed == ["omada.example.com"], answer.text
+    assert made == ["thread"] * 2
+
+
+async def test_a_save_looks_the_name_up_once_and_holds_up_nobody(
+    page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E830: every check of a save looked the name up again, in the event loop."""
+    again = AsyncMock(return_value=["10.77.0.5"])
+    monkeypatch.setattr("app.services.same_box._lookup", again)
+    made = _names(monkeypatch, ["10.77.0.5"])
+    async with signed_in(page.admin) as client:
+        added = await client.post(BASE, json=_form(page, "opnsense", "fw.example.com", 443))
+        assert added.status_code == 201 and made == ["thread"], added.text
+        login = {"username": "admin", "password": "owned-password"}
+        url = f"{BASE}{added.json()['id']}"
+        moved = await client.patch(url, json={"host": "fw2.example.com", **login})
+        assert moved.status_code == 200 and made == ["thread"] * 2, moved.text
+        renamed = await client.patch(url, json={"name": "Edge"})
+    assert renamed.status_code == 200 and made == ["thread"] * 2, renamed.text
+    again.assert_not_awaited()
+
+
+@pytest.mark.parametrize("route", ["probe-remote-sites", "test-connection"])
+async def test_a_name_of_the_overlay_is_tried_without_a_question(
+    page, probed: list[str], monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """E829: with VPN_MODE=userspace the overlay's proxy looks a MagicDNS name up, inside the
+    overlay. It has no address here, and was refused for that before anything was tried."""
+    _names(monkeypatch, [])
+    name = "nas.tailnet-example.ts.net"
+    async with signed_in(page.admin) as client:
+        await client.post(BASE + route, json=_probe(name))
+        assert probed == [], "nothing looks it up without the proxy"
+        monkeypatch.setattr("app.core.http_client.overlay_socks_proxy", lambda: "socks5://p:1055")
+        answer = await client.post(BASE + route, json=_probe(name, verify_ssl=False))
+    assert answer.status_code == 200 and probed == [name], answer.text
+
+
+async def test_the_live_pages_reach_a_name_of_the_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E829: they refused it as a forbidden destination, and the UniFi client as one that
+    points somewhere else. A name with a forbidden address stays refused, by the UniFi
+    client at its connect (E908)."""
+    from fastapi import HTTPException
+
+    from app.adapters.unifi.client import UniFiClient
+    from app.services.adapter_base import GatewayServiceBase
+
+    name = "gw.tailnet-example.ts.net"
+
+    async def pinned() -> str:
+        row = SimpleNamespace(host=name, connection_mode="local", use_ssl=True, verify_ssl=False)
+        return await GatewayServiceBase._pin_controller_host(row)
+
+    def unifi() -> str:
+        return UniFiClient(host=name, username="admin", password="pw", verify_ssl=False).base_url
+
+    _names(monkeypatch, [])
+    with pytest.raises(HTTPException):
+        await pinned()
+    monkeypatch.setattr("app.core.http_client.overlay_socks_proxy", lambda: "socks5://p:1055")
+    assert await pinned() == name
+    assert unifi().startswith(f"https://{name}:")
+    _names(monkeypatch, ["127.0.0.1"])
+    with pytest.raises(HTTPException):
+        await pinned()
+
+
+@pytest.mark.parametrize("route", ["probe-remote-sites", "test-connection", ""])
+async def test_only_omada_has_a_cloud_that_needs_no_question(
+    page, probed: list[str], route: str
+) -> None:
+    """E831: "cloud" sent with another type took the login to its public host unasked. A mode
+    that is neither was stored, and compared with "cloud" in more than one way."""
+    cloud = {"client_id": "cid", "client_secret": "cs", "omada_id": "oid", "cloud_region": "euw1"}
+    body = _form(page, "proxmox", "8.8.8.8", 8006, **cloud)
+    async with signed_in(page.admin) as client:
+        asked = await client.post(BASE + route, json={**body, "connection_mode": "cloud"})
+        _is_the_question(asked)
+        odd = await client.post(BASE + route, json={**body, "connection_mode": "Cloud"})
+    assert odd.status_code == 422 and probed == [], odd.text
+
+
+async def test_a_controller_without_a_cloud_is_not_moved_to_a_public_host_by_that_mode(
+    page,
+) -> None:
+    """E831: the save that changes the mode, as the new controller."""
+    row = await _stored(page, "opnsense", "10.77.0.5", 443)
+    change = {"host": "8.8.8.8", "connection_mode": "cloud", "password": "owned-password"}
+    async with signed_in(page.admin) as client:
+        _is_the_question(await client.patch(f"{BASE}{row.id}", json=change))
+    assert row.host == "10.77.0.5"
+
+
+async def test_the_addresses_of_a_name_come_in_one_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E831: a set gave each process an order of its own. One asked about the public address
+    of a name, the next signed in at its private one. IPv4 comes first."""
+    from app.core import security_utils
+
+    ordered = ["10.77.0.5", "10.77.0.6", "192.168.1.9", "8.8.4.4", "8.8.8.8", "fd00::5"]
+    for answer in (ordered, ordered[::-1], ordered[3:] + ordered[:3]):
+        infos = [(None, None, None, "", (address, 0)) for address in answer]
+        monkeypatch.setattr("socket.getaddrinfo", lambda *_a, _infos=infos, **_k: _infos)
+        assert security_utils._resolve_hostname("hq.example.com") == ordered
+
+
+async def test_the_connection_test_of_a_name_without_an_address_fails_as_before(
+    page, probed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E789: its reply says so in the shape the dialogs read, and no login is sent."""
+    _names(monkeypatch, [])
+    body = _probe("nas.example.com", controller_type="truenas")
+    async with signed_in(page.admin) as client:
+        answer = await client.post(BASE + "test-connection", json=body)
+    assert answer.status_code == 200 and probed == [], answer.text
+    failed = answer.json()
+    assert (failed["success"], failed["message"]) == (False, "Connection test failed")
+    assert "Cannot reach the controller" in failed["error"] and failed["details"]
+
+
+async def test_the_connection_test_of_a_cloud_account_asks_nothing(page, probed: list[str]) -> None:
+    """E789: as for the site probe."""
+    cloud = {"client_id": "cid", "client_secret": "cs", "omada_id": "oid", "cloud_region": "euw1"}
+    body = _probe("cloud", connection_mode="cloud", **cloud)
+    async with signed_in(page.admin) as client:
+        answer = await client.post(BASE + "test-connection", json=body)
+    assert answer.status_code == 200, answer.text
+    assert probed == ["euw1-omada-northbound.tplinkcloud.com"]
+
+
+async def test_the_first_login_of_a_controller_saved_at_a_public_address_asks(page) -> None:
+    """E789: a file import saves a controller without its login and without a question; the
+    login typed later went to the public address unasked."""
+    login = {"username": "admin", "password": "owned-password"}
+    row = await _stored(page, "opnsense", "8.8.8.8", 443)
+    row.config = {"username": "admin"}
+    inside = await _stored(page, "opnsense", "10.77.0.5", 443)
+    inside.config = {}
+    await page.db.flush()
+    async with signed_in(page.admin) as client:
+        renamed = await client.patch(f"{BASE}{row.id}", json={"name": "Remote"})
+        assert renamed.status_code == 200, renamed.text
+        _is_the_question(await client.patch(f"{BASE}{row.id}", json=login))
+        assert not row.config.get("password")
+        saved = await client.patch(f"{BASE}{row.id}", json=login, params=YES)
+        assert saved.status_code == 200 and row.config["password"], saved.text
+        # Now it has one: the next is a change of it, on the same host.
+        changed = await client.patch(f"{BASE}{row.id}", json={**login, "host": "8.8.8.8"})
+        assert changed.status_code == 200, changed.text
+        private = await client.patch(f"{BASE}{inside.id}", json=login)
+        assert private.status_code == 200, private.text
+
+
+async def test_an_address_with_a_path_behind_it_is_asked_about(page) -> None:
+    """E789: "8.8.8.8/ui" was taken for a name without an address, and the login went to
+    8.8.8.8."""
+    async with signed_in(page.admin) as client:
+        for host in ("8.8.8.8/", "8.8.8.8/ui"):
+            _is_the_question(await client.post(BASE, json=_form(page, "opnsense", host, 443)))

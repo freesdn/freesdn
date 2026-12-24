@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 from typing import Any, ClassVar
 
@@ -86,7 +87,7 @@ from app.adapters.base import (
     DiscoveredDevice,
 )
 from app.adapters.capabilities import Capability
-from app.adapters.exceptions import AdapterError
+from app.adapters.exceptions import AdapterError, AdapterRefusedError
 from app.adapters.unifi.client import UniFiClient
 from app.adapters.unifi.exceptions import AdapterReadOnlyError
 from app.adapters.unifi.validators import (
@@ -115,6 +116,11 @@ logger = logging.getLogger(__name__)
 # eviction/recreation. (audit #2 F2)
 _DEVICE_WRITE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
 _DEVICE_WRITE_LOCKS_GUARD = asyncio.Lock()
+
+#: A device's own ``state`` that speaks against its waiting for an adoption: online, updated,
+#: provisioned, adopted at this moment. All but the first are from memory: no recording has a
+#: device that is not adopted (E798). So nothing is concluded from any other one, either.
+_STATES_NOT_WAITING = (1, 4, 5, 7)
 
 
 async def _get_device_write_lock(base_url: str, mac: str) -> asyncio.Lock:
@@ -324,6 +330,65 @@ async def _whole_object(
     if keep is not None:
         merged = {k: v for k, v in merged.items() if k in keep}
     return merged
+
+
+def _moved_dhcp(stored: dict[str, Any], change: dict[str, Any]) -> tuple[dict[str, str], str]:
+    """The DHCP range of a network whose subnet changes: the same places in the new subnet.
+    With it, what to tell the person who made the change ("" for nothing).
+
+    The controller keeps what an edit does not name, so with the subnet alone its DHCP
+    server went on with addresses of the old one. A range that is still inside stays; one
+    that ends past a smaller subnet ends at its last address. One that does not fit at all
+    is refused while DHCP is on: the edit has to name the new range. One that was outside
+    the old subnet already (left there by an edit of an earlier FreeSDN) has no place to
+    move from: it stays, and the person is told to set it.
+    """
+    try:
+        old = ipaddress.IPv4Interface(stored["ip_subnet"]).network
+        new = ipaddress.IPv4Interface(change["ip_subnet"]).network
+        start = ipaddress.IPv4Address(stored["dhcpd_start"])
+        stop = ipaddress.IPv4Address(stored["dhcpd_stop"])
+        named = {
+            key: int(ipaddress.IPv4Address(change[key]))
+            for key in ("dhcpd_start", "dhcpd_stop")
+            if key in change
+        }
+    except (KeyError, ValueError):
+        return {}, ""  # no range to move, or an address for the controller to judge
+    if len(named) == 2:
+        return {}, ""
+    stays = start in new and stop in new
+    moves = not stays and start in old and stop in old
+    first, last, net = int(start), int(stop), int(new.network_address)
+    if moves:
+        first += net - int(old.network_address)
+        last = min(last + net - int(old.network_address), net + new.num_addresses - 2)
+    first, last = named.get("dhcpd_start", first), named.get("dhcpd_stop", last)
+    on = change.get("dhcpd_enabled", stored.get("dhcpd_enabled"))
+    left = not stays and not moves
+    if (moves and not net < first <= last) or (named and (left or first > last)):
+        if not on:
+            return {}, ""
+        raise AdapterRefusedError(
+            f"The network's DHCP range {start} to {stop} has no place in {new}"
+            + (" with the one end the change names" if named else "")
+            + ": name the new range (dhcpd_start and dhcpd_stop) with the subnet. Nothing was sent",
+            adapter_id="unifi",
+        )
+    if stays:
+        return {}, ""
+    if left:
+        return {}, (
+            f"The network's DHCP range {start} to {stop} was outside its old subnet already and "
+            f"was not moved: set a range inside {new} on the controller"
+            if on
+            else ""
+        )
+    span = {
+        "dhcpd_start": str(ipaddress.IPv4Address(first)),
+        "dhcpd_stop": str(ipaddress.IPv4Address(last)),
+    }
+    return span, "The network's DHCP range moved with the subnet: {} to {}".format(*span.values())
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -613,7 +678,9 @@ class UniFiAdapter(BaseAdapter):
         return [self._to_discovered_device(dev) for dev in result.get("data", []) or []]
 
     async def get_device_status(self, device_id: str) -> dict[str, Any]:
-        """Get device status by MAC address."""
+        """Get device status by MAC address. ``may_wait_for_adoption``: the controller has not
+        adopted the device, and nothing says that it is doing so. It cannot tell more than
+        that, so only a person has an adoption sent again on its word (E833)."""
         try:
             mac = validate_mac(device_id)
             self._api.site = self._default_site
@@ -621,6 +688,8 @@ class UniFiAdapter(BaseAdapter):
             data = result.get("data", [])
             if isinstance(data, list) and data:
                 dev = data[0]
+                adopted = dev.get("adopted", False)
+                may_wait = not adopted and dev.get("state") not in _STATES_NOT_WAITING
                 return redact_secrets(
                     {
                         "mac": dev.get("mac"),
@@ -633,6 +702,7 @@ class UniFiAdapter(BaseAdapter):
                         "clients": dev.get("num_sta", 0),
                         "cpu_usage": (dev.get("system-stats") or {}).get("cpu"),
                         "mem_usage": (dev.get("system-stats") or {}).get("mem"),
+                        **({"may_wait_for_adoption": True} if may_wait else {}),
                     }
                 )
             return {}
@@ -1392,10 +1462,15 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, rule_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         rule_id = validate_object_id(rule_id, label="rule_id")
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            body = await _whole_object(c, "get_qos_rules", rule_id, payload)
+            return await c.update_qos_rule(rule_id, body)
+
         return await self._do_write(
             site=site,
             action=f"update_qos_rule({rule_id})",
-            client_call=lambda c: c.update_qos_rule(rule_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"rule_id": rule_id},
         )
@@ -1430,10 +1505,15 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, rule_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         rule_id = validate_object_id(rule_id, label="rule_id")
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            body = await _whole_object(c, "get_traffic_rules", rule_id, payload)
+            return await c.update_traffic_rule(rule_id, body)
+
         return await self._do_write(
             site=site,
             action=f"update_traffic_rule({rule_id})",
-            client_call=lambda c: c.update_traffic_rule(rule_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"rule_id": rule_id},
         )
@@ -1468,10 +1548,15 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, route_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         route_id = validate_object_id(route_id, label="route_id")
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            body = await _whole_object(c, "get_traffic_routes", route_id, payload)
+            return await c.update_traffic_route(route_id, body)
+
         return await self._do_write(
             site=site,
             action=f"update_traffic_route({route_id})",
-            client_call=lambda c: c.update_traffic_route(route_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"route_id": route_id},
         )
@@ -1585,13 +1670,26 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, network_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         network_id = validate_object_id(network_id, label="network_id")
-        return await self._do_write(
+        note = ""
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            nonlocal note
+            if "ip_subnet" not in payload:
+                return await c.update_network(network_id, payload)
+            rows = (await c.get_networks()).get("data") or []
+            stored: dict[str, Any] = next((r for r in rows if r.get("_id") == network_id), {})
+            moved, note = _moved_dhcp(stored, payload)
+            return await c.update_network(network_id, {**moved, **payload})
+
+        answer = await self._do_write(
             site=site,
             action=f"update_network({network_id})",
-            client_call=lambda c: c.update_network(network_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"network_id": network_id},
         )
+        # The change keeps the note with its answer, and its page shows it.
+        return {"data": answer, "message": note} if note else answer
 
     async def delete_network(
         self, site: str, network_id: str, *, force: bool = False
@@ -2778,9 +2876,12 @@ class UniFiAdapter(BaseAdapter):
         try:
             self._api.site = self._default_site
             result = await self._api.get_port_profiles()
+            if not isinstance(result.get("data"), list):
+                # The sync removes a profile that is not in the list: no list is no empty one.
+                return AdapterResult.fail("The controller answered without its port profiles")
             vlans = _vlans_by_network((await self._api.get_networks()).get("data", []) or [])
             rows = []
-            for row in _redact(result.get("data", []) or []):
+            for row in _redact(result["data"]):
                 poe, stp = row.get("poe_mode"), row.get("stp_port_mode")
                 tagged = row.get("tagged_networkconf_ids")
                 rows.append(

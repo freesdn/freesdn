@@ -7,14 +7,16 @@ load it without a way back are refused: FreeSDN stages the load itself, and says
 load that cut FreeSDN off, the change it was about reads saved and not running, with the
 guard's own text, and an alert stays until that is over.
 
-``_Firewall`` is an OPNsense 26.7 as FreeSDN's connections see it, behind the real client and
-its count of the writes a device took: every save adds a history entry, pf keeps an open
-connection when it loads rules and refuses a new one that a rule blocks. Real PostgreSQL
-(``db_session``); synthetic HTTP transport, no device.
+``_Firewall`` is an OPNsense 26.7 (or 26.1, ``has_timer``) as FreeSDN's connections see it,
+behind the real client and its count of the writes a device took: every save adds a history
+entry, pf keeps an open connection when it loads rules and refuses a new one that a rule
+blocks. Real PostgreSQL (``db_session``); synthetic HTTP transport, no device.
 """
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import contextlib
 import copy
 import json
@@ -22,6 +24,7 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -30,8 +33,10 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.core.runtime_flags as rf
 from app.adapters.base import AdapterResult
@@ -46,17 +51,22 @@ from app.adapters.opnsense.client import OPNsenseClient
 from app.api.v1.endpoints import adapter_omada_vpn as changes_api
 from app.api.v1.endpoints import alert_rules as alerts_api
 from app.api.v1.endpoints import devices as devices_api
+from app.core import device_slot
 from app.core.config import settings
 from app.core.crypto import encrypt_dict
-from app.core.dependencies import CurrentUser
+from app.core.dependencies import CurrentUser, get_current_active_user, get_current_user
 from app.core.device_slot import device_slots, host_slot_key
-from app.models.alert_rules import Alert
+from app.core.middleware import setup_exception_handlers
+from app.db import get_session
+from app.models.alert_rules import Alert, AlertRule
 from app.models.core import Controller, Organization, Site, User
 from app.models.devices import Device
 from app.models.security_audit import AuditLogRecord
 from app.models.staging import AdapterChangeGroup, AdapterPendingChange
+from app.modules.firewall import gateway_api
 from app.modules.firewall.gateway_service import GatewayService, adapter_registry
 from app.modules.firewall.models import GatewayConnection
+from app.modules.firewall.schemas import WireGuardPeerRequest
 from app.modules.gateway import adapter_helpers
 from app.modules.gateway.models import DistributionRecord, DistributionStatus
 from app.modules.gateway.services.distribution_service import DistributionService
@@ -64,9 +74,14 @@ from app.modules.network.api import _action_error_status
 from app.schemas.alert_rules import AlertResponse
 from app.schemas.gateway_vpn import ApplyPendingChangeRequest
 from app.services import adapter_opnsense_firewall as firewall_service
-from app.services import device_control
-from app.services.adapter_opnsense_firewall import GatewayOpnsenseFirewallService
+from app.services import device_control, device_writes, opnsense_waiting_loads
+from app.services.adapter_opnsense_firewall import (
+    FILTER_HISTORY,
+    GatewayOpnsenseFirewallService,
+    held_back,
+)
 from app.services.adapter_opnsense_nat import GatewayOpnsenseNatService
+from app.services.adapter_opnsense_services import GatewayOpnsenseServicesService
 from app.services.adapter_opnsense_shaper import GatewayOpnsenseShaperService
 from app.services.adapter_opnsense_system import GatewayOpnsenseSystemService
 from app.services.adapter_opnsense_vpn import GatewayOpnsenseVpnService
@@ -81,12 +96,17 @@ from tests.services.gateway._opnsense_left_behind import left_behind
 RULE = "opnsense.firewall.rule"
 ALIAS = "opnsense.firewall.alias"
 LOAD = "opnsense.firewall.apply"
-NAT_LOAD = "opnsense.nat.source_apply"
+SOURCE_NAT_LOAD = "opnsense.nat.source_apply"
 REBOOT = "opnsense.system.reboot"
 IPSEC = "opnsense.vpn.ipsec.apply"
 FREESDN = "freesdn@198.51.100.9"
 ADMIN = "admin@198.51.100.20"
 ADMINS_SAVE = "/firewall_rules_edit.php made changes"
+# A change to WireGuard, and its start: OPNsense loads its rules and its aliases with them.
+_WIREGUARD_LOADS = (
+    "/api/wireguard/service/reconfigure",
+    "/api/core/service/start/wireguard",
+)
 BLOCKS = {"action": "block", "source_net": "any", "description": "blocks all"}
 HARMLESS = {"action": "pass", "source_net": "192.0.2.7", "description": "harmless"}
 
@@ -103,21 +123,21 @@ class _Firewall:
         self.after_saving: Callable[[], None] | None = None
         self.aliases: list[str] = []  # saved, by name
         self.tables: list[str] = []  # filled
+        self.tables_readable = True
         self.refuses_entry: str | None = None  # a history entry it does not put back
-        self.history_readable = True
+        self.history_readable, self.refuses_history = True, 403
         self.clock: dict[str, str] = {}  # what it says about its time and last start
         self.calls: list[str] = []
+        self.has_timer = False  # up to 26.1: a savepoint and OPNsense's own timer
+        self.before_26_1 = False  # with that timer, and each load fills the alias tables
+        self.armed: dict[str, dict[str, Any]] | None = None
         # The packet filter. ``pfctl -d`` at the console switches it off: its rules stay in its
         # list, nothing is blocked, and the next reload of the rules switches it on again.
         self.filter_on = True
-        # OPNsense up to 26.1: a load with its own timer, which puts an entry's rules back
-        # unless it is cancelled.
-        self.has_timer = False
         self.refuses_cancel = False
-        # What such a load that ran is answered with, when not with its own answer.
+        # What a load with that timer is answered with, when not with its own answer.
         self.answers_the_load: httpx.Response | None = None
         self.loses_the_answer = False
-        self.goes_back_to: str | None = None
         self.keep("(root)", "Factory defaults")
 
     def keep(self, by: str = FREESDN, said: str = "/api/firewall/filter/addRule") -> None:
@@ -138,35 +158,68 @@ class _Firewall:
         rules |= {item: rule for item, rule in filled.items() if rule.get("table")}
         self.running, self.filter_on = copy.deepcopy(rules), True
 
-    def timer_ends(self) -> None:
-        entry = f"config-{self.goes_back_to}.xml"
-        self.saved = next(copy.deepcopy(e[3]) for e in self.history if e[0] == entry)
-        self.load_rules(tables=False)
+    def _in_table(self, name: str) -> list[str]:
+        """What the table of the alias ``name`` holds: its entries when it was last filled."""
+        made = (item for item in self.running.values() if item.get("name") == name)
+        made = (item for item in made if item.get("enabled") != "0")
+        return [ip for item in made for ip in item.get("content", "").split("\n") if ip]
+
+    def _listed(self, item: str) -> dict[str, Any]:
+        """An alias as its list shows it: from 26.7 with how many entries were loaded last."""
+        kept = ("name", "type", "enabled", "content")
+        row = {"uuid": item, **{key: self.saved[item].get(key) for key in kept}}
+        size = {} if self.has_timer else {"current_items": str(len(self._in_table(row["name"])))}
+        return {**row, **size}
 
     def lets_freesdn_in(self) -> bool:
         return not self.filter_on or not any(
-            rule["action"] == "block" and rule.get("enabled") != "0"
+            rule.get("action") == "block" and rule.get("enabled") != "0"
             for rule in self.running.values()
         )
+
+    def timer_runs_out(self) -> None:
+        """OPNsense's own timer: the rules of the entry it was given, not the aliases, and
+        nothing when its history has no entry of that name (``rollback_timer.php``)."""
+        if self.armed is not None:
+            rules = {item: made for item, made in self.armed.items() if "name" not in made}
+            aliases = {item: made for item, made in self.saved.items() if "name" in made}
+            self.saved, self.armed = {**rules, **aliases}, None
+            self.load_rules(tables=False)
+            by = "/usr/local/opnsense/scripts/filter/rollback_timer.php"
+            self.keep("(root)", f"{by} made changes")
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         self.calls.append(path)
         body: Any = {"status": "ok"}
-        made, _, item = path.removeprefix("/api/firewall/filter/").partition("/")
-        if made == "savepoint" and self.has_timer:
-            body = {"status": "ok", "revision": self.newest[len("config-") : -len(".xml")]}
-        elif made == "savepoint":
-            return httpx.Response(404, json={"errorMessage": "Endpoint not found"})
+        # (Source NAT rules are in the same model as the filter rules.)
+        made, _, item = (
+            path.replace("/source_nat/", "/filter/")
+            .removeprefix("/api/firewall/filter/")
+            .partition("/")
+        )
+        if made == "savepoint":
+            if not self.has_timer:
+                return httpx.Response(404, json={"errorMessage": "Endpoint not found"})
+            self.keep(said=f"{path} made changes")
+            # The time in config.xml, with two decimals; the file is named after another.
+            body = {"status": "ok", "revision": f"{time.time():.2f}"}
         elif made == "apply" and item:
-            self.goes_back_to = item
-            self.load_rules(tables=False)
+            entries = {entry: held for entry, _, _, held in self.history}
+            self.armed = copy.deepcopy(entries.get(f"config-{item}.xml"))
+            self.load_rules(tables=self.before_26_1)
             if self.loses_the_answer:
                 raise httpx.ReadTimeout("no answer", request=request)
             if self.answers_the_load is not None:
                 return self.answers_the_load
         elif made == "cancelRollback" and self.refuses_cancel:
             body = {"status": "failed"}
+        elif made == "cancelRollback":
+            self.armed = None
+        elif path == "/api/core/firmware/status":
+            version = "26.1.9" if self.has_timer else "26.7.11"
+            version = "25.7.11" if self.before_26_1 else version
+            body = {"product": {"product_version": version}}
         elif made in ("addRule", "setRule"):
             item = item or str(uuid4())
             self.saved[item] = {**self.saved.get(item, {}), **json.loads(request.content)["rule"]}
@@ -184,27 +237,45 @@ class _Firewall:
             self.keep(said=f"{path} made changes")
             body = {"result": "saved", "uuid": str(uuid4())}
         elif path == "/api/firewall/alias/addItem":
-            self.aliases.append(json.loads(request.content)["alias"]["name"])
+            item, name = str(uuid4()), json.loads(request.content)["alias"]["name"]
+            self.aliases.append(name)
+            self.saved[item] = {"action": "pass", "name": name}
             self.keep(said=f"{path} made changes")
-            body = {"result": "saved", "uuid": str(uuid4())}
+            body = {"result": "saved", "uuid": item}
             if self.after_saving is not None:
                 hook, self.after_saving = self.after_saving, None
                 hook()
+        elif path.startswith("/api/firewall/alias/delItem/"):
+            self.aliases.remove(self.saved.pop(path.rsplit("/", 1)[1])["name"])
+            self.keep(said=f"{path} made changes")
+            body = {"result": "deleted"}
         elif made == "delRule":
             self.saved.pop(item, None)
             self.keep(said=f"{path} made changes")
             body = {"result": "deleted"}
         elif made == "getRule":
             body = {"rule": self.saved[item]} if item in self.saved else []
+        elif path == "/api/firewall/alias/searchItem":
+            aliases = [item for item, made in self.saved.items() if "content" in made]
+            body = {"rows": [self._listed(item) for item in aliases]}
+        elif path.startswith("/api/firewall/alias_util/list/"):
+            if not self.tables_readable:
+                return httpx.Response(403, json={"status": 403, "message": "Forbidden"})
+            body = {"rows": [{"ip": ip} for ip in self._in_table(path.rsplit("/", 1)[1])]}
         elif path.startswith("/api/firewall/alias/getItem/"):
             alias = self.saved.get(path.rsplit("/", 1)[1])
             body = {"alias": alias or {"content": {}}}
+        elif path.startswith("/api/wireguard/") and path.rsplit("/", 1)[1].startswith("add"):
+            self.keep(said=f"{path} made changes")
+            body = {"result": "saved", "uuid": str(uuid4())}
         elif path in (
             "/api/firewall/filter/apply",
             "/api/firewall/alias/reconfigure",
             "/api/ipsec/service/reconfigure",
+            *_WIREGUARD_LOADS,
         ):
-            self.load_rules(tables=path == "/api/firewall/alias/reconfigure")
+            fills = path in ("/api/firewall/alias/reconfigure", *_WIREGUARD_LOADS)
+            self.load_rules(tables=fills or self.before_26_1)
             if path == "/api/firewall/alias/reconfigure":
                 self.tables = list(self.aliases)
             if self.while_loading is not None:
@@ -212,24 +283,28 @@ class _Firewall:
                 hook()
         elif path == "/api/core/backup/backups/this":
             if not self.history_readable:
-                return httpx.Response(403, json={"status": 403, "message": "Forbidden"})
+                refused = self.refuses_history
+                return httpx.Response(refused, json={"status": refused, "message": "No"})
             body = {
                 "items": [
                     {"id": entry, "username": by, "description": said}
                     for entry, by, said, _ in reversed(self.history)
                 ]
             }
-        elif path.startswith("/api/core/backup/revert_backup/"):
+        elif path.startswith(("/api/core/backup/revert_backup/", "/api/core/backup/revertBackup/")):
             wanted = path.rsplit("/", 1)[1]
             if wanted == self.refuses_entry:
                 return httpx.Response(200, json={"status": "not_found"})
             self.saved = next(copy.deepcopy(e[3]) for e in self.history if e[0] == wanted)
             self.keep(said=f"{path} made changes")
             body = {"status": "reverted"}
+        elif path == "/api/core/service/search":
+            names = ("ipfw", "unbound", "wireguard")
+            body = {"rows": [{"id": name, "name": name} for name in names]}
         elif path == "/api/diagnostics/system/system_time":
             body = self.clock
         elif path == "/api/firewall/filter_util/ruleStats":
-            body = {"stats": {rule: {} for rule in self.running}}
+            body = {"stats": {rule: {} for rule, is_ in self.running.items() if "name" not in is_}}
         return httpx.Response(200, json=body)
 
     def connect(self, client: OPNsenseClient) -> OPNsenseClient:
@@ -265,6 +340,7 @@ async def box(db_session, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(rf, "is_adapter_read_only", lambda: False)
     monkeypatch.setattr(client_module, "_is_adapter_read_only", lambda: False)
     monkeypatch.setattr(client_module, "_PROBE_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(client_module, "_TIMER_ENDS_SECONDS", 0, raising=False)
     monkeypatch.setattr(settings, "DEVICE_WRITE_SLOT_WAIT_SECONDS", 0.2)
     org = Organization(name="Lab", slug=uuid4().hex)
     db_session.add(org)
@@ -316,6 +392,7 @@ async def box(db_session, monkeypatch: pytest.MonkeyPatch) -> Any:
     for service in (
         GatewayOpnsenseFirewallService,
         GatewayOpnsenseNatService,
+        GatewayOpnsenseServicesService,
         GatewayOpnsenseSystemService,
         GatewayOpnsenseVpnService,
     ):
@@ -468,7 +545,7 @@ async def test_a_refused_page_rule_names_the_load_and_whose_save_it_holds(box) -
     )
     load = await _the_load(box)
     assert load.id != discarded
-    assert f"{ADMIN}: {ADMINS_SAVE}" in load.notes
+    assert f"{ADMINS_SAVE} by {ADMIN}" in load.notes
     assert (await _apply(box, load.id)).status == "applied"
     assert await _rows(box, LOAD, status="pending") == []
     await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
@@ -489,7 +566,7 @@ async def test_a_refused_ipsec_apply_names_the_load_and_goes_on_after_it(box) ->
     assert "opnsense.firewall.apply under Pending changes" in str(refused.value.detail)
     assert box.firewall.running == {}
     load = await _the_load(box)
-    assert f"{ADMIN}: {ADMINS_SAVE}" in load.notes
+    assert f"{ADMINS_SAVE} by {ADMIN}" in load.notes
     await _apply(box, load.id)
     again = await _stage(box, IPSEC, {})
     assert (await _apply(box, again, GatewayOpnsenseVpnService)).status == "applied"
@@ -801,6 +878,407 @@ async def test_a_page_change_after_the_rule_is_gone_goes_back_to_before_it(box) 
     assert box.firewall.saved["theirs"] == BLOCKS  # theirs to take out
 
 
+async def _kept_with_an_alias(f: Any) -> str:
+    """A staged alias that waits for its table, a rule from the page that was loaded and kept
+    since, and an admin's rule that blocks FreeSDN, saved after that and not applied."""
+    await _apply(f, await _stage(f, ALIAS, {"name": "hosts", "type": "host", "content": "x"}))
+    await f.pages.push_firewall_rule(f.id, f.org.id, _page_rule("pass"))
+    f.firewall.saved["theirs"] = dict(BLOCKS)
+    f.firewall.keep(ADMIN, ADMINS_SAVE)
+    (alias,) = await _rows(f, ALIAS)
+    return alias.applied_response["uuid"]
+
+
+@pytest.mark.parametrize("then", ["a-page-rule", "a-staged-nat-load"])
+@pytest.mark.parametrize("removed", ["on-the-firewall", "staged-delete"])
+async def test_an_alias_kept_with_a_load_before_is_where_to_go_back_to_after_a_lockout(
+    box, removed: str, then: str
+) -> None:
+    """E801: a rule was loaded and kept while a staged alias waited. The alias's own load then
+    cut FreeSDN off, by an admin's rule saved since. With the alias removed, as the alert
+    says, it still counted as kept: the next load went back to the newest entry, which holds
+    the admin's rule, and FreeSDN stayed out."""
+    alias = await _kept_with_an_alias(box)
+    with pytest.raises(HTTPException):
+        await _apply(box, (await _the_load(box)).id)
+    assert box.firewall.lets_freesdn_in()
+    if removed == "staged-delete":
+        await _apply(box, await _stage(box, ALIAS, {}, "delete", alias))
+    else:
+        del box.firewall.saved[alias]
+        box.firewall.keep(ADMIN, ADMINS_SAVE)
+        await settle_from_poll(box.db, box.id, box.firewall.client())
+
+    with pytest.raises(HTTPException) as failed:
+        if then == "a-page-rule":
+            await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+        else:
+            await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}))
+
+    assert box.firewall.lets_freesdn_in()
+    assert failed.value.status_code == (409 if then == "a-page-rule" else 502)
+    assert box.firewall.saved["theirs"] == BLOCKS  # theirs to take out
+
+
+async def test_a_kept_alias_a_page_rules_load_left_out_is_where_to_go_back_to(box) -> None:
+    """E801: the load of a page's rule goes back to right before that rule while a kept alias
+    waits, and an admin's rule saved before it cut FreeSDN off with either configuration. Let
+    in again at the console, FreeSDN's next change did the same once more. E804: the error
+    named the entry to restore, which holds that rule too, and no older one."""
+    await _kept_with_an_alias(box)
+    with pytest.raises(AdapterError, match="still cannot reach the firewall") as cut_off:
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    assert "a change saved earlier cuts it off: restore an older entry" in str(cut_off.value)
+    assert not box.firewall.lets_freesdn_in()
+    box.firewall.filter_on = False  # by somebody, at the console
+
+    with pytest.raises(HTTPException) as refused:
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    assert refused.value.status_code == 409
+    # Not before a person resolved the alert (E876), here with that rule still there.
+    await _resolve(box)
+    with pytest.raises(HTTPException, match="FreeSDN loaded the previous rules"):
+        await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+
+    assert box.firewall.lets_freesdn_in()
+    assert box.firewall.saved["theirs"] == BLOCKS
+
+
+@pytest.mark.parametrize("by", ["a-page-rule", "a-staged-nat-load"])
+async def test_a_lockout_on_the_firewalls_own_timer_ends_what_was_kept(box, by: str) -> None:
+    """E802: up to 26.1 a page's rule, and a staged source NAT load, leave a kept alias out and
+    are given the newest entry, which holds an admin's rule saved and not applied. OPNsense's
+    timer loads that again. The alias went on counting as kept, so with FreeSDN let in at the
+    console the next change did the same once more."""
+    box.firewall.has_timer = True
+    await _kept_with_an_alias(box)
+    with pytest.raises((AdapterError, HTTPException), match="within 60 seconds"):
+        if by == "a-page-rule":
+            await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+        else:
+            await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}))
+    box.firewall.timer_runs_out()
+    assert not box.firewall.lets_freesdn_in()
+    box.firewall.filter_on = False  # by somebody, at the console
+
+    with pytest.raises(HTTPException) as refused:
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    assert refused.value.status_code == 409
+    # Not before a person resolved the alert (E876), here with that rule still there.
+    await _resolve(box)
+    with pytest.raises(HTTPException, match="FreeSDN loaded the previous rules"):
+        await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+
+    assert box.firewall.lets_freesdn_in()
+
+
+async def test_what_no_longer_runs_is_counted(box) -> None:
+    """E802: after a load that ran the rules from before the first staged change again, a rule
+    from the page that was loaded and kept since did not run any more. It went on reading
+    "applied", and neither the error nor the alert said so."""
+    await _kept_with_an_alias(box)
+
+    with pytest.raises(HTTPException) as cut_off:
+        await _apply(box, (await _the_load(box)).id)
+
+    assert box.firewall.running == {}
+    (kept,) = await _rows(box, "direct.gateway.firewall_rule")
+    assert kept.status == "applied" and len(box.firewall.saved) == 3
+    said = "Other changes FreeSDN made and loaded since that entry do not run now either (1)."
+    assert said in str(cut_off.value.detail)
+    (alert,) = await _alerts(box)
+    assert said in alert.message
+
+
+async def test_an_alias_a_load_left_out_goes_on_counting_as_kept(box) -> None:
+    """E804: a page's rule that cut FreeSDN off was put back to right before it, with a kept
+    alias left out. The alias lost that it was kept too: with the bad rule gone, the pages
+    were refused until the alias was loaded."""
+    await _apply(box, await _stage(box, ALIAS, {"name": "hosts", "type": "host", "content": "x"}))
+    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    box.firewall.while_loading = _admin_saves(box)
+    with pytest.raises(AdapterError, match="FreeSDN loaded the previous rules"):
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("block"))
+    del box.firewall.saved[_blocking(box)]
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    await settle_from_poll(box.db, box.id, box.firewall.client())
+
+    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+
+    assert box.firewall.running == box.firewall.saved
+
+
+async def test_a_put_back_leaves_no_load_for_the_alias_it_took_out(box) -> None:
+    """E804: an alias kept with a load, newer than a change that cut FreeSDN off, is gone with
+    the put-back that goes back to before that change. It still counted as waiting, and the
+    load FreeSDN had staged for it stayed under Pending changes."""
+    for name in ("cuts-off", "kept"):
+        await _apply(box, await _stage(box, ALIAS, {"name": name, "type": "host", "content": "x"}))
+    # (Made in one transaction, so created at the same time.)
+    first, kept = sorted(await _rows(box, ALIAS), key=lambda row: row.payload["name"])
+    first.applied_response = {**first.applied_response, "not_running": "Saved, not running."}
+    kept.applied_response = {**kept.applied_response, "kept_in_the_rules": True}
+    await box.db.commit()
+
+    with pytest.raises(AdapterError, match="put the configuration from before the change back"):
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("block"))
+
+    assert box.firewall.saved == {} == box.firewall.running
+    assert {row.status for row in await _rows(box, ALIAS)} == {"failed"}
+    assert await _rows(box, LOAD, status="pending") == []
+
+
+@pytest.mark.parametrize("has_timer", [True, False], ids=["26.1", "26.7"])
+async def test_a_lockout_undone_by_hand_ends_its_alert(box, has_timer: bool) -> None:
+    """E802: up to 26.1 a staged rule with no entry known was loaded unasked, as OPNsense's
+    timer was said to guard it, and nothing came back. It is asked about, and the lockout
+    recorded. E846: that the staged rule is off the firewall does not say that FreeSDN gets
+    in without it, so the alert stays until a person resolves it (E876), and the rule's note
+    until a load of what is there now is kept."""
+    box.firewall.has_timer = has_timer
+    box.firewall.history_readable = False
+    await _staged_rule(box, BLOCKS)
+    load = await _the_load(box)
+    with pytest.raises(AdapterConfirmationRequiredError, match="Configuration History"):
+        await _press_apply(box, load.id)
+    assert box.firewall.running == {}
+    with pytest.raises(HTTPException) as cut_off:
+        await _press_apply(box, load.id, confirmed=True)
+    box.firewall.timer_runs_out()
+    assert not box.firewall.lets_freesdn_in() and "60 seconds" not in str(cut_off.value.detail)
+    assert [alert.status for alert in await _alerts(box)] == ["firing"]
+    assert "could not put that back" in (await _rows(box, RULE))[0].notes
+
+    box.firewall.saved, box.firewall.running = {}, {}
+    box.firewall.keep("root@198.51.100.20", "/diag_confbak.php made changes")
+    await settle_from_poll(box.db, box.id, box.firewall.client())
+    assert [alert.status for alert in await _alerts(box)] == ["firing"]
+
+    assert "resolves the alert about it" in await _is_refused(box)
+    await _resolve(box)
+    assert "a staged load that is kept ends that" in await _is_refused(box)
+    load = await _the_load(box)
+    assert "that no load was kept with yet" in load.notes and "not running" not in load.notes
+    await _press_apply(box, load.id, confirmed=True)
+
+    assert [alert.status for alert in await _alerts(box)] == ["resolved"]
+    assert "could not put that back" not in ((await _rows(box, RULE))[0].notes or "")
+
+
+#: Every change of the gateway pages that loads the rules at once and could not be put back
+#: with an API key that may not read the configuration history (E802).
+ASKED_ABOUT: list[tuple[str, str, dict[str, Any] | None]] = [
+    ("POST", "/firewall-rules", _page_rule("pass")),
+    ("PUT", "/firewall-rules/{rule}", {"description": "corrected"}),
+    ("DELETE", "/firewall-rules/{rule}", None),
+    ("POST", "/firewall-rules/{rule}/toggle?enabled=false", None),
+    ("POST", "/rules/bulk", {"action": "disable", "rule_uuids": ["{rule}"]}),
+    ("POST", "/source-nat", {"interface": "wan", "target": "192.0.2.9"}),
+    ("PUT", "/source-nat/{rule}", {"description": "corrected"}),
+    ("DELETE", "/source-nat/{rule}", None),
+    ("POST", "/aliases", {"name": "more", "content": ["192.0.2.9"]}),
+    ("PUT", "/aliases/{alias}", {"name": "hosts", "content": ["192.0.2.9"]}),
+    ("DELETE", "/aliases/{alias}", None),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "body"), ASKED_ABOUT)
+async def test_the_page_answers_with_its_own_flag(box, method: str, path: str, body: Any) -> None:
+    """E802: each of the routes takes ``confirm_cut_off``, and MikroTik's ``confirmed`` is no
+    yes to this question: nothing is written then, and the same question comes again."""
+    names = {"rule": str(uuid4()), "alias": str(uuid4())}
+    box.firewall.saved[names["rule"]] = {**_page_rule("pass"), "enabled": "1"}
+    box.firewall.saved[names["alias"]] = {"action": "pass", "name": "hosts"}
+    box.firewall.aliases.append("hosts")
+    box.firewall.has_timer, box.firewall.history_readable = True, False
+    saved = copy.deepcopy(box.firewall.saved)
+    app = FastAPI()
+    setup_exception_handlers(app)
+    app.include_router(gateway_api.router)
+    person = await _person(box)
+    app.dependency_overrides[get_session] = lambda: box.db
+    for who in (get_current_user, get_current_active_user):
+        app.dependency_overrides[who] = lambda: person
+    url = httpx.URL(f"http://test/gateways/{box.id}{path.format(**names)}")
+    sent = json.loads(json.dumps(body).replace("{rule}", names["rule"]))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    ) as page:
+        for said in ({}, {"confirmed": "true"}):
+            asked = await page.request(method, url.copy_merge_params(said), json=sent)
+            assert asked.status_code == 409, asked.text
+            assert asked.json()["error"]["type"] == "confirmation_required"
+            assert "Diagnostics: Configuration History" in asked.json()["error"]["message"]
+            assert box.firewall.saved == saved and box.firewall.running == {}
+        said = {"confirm_cut_off": "true"}
+        done = await page.request(method, url.copy_merge_params(said), json=sent)
+
+    assert done.is_success, done.text
+    assert box.firewall.running == box.firewall.saved != {}
+    (row,) = [r for r in await _rows(box, *FILTER_HISTORY.direct) if r.status == "applied"]
+    assert row.payload["confirm_cut_off"] is True and "confirmed" not in row.payload
+
+
+@pytest.mark.parametrize("what", ["a-rule", "an-alias"])
+async def test_a_page_change_that_cuts_off_with_nothing_to_put_back_is_recorded(
+    box, what: str
+) -> None:
+    """E802: an alias change on the page loads every saved rule. With an admin's rule that
+    blocks FreeSDN among them it was reported as done, and nobody looked; a rule up to 26.1
+    was said to be taken back within 60 seconds."""
+    box.firewall.has_timer, box.firewall.history_readable = True, False
+    box.firewall.saved["theirs"] = dict(BLOCKS)
+
+    with pytest.raises(AdapterError) as cut_off:
+        if what == "a-rule":
+            await box.pages.push_firewall_rule(
+                box.id, box.org.id, _page_rule("pass"), confirm_cut_off=True
+            )
+        else:
+            alias = {"name": "hosts", "content": ["192.0.2.7"]}
+            await box.pages.create_live_alias(box.id, box.org.id, alias, confirm_cut_off=True)
+
+    box.firewall.timer_runs_out()
+    assert not box.firewall.lets_freesdn_in()
+    assert "60 seconds" not in str(cut_off.value)
+    (alert,) = await _alerts(box)
+    assert (alert.severity, alert.status) == ("critical", "firing")
+    assert alert.details["outcome"] == client_module.LOAD_NOT_PUT_BACK
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["an-entry", "no-entry"])
+async def test_a_page_change_after_one_that_is_gone_is_asked_about_too(box, noted: bool) -> None:
+    """E824: with a change that cut FreeSDN off and is off the firewall again on record, and a
+    key that may not read the history, the next alias from the page went out with no question
+    and no look: E802's applied only while nothing was on record."""
+    record = left_behind(box.org.id, box.id, resolved=False, feature="direct.gateway.alias")
+    cut_off = {**record.payload["cut_off"], "settled": "gone"}
+    if not noted:
+        cut_off["restore_point"] = None
+    record.payload = {**record.payload, "cut_off": cut_off}
+    box.db.add(record)
+    await box.db.commit()
+    box.firewall.has_timer, box.firewall.history_readable = True, False
+    box.firewall.saved["theirs"] = dict(BLOCKS)
+    alias = {"name": "hosts", "content": ["192.0.2.7"]}
+
+    with pytest.raises(AdapterConfirmationRequiredError, match="Configuration History"):
+        await box.pages.create_live_alias(box.id, box.org.id, alias)
+    assert list(box.firewall.saved) == ["theirs"] and box.firewall.running == {}
+    with pytest.raises(AdapterError):
+        await box.pages.create_live_alias(box.id, box.org.id, alias, confirm_cut_off=True)
+
+    assert not box.firewall.lets_freesdn_in()
+    (alert,) = await _alerts(box)
+    assert alert.details["outcome"] == client_module.LOAD_NOT_PUT_BACK
+
+
+async def test_a_corrected_rule_waits_for_what_the_refusal_names(box) -> None:
+    """E763: "remove or change them first" sent the operator in a circle: with the rule
+    corrected on the firewall and applied there, the same refusal came again. FreeSDN sees
+    only its removal, so it says what ends this after a correction, and that does."""
+    rule = str(uuid4())
+    box.firewall.saved[rule] = {**_page_rule("block"), "enabled": "0"}
+    box.firewall.running = copy.deepcopy(box.firewall.saved)
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.while_loading = _admin_saves(box)
+    await box.pages.bulk_rule_operation(box.id, box.org.id, "enable", [rule])
+    assert box.firewall.saved[rule]["enabled"] == "1" and box.firewall.lets_freesdn_in()
+    assert "delete or correct what did that before you load" in await _is_refused(box)
+
+    box.firewall.saved[rule]["action"] = "pass"
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.running = copy.deepcopy(box.firewall.saved)
+    assert "Load the staged changes first" in await _is_refused(box)
+
+    await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    assert len(box.firewall.running) == 3
+
+
+async def test_what_is_not_saved_any_more_is_not_to_be_removed(box) -> None:
+    """E763: for changes FreeSDN could not save again there is nothing on the firewall to
+    remove, which is what the refusal asked for. The load it names now ends it."""
+    left = left_behind(box.org.id, box.id, resolved=False, restore_point=None)
+    left.payload["cut_off"]["outcome"] = client_module.LOAD_NEWER_NOT_SAVED
+    box.db.add(left)
+    await box.db.commit()
+
+    why = await _is_refused(box)
+
+    assert "emove them first" not in why and "Deal with them first" in why
+    assert "that is no longer saved is dealt with: a staged load that is kept" in why
+    load = await _the_load(box)
+    with pytest.raises(AdapterConfirmationRequiredError, match="off, as the last load did"):
+        await _press_apply(box, load.id)
+    await _press_apply(box, load.id, confirmed=True)
+    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    assert len(box.firewall.running) == 1
+
+
+@pytest.mark.parametrize("readable", [True, False])
+async def test_the_loads_note_promises_no_way_back_that_is_not_there(box, readable: bool) -> None:
+    """E761: the note of the load FreeSDN staged said the changes are taken back if they cut
+    FreeSDN off, also with an API key that may not read the configuration history."""
+    box.firewall.history_readable = readable
+
+    await _staged_rule(box, HARMLESS)
+
+    note = (await _the_load(box)).notes
+    assert ("They are taken back if they cut FreeSDN off." in note) is readable
+    assert ("it cannot take them back if they cut FreeSDN off" in note) is not readable
+
+
+async def test_a_load_with_an_unreadable_history_that_cuts_off_says_nothing_was_put_back(
+    box,
+) -> None:
+    """E758, E759: with an API key that may not read the history, from the button to the
+    firewall: asked first, and after a yes FreeSDN restores nothing, says so, and an alert
+    stays."""
+    box.firewall.history_readable = False
+    await _staged_rule(box, BLOCKS)
+    load = await _the_load(box)
+
+    with pytest.raises(AdapterConfirmationRequiredError, match="only see after the load"):
+        await _press_apply(box, load.id)
+    assert box.firewall.running == {}
+    with pytest.raises(HTTPException) as cut_off:
+        await _press_apply(box, load.id, confirmed=True)
+
+    assert cut_off.value.status_code == 502
+    assert "FreeSDN put nothing back" in str(cut_off.value.detail)
+    assert not box.firewall.lets_freesdn_in()
+    assert not [path for path in box.firewall.calls if "revert_backup" in path]
+    (alert,) = await _alerts(box)
+    assert (alert.severity, alert.status) == ("critical", "firing")
+
+
+@pytest.mark.parametrize("status", [200, 403, 404, 500])
+async def test_the_connection_test_says_when_the_key_may_not_read_the_history(
+    box, monkeypatch, status: int
+) -> None:
+    """E759: without that right no change has a way back, and nothing in FreeSDN said so. Only
+    a 403 means the right is missing; the connection works all the same."""
+    real = box.firewall.answer
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        if status != 200 and request.url.path == "/api/core/backup/backups/this":
+            return httpx.Response(status, json={"status": status, "message": "no"})
+        return real(request)
+
+    monkeypatch.setattr(box.firewall, "answer", _answer)
+
+    said = await box.pages.test_existing_gateway(box.id, box.org.id)
+
+    assert said["success"] is True
+    if status == 403:
+        assert "Diagnostics: Configuration History" in said["message"]
+        assert said["message"].startswith("Connection successful, but this API key lacks")
+    else:
+        assert said["message"] == "Connection successful"
+
+
 async def _without_a_controller(f: Any) -> None:
     await f.db.delete(await f.db.get(Controller, f.id))
     await f.db.commit()
@@ -955,19 +1433,22 @@ async def _page_not_put_back(f: Any) -> str:
     return rule
 
 
-@pytest.mark.parametrize("how", ["ipsec", "staged-ipsec", "restart"])
+@pytest.mark.parametrize("how", ["ipsec", "staged-ipsec", "alias-step", "restart"])
 async def test_what_was_not_put_back_is_asked_about_after_its_alert_was_resolved(
     box, how: str
 ) -> None:
     """E822: a page's rule that FreeSDN could not put back had no mark. With its alert
     resolved, and FreeSDN let in at the console with the packet filter off, an IPsec apply
-    reloaded the rules unasked and cut it off again, and so did a restart."""
+    reloaded the rules unasked and cut it off again, and so did an alias or a restart."""
     await _page_not_put_back(box)
     await _resolve(box)
     staged = await _stage(box, IPSEC, {})
     held = "direct.gateway.firewall_rule update of "
 
-    if how == "staged-ipsec":
+    if how == "alias-step":
+        waits = await firewall_service.why_no_alias_step(box.db, box.id, box.firewall.client())
+        assert waits is not None and waits.cut_off and held in waits.reason
+    elif how == "staged-ipsec":
         with pytest.raises(HTTPException) as refused:
             await _apply(box, staged, GatewayOpnsenseVpnService)
         assert refused.value.status_code == 409 and held in str(refused.value.detail)
@@ -984,11 +1465,50 @@ async def test_what_was_not_put_back_is_asked_about_after_its_alert_was_resolved
     )
 
 
+async def test_a_page_change_does_not_go_back_to_what_was_not_put_back(box) -> None:
+    """E822: with no entry known from before such a rule, and its alert resolved, the next
+    change of the page took the newest one as the way back. It holds that rule."""
+    box.firewall.saved["cuts-off"] = _page_rule("block")
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
+    box.firewall.filter_on = False
+    box.db.add(
+        left_behind(
+            box.org.id,
+            box.id,
+            resolved=True,
+            operation="update",
+            restore_point=None,
+            item="cuts-off",
+            outcome=client_module.LOAD_NOT_PUT_BACK,
+        )
+    )
+    await box.db.commit()
+
+    assert "direct.gateway.firewall_rule update of " in await _is_refused(box)
+
+    assert box.firewall.lets_freesdn_in()
+
+
+async def test_a_restart_names_a_load_that_is_there(box) -> None:
+    """E822: a restart is asked about after a rule that FreeSDN could not put back too, and
+    named a load under Pending changes. FreeSDN stages none after such a lockout, and none is
+    made before a person resolved the alert (E876)."""
+    await _page_not_put_back(box)
+    await _resolve(box)
+    assert await _rows(box, LOAD) == []
+
+    with pytest.raises(AdapterConfirmationRequiredError, match="load them under Pending changes"):
+        await box.pages.reboot_live_gateway(box.id, box.org.id)
+
+    assert (await _the_load(box)).controller_id == box.id
+
+
 @pytest.mark.parametrize("kind", ["page", "staged"])
 async def test_a_put_back_that_leaves_freesdn_out_stays_a_question(box, kind: str) -> None:
-    """The entry from before FreeSDN's change can hold somebody else's saved rule that cuts
-    FreeSDN off. FreeSDN's own is off the firewall then, which counted as dealt with: with
-    the packet filter off, an IPsec apply and a restart went out unasked."""
+    """E846: the entry from before FreeSDN's change can hold somebody else's saved rule that
+    cuts FreeSDN off. FreeSDN's own is off the firewall then, which counted as dealt with:
+    with the packet filter off, an IPsec apply and a restart went out unasked."""
     box.firewall.saved["theirs"] = dict(BLOCKS)
     box.firewall.keep(ADMIN, ADMINS_SAVE)
     if kind == "page":
@@ -1005,14 +1525,16 @@ async def test_a_put_back_that_leaves_freesdn_out_stays_a_question(box, kind: st
     assert [alert.status for alert in await _alerts(box)] == ["firing"]
     with pytest.raises(HTTPException):
         await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
-    with pytest.raises(AdapterConfirmationRequiredError):
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
         await box.pages.reboot_live_gateway(box.id, box.org.id)
     assert box.firewall.lets_freesdn_in()
+    # E848: "remove them first" was not all of it, and FreeSDN's own may be off already.
+    says = "and resolve the alert about it" if kind == "page" else "a staged load that is kept"
+    assert says in str(asked.value) and "emove them first" not in str(asked.value)
 
     # Dealt with, and said so.
     del box.firewall.saved["theirs"]
     box.firewall.keep(ADMIN, ADMINS_SAVE)
-    box.firewall.filter_on = True
     box.firewall.load_rules()
     await _resolve(box)
     if kind == "staged":
@@ -1023,8 +1545,8 @@ async def test_a_put_back_that_leaves_freesdn_out_stays_a_question(box, kind: st
 
 @pytest.mark.parametrize("kind", ["page", "staged"])
 async def test_a_rule_made_again_and_still_wrong_stays_a_question(box, kind: str) -> None:
-    """After a rule that was not put back, a person deletes it on the firewall and makes it
-    again, still wrong, under a new id, and resolves the alert. The next load finds that out
+    """E846: after a rule that was not put back, a person deletes it on the firewall and makes
+    it again, still wrong, under a new id, and resolves the alert. The next load finds that out
     and puts the previous rules back. The record named the old rule, which is gone, and ended
     by itself. Until the alert is resolved no load is made (E876)."""
     box.firewall.refuses_entry = box.firewall.newest
@@ -1071,9 +1593,6 @@ async def _unknown_cuts_off(f: Any, load_of: str = "the-api") -> None:
         load = (await _the_load(f)).id
         f.firewall.load_rules()
     _admin_blocks(f)()
-    if load_of == "freesdn":
-        with pytest.raises(AdapterConfirmationRequiredError):  # what somebody saved since
-            await _press_apply(f, load)
     with pytest.raises(HTTPException, match="still cannot reach"):
         await _press_apply(f, load, confirmed=True)
     assert not f.firewall.lets_freesdn_in()
@@ -1150,7 +1669,7 @@ async def _asked(f: Any, door: str, monkeypatch: pytest.MonkeyPatch) -> str | No
         elif door == "a-distribution":
             monkeypatch.setattr(OPNsenseClient, "dhcp_servers_26", _dnsmasq)
             gateway = await f.db.get(GatewayConnection, f.id)
-            step = DistributionService(f.db)._rules_wait(gateway, "create_dhcp_scope", True)
+            step = DistributionService(f.db)._rules_wait(gateway, "create_dhcp_scope", {}, False)
             why = await step
         elif door == "staged-restart":
             await _press_apply(f, await _stage(f, REBOOT, {}), confirmed=True)
@@ -1412,7 +1931,7 @@ async def _out_until_the_timer(f: Any, by: str) -> None:
         with pytest.raises(HTTPException, match=said):
             await _press_apply(f, (await _the_load(f)).id, confirmed=True)
     f.firewall.loses_the_answer, f.firewall.answers_the_load = False, None
-    f.firewall.timer_ends()
+    f.firewall.timer_runs_out()
     assert list(f.firewall.saved) == [_THEIRS] and not f.firewall.lets_freesdn_in()
     f.firewall.filter_on = False
 
@@ -1617,6 +2136,127 @@ async def test_a_person_settles_an_alert_that_a_rule_resolved_first(box, who: st
         assert refused.value.status_code == 409
 
 
+async def _on_the_page(f: Any, alert_id: UUID) -> tuple[str, bool]:
+    """An alert's status and ``still_to_settle``, as the alert pages get them: the list and
+    the single alert say the same, and neither says why."""
+    app = FastAPI()
+    app.include_router(alerts_api.router)
+    person = await _person(f)
+    app.dependency_overrides[get_session] = lambda: f.db
+    for who in (get_current_user, get_current_active_user):
+        app.dependency_overrides[who] = lambda: person
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as page:
+        listed, single = await page.get("/alerts"), await page.get(f"/alerts/{alert_id}")
+    assert (listed.status_code, single.status_code) == (200, 200)
+    assert "_unrecorded_change" not in listed.text + single.text
+    (row,) = [row for row in listed.json()["alerts"] if row["id"] == str(alert_id)]
+    assert row == single.json()
+    return row["status"], row["still_to_settle"]
+
+
+@pytest.mark.parametrize("who", ["a-rule-or-plugin", "without-the-permission"])
+async def test_the_page_is_told_which_resolved_alert_takes_a_persons_resolve(
+    box, who: str
+) -> None:
+    """E889: the route took it for an alert that an automation had resolved (E876), and the
+    alert pages had no button for it: nothing in the reply said so."""
+    await _unknown_cuts_off(box)
+    (alert,) = await _firing(box)
+    alert_id = alert.id
+    assert await _on_the_page(box, alert_id) == ("firing", False)
+    if who == "a-rule-or-plugin":
+        await AlertRuleService(box.db).resolve_alert(alert_id, None, note="by a rule")
+        await box.db.commit()
+    else:
+        await _resolve(box, await _person(box, ("alert:update",)))
+    assert await _on_the_page(box, alert_id) == ("resolved", True)
+
+    answer = await alerts_api.resolve_alert(alert_id, None, box.db, await _person(box))
+
+    assert AlertResponse.model_validate(answer).still_to_settle is False
+    assert await _on_the_page(box, alert_id) == ("resolved", False)
+
+
+async def test_an_alert_a_person_settled_takes_no_second_resolve(box) -> None:
+    """E889: no button there, as the route refuses it."""
+    await _unknown_cuts_off(box)
+
+    alert, person = await _resolve(box)
+
+    assert await _on_the_page(box, alert.id) == ("resolved", False)
+    with pytest.raises(HTTPException) as over:
+        await alerts_api.resolve_alert(alert.id, None, box.db, person)
+    assert over.value.status_code == 400
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+async def test_refused_tries_do_not_announce_a_lockout_again(
+    box, monkeypatch, acknowledged: bool
+) -> None:
+    """E889: with an automation that resolves each alert, every refused try made a new alert,
+    with an event and a notification of its own."""
+    events, notified = await _announced(box, monkeypatch)
+    alerts = AlertRuleService(box.db)
+    await _unknown_cuts_off(box)
+    (alert,) = await _firing(box)
+    alert_id, said = alert.id, alert.message
+    # The operator turned a channel on for these alerts.
+    rule = await box.db.get(AlertRule, alert.rule_id)
+    rule.notification_channels = {"webhook": {"enabled": True}}
+    alert.extra_metadata = {
+        key: held for key, held in alert.extra_metadata.items() if key != "_fired_announced"
+    }
+    await box.db.commit()
+    await alerts.deliver_pending_announcements()
+    if acknowledged:
+        await alerts.acknowledge_alert(alert_id, (await _person(box)).id)
+        await box.db.commit()
+    before = "acknowledged" if acknowledged else "firing"
+
+    for _try in range(3):
+        await alerts.resolve_alert(alert_id, None, note="by a rule")
+        await box.db.commit()
+        await box.db.refresh(box.org)
+        assert await _asked(box, "restart", monkeypatch) is not None
+        await alerts.deliver_pending_announcements()
+        await box.db.refresh(box.org)
+        (again,) = await _alerts(box)
+        assert (again.id, again.status, again.message) == (alert_id, before, said)
+        assert (again.resolved_at, again.resolved_by) == (None, None)
+        assert not {"resolution_note", "_resolution_announce_after"} & set(again.extra_metadata)
+
+    # Nor is a resolution announced that did not hold.
+    assert [event.event_type for event in events] == ["alert.fired"]
+    assert len(notified) == 1
+
+
+@pytest.mark.parametrize("how", ["RUNS_PREVIOUS", "NOT_PUT_BACK", "NEWER_NOT_SAVED"])
+async def test_an_older_lockouts_alert_takes_no_resolve_beside_a_newer_one(box, how: str) -> None:
+    """E889: a person's resolve of the older one ended what the newer, still open alert was
+    the record of. One alert at a time is it: the newest."""
+    history, code = firewall_service.FILTER_HISTORY, f"LOAD_{how}"
+    await load_cut_off(box.db, box.id, history, code, "It cut off.", [])
+    (older,) = await _firing(box)
+    older_id = older.id
+    await AlertRuleService(box.db).resolve_alert(older_id, None, note="by a rule")
+    await box.db.commit()
+    assert await _on_the_page(box, older_id) == ("resolved", True)
+
+    await load_cut_off(box.db, box.id, history, code, "It cut off again.", [])
+
+    (newer,) = await _firing(box)
+    newer_id = newer.id
+    assert newer_id != older_id
+    assert await _on_the_page(box, older_id) == ("resolved", False)
+    # Seen again while it is open, that one stays the record.
+    await load_cut_off(box.db, box.id, history, code, "It cut off a third time.", [])
+    await AlertRuleService(box.db).resolve_alert(newer_id, None, note="by a rule")
+    await box.db.commit()
+    assert await _on_the_page(box, newer_id) == ("resolved", True)
+
+
 async def test_what_the_alert_records_outlives_its_announcements(box, monkeypatch) -> None:
     """E869: the alert engine keeps its own notes beside it, and rewrites them when it
     announces an alert and when one is resolved."""
@@ -1644,6 +2284,166 @@ async def test_what_the_alert_records_outlives_its_announcements(box, monkeypatc
     await box.db.refresh(box.org)
     assert await _firing(box) == []
     assert await _asked(box, "restart", monkeypatch) is not None
+
+
+async def _announced(f: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[str]]:
+    """The events and the notifications of alerts, as the alert sweep makes them."""
+    events: list[Any] = []
+    notified: list[str] = []
+
+    async def _publish(event: Any, **_kwargs: Any) -> bool:
+        events.append(event)
+        return True
+
+    async def _dispatch(*, title: str, **_kwargs: Any) -> list[Any]:
+        notified.append(title)
+        return []
+
+    bus = SimpleNamespace(publish=_publish)
+    monkeypatch.setattr("app.services.alert_rules.get_event_bus", lambda: bus)
+    monkeypatch.setattr("app.services.notification_helpers.dispatch_notifications", _dispatch)
+    return events, notified
+
+
+async def test_a_lockout_after_one_that_freesdn_got_in_from_is_announced(box, monkeypatch) -> None:
+    """E887: the alert of a load that ran the previous rules again was still open when a later
+    one left FreeSDN out. That one was counted on it, and no event and no notification said
+    so. The same event is dropped by who had it, and nothing is announced a day after an alert
+    fired, so it has an alert of its own."""
+    events, notified = await _announced(box, monkeypatch)
+    await _page_cut_off(box)
+    (first,) = await _firing(box)
+    first_id = first.id
+    first.fired_at -= timedelta(days=2)
+    await box.db.commit()
+    # The operator turned a channel on for these alerts.
+    rule = await box.db.get(AlertRule, first.rule_id)
+    rule.notification_channels = {"webhook": {"enabled": True}}
+    first.extra_metadata = {
+        key: held for key, held in first.extra_metadata.items() if not key.startswith("_fired")
+    }
+    await box.db.commit()
+    box.firewall.refuses_entry = box.firewall.history[0][0]
+    with pytest.raises(HTTPException, match="did not put the previous configuration back"):
+        await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+    assert not box.firewall.lets_freesdn_in()
+
+    await AlertRuleService(box.db).deliver_pending_announcements()
+
+    fired = [event for event in events if event.event_type == "alert.fired"]
+    assert [event.payload["alert_id"] for event in fired] != [str(first_id)]
+    assert len(fired) == 1 and "did not put the previous" in fired[0].payload["message"]
+    assert [title for title in notified if "RESOLVED" not in title] == [fired[0].payload["title"]]
+    await box.db.refresh(box.org)
+    (now,) = await _firing(box)
+    assert str(now.id) == fired[0].payload["alert_id"]
+    # That one settles both.
+    box.firewall.refuses_entry = None
+    box.firewall.saved[_blocking(box)]["action"] = "pass"
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
+    await _resolve(box)
+    with pytest.raises(AdapterConfirmationRequiredError, match="under Pending changes"):
+        await box.pages.reboot_live_gateway(box.id, box.org.id)
+    await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+    assert await _firing(box) == []
+    assert await _asked(box, "restart", monkeypatch) is None
+
+
+async def test_the_same_lockout_twice_is_announced_once(box, monkeypatch) -> None:
+    """E887: FreeSDN was out before and is out still."""
+    events, _notified = await _announced(box, monkeypatch)
+    history = firewall_service.FILTER_HISTORY
+    for code in ("LOAD_NOT_PUT_BACK", "LOAD_NOT_PUT_BACK", "LOAD_ROLLS_BACK"):
+        await load_cut_off(box.db, box.id, history, code, "It cut off.", [])
+        await AlertRuleService(box.db).deliver_pending_announcements()
+        await box.db.refresh(box.org)
+
+    assert [event.event_type for event in events] == ["alert.fired"]
+    (alert,) = await _alerts(box)
+    assert (alert.status, alert.occurrence_count) == ("firing", 3)
+    assert await _asked(box, "restart", monkeypatch) is not None
+
+
+async def test_an_alert_does_not_say_to_undo_a_change_that_is_gone(box) -> None:
+    """E890: FreeSDN's own rule was removed, and its alert went on with "Undo that change
+    first". What it says holds for a change somebody else saved as well."""
+    await _own_change_cuts_off_too(box, "a-page-rule")
+    await settle_from_poll(box.db, box.id, box.firewall.client())
+
+    (alert,) = await _firing(box)
+    assert "Undo that change first" not in alert.message
+    assert "load again only once it is gone or corrected" in alert.message
+
+
+async def test_a_nat_load_beside_an_alias_that_a_load_was_kept_with(box, monkeypatch) -> None:
+    """E869: nothing is there for a bare load of the NAT rules to start, as it leaves out the
+    alias, which waits for its table. It goes back to the newest entry, with the admin's rule
+    in it. Nothing was marked, and a restart started that rule unasked."""
+    await _kept_with_an_alias(box)
+    with pytest.raises(HTTPException, match="still cannot reach"):
+        await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}), confirmed=True)
+    assert not box.firewall.lets_freesdn_in()
+    box.firewall.filter_on = False
+
+    await settle_from_poll(box.db, box.id, box.firewall.client())
+
+    assert len(await _firing(box)) == 1
+    for door in ("restart", "ipsec", "staged-ipsec", "a-tunnel", "a-distribution"):
+        assert await _asked(box, door, monkeypatch) is not None, door
+    with pytest.raises(HTTPException, match="Remove what cuts FreeSDN off in the OPNsense GUI"):
+        await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}), confirmed=True)
+    assert box.firewall.lets_freesdn_in()
+
+
+async def test_the_named_entry_restored_after_a_kept_load_is_asked_about(box, monkeypatch) -> None:
+    """E853: FreeSDN could not save the newest configuration again and named its entry. A load
+    that was kept ended the mark of its own rule, and with the entry restored after that a
+    restart started the rule again unasked. A person says when that is dealt with."""
+
+    def _saves() -> None:
+        _admin_saves(box)()
+        box.firewall.refuses_entry = box.firewall.newest
+
+    box.firewall.while_loading = _saves
+    with pytest.raises(AdapterError, match="restore configuration history entry"):
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("block"))
+    named, box.firewall.refuses_entry = box.firewall.refuses_entry, None
+    await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+
+    box.firewall.saved = next(copy.deepcopy(e[3]) for e in box.firewall.history if e[0] == named)
+    box.firewall.keep(ADMIN, "/diag_confbak.php made changes")
+    await settle_from_poll(box.db, box.id, box.firewall.client())
+
+    assert _blocking(box)
+    for door in ("restart", "ipsec", "staged-ipsec"):
+        assert await _asked(box, door, monkeypatch) is not None, door
+    assert box.firewall.lets_freesdn_in()
+    del box.firewall.saved[_blocking(box)]
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    await _resolve(box, not_saved=True)
+    for door in ("restart", "ipsec"):
+        assert await _asked(box, door, monkeypatch) is None, door
+
+
+@pytest.mark.parametrize("saves", [2, 3, 5])
+async def test_the_note_of_a_load_names_each_save_and_can_be_read(box, saves: int) -> None:
+    """E891: "admin@host: page" twice reads as a login in a URL, so the whole note was replaced
+    by "it may contain a credential": what the load would start, and that the last one cut
+    FreeSDN off. The answer to an Apply sends the operator to that note."""
+    await _cut_off(box)
+    for number in range(1, saves):
+        box.firewall.keep(ADMIN, f"/page{number}.php made changes")
+    with pytest.raises(AdapterConfirmationRequiredError, match="read it, then apply the load"):
+        await _press_apply(box, (await _the_load(box)).id)
+
+    note = (await _the_load(box)).notes
+
+    named = [f"/page{number}.php made changes by {ADMIN}" for number in range(saves - 1, 0, -1)]
+    named = [*named, f"{ADMINS_SAVE} by {ADMIN}"][:3]
+    more = " and 2 more" if saves > 3 else ""
+    assert f"outside FreeSDN since ({'; '.join(named)}{more})." in note
+    assert "The last load cut FreeSDN off: change or remove what does that" in note
 
 
 async def test_a_clean_put_back_ends_no_question_about_an_unknown_change(box, monkeypatch) -> None:
@@ -1773,7 +2573,7 @@ async def _ready(f: Any, door: str) -> Callable[[], Awaitable[Any]]:
     if door == "freesdns-own-load":
         load = (await _the_load(f)).id
     else:
-        load = await _stage(f, LOAD if door == "a-staged-load" else NAT_LOAD, {})
+        load = await _stage(f, LOAD if door == "a-staged-load" else SOURCE_NAT_LOAD, {})
     return lambda: _press_apply(f, load, confirmed=True)
 
 
@@ -1795,8 +2595,10 @@ async def _refused_until_a_person_resolves(f: Any, door: str, *, not_saved: bool
     assert len(f.firewall.history) == saves
     assert not _loads(f, sent)
     said = str(refused.value.detail)
-    assert "what FreeSDN would put back now can hold what did that" in said
-    assert said.index("in the OPNsense GUI") < said.index("resolves the alert about it")
+    assert "resolves the alert about it" in said
+    if door != "a-distribution":  # its run is refused before the first step (E714)
+        assert "what FreeSDN would put back now can hold what did that" in said
+        assert said.index("in the OPNsense GUI") < said.index("resolves the alert about it")
     f.firewall.saved[_THEIRS]["action"] = "pass"
     f.firewall.keep(ADMIN, ADMINS_SAVE)
     await _resolve(f, not_saved=not_saved)
@@ -1805,11 +2607,10 @@ async def _refused_until_a_person_resolves(f: Any, door: str, *, not_saved: bool
     assert await _firing(f) == []
 
 
-async def _the_entry_is_restored(f: Any, how: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _the_newest_is_lost(f: Any, how: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """An admin's saved rule cuts FreeSDN off with a load, and OPNsense does not save the newest
-    configuration again. What FreeSDN could go back to is used up: its next load is kept, or
-    nothing of its own was part of that one. The operator restores the entry the alert names,
-    and has not undone that rule in it yet."""
+    configuration again: the entry with it. What FreeSDN could go back to is used up: its next
+    load is kept, or nothing of its own was part of that one."""
 
     def _saves() -> None:
         _admin_blocks(f)()
@@ -1843,9 +2644,20 @@ async def _the_entry_is_restored(f: Any, how: str, monkeypatch: pytest.MonkeyPat
     if how == "its-own-load-is-kept":
         await _press_apply(f, (await _the_load(f)).id, confirmed=True)
     assert _THEIRS not in f.firewall.running and f.firewall.lets_freesdn_in()
+    assert entry is not None
+    return entry
+
+
+def _an_admin_restores(f: Any, entry: str) -> None:
     f.firewall.saved = next(copy.deepcopy(e[3]) for e in f.firewall.history if e[0] == entry)
     assert _THEIRS in f.firewall.saved
     f.firewall.keep(ADMIN, f"/api/core/backup/revert_backup/{entry} made changes")
+
+
+async def _the_entry_is_restored(f: Any, how: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_the_newest_is_lost``, and the operator restores the entry the alert names, and has
+    not undone that rule in it yet."""
+    _an_admin_restores(f, await _the_newest_is_lost(f, how, monkeypatch))
 
 
 @pytest.mark.parametrize(
@@ -1897,7 +2709,7 @@ async def test_no_load_goes_out_once_the_way_back_was_loaded(
     stayed out."""
     box.firewall.has_timer = has_timer
     await _an_alias_cuts_off(box)
-    await _press_apply(box, await _stage(box, NAT_LOAD, {}), confirmed=True)
+    await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}), confirmed=True)
 
     await _refused_until_a_person_resolves(box, door, not_saved=False)
 
@@ -1908,7 +2720,7 @@ async def test_a_load_is_a_way_out_only_while_it_has_a_way_back(box, monkeypatch
     load = "a load of all that is saved ends it too"
     await _an_alias_cuts_off(box)
     assert load in str(await _asked(box, "ipsec", monkeypatch))
-    await _press_apply(box, await _stage(box, NAT_LOAD, {}), confirmed=True)
+    await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}), confirmed=True)
 
     why = str(await _asked(box, "ipsec", monkeypatch))
 
@@ -1931,8 +2743,107 @@ async def test_no_load_goes_out_once_opnsense_dropped_the_way_back(
     with pytest.raises(AdapterError, match="FreeSDN loaded the previous rules"):
         await _load_from(box, "an-alias")
     box.firewall.history = [entry for entry in box.firewall.history if entry[0] != before]
+    (own,) = [item for item, made in box.firewall.saved.items() if made.get("name") == "hosts"]
+    del box.firewall.saved[own]
+    box.firewall.aliases.clear()
+    box.firewall.keep(ADMIN, "/firewall_aliases_edit.php made changes")
+    await settle_from_poll(box.db, box.id, box.firewall.client())
 
     await _refused_until_a_person_resolves(box, door, not_saved=False)
+
+
+@pytest.mark.parametrize("has_timer", [True, False], ids=["up-to-26.1", "from-26.7"])
+@pytest.mark.parametrize("door", _WITHOUT_A_SITE)
+async def test_the_change_that_still_goes_out_goes_back_to_what_let_freesdn_in(
+    box, has_timer: bool, door: str
+) -> None:
+    """E935: with the entry the alert names not restored, a change from a page goes out: what is
+    saved is the configuration FreeSDN got in with. One that cuts FreeSDN off is taken back."""
+    box.firewall.has_timer = has_timer
+    await _staged_rule(box, HARMLESS)
+    _admin_blocks(box)()
+    box.firewall.refuses_entry = box.firewall.newest
+    with pytest.raises(HTTPException, match="FreeSDN could not put them back"):
+        await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+    await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+
+    def _blocks() -> None:
+        for made in box.firewall.saved.values():
+            made |= BLOCKS
+
+    box.firewall.after_saving = _blocks
+    with pytest.raises(AdapterError):
+        await _load_from(box, door)
+
+    box.firewall.timer_runs_out()
+    assert box.firewall.lets_freesdn_in() and _THEIRS not in box.firewall.saved
+
+
+@pytest.mark.parametrize(
+    "how", ["its-own-load-is-kept", "nothing-of-its-own", "the-way-back-was-loaded"]
+)
+async def test_no_load_is_staged_that_would_be_refused(box, monkeypatch, how: str) -> None:
+    """E936: with nothing of FreeSDN's own waiting, a question before a restart or another
+    service's apply staged a load. Its note said that what it loads is taken back if it cuts
+    FreeSDN off, and nothing is taken back then. A person resolves the alert first."""
+    if how == "the-way-back-was-loaded":
+        await _an_alias_cuts_off(box)
+        await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}), confirmed=True)
+    else:
+        await _the_entry_is_restored(box, how, monkeypatch)
+
+    for door in ("restart", "ipsec", "staged-ipsec"):
+        why = await _asked(box, door, monkeypatch)
+        assert why is not None and "resolves the alert about it" in why, door
+        assert f"{LOAD} under Pending changes" not in why, door
+
+    assert await _rows(box, LOAD, status="pending") == []
+    # A rule that waits needs one, and its note says what comes first.
+    await _staged_rule(box, HARMLESS)
+    note = (await _the_load(box)).notes
+    assert "taken back" not in note and "back if they cut FreeSDN off" not in note
+    assert "resolve the alert about it on the Alerts page, before you apply this." in note
+    why = await _asked(box, "ipsec", monkeypatch)
+    assert why is not None
+    assert why.index("resolves the alert about it") < why.index(f"{LOAD} under Pending changes")
+
+
+async def test_a_new_lockout_is_announced_before_the_older_alert_is_over(box, monkeypatch) -> None:
+    """E938: a load closed the open alert for its own, and "resolved" went out at once, minutes
+    before the new lockout: until then nothing seemed wrong with the firewall."""
+    history, said = firewall_service.FILTER_HISTORY, []
+
+    async def _event(self: Any, alert: Alert) -> None:
+        said.append((alert.fingerprint.endswith(":not_saved"), alert.status))
+
+    monkeypatch.setattr(AlertRuleService, "_publish_fired", _event)
+    monkeypatch.setattr(AlertRuleService, "_publish_resolved", _event)
+    await load_cut_off(box.db, box.id, history, "LOAD_RUNS_PREVIOUS", "It cut off.", [])
+    await AlertRuleService(box.db).deliver_pending_announcements()
+    assert said == [(False, "firing")]
+    said.clear()
+
+    await load_cut_off(box.db, box.id, history, "LOAD_NEWER_NOT_SAVED", "Restore it.", [])
+
+    assert said == []
+    await AlertRuleService(box.db).deliver_pending_announcements()
+    assert said == [(True, "firing"), (False, "resolved")]
+
+
+def test_no_question_or_refusal_about_opnsense_reads_like_mikrotiks() -> None:
+    """The gateway pages know MikroTik's question by its words "confirmed=true". (Those of a
+    staged restart or deletion are asked under Pending changes: ``adapter_opnsense_preflight``.)"""
+    services = Path(firewall_service.__file__).parent.glob("*opnsense*.py")
+    files = [*services, *Path(client_module.__file__).parent.glob("*.py")]
+    texts = [
+        node.value
+        for file in files
+        if file.name != "adapter_opnsense_preflight.py"
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    assert any("or confirm that this change may start them" in text for text in texts)
+    assert [text for text in texts if "confirmed=true" in text.lower()] == []
 
 
 async def test_a_refused_cancel_of_the_timer_is_no_lockout(box, monkeypatch) -> None:
@@ -1944,6 +2855,45 @@ async def test_a_refused_cancel_of_the_timer_is_no_lockout(box, monkeypatch) -> 
 
     assert await _alerts(box) == []
     assert await _asked(box, "restart", monkeypatch) is None
+
+
+async def test_no_answer_to_a_load_that_freesdn_got_in_after_is_no_lockout(
+    box, monkeypatch
+) -> None:
+    """E875: without a known way back OPNsense up to 26.1 takes nothing out again, and FreeSDN
+    looked whether it still gets in."""
+    box.firewall.has_timer, box.firewall.history_readable = True, False
+    await _staged_rule(box, HARMLESS)
+
+    def _no_answer() -> None:
+        raise httpx.ReadTimeout("no answer")
+
+    box.firewall.while_loading = _no_answer
+    with pytest.raises(HTTPException, match="does not know whether they run"):
+        await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+
+    assert await _alerts(box) == []
+    assert await _asked(box, "restart", monkeypatch) is None
+
+
+async def test_a_load_without_a_guard_ends_no_question_about_an_unknown_change(
+    box, monkeypatch
+) -> None:
+    """E873: a load staged through the API went out without a configuration to put back when
+    the history cannot be read. What fills the alias tables then is not looked at after. While
+    the question is open that load is refused now: nothing could be put back (E935)."""
+    history = firewall_service.FILTER_HISTORY
+    await load_cut_off(box.db, box.id, history, "LOAD_RUNS_PREVIOUS", "It cut off.", [])
+    box.firewall.has_timer, box.firewall.history_readable = True, False
+    load = await _stage(box, LOAD, {})
+    sent = len(box.firewall.calls)
+
+    with pytest.raises(HTTPException, match="resolves the alert about it"):
+        await _press_apply(box, load, confirmed=True)
+
+    assert not _loads(box, sent)
+    assert len(await _firing(box)) == 1
+    assert await _asked(box, "restart", monkeypatch) is not None
 
 
 async def test_an_unknown_change_goes_on_with_the_entry_to_restore(box, monkeypatch) -> None:
@@ -1986,12 +2936,264 @@ async def test_an_unknown_traffic_shaper_change_is_asked_about_before_a_restart(
 
     assert len(await _firing(box)) == 1
     why = await _asked(box, "restart", monkeypatch)
-    assert why is not None and "a traffic shaper change on the gateway's own page" in why
+    assert why is not None and "opnsense.shaper.apply under Pending changes, or on a" in why
+    assert "which has none, a traffic shaper change on its own page" in why
     assert await _asked(box, "ipsec", monkeypatch) is None
     (load,) = await _rows(box, "opnsense.shaper.apply", status="pending")
     await _apply(box, load.id, GatewayOpnsenseShaperService)
     assert await _firing(box) == []
     assert await _asked(box, "restart", monkeypatch) is None
+
+
+async def test_an_unknown_traffic_shaper_change_alone_is_asked_about_before_a_restart(
+    box, monkeypatch
+) -> None:
+    """E873: the same with nothing of FreeSDN's own in that load, so that only the alert says
+    it. FreeSDN has nothing to go back to then, and no load is named or staged (E936)."""
+    history = firewall_service.SHAPER_HISTORY
+    await load_cut_off(box.db, box.id, history, "LOAD_RUNS_PREVIOUS", "It cut off.", [])
+
+    await settle_from_poll(box.db, box.id, box.firewall.client())
+
+    why = await _asked(box, "restart", monkeypatch)
+    assert why is not None and "resolves the alert about it" in why
+    assert "opnsense.shaper.apply under Pending changes" not in why
+    assert await _rows(box, "opnsense.shaper.apply", status="pending") == []
+    assert await _asked(box, "ipsec", monkeypatch) is None
+    await _resolve(box)
+    assert await _asked(box, "restart", monkeypatch) is None
+
+
+@pytest.mark.parametrize("verb", ["start", "restart"])
+async def test_a_start_of_the_shaper_service_is_asked_about(box, monkeypatch, verb: str) -> None:
+    """E880: a traffic shaper load cut FreeSDN off and nothing could be put back. Emptied at the
+    console to let FreeSDN in, the shaper started with the same rules again from the Services
+    page, unasked."""
+    history = firewall_service.SHAPER_HISTORY
+    await load_cut_off(box.db, box.id, history, "LOAD_NOT_PUT_BACK", "It cut off.", [])
+    about, sent = (box.id, box.org.id), f"/api/core/service/{verb}"
+
+    def _sent(service: str) -> bool:
+        return f"{sent}/{service}" in box.firewall.calls
+
+    with pytest.raises(AdapterConfirmationRequiredError, match="cut FreeSDN off"):
+        await box.pages.control_live_service(*about, "ipfw", verb)
+    await box.pages.control_live_service(*about, "unbound", verb)
+
+    assert _sent("unbound") and not _sent("ipfw")
+    await box.pages.control_live_service(*about, "ipfw", verb, confirm_cut_off=True)
+    assert _sent("ipfw")
+    box.firewall.calls.clear()
+    await _resolve(box)
+    await box.pages.control_live_service(*about, "ipfw", verb)
+    assert _sent("ipfw")
+
+
+@pytest.mark.parametrize("looked", ["the-poll", "a-question"])
+async def test_the_named_entry_restored_after_a_look_brings_the_question_back(
+    box, looked: str
+) -> None:
+    """E847: FreeSDN could not save the newest configuration again and named its entry, and
+    the alert was resolved before anybody restored that. FreeSDN looked, saw its rule off the
+    firewall, and the entry then brought the rule back."""
+
+    def _saves() -> None:
+        _admin_saves(box)()
+        box.firewall.refuses_entry = box.firewall.newest
+
+    box.firewall.while_loading = _saves
+    with pytest.raises(AdapterError, match="restore configuration history entry"):
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("block"))
+    named, box.firewall.refuses_entry = box.firewall.refuses_entry, None
+    assert box.firewall.saved == {}
+    await _resolve(box, not_saved=True)
+    if looked == "the-poll":
+        await settle_from_poll(box.db, box.id, box.firewall.client())
+    else:
+        assert await firewall_service.held_back(box.db, box.id, box.firewall.client()) == []
+
+    box.firewall.saved = next(copy.deepcopy(e[3]) for e in box.firewall.history if e[0] == named)
+    box.firewall.keep(ADMIN, "/diag_confbak.php made changes")
+
+    assert _blocking(box)
+    with pytest.raises((AdapterConfirmationRequiredError, HTTPException)):
+        await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+    with pytest.raises(AdapterConfirmationRequiredError):
+        await box.pages.reboot_live_gateway(box.id, box.org.id)
+    assert box.firewall.lets_freesdn_in()
+
+
+@pytest.mark.parametrize("history", ["entry-gone", "unreadable"])
+async def test_a_resolved_alert_does_not_make_the_newest_entry_a_way_back(
+    box, history: str
+) -> None:
+    """E208: once OPNsense had dropped the entry from before the rule, the next change took
+    the newest one as what to put back. That holds the rule: FreeSDN stayed out."""
+    await _page_cut_off(box)
+    await _resolve(box)
+    if history == "entry-gone":
+        box.firewall.history = box.firewall.history[-1:]
+    else:
+        box.firewall.history_readable = False
+
+    await _is_refused(box)
+
+    assert box.firewall.lets_freesdn_in()
+    # Off the firewall it holds nothing up.
+    box.firewall.history_readable = True
+    del box.firewall.saved[_blocking(box)]
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    assert len(box.firewall.running) == 2
+
+
+@pytest.mark.parametrize(
+    ("what", "entry"), [("a rule", "not-known"), ("a rule", "gone"), ("an alias", "gone")]
+)
+async def test_a_refusal_names_what_ends_the_record_of_a_deletion(
+    box, what: str, entry: str
+) -> None:
+    """E208: no read shows that a deletion was undone. Once OPNsense had dropped the entry
+    from before it, a page's change was refused, resolving the alert again did nothing, and
+    the refusal sent the operator to a load that a gateway without a site does not have.
+    E823: a restart does not show it either, with the packet filter switched off after it. A
+    person who resolved the alert is asked, and with a yes the load that is kept ends it."""
+    await _without_a_controller(box)
+    gateway = await box.db.get(GatewayConnection, box.id)
+    gateway.site_id = None
+    record = left_behind(
+        box.org.id,
+        box.id,
+        resolved=False,
+        feature=f"direct.gateway.{'alias' if what == 'an alias' else 'firewall_rule'}",
+        operation="delete",
+        minutes_ago=10,
+    )
+    if entry == "not-known":
+        cut_off = {**record.payload["cut_off"], "restore_point": None}
+        record.payload = {**record.payload, "cut_off": cut_off}
+    box.db.add(record)
+    await box.db.commit()
+
+    async def _change(name: str, **said: Any) -> None:
+        if what == "a rule":
+            await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"), **said)
+        else:
+            alias = {"name": name, "content": ["192.0.2.7"]}
+            await box.pages.create_live_alias(box.id, box.org.id, alias, **said)
+
+    why = await _is_refused(box)
+
+    # E850: there is no load to send anybody to.
+    assert "oad the staged changes first" not in why
+    ends = f"or a change of {what} on the gateway's own page that is kept (resolve the alert"
+    # E848: refused itself, a change of a rule was named as the way on, as if another one.
+    itself = "or this change, once the alert about them is resolved and it is kept, ends that"
+    assert (itself if what == "a rule" else ends) in why
+    with pytest.raises((AdapterConfirmationRequiredError, HTTPException)) as asked:
+        await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+    assert ends in str(asked.value)
+    await box.pages.reboot_live_gateway(box.id, box.org.id, confirm_cut_off=True)
+    box.firewall.clock = {
+        "datetime": "Tue Dec 22 05:00:40 UTC 2026",
+        "boottime": "Tue Dec 22 05:00:00 UTC 2026",
+    }
+    await _is_refused(box)
+    await _resolve(box)
+    with pytest.raises(AdapterConfirmationRequiredError, match="confirm that this change may"):
+        await _change("first")
+    assert box.firewall.saved == {}
+
+    await _change("first", confirm_cut_off=True)
+
+    await _change("second")
+    await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+    await box.pages.reboot_live_gateway(box.id, box.org.id)
+    assert len(box.firewall.running) == 2
+
+
+async def test_a_page_that_cannot_ask_names_what_ends_a_resolved_record(box) -> None:
+    """E848: with no site, the history entry gone and the alert resolved, a port forward was
+    refused with "resolve the alert about it, which lets this change through"."""
+    await _without_a_controller(box)
+    gateway = await box.db.get(GatewayConnection, box.id)
+    gateway.site_id = None
+    rule = str(uuid4())
+    box.firewall.saved[rule] = _page_rule("pass")  # corrected
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.db.add(left_behind(box.org.id, box.id, resolved=True, item=rule, minutes_ago=10))
+    await box.db.commit()
+
+    with pytest.raises(HTTPException) as refused:
+        await box.pages.create_live_port_forward(box.id, box.org.id, {"interface": "wan"})
+
+    said = str(refused.value.detail)
+    assert "resolve the alert about it, which lets" not in said
+    assert "oad the staged changes first" not in said
+    assert "a change of a rule on the gateway's own page that is kept" in said
+    await box.pages.push_firewall_rule(
+        box.id, box.org.id, _page_rule("pass"), confirm_cut_off=True
+    )
+    assert await firewall_service.held_back(box.db, box.id, box.firewall.client()) == []
+
+
+@pytest.mark.parametrize("asked_by", ["restart", "ipsec"])
+async def test_a_site_for_the_gateway_ends_the_record_of_a_deletion_too(
+    box, asked_by: str
+) -> None:
+    """E823: with no site and the history entry gone, the refusals left out one of the two
+    ways on: a gateway that gets a site gets a staged load, and one that is kept ends it."""
+    await _without_a_controller(box)
+    gateway = await box.db.get(GatewayConnection, box.id)
+    gateway.site_id = None
+    box.db.add(
+        left_behind(box.org.id, box.id, resolved=True, operation="delete", minutes_ago=10)
+    )
+    await box.db.commit()
+
+    async def _why() -> str:
+        page = box.pages
+        send = page.reboot_live_gateway if asked_by == "restart" else page.apply_live_ipsec_changes
+        with pytest.raises(AdapterConfirmationRequiredError) as asked:
+            await send(box.id, box.org.id)
+        return str(asked.value)
+
+    assert "a staged load that is kept (a gateway needs a site for one)" in await _why()
+    assert await _rows(box, LOAD) == []
+    gateway.site_id = box.site.id
+    await box.db.commit()
+
+    assert "a staged load that is kept" in await _why()
+    await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+
+    await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+    await box.pages.reboot_live_gateway(box.id, box.org.id)
+
+
+async def test_a_restart_ends_the_record_of_a_traffic_shaper_change(box) -> None:
+    """E823: the traffic shaper is not in the packet filter, so a firewall that started with
+    such a change and answers FreeSDN goes on ending its record, as the question says."""
+    record = left_behind(
+        box.org.id,
+        box.id,
+        resolved=True,
+        feature="direct.gateway.shaper.pipe",
+        operation="delete",
+        minutes_ago=10,
+    )
+    cut_off = {**record.payload["cut_off"], "load": "opnsense.shaper.apply"}
+    record.payload = {**record.payload, "cut_off": cut_off}
+    box.db.add(record)
+    await box.db.commit()
+
+    with pytest.raises(AdapterConfirmationRequiredError, match="a restart from the gateway's own"):
+        await box.pages.reboot_live_gateway(box.id, box.org.id)
+    box.firewall.clock = {
+        "datetime": "Tue Dec 22 05:00:40 UTC 2026",
+        "boottime": "Tue Dec 22 05:00:00 UTC 2026",
+    }
+
+    await box.pages.reboot_live_gateway(box.id, box.org.id)
 
 
 @pytest.mark.parametrize("cut_off_by", ["a-page-rule", "a-staged-rule", "a-rule-and-a-start"])
@@ -2030,122 +3232,31 @@ async def test_a_rule_that_cut_off_is_not_safe_with_the_packet_filter_off(
     assert [alert.status for alert in await _alerts(box)] == ["firing"]
     with pytest.raises(HTTPException) as refused:
         await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
-    assert "load the staged changes first" in str(refused.value.detail).lower()
-    with pytest.raises(AdapterConfirmationRequiredError):
-        await box.pages.reboot_live_gateway(box.id, box.org.id)
+    # What lets a load through comes first (E876).
+    said = str(refused.value.detail)
+    assert said.index("resolves the alert about it") < said.index("Then load the staged changes")
     assert box.firewall.lets_freesdn_in()
 
 
-@pytest.mark.parametrize("by", ["the-staged-load", "a-rule-from-the-page"])
-async def test_a_corrected_rule_is_over_once_a_load_of_it_is_kept(box, by: str) -> None:
+async def test_a_corrected_rule_is_over_once_its_load_is_kept(box) -> None:
     """E823: what ends it then. Corrected on the firewall and applied there, the rule is asked
-    about until FreeSDN has loaded it and still got in, and not after that. The question
-    names both ways, and the load it names is there: FreeSDN stages none after a lockout
-    that it could not put back."""
+    about until FreeSDN has loaded it and still got in, and not after that. E876: that load is
+    not made before a person resolved the alert, and none is named before."""
     rule = await _page_not_put_back(box)
     box.firewall.saved[rule]["action"] = "pass"
     box.firewall.keep(ADMIN, ADMINS_SAVE)
     box.firewall.load_rules()
-    await _resolve(box)
-    assert await _rows(box, LOAD) == []
-    with pytest.raises(AdapterConfirmationRequiredError) as asked:
-        await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
-    ends = "a staged load that is kept, or a change of a rule on the gateway's own page that is"
-    assert f"once they are corrected instead, {ends} kept ends this" in str(asked.value)
-
-    if by == "the-staged-load":
-        await _press_apply(box, (await _the_load(box)).id, confirmed=True)
-    else:
-        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
-
-    await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
-    await box.pages.reboot_live_gateway(box.id, box.org.id)
-
-
-async def test_a_restart_ends_the_record_of_a_traffic_shaper_change(box) -> None:
-    """E823: the traffic shaper is not in the packet filter, so a firewall that started with
-    such a change and answers FreeSDN goes on ending its record."""
-    record = left_behind(
-        box.org.id,
-        box.id,
-        resolved=True,
-        feature="direct.gateway.shaper.pipe",
-        operation="delete",
-        minutes_ago=10,
-    )
-    cut_off = {**record.payload["cut_off"], "load": "opnsense.shaper.apply"}
-    record.payload = {**record.payload, "cut_off": cut_off}
-    box.db.add(record)
-    await box.db.commit()
-
-    with pytest.raises(AdapterConfirmationRequiredError):
+    with pytest.raises(AdapterConfirmationRequiredError, match="resolves the alert about it"):
         await box.pages.reboot_live_gateway(box.id, box.org.id)
-    box.firewall.clock = {
-        "datetime": "Tue Dec 22 05:00:40 UTC 2026",
-        "boottime": "Tue Dec 22 05:00:00 UTC 2026",
-    }
-
-    await box.pages.reboot_live_gateway(box.id, box.org.id)
-
-
-@pytest.mark.parametrize("history", ["entry-gone", "unreadable"])
-async def test_a_resolved_alert_does_not_make_the_newest_entry_a_way_back(
-    box, history: str
-) -> None:
-    """E208: once OPNsense had dropped the entry from before the rule, the next change took
-    the newest one as what to put back. That holds the rule: FreeSDN stayed out."""
-    await _page_cut_off(box)
     await _resolve(box)
-    if history == "entry-gone":
-        box.firewall.history = box.firewall.history[-1:]
-    else:
-        box.firewall.history_readable = False
-
-    await _is_refused(box)
-
-    assert box.firewall.lets_freesdn_in()
-    # Off the firewall it holds nothing up.
-    box.firewall.history_readable = True
-    del box.firewall.saved[_blocking(box)]
-    box.firewall.keep(ADMIN, ADMINS_SAVE)
-    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
-    assert len(box.firewall.running) == 2
-
-
-async def test_a_refusal_names_what_ends_the_record_of_a_deletion(box) -> None:
-    """E208: no read shows that a deletion was undone. Once OPNsense had dropped the entry
-    from before it, a page's change was refused, resolving the alert again did nothing, and
-    the refusal sent the operator to a load that a gateway without a site does not have.
-    E823: a restart does not show it either, with the packet filter switched off after it. The
-    refusal says that a load needs a site, and with one the load is there and ends it."""
-    await _without_a_controller(box)
-    gateway = await box.db.get(GatewayConnection, box.id)
-    gateway.site_id = None
-    box.db.add(left_behind(box.org.id, box.id, resolved=True, operation="delete", minutes_ago=10))
-    await box.db.commit()
-
-    why = await _is_refused(box)
-
-    assert "is undone: a staged load that is kept (a gateway needs a site for one), or" in why
-    with pytest.raises(AdapterConfirmationRequiredError) as asked:
-        await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
-    assert "is undone: a staged load that is kept (a gateway needs a" in str(asked.value)
-    await box.pages.reboot_live_gateway(box.id, box.org.id, confirm_cut_off=True)
-    box.firewall.clock = {
-        "datetime": "Tue Dec 22 05:00:40 UTC 2026",
-        "boottime": "Tue Dec 22 05:00:00 UTC 2026",
-    }
-    await _is_refused(box)
-    gateway.site_id = box.site.id
-    await box.db.commit()
-    assert f"{LOAD} under Pending changes" in await _is_refused(box)
+    with pytest.raises(AdapterConfirmationRequiredError, match="load them under Pending changes"):
+        await box.pages.reboot_live_gateway(box.id, box.org.id)
 
     await _press_apply(box, (await _the_load(box)).id, confirmed=True)
 
-    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    assert [alert.status for alert in await _alerts(box)] == ["resolved"]
     await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
     await box.pages.reboot_live_gateway(box.id, box.org.id)
-    assert len(box.firewall.running) == 1
 
 
 async def test_a_staged_load_without_its_way_back_runs_only_when_told_to(box) -> None:
@@ -2156,7 +3267,7 @@ async def test_a_staged_load_without_its_way_back_runs_only_when_told_to(box) ->
     load = await _the_load(box)
     box.firewall.history = box.firewall.history[-1:]
 
-    with pytest.raises(AdapterConfirmationRequiredError, match="does not find") as asked:
+    with pytest.raises(AdapterConfirmationRequiredError, match="no longer finds") as asked:
         await _press_apply(box, load.id)
 
     assert "at its console" in str(asked.value)
@@ -2204,9 +3315,10 @@ async def test_a_refused_change_opens_an_alert_no_person_settled_again(box) -> N
     await _is_refused(box)
     await _is_refused(box)
 
-    (again,) = [alert for alert in await _alerts(box) if alert.status == "firing"]
-    assert again.id != alert.id and again.occurrence_count == 1
-    assert (again.message, again.severity) == (alert.message, "critical")
+    # The same one: another for each refused try was announced each time (E889).
+    (again,) = await _alerts(box)
+    assert (again.id, again.status, again.occurrence_count) == (alert.id, "firing", 1)
+    assert (again.resolved_at, again.severity) == (None, "critical")
     await _resolve(box)
     with pytest.raises(AdapterError):  # through again, to the rule that cuts off
         await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
@@ -2518,6 +3630,83 @@ async def test_a_write_without_an_answer_may_have_saved(box) -> None:
     assert len(box.firewall.running) == 3
 
 
+async def test_a_write_stopped_while_the_firewall_had_it_may_have_saved(box) -> None:
+    """E708: a request stopped then said that it had sent nothing, so its save counted as
+    somebody else's, and the next change on the page was refused for it."""
+    await _staged_rule(box, HARMLESS)
+    stopped = await _stage(box, RULE, HARMLESS)
+
+    def _stopped() -> None:
+        raise asyncio.CancelledError
+
+    box.firewall.after_saving = _stopped
+    with pytest.raises(asyncio.CancelledError):
+        await _apply(box, stopped)
+    # As the sweep leaves it.
+    await box.db.execute(
+        update(AdapterPendingChange)
+        .where(AdapterPendingChange.id == stopped)
+        .values(status="reconciliation_required", updated_at=datetime.now(UTC))
+    )
+    await box.db.commit()
+
+    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+
+    assert len(box.firewall.running) == 3
+
+
+@pytest.mark.parametrize("made", ["on-the-page", "staged"])
+@pytest.mark.parametrize("readable", [True, False], ids=["read", "read-fails"])
+async def test_a_restored_entry_brings_back_what_cut_freesdn_off(
+    box, monkeypatch, made: str, readable: bool
+) -> None:
+    """E716: a rule that cut FreeSDN off was removed on the firewall, and FreeSDN never looked
+    at it again. Somebody restored a history entry that holds it, and a restart started it
+    with nobody asked. Not known whether it is back: as before."""
+    await (_page_cut_off(box) if made == "on-the-page" else _cut_off(box))
+    blocking = _blocking(box)
+    rule = box.firewall.saved.pop(blocking)
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    await settle_from_poll(box.db, box.id, box.firewall.client())
+    # It can have been the admin's save as well, until a person says that is dealt with (E873).
+    await _resolve(box)
+    assert await firewall_service.held_back(box.db, box.id, box.firewall.client()) == []
+
+    box.firewall.saved[blocking] = rule
+    box.firewall.keep(ADMIN, "/diag_confbak.php made changes")
+    if not readable:
+        monkeypatch.setattr(
+            OPNsenseClient, "get_firewall_rule", AsyncMock(side_effect=RuntimeError("unreadable"))
+        )
+        assert await firewall_service.held_back(box.db, box.id, box.firewall.client()) == []
+        return
+    box.firewall.calls.clear()
+
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
+        await box.pages.reboot_live_gateway(box.id, box.org.id)
+
+    assert "A restart starts them" in str(asked.value)
+    # One read more, and no other.
+    reads = [path for path in box.firewall.calls if path.endswith(f"/getRule/{blocking}")]
+    assert len(reads) == 1
+    with pytest.raises(HTTPException) as refused:
+        await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+    assert refused.value.status_code == 409
+    assert "/api/ipsec/service/reconfigure" not in box.firewall.calls
+    assert box.firewall.lets_freesdn_in()
+    # What clears it is there again: the alert about a page's change, a staged one's load.
+    if made == "on-the-page":
+        assert "firing" in [alert.status for alert in await _alerts(box)]
+    else:
+        assert await _the_load(box)
+        assert "Saved, not running" in (await _rows(box, RULE))[0].notes
+
+    del box.firewall.saved[blocking]
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    await box.pages.reboot_live_gateway(box.id, box.org.id)
+    assert "/api/core/system/reboot" in box.firewall.calls
+
+
 async def test_a_later_outcome_takes_the_place_of_the_one_before(box) -> None:
     """E208: the alert's details were merged. After a load that could not save the newest
     configuration again, the older outcome in them kept the gateway blocked for good."""
@@ -2597,7 +3786,7 @@ async def test_a_load_asks_first_about_a_save_its_note_does_not_name(box) -> Non
 
     assert box.firewall.running == {}
     load = await _the_load(box)
-    assert f"{ADMIN}: {ADMINS_SAVE}" in load.notes
+    assert f"{ADMINS_SAVE} by {ADMIN}" in load.notes
     assert (await _press_apply(box, load.id)).status == "applied"
     assert len(box.firewall.running) == 1
 
@@ -2613,13 +3802,17 @@ async def test_a_load_whose_note_names_every_save_does_not_ask(box) -> None:
 
 async def test_a_restart_from_the_page_is_refused_while_a_rule_would_cut_off(box) -> None:
     """E208: the firewall starts with the saved rules, so a restart from FreeSDN put the
-    rule into effect that FreeSDN had just kept from running."""
+    rule into effect that FreeSDN had just kept from running. E804: "remove or change them
+    first" was half true, as FreeSDN does not see that a change was corrected (E763). E873:
+    nor does it see whether it was that rule, so removing it is not all it takes."""
     await _page_cut_off(box)
 
     with pytest.raises(AdapterConfirmationRequiredError) as refused:
         await box.pages.reboot_live_gateway(box.id, box.org.id)
 
     assert "A restart starts them" in str(refused.value)
+    assert "removing FreeSDN's own does not have to be enough" in str(refused.value)
+    assert "once it is kept: opnsense.firewall.apply under Pending changes" in str(refused.value)
     assert "/api/core/system/reboot" not in box.firewall.calls
     await box.pages.reboot_live_gateway(box.id, box.org.id, confirm_cut_off=True)
     assert "/api/core/system/reboot" in box.firewall.calls
@@ -2890,3 +4083,959 @@ async def test_a_callers_gateway_does_not_stop_the_look_at_who_holds_a_turn(box)
 
     (load,), (other,) = await _rows(box, LOAD), await _rows(box, "overlay.network")
     assert (load.status, other.status) == ("applying", "reconciliation_required")
+
+
+# ── a load whose end is on no record (E877) ──────────────────────────────────
+
+
+class _Stopped(BaseException):
+    """FreeSDN's process ends here."""
+
+
+def _no_database(*_args: Any, **_kwargs: Any) -> Any:
+    raise OperationalError("INSERT", {}, ConnectionResetError())
+
+
+async def _stopped_while_it_loads(f: Any, door: str) -> None:
+    """A rule that blocks FreeSDN is loaded from there, and FreeSDN ends before it looks whether
+    it still gets in. Let in at the console, where the packet filter is switched off."""
+
+    def _stop() -> None:
+        raise _Stopped
+
+    f.firewall.while_loading = _stop
+    if door == "a-staged-load":
+        await _staged_rule(f, BLOCKS)
+        with pytest.raises(_Stopped):
+            await _press_apply(f, (await _the_load(f)).id, confirmed=True)
+    else:
+        with pytest.raises(_Stopped):
+            await f.pages.push_firewall_rule(f.id, f.org.id, _page_rule("block"))
+    await f.db.rollback()
+    assert not f.firewall.lets_freesdn_in() and await _alerts(f) == []
+    f.firewall.filter_on = False
+
+
+async def _nobody_at_work(f: Any) -> None:
+    """The change FreeSDN was at when it ended is found by the sweep."""
+    for row in await _rows(f, LOAD, "direct.gateway.firewall_rule", status="applying"):
+        row.updated_at = datetime.now(UTC) - timedelta(minutes=6)
+    await f.db.commit()
+    await AdapterStagingService(f.db)._recover_stale_applying(f.org.id)
+
+
+async def _lockout_not_recorded(f: Any, monkeypatch: pytest.MonkeyPatch, door: str) -> None:
+    """A load from there cuts FreeSDN off, which runs the previous rules again and cannot
+    write that to its database."""
+    if door == "a-staged-load":
+        await _staged_rule(f, BLOCKS)
+        f.firewall.keep(ADMIN, ADMINS_SAVE)
+    else:
+        f.firewall.while_loading = _admin_saves(f)
+    with monkeypatch.context() as patched:
+        # The first write of the record.
+        patched.setattr(opnsense_waiting_loads, "_settle_unrecorded", _no_database)
+        with pytest.raises((HTTPException, AdapterError), match="loaded the previous rules"):
+            if door == "a-staged-load":
+                await _press_apply(f, (await _the_load(f)).id, confirmed=True)
+            else:
+                await f.pages.push_firewall_rule(f.id, f.org.id, _page_rule("block"))
+    assert await _alerts(f) == [] and _blocking(f)
+
+
+@pytest.mark.parametrize("door", [*_RESTARTS, *_SERVICES])
+@pytest.mark.parametrize("load", ["a-staged-load", "a-page-rule"])
+async def test_a_load_freesdn_did_not_see_the_end_of_is_asked_about(
+    box, monkeypatch, load: str, door: str
+) -> None:
+    """E877: FreeSDN ended between a load that cut it off and the record of that. Nothing was
+    recorded, and the firewall's next restart started that rule unasked."""
+    await _stopped_while_it_loads(box, load)
+    if door in ("a-tunnel", "a-distribution"):
+        # Asked before the firewall's turn, where a load under way is no news. (Each of their
+        # writes is asked about again in the turn.)
+        await _nobody_at_work(box)
+
+    why = await _asked(box, door, monkeypatch)
+
+    assert why is not None and "may have cut FreeSDN off" in why
+    (alert,) = await _firing(box)
+    assert alert.severity == "critical" and "how its last load ended is not known" in alert.title
+    box.firewall.saved.clear()
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    await _resolve(box)
+    assert await _asked(box, door, monkeypatch) is None
+    assert await _firing(box) == []
+
+
+async def test_a_kept_load_ends_the_record_of_one_not_seen(box, monkeypatch) -> None:
+    """E877: with the rule corrected, a load of all that is saved that FreeSDN gets in after
+    says that nothing saved there cuts it off."""
+    await _lockout_not_recorded(box, monkeypatch, "a-staged-load")
+    assert "may have cut FreeSDN off" in str(await _asked(box, "restart", monkeypatch))
+    assert "The last load may have cut FreeSDN off" in (await _the_load(box)).notes
+
+    await _apply(box, await _stage(box, RULE, {}, "delete", _blocking(box)))
+    await _apply(box, (await _the_load(box)).id)
+
+    assert [alert.status for alert in await _alerts(box)] == ["resolved"]
+    assert await _asked(box, "restart", monkeypatch) is None
+
+
+@pytest.mark.parametrize("door", ["a-staged-load", "a-page-rule"])
+async def test_a_lockout_that_could_not_be_recorded_is_asked_about(
+    box, monkeypatch, door: str
+) -> None:
+    """E877: FreeSDN saw that the load cut it off, ran the previous rules again and could not
+    write that to its database. It went to the log only."""
+    await _lockout_not_recorded(box, monkeypatch, door)
+
+    assert "may have cut FreeSDN off" in str(await _asked(box, "restart", monkeypatch))
+    assert len(await _firing(box)) == 1
+
+
+async def test_a_load_that_ends_as_it_should_leaves_nothing(box) -> None:
+    """E877: no alert goes out about an ordinary load, not even for a moment: people and
+    services are told of each."""
+    await _staged_rule(box, HARMLESS)
+    await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+    await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+    box.firewall.after_saving = _admin_blocks(box)
+    with pytest.raises(AdapterError, match="loaded the previous rules"):
+        await _load_from(box, "a-page-rule")
+
+    made = await _rows(box, RULE, LOAD, "direct.gateway.firewall_rule")
+    assert not any("load_sent" in row.payload for row in made)
+    assert ["not known" in alert.title for alert in await _alerts(box)] == [False]
+
+
+async def test_a_kept_load_is_no_news_when_its_note_stays(box, monkeypatch) -> None:
+    """E877: what FreeSDN notes before a load is taken back without waiting for the row, so it
+    can stay. A load that was kept is still no reason to ask."""
+    await _staged_rule(box, HARMLESS)
+    with monkeypatch.context() as patched:
+        patched.setattr(AdapterStagingService, "_note_sent_to", AsyncMock())
+        await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+    (load,) = await _rows(box, LOAD)
+    assert load.payload["load_sent"]["load"] == LOAD
+
+    assert await _asked(box, "restart", monkeypatch) is None
+    assert await _alerts(box) == []
+
+
+async def test_the_poll_says_that_a_load_was_not_seen(box, monkeypatch) -> None:
+    """E877: also when FreeSDN does not reach the firewall any more, and only once the change is
+    known to be over: one that is under way is no news."""
+    await _stopped_while_it_loads(box, "a-page-rule")
+    box.firewall.filter_on = True
+
+    @contextlib.asynccontextmanager
+    async def _session() -> AsyncIterator[Any]:
+        yield box.db
+
+    monkeypatch.setattr(firewall_monitor, "CelerySessionLocal", _session)
+    await firewall_monitor._poll_firewall_health()
+    (row,) = await _rows(box, "direct.gateway.firewall_rule")
+    assert row.status == "applying" and await _alerts(box) == []
+
+    await _nobody_at_work(box)
+    await firewall_monitor._poll_firewall_health()
+    await firewall_monitor._poll_firewall_health()
+
+    (alert,) = await _alerts(box)
+    assert alert.status == "firing" and alert.occurrence_count == 1
+    assert "was stopped meanwhile" in alert.message
+
+
+@pytest.mark.parametrize("door", ["a-staged-load", "a-page-rule"])
+async def test_a_load_that_cannot_be_noted_is_not_made(box, monkeypatch, door: str) -> None:
+    """E877: with its database gone right before the load, FreeSDN could not write down either
+    that it cut FreeSDN off."""
+    if door == "a-staged-load":
+        await _staged_rule(box, BLOCKS)
+    goes_out = getattr(opnsense_waiting_loads, "load_goes_out", None)
+
+    async def _not_noted(*args: Any) -> None:
+        with monkeypatch.context() as patched:
+            patched.setattr(device_writes, "ledger_session", _no_database)
+            await goes_out(*args)
+
+    monkeypatch.setattr(firewall_service, "load_goes_out", _not_noted, raising=False)
+    saves, sent = len(box.firewall.history), len(box.firewall.calls)
+
+    with pytest.raises(HTTPException) as refused:
+        if door == "a-staged-load":
+            await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+        else:
+            await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("block"))
+
+    assert refused.value.status_code == 503 and "Nothing was loaded" in str(refused.value.detail)
+    assert _loads(box, sent) == [] and len(box.firewall.history) == saves
+
+
+@pytest.mark.parametrize("load", [1, 4], ids=["the-first-rule", "the-load-of-all-at-the-end"])
+async def test_a_batch_stops_where_the_end_of_a_load_was_not_recorded(
+    box, monkeypatch, load: int
+) -> None:
+    """E877: the database failed after the first rule of a batch was loaded, and the batch went
+    on with the next load. After its last one the batch read as done, and nobody was asked
+    about that load."""
+    ids = [str(uuid4()) for _ in range(3)]
+    box.firewall.saved = {item: {**HARMLESS, "enabled": "0"} for item in ids}
+    box.firewall.running = copy.deepcopy(box.firewall.saved)
+    box.firewall.keep(ADMIN, ADMINS_SAVE)
+    settle, ended = firewall_service.settle_direct_load, []
+
+    async def _settles(*args: Any) -> Any:
+        ended.append(args)
+        return _no_database() if len(ended) == load else await settle(*args)
+
+    monkeypatch.setattr(firewall_service, "settle_direct_load", _settles)
+
+    with pytest.raises(OperationalError):
+        await box.pages.bulk_rule_operation(box.id, box.org.id, "enable", ids)
+
+    enabled = [box.firewall.saved[item]["enabled"] for item in ids]
+    assert enabled == (["1", "0", "0"] if load == 1 else ["1", "1", "1"])
+    (row,) = await _rows(box, "direct.gateway.firewall_rule.bulk")
+    assert "load_sent" in row.payload
+
+
+# ── a load that ends while something else is asked (E878) ─────────────────────
+
+
+@pytest.mark.parametrize(
+    ("staged", "path"),
+    [
+        (REBOOT, "/api/core/system/reboot"),
+        ("opnsense.system.halt", "/api/core/system/halt"),
+        ("opnsense.system.firmware_update", "/api/core/firmware/update"),
+    ],
+)
+async def test_a_staged_restart_is_asked_about_when_its_turn_comes(
+    box, monkeypatch, staged: str, path: str
+) -> None:
+    """E878: it was asked about before its turn. The load it waited for then cut FreeSDN off,
+    and the restart started that rule unasked."""
+    change = await _stage(box, staged, {})
+    take, loads = device_slot.acquire_write_turn, [_page_cut_off]
+
+    async def _after_a_load(*args: Any, **kwargs: Any) -> Any:
+        while loads:
+            await loads.pop()(box)
+        return await take(*args, **kwargs)
+
+    monkeypatch.setattr(device_slot, "acquire_write_turn", _after_a_load)
+
+    with pytest.raises(AdapterConfirmationRequiredError, match="cut FreeSDN off"):
+        await _press_apply(box, change, confirmed=True)
+
+    assert path not in box.firewall.calls
+    (row,) = await _rows(box, staged)
+    assert row.status == "pending" and "cut FreeSDN off" in row.notes
+    assert (await _press_apply(box, change, confirmed=True)).status == "applied"
+    assert path in box.firewall.calls
+
+
+@pytest.mark.parametrize("load", ["a-page-rule", "the-staged-load"])
+async def test_a_question_does_not_end_the_record_of_a_lockout_meanwhile(
+    box, monkeypatch, load: str
+) -> None:
+    """E878: what waits was read, then the firewall, which takes seconds, then what is marked.
+    A load that cut FreeSDN off in between was marked and unknown to the first read, so its
+    record was taken for one that is over."""
+    rule = await _staged_rule(box, HARMLESS if load == "a-page-rule" else BLOCKS)
+    runs = {rule.applied_response["uuid"]: {}}
+    if load == "a-page-rule":
+        box.firewall.load_rules()  # Apply in OPNsense
+    else:
+        box.firewall.keep(ADMIN, ADMINS_SAVE)
+    answer, reads = box.firewall.answer, ["/api/firewall/filter_util/ruleStats"]
+
+    async def _while_it_loads() -> httpx.Response:
+        # (Its own session: what the question has read stays as it was.)
+        same = {"expire_on_commit": False, "join_transaction_mode": "create_savepoint"}
+        async with AsyncSession(bind=box.db.bind, autoflush=False, **same) as own:
+            f = SimpleNamespace(**{**vars(box), "db": own, "pages": GatewayService(own)})
+            with pytest.raises((AdapterError, HTTPException), match="loaded the previous rules"):
+                if load == "a-page-rule":
+                    f.firewall.while_loading = _admin_saves(f)
+                    await f.pages.push_firewall_rule(f.id, f.org.id, _page_rule("block"))
+                else:
+                    await _press_apply(f, (await _the_load(f)).id, confirmed=True)
+        return httpx.Response(200, json={"stats": runs})
+
+    def _answer(request: httpx.Request) -> Any:
+        if request.url.path in reads:
+            reads.clear()
+            return _while_it_loads()
+        return answer(request)
+
+    monkeypatch.setattr(box.firewall, "answer", _answer)
+
+    await held_back(box.db, box.id, box.firewall.client())
+
+    assert reads == [] and _blocking(box)
+    assert len(await _firing(box)) == 1
+    # By its name, and with where to go back to: not as a change FreeSDN does not know.
+    named = "direct.gateway.firewall_rule" if load == "a-page-rule" else RULE
+    assert f"cut FreeSDN off: {named} create of" in str(await _asked(box, "restart", monkeypatch))
+
+
+# ── aliases somebody saved in OPNsense and nobody loaded (E990) ──────────────
+
+#: What the table of an admin's alias holds, and what they saved in it since: each cuts
+#: FreeSDN off once it is loaded. (Its rule blocks the alias, or lets only the alias in.)
+_NOT_LOADED = {
+    "added-to-a-block-list": ("192.0.2.50", "192.0.2.50\n198.51.100.9"),
+    "removed-from-an-allow-list": ("192.0.2.50\n198.51.100.9", "192.0.2.50"),
+    "one-in-the-place-of-another": ("192.0.2.50", "198.51.100.9"),
+}
+_FILLS = ["an-alias", "a-staged-load", "a-distribution"]
+
+
+def _an_admins_alias(f: Any, runs: str, saved: str, action: str = "block", **more: Any) -> None:
+    """An alias of an admin's: loaded with ``runs`` and saved with ``saved`` since, with which
+    its rule does ``action``."""
+    alias = {"name": "office", "type": "host", "enabled": "1", "table": True, **more}
+    f.firewall.running[_THEIRS] = {**alias, "action": "pass", "content": runs}
+    f.firewall.saved[_THEIRS] = {**alias, "action": action, "content": saved}
+    f.firewall.keep(ADMIN, f"/api/firewall/alias/set_item/{_THEIRS} made changes")
+
+
+async def _filling(f: Any, door: str) -> Callable[..., Awaitable[Any]]:
+    """A load that fills the alias tables from there, each time it is called."""
+    if door == "a-distribution":
+        return lambda **_: _distributed_alias(f)
+    if door == "a-staged-load":
+        await _staged_rule(f, HARMLESS)
+        load = (await _the_load(f)).id
+        return lambda confirmed=False: _press_apply(f, load, confirmed=confirmed)
+    hosts = {"name": "hosts", "type": "host", "content": ["192.0.2.9"]}
+    return lambda confirmed=False: f.pages.create_live_alias(
+        f.id, f.org.id, hosts, confirm_cut_off=confirmed
+    )
+
+
+async def _why_not(fill: Callable[..., Awaitable[Any]]) -> str:
+    """Why that load is not made: a question, or a refusal where nobody can be asked."""
+    with pytest.raises((AdapterConfirmationRequiredError, HTTPException)) as why:
+        await fill()
+    if isinstance(why.value, HTTPException):
+        assert why.value.status_code == 409
+        return str(why.value.detail)
+    return str(why.value)
+
+
+@pytest.mark.parametrize("has_timer", [True, False], ids=["up-to-26.1", "from-26.7"])
+@pytest.mark.parametrize("door", _FILLS)
+@pytest.mark.parametrize("how", _NOT_LOADED)
+async def test_an_alias_nobody_loaded_is_named_before_a_load_fills_it(
+    box, has_timer: bool, door: str, how: str
+) -> None:
+    """E990: an admin saved an alias that cuts FreeSDN off and never pressed Apply. The next
+    load of the aliases by FreeSDN filled its table, and what FreeSDN went back to held the
+    alias too: FreeSDN stayed out, unasked. After Apply in OPNsense, which starts what waits
+    as well, nothing is asked."""
+    box.firewall.has_timer = has_timer
+    _an_admins_alias(box, *_NOT_LOADED[how])
+    fill = await _filling(box, door)
+    saves, sent = len(box.firewall.history), len(box.firewall.calls)
+
+    why = await _why_not(fill)
+
+    assert "not loaded yet: alias office." in why and "press Apply there or undo it" in why
+    assert ("A distribution cannot ask" in why) is (door == "a-distribution")
+    assert _loads(box, sent) == [] and len(box.firewall.history) == saves
+    assert box.firewall.lets_freesdn_in() and await _alerts(box) == []
+
+    box.firewall.saved[_THEIRS]["action"] = "pass"
+    box.firewall.load_rules()
+    await (await _filling(box, door))()
+    assert _loads(box, sent) and box.firewall.lets_freesdn_in()
+
+
+@pytest.mark.parametrize("has_timer", [True, False], ids=["up-to-26.1", "from-26.7"])
+@pytest.mark.parametrize("kind", ["host", "urltable"])
+async def test_an_alias_switched_off_and_not_loaded_is_named(
+    box, has_timer: bool, kind: str
+) -> None:
+    """E1031: an admin switched the alias of allowed addresses off and did not apply that. A
+    load empties its table, and FreeSDN is in it."""
+    box.firewall.has_timer = has_timer
+    _an_admins_alias(box, "198.51.100.9", "198.51.100.9", type=kind)
+    box.firewall.saved[_THEIRS]["enabled"] = "0"
+    box.firewall.history[-1] = (
+        box.firewall.newest,
+        ADMIN,
+        f"/api/firewall/alias/toggle_item/{_THEIRS} made changes",
+        copy.deepcopy(box.firewall.saved),
+    )
+    fill = await _filling(box, "an-alias")
+
+    assert "not loaded yet: alias office." in await _why_not(fill)
+
+    box.firewall.load_rules()  # Apply in OPNsense
+    await fill()
+
+
+@pytest.mark.parametrize("door", ["an-alias", "a-staged-load"])
+async def test_a_load_that_fills_an_alias_nobody_loaded_goes_out_with_a_yes(box, door) -> None:
+    """E990: the person who was asked knows the alias, and says so."""
+    _an_admins_alias(box, "192.0.2.50", "192.0.2.51", action="pass")
+    fill = await _filling(box, door)
+    assert "alias office" in await _why_not(fill)
+
+    await fill(confirmed=True)
+
+    assert box.firewall.running[_THEIRS]["content"] == "192.0.2.51"
+
+
+@pytest.mark.parametrize("door", _FILLS)
+@pytest.mark.parametrize("has_timer", [True, False], ids=["up-to-26.1", "from-26.7"])
+async def test_a_firewall_with_every_alias_loaded_is_not_asked_about(
+    box, door: str, has_timer: bool
+) -> None:
+    """E990: saved and loaded are written differently (a range is loaded as networks, IPv6 in
+    its short form), and what FreeSDN cannot compare is no reason to ask."""
+    box.firewall.has_timer = has_timer
+    for name, kind, saved, runs in (
+        ("ranges", "host", "192.0.2.1-192.0.2.5", "192.0.2.1\n192.0.2.2/31\n192.0.2.4/31"),
+        ("twice", "network", "192.0.2.7\n192.0.2.7/32", "192.0.2.7"),
+        ("long", "host", "2001:DB8:0::7", "2001:db8::7"),
+        ("networks", "network", "192.0.2.9/24\n192.0.2.128/25", "192.0.2.0/24"),
+        ("names", "host", "host.example.com", "203.0.113.4"),
+        ("nested", "networkgroup", "ranges\nnetworks", "192.0.2.0/24"),
+        ("excepted", "network", "192.0.2.0/24\n!192.0.2.9", "192.0.2.0/24\n!192.0.2.9"),
+        ("lists", "urltable", "https://example.com/list", "203.0.113.0/24"),
+        ("seen", "external", "", "203.0.113.9"),
+        ("ports", "port", "443\n8443", ""),
+    ):
+        alias = {"name": name, "type": kind, "enabled": "1", "table": True, "action": "pass"}
+        item = str(uuid4())
+        box.firewall.running[item] = {**alias, "content": runs}
+        box.firewall.saved[item] = {**alias, "content": saved}
+        box.firewall.keep(ADMIN, f"/api/firewall/alias/set_item/{item} made changes")
+    switched_off = {"name": "off", "type": "host", "enabled": "0", "content": "192.0.2.8"}
+    box.firewall.saved[str(uuid4())] = {**switched_off, "table": True, "action": "pass"}
+    fill = await _filling(box, door)
+    sent = len(box.firewall.calls)
+
+    await fill()
+
+    assert _loads(box, sent)
+
+
+@pytest.mark.parametrize("door", ["a-page-rule", "a-nat-rule", "a-staged-nat-load"])
+async def test_a_load_that_fills_no_table_does_not_ask_about_aliases(box, door: str) -> None:
+    """E990: those tables stay as they are with a load of the rules alone, and one that goes
+    out reads nothing for it."""
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    if door == "a-staged-nat-load":
+        load = await (await _ready(box, door))()
+        assert load.status == "applied"
+    else:
+        await _load_from(box, door)
+
+    assert box.firewall.lets_freesdn_in()
+    assert not [call for call in box.firewall.calls if "/alias" in call]
+
+
+@pytest.mark.parametrize("door", ["an-alias", "a-staged-load"])
+async def test_both_reasons_to_ask_come_in_one_question(box, door: str) -> None:
+    """E990: with a key that may not read the history the same load was asked about already,
+    and the person answers once."""
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    fill = await _filling(box, door)
+    box.firewall.history_readable = False
+
+    why = await _why_not(fill)
+
+    assert "Diagnostics: Configuration History" in why and "alias office" in why
+
+
+async def test_an_alias_whose_table_cannot_be_read_is_not_asked_about(box) -> None:
+    """E990: that takes a right of its own. A key without it works as it did."""
+    _an_admins_alias(box, "192.0.2.50", "192.0.2.51", action="pass")
+    box.firewall.tables_readable = False
+
+    await (await _filling(box, "an-alias"))()
+
+    assert box.firewall.running[_THEIRS]["content"] == "192.0.2.51"
+
+
+async def test_freesdns_own_waiting_alias_is_not_asked_about(box) -> None:
+    """E990: the load goes back to before the alias changes FreeSDN saved itself."""
+    alias = {"name": "hosts", "type": "host", "content": "192.0.2.9"}
+    await _apply(box, await _stage(box, ALIAS, alias))
+    (own,) = box.firewall.saved
+    box.firewall.saved[own] |= {**alias, "enabled": "1", "table": True}
+
+    await _press_apply(box, (await _the_load(box)).id)
+
+    assert box.firewall.running[own]["content"] == "192.0.2.9"
+
+
+@pytest.mark.parametrize(
+    ("since", "door"),
+    [("nobody", "an-alias"), ("nobody", "a-staged-load"), ("somebody", "a-staged-load")],
+)
+async def test_an_alias_in_what_let_freesdn_in_is_asked_about(box, since: str, door: str) -> None:
+    """E1010: a page's rule cut FreeSDN off, and FreeSDN got in again with the configuration
+    from before it. That holds an alias an admin saved and never applied, and the next load of
+    the aliases counted it as known to be safe. ``since``: who saved while that rule loaded."""
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    box.firewall.while_loading = _admin_saves(box) if since == "somebody" else None
+    with pytest.raises(AdapterError):
+        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("block"))
+    if since == "somebody":
+        blocks = {i for i, made in box.firewall.saved.items() if made["action"] == "block"}
+        (own,) = blocks - {_THEIRS}
+        del box.firewall.saved[own]
+        box.firewall.keep(ADMIN, ADMINS_SAVE)
+    assert box.firewall.lets_freesdn_in() and _THEIRS in box.firewall.saved
+    fill = await _filling(box, door)
+    sent = len(box.firewall.calls)
+
+    assert "not loaded yet: alias office." in await _why_not(fill)
+    assert _loads(box, sent) == [] and box.firewall.lets_freesdn_in()
+
+
+# ── loads that fill the alias tables besides FreeSDN's own of them (E1032, E1033) ──
+
+
+@pytest.mark.parametrize("door", ["a-page-rule", "a-nat-rule", "a-staged-nat-load", "ipsec"])
+async def test_before_26_1_each_load_of_the_rules_asks_about_an_alias(box, door: str) -> None:
+    """E1032: up to 25.7 OPNsense fills the alias tables with every reload of its rules. FreeSDN
+    asked before a load of the aliases only, so a rule from the page (or an IPsec apply) loaded
+    the alias somebody had saved, and FreeSDN was out."""
+    box.firewall.has_timer = box.firewall.before_26_1 = True
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    if door == "ipsec":
+
+        async def make() -> Any:
+            return await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+
+    elif door == "a-staged-nat-load":
+        await _staged_rule(box, HARMLESS)
+        load = await _stage(box, SOURCE_NAT_LOAD, {})
+
+        async def make() -> Any:
+            return await _press_apply(box, load)
+
+    else:
+
+        async def make() -> Any:
+            return await _load_from(box, door)
+
+    saves = len(box.firewall.history)
+
+    why = await _why_not(make)
+
+    assert "not loaded yet: alias office." in why and "press Apply there or undo it" in why
+    assert box.firewall.lets_freesdn_in() and len(box.firewall.history) == saves
+    box.firewall.saved[_THEIRS]["action"] = "pass"
+    box.firewall.load_rules()
+    await make()
+    assert box.firewall.lets_freesdn_in()
+
+
+_PEER = WireGuardPeerRequest(
+    name="laptop",
+    public_key="cGVlcnB1YmxpY2tleWZvcnRlc3RzMDAwMDAwMDAwMDA=",
+    tunnel_address="198.51.100.130/32",
+).model_dump()
+_WIREGUARD = ["a-peer", "a-staged-apply", "a-start", "a-staged-start"]
+
+
+async def _wireguard(f: Any, door: str) -> Callable[..., Awaitable[Any]]:
+    """A change to WireGuard from there, each time it is called."""
+    pages, about = f.pages, (f.id, f.org.id)
+    if door == "a-peer":
+        return lambda confirmed=False: pages.create_live_wireguard_peer(
+            *about, _PEER, confirm_cut_off=confirmed
+        )
+    if door == "a-start":
+        return lambda confirmed=False: pages.control_live_service(
+            *about, "wireguard", "start", confirm_cut_off=confirmed
+        )
+    if door == "a-staged-start":
+        change = await _stage(f, "opnsense.services.start", {}, target_id="wireguard")
+    else:
+        change = await _stage(f, "opnsense.vpn.wireguard.apply", {})
+    return lambda confirmed=False: _press_apply(f, change, confirmed=confirmed)
+
+
+def _wireguard_loads(f: Any) -> list[str]:
+    return [call for call in f.firewall.calls if call in _WIREGUARD_LOADS]
+
+
+@pytest.mark.parametrize("has_timer", [True, False], ids=["26.1", "from-26.7"])
+@pytest.mark.parametrize("door", _WIREGUARD)
+async def test_a_wireguard_change_asks_before_it_fills_an_alias(
+    box, door: str, has_timer: bool
+) -> None:
+    """E1033: OPNsense follows a change to WireGuard with a full reload of its rules and
+    aliases. A peer made on the page loaded the alias an admin had saved and not applied, and
+    FreeSDN was out, with nothing to put back. A staged one stays under Pending changes."""
+    box.firewall.has_timer = has_timer
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    change = await _wireguard(box, door)
+    saves = len(box.firewall.history)
+
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
+        await change()
+
+    why = str(asked.value)
+    assert "not loaded yet: alias office." in why and "press Apply there or undo it" in why
+    assert _wireguard_loads(box) == [] and len(box.firewall.history) == saves
+    assert box.firewall.lets_freesdn_in() and await _alerts(box) == []
+    if "staged" in door:
+        staged = await _rows(box, "opnsense.vpn.wireguard.apply", "opnsense.services.start")
+        assert [row.status for row in staged] == ["pending"]
+    box.firewall.saved[_THEIRS]["action"] = "pass"
+
+    await change(confirmed=True)
+
+    assert box.firewall.running[_THEIRS]["content"] == _NOT_LOADED["added-to-a-block-list"][1]
+    assert await _alerts(box) == []
+
+
+async def test_a_change_with_two_reasons_to_ask_names_both(box) -> None:
+    """E1033: one yes goes for the rule that cut FreeSDN off and for the alias."""
+    await _page_cut_off(box)
+    await _resolve(box)
+    box.firewall.saved["office"] = {
+        **{"name": "office", "type": "host", "enabled": "1", "table": True, "action": "pass"},
+        "content": "192.0.2.50",
+    }
+
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
+        await (await _wireguard(box, "a-peer"))()
+
+    assert "direct.gateway.firewall_rule create of " in str(asked.value)
+    assert "not loaded yet: alias office." in str(asked.value)
+
+
+@pytest.mark.parametrize("door", _WIREGUARD)
+async def test_a_wireguard_change_that_cuts_freesdn_off_is_said(box, door: str) -> None:
+    """E1033: an admin's saved rule went live with a change to WireGuard. That was reported as
+    done, with no alert, and FreeSDN could not reach the firewall any more. Nothing is put
+    back, and the text does not say so."""
+    _admin_blocks(box)()
+    change = await _wireguard(box, door)
+
+    with pytest.raises((AdapterError, HTTPException)) as failed:
+        await change()
+
+    said = str(getattr(failed.value, "detail", failed.value))
+    assert "cannot reach the firewall over a new connection since a WireGuard change" in said
+    assert "Nothing was put back" in said and not box.firewall.lets_freesdn_in()
+    (alert,) = await _firing(box)
+    assert alert.severity == "critical" and "Nothing was put back" in alert.message
+    assert "a person who may change the firewall resolves the alert" in alert.message
+    if door == "a-peer":
+        (row,) = await _rows(box, "direct.gateway.wireguard.peer")
+        assert row.status == "reconciliation_required"
+    if "staged" in door:
+        (row,) = await _rows(box, "opnsense.vpn.wireguard.apply", "opnsense.services.start")
+        assert row.status == "failed" and "Nothing was put back" in row.failure_reason
+    # Let in at the console, the firewall holds that rule still: the next one asks.
+    box.firewall.filter_on = False
+    assert "a saved change FreeSDN does not know" in await _why_not(
+        await _wireguard(box, "a-peer")
+    )
+
+
+async def test_a_lost_answer_of_a_wireguard_change_is_looked_after_too(box, monkeypatch) -> None:
+    """E1033: OPNsense loads the rules before it answers."""
+    _admin_blocks(box)()
+    answer = box.firewall.answer
+
+    def _loses_it(request: httpx.Request) -> httpx.Response:
+        answered = answer(request)
+        if request.url.path in _WIREGUARD_LOADS:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return answered
+
+    monkeypatch.setattr(box.firewall, "answer", _loses_it)
+    change = await _wireguard(box, "a-staged-apply")
+
+    with pytest.raises(HTTPException, match="since a WireGuard change"):
+        await change()
+
+    assert len(await _firing(box)) == 1
+
+
+class _OtherSide:
+    """The gateway at the other end of a tunnel: it takes everything."""
+
+    async def __aenter__(self) -> _OtherSide:
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        return None
+
+    async def push_vpn_config(self, _mac: str, _config: Any) -> AdapterResult:
+        return AdapterResult.ok({"configured": True})
+
+    async def remove_vpn_config(self, *_args: Any, **_kwargs: Any) -> AdapterResult:
+        return AdapterResult.ok()
+
+
+async def _a_tunnel(f: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    """A WireGuard tunnel between this firewall and another gateway, and what writes it."""
+    other = Controller(
+        site_id=f.site.id,
+        name="branch",
+        controller_type="opnsense",
+        host="192.0.2.2",
+        port=443,
+    )
+    f.db.add(other)
+    await f.db.flush()
+    sides = [
+        Device(
+            name=name,
+            site_id=f.site.id,
+            controller_id=controller_id,
+            device_type="gateway",
+            mac_address=mac,
+            status="online",
+        )
+        for name, controller_id, mac in (
+            ("edge", f.id, "00:00:5e:00:53:01"),
+            ("branch", other.id, "00:00:5e:00:53:02"),
+        )
+    ]
+    f.db.add_all(sides)
+    await f.db.commit()
+
+    def _adapter(_self: Any, device: Any, *_args: Any) -> Any:
+        if device.id != sides[0].id:
+            return _OtherSide()
+        adapter: Any = adapter_registry.create_adapter()
+
+        async def _opens() -> None:
+            f.firewall.connect(adapter.client)
+
+        monkeypatch.setattr(adapter.client, "connect", _opens)
+        return adapter
+
+    async def _removes(self: Any, *_args: Any, **_kwargs: Any) -> AdapterResult:
+        await self.client.apply_wireguard_changes(force=True)
+        return AdapterResult.ok()
+
+    monkeypatch.setattr(VPNOrchestrationService, "_gateway_adapter", _adapter)
+    monkeypatch.setattr(_Adapter, "remove_vpn_config", _removes)
+    monkeypatch.setattr(_Adapter, "side_renamed", AsyncMock(return_value=None))
+    tunnel = SimpleNamespace(
+        id=uuid4(),
+        organization_id=f.org.id,
+        site_a_id=f.site.id,
+        site_b_id=f.site.id,
+        gateway_a_device_id=sides[0].id,
+        gateway_b_device_id=sides[1].id,
+        config_a={"vpn_type": "wireguard", "server": {"name": "hq"}, "peer": {"name": "branch"}},
+        config_b={"vpn_type": "wireguard"},
+        error_message=None,
+    )
+    return VPNOrchestrationService(f.db), tunnel
+
+
+@pytest.mark.parametrize("what", ["push", "removal"])
+async def test_a_tunnel_is_refused_on_both_sides_while_an_alias_waits(
+    box, monkeypatch, what: str
+) -> None:
+    """E1033: a tunnel's push or removal reloads the firewall as well, and nobody can be asked
+    there: refused before the first side is written, with what waits and what to do."""
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    tunnels, tunnel = await _a_tunnel(box, monkeypatch)
+    saves = len(box.firewall.history)
+
+    write = tunnels._push_to_gateways if what == "push" else tunnels._remove_from_gateways
+    assert await write(tunnel) is False
+
+    said = tunnel.error_message
+    assert "not loaded yet: alias office." in said and "press Apply there or undo it" in said
+    assert "on the gateway's own page, where that can be confirmed" in said
+    assert _wireguard_loads(box) == [] and len(box.firewall.history) == saves
+    rows = await _rows(box, f"direct.vpn.s2s.{what}")
+    assert not [row for row in rows if row.status == "applied"]
+    box.firewall.saved[_THEIRS]["action"] = "pass"
+    box.firewall.load_rules()
+    assert await write(tunnel) is True, tunnel.error_message
+
+
+@pytest.mark.parametrize("what", ["push", "removal"])
+async def test_a_tunnel_keeps_its_result_when_freesdn_is_out_and_an_alert_says_so(
+    box, monkeypatch, what: str
+) -> None:
+    """E1033: an admin's saved rule went live with a tunnel's push, and nothing said that
+    FreeSDN was out. The tunnel stands: its other side has it too."""
+    _admin_blocks(box)()
+    tunnels, tunnel = await _a_tunnel(box, monkeypatch)
+
+    write = tunnels._push_to_gateways if what == "push" else tunnels._remove_from_gateways
+    assert await write(tunnel) is True, tunnel.error_message
+
+    assert not box.firewall.lets_freesdn_in()
+    (alert,) = await _firing(box)
+    assert "since a WireGuard change" in alert.message and "Nothing was put back" in alert.message
+
+
+async def test_an_alias_saved_meanwhile_does_not_stop_the_undo_of_a_push(box, monkeypatch) -> None:
+    """E1033: the push filled the tables already, and half a tunnel would be left."""
+    tunnels, tunnel = await _a_tunnel(box, monkeypatch)
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    side = await box.db.get(Controller, box.id)
+
+    async def _why(**how: Any) -> str | None:
+        adapter = adapter_registry.create_adapter()
+        return await tunnels._rules_wait_there(tunnel, None, side, adapter, **how)
+
+    assert "alias office" in str(await _why())
+    assert await _why(undoes=True) is None
+
+
+# ── what is known after a lockout (E991 to E993, E1012 to E1014) ─────────────
+
+
+@pytest.mark.parametrize("door", ["a-page-rule", "a-staged-load"])
+async def test_a_load_goes_back_to_the_entry_that_was_looked_at(box, monkeypatch, door) -> None:
+    """E991: FreeSDN found that the newest entry is the one it got in with, and read the newest
+    again for the change itself. An admin who restored the entry with the blocking rule in
+    between was gone back to, and FreeSDN stayed out."""
+    lost = await _the_newest_is_lost(box, "its-own-load-is-kept", monkeypatch)
+    owner, name = firewall_service, "_ask_without_a_way_back"
+    if door == "a-staged-load":
+        owner, name = GatewayOpnsenseFirewallService, "_newest_with_none_waiting"
+    look = getattr(owner, name)
+
+    async def _restored_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        if door == "a-page-rule":
+            await look(*args, **kwargs)
+        _an_admin_restores(box, lost)
+        return None if door == "a-page-rule" else await look(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, _restored_meanwhile)
+
+    with pytest.raises((HTTPException, AdapterError), match="loaded the previous rules"):
+        await _load_from(box, door)
+
+    assert box.firewall.lets_freesdn_in() and _THEIRS in box.firewall.saved
+
+
+async def test_the_entry_a_load_went_back_to_is_known_without_a_change(box, monkeypatch) -> None:
+    """E992: a load that started nothing of FreeSDN's own went back to the newest entry, and
+    that was not noted: every later load was refused although FreeSDN got in with that one and
+    it is what is saved."""
+    await _the_newest_is_lost(box, "nothing-of-its-own", monkeypatch)
+
+    await _load_from(box, "a-page-rule")
+
+    assert len(box.firewall.running) == 1
+    assert [alert.status for alert in await _alerts(box)] == ["firing"]
+
+
+@pytest.mark.parametrize("answer", [403, 500])
+async def test_a_history_that_is_not_readable_is_named_as_the_reason(
+    box, monkeypatch, answer: int
+) -> None:
+    """E993: with a known entry to go back to and no history to find it in, the refusal said
+    that what FreeSDN would put back can cut it off again. It does not know."""
+    await _the_newest_is_lost(box, "its-own-load-is-kept", monkeypatch)
+    box.firewall.history_readable, box.firewall.refuses_history = False, answer
+    sent = len(box.firewall.calls)
+
+    why = await _why_not(lambda: _load_from(box, "a-page-rule"))
+
+    assert "configuration history" in why and "can hold what did that" not in why
+    assert ("Diagnostics: Configuration History" in why) is (answer == 403)
+    assert _loads(box, sent) == []
+    box.firewall.history_readable = True
+    await _load_from(box, "a-page-rule")
+
+
+async def test_a_refusal_does_not_send_to_a_load_that_is_gone(box, monkeypatch) -> None:
+    """E1014: FreeSDN found that its rule runs already, and discarded the load that waited for
+    it. The refusal of that same load said to apply it again."""
+    await _the_newest_is_lost(box, "its-own-load-is-kept", monkeypatch)
+    await _staged_rule(box, HARMLESS)
+    load = (await _the_load(box)).id
+    box.firewall.load_rules()  # Apply in OPNsense
+
+    why = await _why_not(lambda: _press_apply(box, load))
+
+    assert "resolves the alert about it" in why
+    assert await _rows(box, LOAD, status="pending") == []
+    assert "under Pending changes again" not in why and "gone from Pending changes" in why
+
+
+@pytest.mark.parametrize("where", ["on-the-firewall", "on-the-gateways-page"])
+async def test_the_way_back_can_be_restored_by_hand(box, monkeypatch, where: str) -> None:
+    """E1038: once the entry FreeSDN got in with is the saved configuration again, a change goes
+    out. FreeSDN's own page restores it as ``revertBackup``, and only OPNsense's
+    ``revert_backup`` was known."""
+    before = box.firewall.newest
+    _an_admin_restores(box, await _the_newest_is_lost(box, "its-own-load-is-kept", monkeypatch))
+    why = await _why_not(lambda: _load_from(box, "a-page-rule"))
+    assert "can hold what did that" in why
+    if where == "on-the-firewall":
+        box.firewall.saved = {}
+        box.firewall.keep(ADMIN, f"/api/core/backup/revert_backup/{before} made changes")
+    else:
+        await box.pages.revert_live_backup(box.id, box.org.id, before)
+        assert f"/revertBackup/{before}" in box.firewall.history[-1][2]
+    assert box.firewall.saved == {}
+
+    await _load_from(box, "a-page-rule")
+
+    assert box.firewall.lets_freesdn_in()
+
+
+async def test_the_load_of_port_forwards_is_not_called_gone(box, monkeypatch) -> None:
+    """E1036: refused after a lockout and still under Pending changes, it was said to be gone:
+    FreeSDN looked for the load of the source NAT rules."""
+    _an_admin_restores(box, await _the_newest_is_lost(box, "its-own-load-is-kept", monkeypatch))
+    load = await _stage(box, "opnsense.nat.port_forward_apply", {})
+
+    why = await _why_not(lambda: _press_apply(box, load, confirmed=True))
+
+    assert "apply the load under Pending changes again" in why and "gone from" not in why
+    (row,) = await _rows(box, "opnsense.nat.port_forward_apply")
+    assert row.status == "pending"
+
+
+async def test_a_record_a_person_settled_meanwhile_opens_no_new_alert(box, monkeypatch) -> None:
+    """E1013: the firewall is read between the look at what is recorded and the look whether
+    its alert is open. A person who resolved it then got a new critical alert, about nothing."""
+    history = firewall_service.FILTER_HISTORY
+    await load_cut_off(box.db, box.id, history, "LOAD_NOT_PUT_BACK", "It cut off.", [])
+    look = firewall_service.load_or_alert
+
+    async def _resolved_meanwhile(*args: Any) -> bool:
+        await _resolve(box)
+        return await look(*args)
+
+    monkeypatch.setattr(firewall_service, "load_or_alert", _resolved_meanwhile)
+
+    await _asked(box, "ipsec", monkeypatch)
+
+    assert [alert.status for alert in await _alerts(box)] == ["resolved"]
+
+
+async def test_time_does_not_resolve_the_record_of_a_lockout(box) -> None:
+    """E1012: with Auto-resolve on for their rule, each pass resolved such an alert and
+    announced that, and the next refused change opened it again."""
+    history = firewall_service.FILTER_HISTORY
+    await load_cut_off(box.db, box.id, history, "LOAD_NOT_PUT_BACK", "It cut off.", [])
+    (alert,) = await _firing(box)
+    rule = await box.db.get(AlertRule, alert.rule_id)
+    rule.auto_resolve, rule.auto_resolve_after_seconds = True, 60
+    alert.last_occurrence_at = datetime.now(UTC) - timedelta(hours=1)
+    await box.db.commit()
+
+    resolved = await AlertRuleService(box.db).auto_resolve_alerts(box.org.id)
+
+    assert resolved == 0 and len(await _firing(box)) == 1

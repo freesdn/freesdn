@@ -465,7 +465,7 @@ export default function CameraDisplayWall() {
 
             {/* Layout selector */}
             <Select value={layout} onValueChange={(v) => setLayout(v as WallLayout)}>
-              <SelectTrigger aria-label={t('common:WallToolbar.layout')} className="w-[85px] h-8 shrink-0 text-xs bg-white/5 border-white/10 text-white">
+              <SelectTrigger aria-label={t('common:WallToolbar.layout')} className="w-auto min-w-[85px] h-8 shrink-0 text-xs bg-white/5 border-white/10 text-white">
                 <LayoutGrid className="h-3.5 w-3.5 mr-1.5" />
                 <SelectValue />
               </SelectTrigger>

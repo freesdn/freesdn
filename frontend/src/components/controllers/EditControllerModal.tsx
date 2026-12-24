@@ -94,7 +94,7 @@ const buildSchema = (t: (key: string) => string) =>
     use_ssl: z.boolean(),
     verify_ssl: z.boolean(),
     sync_enabled: z.boolean(),
-    sync_interval_seconds: z.coerce.number().int().min(60, t('EditControllerModal.validation.minSeconds')),
+    sync_interval_seconds: z.coerce.number().int().min(60, t('EditControllerModal.validation.minSeconds')).max(86400),
     is_active: z.boolean(),
     secret: z.string(),
   });
@@ -323,7 +323,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
               <FormItem>
                 <FormLabel>{t('EditControllerModal.fields.syncInterval')}</FormLabel>
                 <FormControl>
-                  <Input type="number" min={60} {...field} />
+                  <Input type="number" min={60} max={86400} {...field} />
                 </FormControl>
                 <FormDescription>
                   {syncFloor === undefined

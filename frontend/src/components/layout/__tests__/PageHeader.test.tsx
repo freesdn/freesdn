@@ -111,12 +111,12 @@ describe('PageHeader', () => {
     expect(screen.getByTestId('custom-actions')).toBeInTheDocument();
   });
 
-  it('keeps a truncated title readable on hover and hides the decorative icon', () => {
+  it('gives a long title a second line, the full text on hover, and hides the decorative icon', () => {
     const title = 'Gateway core-fw-01.branch-office-west.example.internal configuration';
     render(<PageHeader title={title} icon={Server} />);
     const heading = screen.getByRole('heading', { level: 1 });
     expect(heading).toHaveAccessibleName(title);
-    expect(heading.querySelector('span.truncate')).toHaveAttribute('title', title);
+    expect(heading.querySelector('span.line-clamp-2')).toHaveAttribute('title', title);
     expect(heading.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 

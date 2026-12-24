@@ -31,35 +31,27 @@ from app.modules.cameras.event_types import MOTION, PUSH_ALERT_TYPES, normalize_
 from app.tasks.base import async_task
 
 
-def _isapi_nvrs(nvr_model: Any) -> Any:
-    """The NVRs the Hikvision-ISAPI periodic tasks can talk to.
-
-    The health poll (every minute) and the alert ingest (every 30 s) build a
-    HikvisionAdapter for whatever NVR they are handed, but onboarding records
-    ONVIF and other vendors' recorders too (``device_type`` "onvif"; the
-    interactive paths pick the adapter by vendor). Every such NVR was sent
-    ISAPI requests with its stored login twice a minute, failing each time.
-    Rows that predate vendor detection carry the column default "hikvision".
-    """
-    return or_(nvr_model.device_type.is_(None), func.lower(nvr_model.device_type) == "hikvision")
-
-
 async def _polled_nvr_ids(session: Any, nvr_model: Any) -> list[Any]:
     """The ISAPI NVRs the periodic tasks poll, minus deleted sites and organizations
-    that switched the Cameras module off (disabling a module stops its polling)."""
+    that switched the Cameras module off (disabling a module stops its polling).
+
+    The health poll (every minute) and the alert ingest (every 30 s) build a
+    HikvisionAdapter for whatever NVR they are handed, but onboarding records ONVIF and
+    other vendors' recorders too. Every such NVR was sent ISAPI requests with its stored
+    login twice a minute, failing each time (``polled_over_isapi``).
+    """
+    from app.modules.cameras.service import polled_over_isapi
     from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
 
-    rows = (
-        await session.execute(
-            select(nvr_model.id, nvr_model.organization_id).where(
-                nvr_model.deleted_at.is_(None),
-                _isapi_nvrs(nvr_model),
-                site_not_deleted(nvr_model.site_id),
-            )
-        )
-    ).all()
-    disabled = await orgs_with_module_disabled(session, "cameras", {org for _, org in rows})
-    return [nvr_id for nvr_id, org in rows if org not in disabled]
+    rows = await session.execute(
+        select(
+            nvr_model.id, nvr_model.organization_id, nvr_model.device_type, nvr_model.vendor
+        ).where(nvr_model.deleted_at.is_(None), site_not_deleted(nvr_model.site_id))
+    )
+    polled = [row for row in rows.all() if polled_over_isapi(row)]
+    orgs = {row.organization_id for row in polled}
+    disabled = await orgs_with_module_disabled(session, "cameras", orgs)
+    return [row.id for row in polled if row.organization_id not in disabled]
 
 
 def _isapi_standalone_cameras(camera_model: Any) -> Any:
@@ -1186,6 +1178,19 @@ async def _export_evidence(archive_id: UUID, claim: _EvidenceClaim) -> dict[str,
             drop_partial()
             arch.status = "failed"
             arch.error = f"NVR host refused: {refused}"[:500]
+            await session.commit()
+            claim.finished = True
+            return {"archive_id": str(archive_id), "status": "failed"}
+        # Only Hikvision's adapter exports. Its requests and the login went to any other
+        # recorder as well, and the hold failed with what that made of them (E1198). One
+        # without a vendor, or whose vendor and type disagree, is still tried: a hold given
+        # up loses footage. "ONVIF" is no maker: the import stores it for any recorder it
+        # reached that way, also for a Hikvision that missed its own sign-in.
+        named = (nvr.vendor or "").strip().lower()
+        if named not in ("", "onvif") and "hikvision" not in f"{named} {nvr.device_type}".lower():
+            drop_partial()
+            arch.status = "failed"
+            arch.error = "This recorder does not offer footage exports"
             await session.commit()
             claim.finished = True
             return {"archive_id": str(archive_id), "status": "failed"}

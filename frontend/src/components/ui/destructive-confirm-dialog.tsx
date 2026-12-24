@@ -43,6 +43,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useUIStore } from '@/stores';
+import { useAuthStore } from '@/stores/authStore';
 
 export interface DestructiveConfirmDialogProps {
   open: boolean;
@@ -57,7 +58,7 @@ export interface DestructiveConfirmDialogProps {
   confirmLabel: string;
   /** Called when the operator types the right value and clicks confirm. */
   onConfirm: () => void;
-  /** Disabled state for the confirm button (e.g. mutation in flight). */
+  /** The request runs: the dialog can neither be confirmed again nor closed. */
   isPending?: boolean;
   /**
    * Whether this confirms a DEVICE write that the backend refuses while
@@ -85,6 +86,8 @@ export function DestructiveConfirmDialog({
   const [typed, setTyped] = useState('');
   const readOnlyMode = useUIStore((s) => s.readOnlyMode);
   const blockedByReadOnly = readOnlyAware && readOnlyMode;
+  // Only a super admin may switch the mode (system.py); for anyone else the link led to a page that refuses it.
+  const maySwitchMode = useAuthStore((s) => !s.user || s.user.is_superuser);
 
   // Reset the typed value whenever the dialog opens/closes so a
   // previous attempt doesn't pre-arm the next one.
@@ -95,7 +98,8 @@ export function DestructiveConfirmDialog({
   const matches = typed === confirmationText && confirmationText.length > 0;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // The question stays while its request runs: closed, it would look cancelled although the server goes on.
+    <Dialog open={open} onOpenChange={(next) => { if (!isPending) onOpenChange(next); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-destructive">
@@ -110,13 +114,15 @@ export function DestructiveConfirmDialog({
             <Eye className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
               {t('DestructiveConfirmDialog.readOnly.message')}{' '}
-              <Link
-                to="/settings/access"
-                onClick={() => onOpenChange(false)}
-                className="font-semibold underline underline-offset-2"
-              >
-                {t('DestructiveConfirmDialog.readOnly.link')}
-              </Link>
+              {maySwitchMode && (
+                <Link
+                  to="/settings/access"
+                  onClick={() => onOpenChange(false)}
+                  className="font-semibold underline underline-offset-2"
+                >
+                  {t('DestructiveConfirmDialog.readOnly.link')}
+                </Link>
+              )}
             </span>
           </div>
         ) : (
@@ -139,7 +145,7 @@ export function DestructiveConfirmDialog({
           </div>
         )}
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={isPending} onClick={() => onOpenChange(false)}>
             {t('DestructiveConfirmDialog.cancel')}
           </Button>
           <Button

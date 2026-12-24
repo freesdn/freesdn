@@ -220,6 +220,18 @@ async def review_state(adapter: Any, body: FirewallReviewRequest) -> dict[str, A
                 raise HTTPException(
                     400, detail=f"These settings do not suit a rule of the type {kind!r}"
                 ) from None
+            # An empty value is left out of what is sent and of what is compared afterwards:
+            # the rule kept its source and the change was reported as verified (E917).
+            emptied = [k for k, v in sent.items() if v == "" and k in rules[pos]]
+            if emptied:
+                raise HTTPException(
+                    400,
+                    detail=(
+                        f"An empty value does not clear {', '.join(emptied)} of rule {pos}; "
+                        "nothing was sent. Leave a field out to keep it. To remove it, delete "
+                        "the rule and create it again without it."
+                    ),
+                )
             rules[pos].update(_rule(sent))
         elif body.action == "options":
             assert body.options is not None
@@ -245,7 +257,9 @@ async def review_state(adapter: Any, body: FirewallReviewRequest) -> dict[str, A
 async def apply_firewall(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise confirmation_required("Firewall operation requires explicit confirmation")
+        raise confirmation_required(
+            "Firewall operation requires explicit confirmation", confirm_with="confirmed"
+        )
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -370,7 +384,9 @@ class HypervisorFirewallOperationService:
             # A second question: ``confirmed`` alone does not answer it.
             raise HTTPException(409, detail="Confirm the operation and independent recovery access")
         if body.confirmed is not True:
-            raise confirmation_required("Confirm the operation and independent recovery access")
+            raise confirmation_required(
+                "Confirm the operation and independent recovery access", confirm_with="confirmed"
+            )
         change = await self.ops._record(
             controller_id,
             body.request_id,

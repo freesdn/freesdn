@@ -40,7 +40,7 @@ from app.services.release_signing import parse_agent_version as backend_parse
 #: only ``backend/`` anyway -- so the comparison would have raised locally and
 #: skipped silently in CI, proving nothing. Edit one table and its own suite
 #: fails on this digest.
-VECTORS_DIGEST = "b327c7685df09869"
+VECTORS_DIGEST = "5290e2919dd360f6"
 
 #: The shared grammar, as behaviour rather than implementation. Each entry is
 #: (version_string, expected_normalised_tuple).
@@ -58,9 +58,14 @@ VECTORS: list[tuple[str, tuple[int, ...]]] = [
     # a leading v is permitted by the release schema, so it must not explode
     ("v2.0.0", (2,)),
     ("V2.0.1", (2, 0, 1)),
-    # pre-release / build suffixes read as their numeric prefix
-    ("2.0.0-beta", (2,)),
+    # a pre-release is below its version and above every older one (E1139)
+    ("2.0.0-beta", (1, 10**9, 2)),
+    ("1.0.6-alpha", (1, 0, 5, 10**9, 1)),
+    ("1.0.6-beta.2", (1, 0, 5, 10**9, 2, 2)),
+    ("1.0.6-rc.1", (1, 0, 5, 10**9, 3, 1)),
+    # what was built says nothing about the order
     ("1.4.2+build7", (1, 4, 2)),
+    ("1.4.2+build-7", (1, 4, 2)),
     # a digit is 0 to 9: a superscript two is one for isdigit(), and int() refuses it
     ("1.0.²", (1,)),
     ("²", ()),
@@ -82,6 +87,15 @@ ORDERING: list[tuple[str, str]] = [
     ("1.0.4", "1.1.0"),
     ("1.9.9", "2.0.0"),
     ("1.0.0", "v2.0.0"),
+    # An agent on a pre-release takes the final version, and no older one (E1139)
+    ("1.0.6-beta.2", "1.0.6"),
+    ("1.0.6-beta", "1.0.6"),
+    ("2.0.0-rc.1", "2.0.0"),
+    ("1.0.5", "1.0.6-alpha"),
+    ("1.0.5.9", "1.0.6-alpha"),
+    ("1.0.6-alpha.9", "1.0.6-beta"),
+    ("1.0.6-beta.2", "1.0.6-beta.10"),
+    ("1.0.6-beta.10", "1.0.6-rc.1"),
 ]
 
 

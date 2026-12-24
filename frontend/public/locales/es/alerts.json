@@ -24,6 +24,7 @@
       "placeholder": "Buscar alertas por título, descripción o fuente…"
     },
     "filters": {
+      "acknowledged": "Reconocidas",
       "severityPlaceholder": "Gravedad",
       "allSeverities": "Todas las gravedades",
       "critical": "Crítica",
@@ -75,6 +76,7 @@
       "activeRules_one": "{{count}} regla activa"
     },
     "detail": {
+      "stillToSettle": "Resolvió esta alerta una automatización, o alguien que no puede cambiar el firewall. FreeSDN sigue teniendo en cuenta lo que indica y puede rechazar cambios en este firewall. Cuando esté solucionado, resuelve la alerta aquí. Para ello hace falta acceso de escritura al firewall.",
       "status": "Estado",
       "source": "Fuente",
       "description": "Descripción",
@@ -93,6 +95,7 @@
       "confirm": "Confirmar silenciamiento"
     },
     "ruleDetail": {
+      "suppressionReason": "Motivo",
       "occurrences": "Ocurrencias",
       "notificationsSent": "Notificaciones enviadas",
       "acknowledged": "Reconocida",
@@ -144,6 +147,7 @@
       "incidentsUpdated_other": "{{count}} actualizados"
     },
     "status": {
+      "still_to_settle": "Resuelta, sin zanjar",
       "firing": "Activa",
       "acknowledged": "Reconocida",
       "resolved": "Resuelta",

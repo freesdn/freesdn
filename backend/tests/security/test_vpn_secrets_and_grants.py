@@ -56,6 +56,9 @@ Four defects around VPN secrets and who is allowed to reach what.
 from __future__ import annotations
 
 import inspect
+import uuid
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -504,16 +507,37 @@ def test_the_ai_bridge_threads_the_site_grant() -> None:
     assert "accessible_site_ids=" in _code(ai_bridge._make_handler)
 
 
-def test_it_only_restricts_a_site_limited_caller() -> None:
+async def test_it_only_restricts_a_site_limited_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     An org admin has no grant rows; passing an empty set for them would be
     fail-closed to nothing and break Fabric for the people who use it most.
     """
     from app.core.fabric import ai_bridge
+    from app.core.fabric.executor import operation_executor
 
-    code = _code(ai_bridge._make_handler)
-    assert 'getattr(user, "is_site_limited", False)' in code
-    assert "else None" in code
+    given: list[object] = []
+
+    async def _execute(_op: object, ctx: Any) -> SimpleNamespace:
+        given.append(ctx.accessible_site_ids)
+        return SimpleNamespace(to_dict=dict)
+
+    monkeypatch.setattr(operation_executor, "execute", _execute)
+    run = ai_bridge._make_handler(SimpleNamespace(op_id="test.op"))
+    org, site = uuid.uuid4(), uuid.uuid4()
+    admin = SimpleNamespace(
+        organization_id=org, id=uuid.uuid4(), is_site_limited=False, accessible_site_ids=set()
+    )
+    limited = SimpleNamespace(
+        organization_id=org,
+        id=uuid.uuid4(),
+        is_site_limited=True,
+        accessible_site_ids={site},
+    )
+
+    await run(admin, None)
+    await run(limited, None)
+
+    assert given == [None, {site}]
 
 
 def test_the_http_path_still_threads_it() -> None:

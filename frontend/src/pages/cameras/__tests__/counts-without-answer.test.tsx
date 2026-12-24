@@ -51,7 +51,7 @@ it('the NVR channel counts read "-" when the channel list could not be read', as
 it('a Proxmox node shows "-" for guest counts without an answer', () => {
   const src = readFileSync(join(__dirname, '..', '..', 'hypervisor', 'HypervisorPage.tsx'), 'utf8');
   expect(src).toContain("const qemuRatio = vmsUnknown ? '-' : `${runningQemu}/${nodeQemu.length}`;");
-  expect(src).toContain('vmsUnknown={vmsLoading || vmsError}');
-  expect(src).toContain('ctsUnknown={ctsLoading || ctsError}');
+  expect(src).toContain('vmsUnknown={vmsLoading || !!vmsError}');
+  expect(src).toContain('ctsUnknown={ctsLoading || !!ctsError}');
   expect(src).toContain('count: vmsUnknown ? undefined : nodeQemu.length');
 });

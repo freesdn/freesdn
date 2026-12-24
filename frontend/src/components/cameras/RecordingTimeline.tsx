@@ -24,6 +24,8 @@ import { RECORDING_KIND_STYLE, UNKNOWN_RECORDING_STYLE, recordingKindStyle } fro
 import { recorderClockNote } from '@/lib/recorderClockNote';
 import { Clock, ZoomIn, ZoomOut } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { loadFailureText } from '@/lib/api/errors';
+import { StaleReadBanner } from '@/components/ui/empty-state';
 import { camerasApi } from '@/lib/api';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 
@@ -130,7 +132,7 @@ export function RecordingTimeline({
   // Fetch recordings · query for the same playhead-anchored window. Bucket the
   // playhead to the hour so the queryKey doesn't churn on every tick.
   const playheadHourBucket = playheadMs !== null ? Math.floor(playheadMs / (60 * 60 * 1000)) : null;
-  const { data: recordingsData, isError, isLoading } = useQuery({
+  const read = useQuery({
     queryKey: ['camera-recordings-timeline', cameraId, rangePreset, playheadHourBucket],
     queryFn: async () => {
       const now = Date.now();
@@ -153,9 +155,11 @@ export function RecordingTimeline({
     },
     refetchInterval: pollUntilFinal(60_000),
   });
+  const { data: recordingsData, isLoading } = read;
 
   // Segments arrive in FreeSDN's time already; the note says when the recorder's clock was allowed for.
   const clockNote = recorderClockNote(recordingsData?.recorder_clock, t);
+  const failure = loadFailureText(read.error, t('RecordingTimeline.errors.loadFailed'));
 
   const segments: RecordingSegment[] = useMemo(() => {
     const segs = recordingsData?.segments;
@@ -511,9 +515,9 @@ export function RecordingTimeline({
         )}
 
         {/* Empty / error state */}
-        {isError ? (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-destructive">
-            {t('RecordingTimeline.errors.loadFailed')}
+        {read.isError && !recordingsData ? (
+          <div role="alert" className="absolute inset-0 flex items-center justify-center px-2 text-xs text-destructive">
+            <span className="truncate" title={failure}>{failure}</span>
           </div>
         ) : isLoading ? (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
@@ -532,6 +536,7 @@ export function RecordingTimeline({
           </div>
         )}
       </div>
+      <StaleReadBanner show={read.isError && !!recordingsData} updatedAt={read.dataUpdatedAt} onRetry={() => void read.refetch()} className="mt-1" />
       {clockNote && <p className="mt-1 text-[11px] text-muted-foreground">{clockNote}</p>}
       {segments.length >= TIMELINE_LIMIT && <p className="mt-1 text-[11px] text-muted-foreground">{t('recordingLimit.range', { count: TIMELINE_LIMIT })}</p>}
     </div>

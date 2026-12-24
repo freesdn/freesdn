@@ -252,10 +252,10 @@ def scheduler(tmp_path, monkeypatch):
                     await bounded_wait(f.a_saved)
 
     async def owned_storage(self, *_args):
-        return LocalStorageBackend({"path": str(f.root)}), None
+        return "local", {"path": str(f.root)}, None
 
     monkeypatch.setattr(tasks, "AsyncSessionLocal", session_factory)
-    monkeypatch.setattr(BackupService, "_resolve_storage", owned_storage)
+    monkeypatch.setattr(BackupService, "_storage_settings", owned_storage)
 
     async def records():
         async with AsyncSession(engine) as db:
@@ -498,7 +498,7 @@ def test_http_delete_failure_keeps_real_archive_and_catalog_until_retry(
     backup_id = asyncio.run(_owned_archive_ids(f))[0]
     path = f.root / f.records()[0][0][1]
     original_delete = LocalStorageBackend.delete
-    original_resolve = BackupService._resolve_storage
+    original_settings = BackupService._storage_settings
     private_marker = "synthetic-delete-failure-must-not-be-echoed"
 
     async def fail_delete(*_):
@@ -508,11 +508,11 @@ def test_http_delete_failure_keeps_real_archive_and_catalog_until_retry(
             raise PermissionError(private_marker)
         raise OSError(private_marker)
 
-    async def fail_resolve(*_):
+    async def fail_settings(*_):
         raise StorageConfigurationError(private_marker)
 
     if failure == "configuration":
-        monkeypatch.setattr(BackupService, "_resolve_storage", fail_resolve)
+        monkeypatch.setattr(BackupService, "_storage_settings", fail_settings)
     else:
         monkeypatch.setattr(LocalStorageBackend, "delete", fail_delete)
 
@@ -536,7 +536,7 @@ def test_http_delete_failure_keeps_real_archive_and_catalog_until_retry(
             assert path.is_file()
             assert await _owned_archive_ids(f) == [backup_id]
             monkeypatch.setattr(LocalStorageBackend, "delete", original_delete)
-            monkeypatch.setattr(BackupService, "_resolve_storage", original_resolve)
+            monkeypatch.setattr(BackupService, "_storage_settings", original_settings)
             response = await client.delete(f"/backups/{backup_id}")
             assert response.status_code == 204
             assert not path.exists() and await _owned_archive_ids(f) == []
@@ -653,7 +653,7 @@ def test_local_delete_is_idempotent_after_confirmed_absence(tmp_path):
     asyncio.run(exercise())
 
 
-def test_sftp_delete_missing_is_success_but_stat_still_reports_missing(monkeypatch):
+def test_sftp_delete_missing_is_not_success_and_stat_reports_missing(monkeypatch):
     from contextlib import contextmanager
 
     from app.services.backup import SFTPStorageBackend
@@ -673,7 +673,8 @@ def test_sftp_delete_missing_is_success_but_stat_still_reports_missing(monkeypat
     backend.password = None
     backend.private_key_path = None
     backend.config = {}
-    assert backend._run("delete", "/owned/absent.fsdn", None) is True
+    with pytest.raises(FileNotFoundError):  # a replaced server has no older file (E919)
+        backend._run("delete", "/owned/absent.fsdn", None)
     assert backend._run("exists", "/owned/absent.fsdn", None) is False
 
 
@@ -893,6 +894,39 @@ def test_a_partial_archive_does_not_evict_the_last_complete_one(scheduler):
     rows = _archives(f)
     assert len(rows) == 1 and rows[0].omitted_contributors == []
     assert not complete.exists() and (f.root / rows[0].storage_path).is_file()
+
+
+def test_the_count_limit_keeps_the_complete_one_that_has_its_file(scheduler):
+    """A delete of the newest complete archive got no answer from a dead mount, and its file
+    may go once the server is back: with ``max_backups=1`` the older one went instead."""
+    from app.services.backup_contributors import get_registry
+    from tests.services.test_backup_service_v2_dispatch import _FakeContributor
+
+    f = scheduler
+    assert tasks.run_scheduled_backups.run()["triggered"] == 1
+    _make_due(f)
+    assert tasks.run_scheduled_backups.run()["triggered"] == 1
+    older, newer = _archives(f)
+
+    async def mark():
+        async with AsyncSession(f.engine) as db:
+            row = await db.get_one(Backup, newer.id)
+            row.metadata_json = {**row.metadata_json, "delete_unanswered": True}
+            await db.commit()
+
+    asyncio.run(mark())
+    get_registry().register(
+        _FakeContributor(contributor_id="owned_broken", collect_raises=RuntimeError("down"))
+    )
+    try:
+        _make_due(f, max_backups=1)
+        assert tasks.run_scheduled_backups.run()["triggered"] == 1
+    finally:
+        get_registry().unregister("owned_broken")
+
+    left = _archives(f)
+    assert [row.omitted_contributors for row in left] == [[], ["owned_broken"]]
+    assert left[0].id == older.id and (f.root / older.storage_path).is_file()
 
 
 def test_expiry_keeps_a_schedules_newest_complete_archive(scheduler):

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-/** The server updates only a plugin that runs: a disabled one read "Installed" beside an update it refused. */
+/**
+ * A disabled plugin is enabled before its update: it read "Installed" beside an update the server refused. One left in
+ * "error" by a failed update is repaired by updating it again, also to the same version (E904); the page hid the button.
+ */
 import { beforeEach, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
@@ -19,9 +23,9 @@ const plugin = {
   category: 'monitoring', tags: [], latest_version: '1.0.1', icon_url: null, download_count: 0, rating: 0, rating_count: 0, is_verified: true,
   is_featured: false, status: 'published', screenshots: [], min_core_version: '27.01.0', package_size: null,
 };
-function show(status: string) {
+function show(status: string, version = '1.0.0') {
   vi.mocked(api.get).mockImplementation(async (url) => ({
-    data: url === '/plugins' ? [{ plugin_id: 'p', version: '1.0.0', status }]
+    data: url === '/plugins' ? [{ plugin_id: 'p', version, status }]
       : url.includes('/reviews') ? { reviews: [], total: 0 } : url.includes('/versions') ? { versions: [] } : plugin,
   } as Awaited<ReturnType<typeof api.get>>));
   renderWithProviders(<PluginDetailPage />, { initialPath: '/marketplace/p', routePath: '/marketplace/:slug' });
@@ -31,15 +35,29 @@ beforeEach(() => {
   useAuthStore.setState({ user: { ...makeUser({ role: 'super_admin' }), is_superuser: true } as never });
 });
 
-it.each([['disabled', 'Installed (1.0.0), disabled'], ['error', 'Installed (1.0.0), not running']])(
-  'a plugin in the state %s is shown as such, and names the way to its update',
-  async (status, label) => {
-    show(status);
-    expect(await screen.findByRole('button', { name: label })).toBeDisabled();
-    expect(screen.getByText(/Version 1\.0\.1 is available\. Enable the plugin first/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /update to/i })).not.toBeInTheDocument();
-  },
-);
+it('a disabled one is shown as such, and names the way to its update', async () => {
+  show('disabled');
+  expect(await screen.findByRole('button', { name: 'Installed (1.0.0), disabled' })).toBeDisabled();
+  expect(screen.getByText(/Version 1\.0\.1 is available\. Enable the plugin first/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /update to/i })).not.toBeInTheDocument();
+});
+
+it.each(['1.0.0', '1.0.1'])('one in error (%s) can be installed again', async (version) => {
+  vi.mocked(api.post).mockResolvedValue({ data: {} } as never);
+  show('error', version);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Install v1.0.1 again' }));
+  expect(screen.getByText(`Installed (${version}), not running`)).toBeInTheDocument();
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent(/Port Hygiene does not run/);
+  await user.click(screen.getByRole('button', { name: 'Install again' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(String(vi.mocked(api.post).mock.calls[0][0])).toMatch(/\/marketplace\/plugins\/p\/(update|upgrade)$/);
+});
+
+it('one in error that is newer than the catalogue has no way back there', async () => {
+  show('error', '1.0.2');
+  expect(await screen.findByRole('button', { name: 'Installed (1.0.2), not running' })).toBeDisabled();
+});
 
 it('one that runs offers the update', async () => {
   show('installed');

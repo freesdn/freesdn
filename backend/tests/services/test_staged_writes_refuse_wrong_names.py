@@ -325,7 +325,7 @@ async def test_a_pfsense_clear_is_sent_without_a_read() -> None:
     assert body == {"destination": "any", "source_port": None, "destination_port": None}
 
 
-async def test_a_gateway_mikrotik_clear_goes_through_the_unset_path() -> None:
+async def test_a_gateway_mikrotik_clear_names_what_it_clears() -> None:
     from app.adapters.base import AdapterResult
 
     svc = GatewayService(MagicMock())
@@ -351,23 +351,46 @@ async def test_a_gateway_mikrotik_clear_goes_through_the_unset_path() -> None:
     adapter.update_firewall_rule.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("log", "sent"), [(True, "true"), (False, "false")])
+async def test_a_gateway_mikrotik_edit_switches_the_log(log: bool, sent: str) -> None:
+    """E827: an edit that switched the logging off sent nothing, and the page said it was
+    done."""
+    from app.adapters.base import AdapterResult
+    from app.modules.firewall.schemas import GatewayRuleUpdateRequest
+
+    svc = GatewayService(MagicMock())
+    svc._refuse_unsupported_rule = AsyncMock()
+    adapter = _rule_adapter({".id": "*5", "action": "drop", "log": "true"})
+    adapter.update_firewall_rule = AsyncMock(return_value=AdapterResult.ok(message="Rule updated"))
+    gw = SimpleNamespace(vendor="mikrotik")
+
+    async def gateway_write(*_a: Any, perform: Any, **_kw: Any) -> Any:
+        return await perform(gw, adapter)
+
+    svc._gateway_write = gateway_write
+    edit = GatewayRuleUpdateRequest(log=log).model_dump(exclude_unset=True)
+    out = await svc.update_live_firewall_rule(uuid4(), uuid4(), "*5", edit)
+    assert out["success"] is True
+    adapter.update_firewall_rule.assert_awaited_once_with("*5", {"log": sent})
+
+
 @pytest.mark.parametrize("cleared", [None, ""])
-async def test_a_mikrotik_rule_edit_that_empties_a_match_unsets_it(cleared: Any) -> None:
+async def test_a_mikrotik_rule_edit_that_empties_a_match_clears_it(cleared: Any) -> None:
     svc, client = _mikrotik([{".id": "*1", "src-address": "10.0.0.0/24"}])
     client.update_firewall_filter_rule = AsyncMock(return_value={"ok": True})
     client.patch = AsyncMock(return_value={"ok": True})
-    client.unset_firewall_rule_property = AsyncMock(return_value={})
+    client.get = AsyncMock(return_value={".id": "*1"})
     change = _change(
         "mikrotik.firewall.filter_rule",
         "update",
         {"src-address": cleared, **_CHANGED_ONLY},
         target="*1",
     )
-    await svc.build_applier(change)(change)
-    client.unset_firewall_rule_property.assert_awaited_once_with(
-        "filter", "*1", "src-address", force=True
+    assert await svc.build_applier(change)(change) == {"ok": True}, "no note: it was looked at"
+    client.patch.assert_awaited_once_with(
+        "/ip/firewall/filter/*1", {"!src-address": ""}, force=True
     )
-    client.patch.assert_not_awaited()
+    client.get.assert_awaited_once_with("/ip/firewall/filter/*1")
     client.update_firewall_filter_rule.assert_not_awaited()
 
 
@@ -385,7 +408,6 @@ async def test_a_mikrotik_rule_edit_routeros_would_refuse_writes_nothing(
     svc, client = _mikrotik([{".id": "*1", "protocol": "tcp", "dst-port": "22"}])
     client.update_firewall_filter_rule = AsyncMock(return_value={"ok": True})
     client.patch = AsyncMock(return_value={"ok": True})
-    client.unset_firewall_rule_property = AsyncMock(return_value={})
     change = _change(
         "mikrotik.firewall.filter_rule", "update", {**payload, **_CHANGED_ONLY}, target="*1"
     )
@@ -393,7 +415,6 @@ async def test_a_mikrotik_rule_edit_routeros_would_refuse_writes_nothing(
         await svc.build_applier(change)(change)
     assert refused.value.status_code == 400
     assert words in refused.value.detail and "nothing was written" in refused.value.detail
-    client.unset_firewall_rule_property.assert_not_awaited()
     client.patch.assert_not_awaited()
     client.update_firewall_filter_rule.assert_not_awaited()
 
@@ -406,6 +427,39 @@ async def test_a_mikrotik_rule_edit_may_empty_its_comment() -> None:
     )
     await svc.build_applier(change)(change)
     client.update_firewall_filter_rule.assert_awaited_once_with("*1", {"comment": ""}, force=True)
+
+
+@pytest.mark.parametrize(
+    ("edit", "sent"),
+    [
+        ({"log-prefix": ""}, {"log-prefix": ""}),
+        ({"log-prefix": None}, {"log-prefix": ""}),
+        ({"log": ""}, {"log": "no"}),
+        (
+            {"log": None, "log-prefix": "", "src-address": ""},
+            {"log": "no", "log-prefix": "", "!src-address": ""},
+        ),
+    ],
+)
+async def test_a_mikrotik_rule_edit_empties_its_log_prefix_and_log(
+    edit: dict[str, Any], sent: dict[str, str]
+) -> None:
+    """E753: they went out as ``!log-prefix`` and ``!log``, which RouterOS answers with 200
+    and does not do. An empty ``log`` it refuses."""
+    svc, client = _mikrotik([{".id": "*1", "src-address": "10.0.0.0/24"}])
+    bodies: list[Any] = []
+
+    async def take(_where: str, body: Any, *, force: bool = False) -> Any:
+        bodies.append(body)
+        return []
+
+    client.update_firewall_filter_rule = client.patch = take
+    client.get = AsyncMock(return_value={".id": "*1", "log": "false", "log-prefix": ""})
+    change = _change(
+        "mikrotik.firewall.filter_rule", "update", {**edit, **_CHANGED_ONLY}, target="*1"
+    )
+    assert await svc.build_applier(change)(change) == [], "no note"
+    assert bodies == [sent]
 
 
 @pytest.mark.parametrize(

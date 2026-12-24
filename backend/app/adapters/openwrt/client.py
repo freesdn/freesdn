@@ -32,6 +32,7 @@ import json
 import logging
 import re
 import time
+from fnmatch import fnmatchcase
 from typing import Any, ClassVar
 
 import httpx
@@ -378,6 +379,18 @@ def _permission_denied(path: str, method: str, params: dict[str, Any] | None) ->
     )
 
 
+def _may_log_out(login: dict[str, Any]) -> bool:
+    """Whether the ACL in the answer to a login lets it end its session: rpcd checks that
+    call like any other, and LuCI's own groups do not have it."""
+    acls = login.get("acls")
+    objects = acls.get("ubus") if isinstance(acls, dict) else None
+    return isinstance(objects, dict) and any(
+        fnmatchcase("session", name) and fnmatchcase("destroy", str(method))
+        for name, methods in objects.items()
+        for method in (methods if isinstance(methods, list) else ())
+    )
+
+
 class OpenWRTClient:
     """
     Async HTTP client for OpenWRT ubus JSON-RPC.
@@ -404,6 +417,7 @@ class OpenWRTClient:
 
     SESSION_TTL = 280  # refresh before 300 s expiry
     UCI_COMMIT_WINDOW = 60  # how long an uncommitted UCI change keeps its session
+    LOG_OUT_TIMEOUT = 2.0  # the session ends by itself 300 s after its last call
 
     def __init__(
         self,
@@ -426,6 +440,7 @@ class OpenWRTClient:
 
         self._session_id: str = "00000000000000000000000000000000"
         self._session_time: float = 0.0
+        self._may_log_out = False
         #: UCI packages with a change this session has not committed yet, and when the
         #: change was sent: see :meth:`_ensure_session`.
         self._uci_staged: dict[str, float] = {}
@@ -439,18 +454,22 @@ class OpenWRTClient:
     # ── Connection lifecycle ─────────────────────────────────────────────
 
     async def connect(self) -> None:
-        """Create HTTP client and authenticate."""
-        self._client = build_async_client(
-            base_url=self.base_url,
-            verify=self.verify_ssl,
-            timeout=httpx.Timeout(self.timeout, connect=10.0),
-            # F2: ubus is a fixed JSON-RPC POST endpoint that carries the
-            # authenticated session id in the request BODY. On a 307/308 redirect
-            # httpx re-sends the body (incl. the session token) to the redirect
-            # target — unlike Authorization/Cookie which httpx strips cross-origin.
-            # An OpenWrt host has no legitimate need to follow a 3xx, so don't.
-            follow_redirects=False,
-        )
+        """Create HTTP client and authenticate.
+
+        An open client is kept: a connection test logs in again on a connected adapter,
+        and a second client took the place of the first, which was never closed (E717)."""
+        if self._client is None or self._client.is_closed:
+            self._client = build_async_client(
+                base_url=self.base_url,
+                verify=self.verify_ssl,
+                timeout=httpx.Timeout(self.timeout, connect=10.0),
+                # F2: ubus is a fixed JSON-RPC POST endpoint that carries the
+                # authenticated session id in the request BODY. On a 307/308 redirect
+                # httpx re-sends the body (incl. the session token) to the redirect
+                # target; Authorization and Cookie it strips cross-origin.
+                # An OpenWrt host has no legitimate need to follow a 3xx, so don't.
+                follow_redirects=False,
+            )
         try:
             await self._login()
         except Exception:
@@ -460,12 +479,17 @@ class OpenWRTClient:
             raise
 
     async def disconnect(self) -> None:
-        """Close the HTTP client."""
-        if self._client:
-            with contextlib.suppress(Exception):
-                await self._client.aclose()
-            self._client = None
-        self._session_id = "00000000000000000000000000000000"
+        """End the session, where the login may, and close the HTTP client."""
+        client, self._client = self._client, None
+        session, self._session_id = self._session_id, "00000000000000000000000000000000"
+        if client:
+            try:
+                if self._may_log_out and session:
+                    await self._log_out(client, session)
+            finally:
+                self._may_log_out = False
+                with contextlib.suppress(Exception):
+                    await client.aclose()
 
     async def __aenter__(self) -> OpenWRTClient:
         await self.connect()
@@ -475,6 +499,18 @@ class OpenWRTClient:
         await self.disconnect()
 
     # ── Authentication ───────────────────────────────────────────────────
+
+    async def _log_out(self, client: httpx.AsyncClient, session: str) -> None:
+        """End the session on the router. Whatever comes of it says nothing of the calls
+        before it, so it is not reported and does not count for the circuit breaker."""
+        if not self._breaker.allow_request():
+            return
+        self._rpc_id += 1
+        call = [session, "session", "destroy", {}]
+        body = {"jsonrpc": "2.0", "id": self._rpc_id, "method": "call", "params": call}
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(self.LOG_OUT_TIMEOUT):
+                await client.post("/ubus", json=body)
 
     async def _login(self) -> None:
         """Obtain a ubus session token.
@@ -497,6 +533,7 @@ class OpenWRTClient:
                 raise AdapterAuthenticationError("OpenWRT login failed — invalid credentials")
             self._session_id = sid
             self._session_time = time.monotonic()
+            self._may_log_out = _may_log_out(result)
             logger.debug("OpenWRT session established: %s…", sid[:8])
         except AdapterAuthenticationError:
             raise

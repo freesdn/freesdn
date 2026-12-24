@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * A network scan in demo mode: it runs for a few seconds and finds the demo devices whose address is in the targets.
+ * A network scan in demo mode: it runs for a few seconds and finds the demo devices whose address is in the targets,
+ * and a few hosts that are not in FreeSDN yet.
  *
  * The page asked for the progress of a scan the demo never started, got an empty answer and crashed on its missing
  * status. Typed against the backend schemas (app/schemas/discovery.py); scans last for this visit.
@@ -29,18 +30,25 @@ function bounds(target: string): [number, number] {
   return [toNumber(from), toNumber(to.includes('.') ? to : `${from.slice(0, from.lastIndexOf('.') + 1)}${to}`)];
 }
 
+/** Hosts that are not in the demo's inventory: a scan of known devices only would leave nothing to adopt. */
+const newHosts = [
+  { ip_address: '10.10.0.60', mac_address: '02:00:00:20:00:60', name: 'hq-printer-01', manufacturer: 'hp', device_type: 'printer' },
+  { ip_address: '10.10.0.61', mac_address: '02:00:00:20:00:61', name: 'hq-meeting-tv', manufacturer: 'samsung', device_type: 'unknown' },
+  { ip_address: '10.30.12.5', mac_address: '02:00:00:aa:bb:cc', name: 'branch-printer-01', manufacturer: 'xerox', device_type: 'printer' },
+];
+
 function hosts(scan: DemoScan): S['DiscoveredHostSchema'][] {
   const ranges = scan.targets.map(bounds);
-  return devices
+  return [...newHosts, ...devices]
     .filter((d) => d.ip_address && ranges.some(([a, b]) => toNumber(String(d.ip_address)) >= a && toNumber(String(d.ip_address)) <= b))
     .map((d) => ({
       ip_address: String(d.ip_address),
       mac_address: d.mac_address,
       hostname: d.name,
       vendor: d.manufacturer,
-      vendor_confidence: 0.9,
+      vendor_confidence: 90,
       device_type: d.device_type,
-      device_type_confidence: 0.9,
+      device_type_confidence: 90,
       open_ports: [443],
       is_manageable: false,
       discovered_via: ['tcp_scan'],

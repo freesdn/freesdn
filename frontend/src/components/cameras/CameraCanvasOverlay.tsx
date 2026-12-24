@@ -210,7 +210,9 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
         const color = getColor(idx);
         const [p1, p2] = rule.coordinates;
 
-        // Direction arrow (perpendicular mid-point)
+        // Arrows at the middle, across the line, when it watches both ways: the camera's word is "any". A line that
+        // watches one way gets none: which side the camera calls left, or A, is not in its answer. The panel names it.
+        const bothWays = rule.direction === 'any' || rule.direction === 'both';
         const mx = (p1.x + p2.x) / 2;
         const my = (p1.y + p2.y) / 2;
         const dx = p2.x - p1.x;
@@ -238,7 +240,7 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
             <circle cx={p2.x} cy={p2.y} r={8 * U} fill={color} stroke="white" strokeWidth={2 * U} />
 
             {/* Direction arrows */}
-            {(rule.direction === 'left-to-right' || rule.direction === 'both') && (
+            {bothWays && (
               <line
                 x1={mx}
                 y1={my}
@@ -249,7 +251,7 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
                 markerEnd="url(#arrowhead)"
               />
             )}
-            {(rule.direction === 'right-to-left' || rule.direction === 'both') && (
+            {bothWays && (
               <line
                 x1={mx}
                 y1={my}

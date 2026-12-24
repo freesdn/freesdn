@@ -11,6 +11,8 @@ import { captureReleaseDeletion } from '../releaseDeletionComposer';
 import vectors from './releaseCommitmentVectors.json';
 
 vi.mock('@/demo/mode', () => ({ isDemoMode: false }));
+// The operation ID of the recorded document.
+vi.mock('@/lib/uuid', () => ({ randomUuid: () => '33333333-3333-4333-8333-333333333333' }));
 vi.mock('@/stores/authStore', async () => {
   const { createStore } = await import('zustand/vanilla');
   return { useAuthStore: createStore(() => ({ user: null, isAuthenticated: false, _isHydrated: true,
@@ -42,7 +44,6 @@ function wire(config: InternalAxiosRequestConfig, value: unknown = review()): Ax
 }
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
-  vi.spyOn(crypto, 'randomUUID').mockReturnValue(doc.operation_id);
   previousAdapter = api.defaults.adapter;
   useAuthStore.setState({ user: user(), isAuthenticated: true, _isHydrated: true, _isAuthInitialized: true,
     isLoading: false, mfaPending: false, hasPermission: () => true });

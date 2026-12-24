@@ -57,6 +57,7 @@ REAL_PROBE_BUDGET = (
 def _writable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module, "_is_adapter_read_only", lambda: False)
     monkeypatch.setattr(client_module, "_PROBE_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(client_module, "_TIMER_ENDS_SECONDS", 0, raising=False)
     monkeypatch.setattr(client_module, "_KEEPALIVE_SECONDS", 0.01)
     monkeypatch.setattr(client_module, "_LATE_LOAD_SECONDS", 0, raising=False)
     monkeypatch.setattr(client_module, "_LOAD_ENDS_SECONDS", 0, raising=False)

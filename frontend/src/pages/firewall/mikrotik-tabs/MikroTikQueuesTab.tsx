@@ -53,6 +53,8 @@ import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
+import { ListCut } from './_shared/ListCut';
+import { RowStepsFoot, useRowSteps } from './_shared/RowSteps';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -283,6 +285,9 @@ export function MikroTikQueuesTab({
     deleteSimpleMut.mutate(id);
   }
 
+  const simpleSteps = useRowSteps(simpleRows);
+  const treeSteps = useRowSteps(treeRows);
+
   if (simple.isLoading && tree.isLoading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -333,6 +338,7 @@ export function MikroTikQueuesTab({
           </div>
         </CardHeader>
         <CardContent>
+          <ListCut list={simple.data?.data} />
           {simple.isError ? (
             <ErrorState
               message={getApiErrorMessage(simple.error, t('MikroTikQueuesTab.simple.loadError'))}
@@ -361,7 +367,7 @@ export function MikroTikQueuesTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {simpleRows.map((row) => {
+                  {simpleSteps.rows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
                     const enabled = !flagOn(row.disabled);
                     const queueLabel =
@@ -409,6 +415,7 @@ export function MikroTikQueuesTab({
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={simpleSteps} />
               </table>
             </div>
           )}
@@ -426,6 +433,7 @@ export function MikroTikQueuesTab({
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <ListCut list={tree.data?.data} />
           {tree.isError ? (
             <ErrorState
               message={getApiErrorMessage(tree.error, t('MikroTikQueuesTab.tree.loadError'))}
@@ -452,7 +460,7 @@ export function MikroTikQueuesTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {treeRows.map((row, idx) => {
+                  {treeSteps.rows.map((row, idx) => {
                     const id = (row['.id'] as string | undefined) ?? String(idx);
                     return (
                       <tr key={id} className="border-b last:border-0">
@@ -467,6 +475,7 @@ export function MikroTikQueuesTab({
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={treeSteps} />
               </table>
             </div>
           )}

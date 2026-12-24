@@ -264,8 +264,18 @@ async def test_mfa_confirmation_observes_latest_seed_and_consumed_step(monkeypat
                     expected["mfa_pending_secret"] = encrypt_field(new_seed)
                     await holder.execute(update(User).where(User.id == f.user_id).values(mfa_pending_secret=expected["mfa_pending_secret"]))
                 else:
-                    expected["mfa_last_totp_step"] = f.step
-                    await holder.execute(update(User).where(User.id == f.user_id).values(mfa_last_totp_step=f.step))
+                    # What a confirmation with the same code leaves. A step used up while the new
+                    # secret still waits is one of the old secret, and refuses nothing (E954).
+                    expected.update(
+                        mfa_secret=f.initial["mfa_pending_secret"],
+                        mfa_backup_codes=f.initial["mfa_pending_backup_codes"],
+                        mfa_pending_secret=None,
+                        mfa_pending_backup_codes=None,
+                        mfa_last_totp_step=f.step,
+                    )
+                    await holder.execute(
+                        update(User).where(User.id == f.user_id).values(**expected)
+                    )
                 await holder.commit()
                 response = await asyncio.wait_for(request, timeout=10)
                 assert response.status_code == 400, {"status": response.status_code, "change": change}

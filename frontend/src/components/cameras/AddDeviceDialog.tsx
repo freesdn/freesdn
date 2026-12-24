@@ -14,7 +14,7 @@
 
 import { useWritableSites } from '@/components/auth/writeAccess';
 import { isBareIpv6 } from '@/lib/hostUrl';
-import { useState, useCallback, useMemo } from 'react';
+import { type ComponentProps, useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -59,6 +59,7 @@ import { Label } from '@/components/ui/label';
 import { MaturityBadge } from '@/components/ui/maturity-badge';
 import { Progress } from '@/components/ui/progress';
 import { useAdapterMaturity } from '@/hooks/useAdapterMaturity';
+import { sameValues, useTestResult } from '@/hooks/useTestResult';
 import {
   Select,
   SelectContent,
@@ -91,10 +92,12 @@ const isValidHost = (v: string): boolean => HOST_RE.test(v.trim()) || isBareIpv6
 function SiteSelectWithCreate({
   value,
   onValueChange,
+  ...field
 }: {
   value: string;
   onValueChange: (v: string) => void;
-}) {
+  // From a FormControl around it: the form's label and error message belong to the field.
+} & Pick<ComponentProps<typeof SelectTrigger>, 'id' | 'aria-describedby' | 'aria-invalid'>) {
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
   const { user } = useAuthStore();
@@ -185,7 +188,7 @@ function SiteSelectWithCreate({
     <div className="space-y-2">
     <div className="flex gap-2">
       <Select value={value} onValueChange={onValueChange} disabled={sitesFailed}>
-        <SelectTrigger aria-label={t('common:filterLabels.site')} aria-required="true" className="flex-1">
+        <SelectTrigger aria-label={t('common:filterLabels.site')} aria-required="true" className="flex-1" {...field}>
           <SelectValue placeholder={sitesLoading ? t('AddDeviceDialog.site.loading') : sites.length === 0 && !sitesFailed ? t('AddDeviceDialog.site.noSitesCreate') : t('AddDeviceDialog.site.selectPlaceholder')} />
         </SelectTrigger>
         <SelectContent>
@@ -403,7 +406,9 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('AddDeviceDialog.common.site')} <span className="text-destructive">*</span></FormLabel>
-                <SiteSelectWithCreate value={field.value} onValueChange={field.onChange} />
+                <FormControl>
+                  <SiteSelectWithCreate value={field.value} onValueChange={field.onChange} />
+                </FormControl>
                 <FormMessage />
               </FormItem>
             )}
@@ -606,7 +611,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
     password: '',
   });
   const [showPassword, setShowPassword] = useState(false);
-  const [testResult, setTestResult] = useState<NVRConnectionTestResponse | null>(null);
+  const test = useTestResult<NVRConnectionTestResponse>();
   const [discovery, setDiscovery] = useState<NVRDiscoveryResponse | null>(null);
   const [selectedChannels, setSelectedChannels] = useState<Set<number>>(new Set());
   const [importResult, setImportResult] = useState<NVRImportResponse | null>(null);
@@ -655,16 +660,21 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
 
   // ── Step 1: Test connection ─────────────────────────
 
+  const connection = trimFormText(connForm);
+  const testResult = test.of(connection);
+
   const testMutation = useMutation({
     mutationFn: (data: NVRConnectionTestRequest) => nvrApi.testConnection(data),
-    onSuccess: (res) => {
-      setTestResult(res.data);
+    onSuccess: (res, connection) => {
+      test.set(connection, res.data);
     },
   });
 
   const discoverMutation = useMutation({
     mutationFn: (data: NVRConnectionTestRequest) => nvrApi.discover(data),
-    onSuccess: (res) => {
+    onSuccess: (res, asked) => {
+      // Changed meanwhile: these channels would be added with the address of another device.
+      if (!sameValues(asked, connection)) return;
       const data = res.data;
       setDiscovery(data);
 
@@ -696,23 +706,21 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
     mutationFn: () => cameraDiscoveryApi.scan(5),
   });
 
-  // Editing any connection field invalidates a prior test/discover result so the
-  // stale green "Connected" card (and any error banner) can't mislead the user.
+  // Editing any connection field also takes away the error of the test or search before it.
   const updateConn = (patch: Partial<ConnectionForm>) => {
     setConnForm((prev) => ({ ...prev, ...patch }));
-    if (testResult) setTestResult(null);
     if (testMutation.isError) testMutation.reset();
     if (discoverMutation.isError) discoverMutation.reset();
   };
 
   const handleTestConnection = () => {
-    setTestResult(null);
-    testMutation.mutate(trimFormText(connForm));
+    test.clear();
+    testMutation.mutate(connection);
   };
 
   const handleDiscover = () => {
     discoverMutation.reset();
-    discoverMutation.mutate(trimFormText(connForm));
+    discoverMutation.mutate(connection);
   };
 
   // ── Step 2: Channel selection ───────────────────────
@@ -803,7 +811,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
 
   const handleReset = () => {
     setStep('connect');
-    setTestResult(null);
+    test.clear();
     setDiscovery(null);
     setSelectedChannels(new Set());
     setImportResult(null);
@@ -972,14 +980,14 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
             </Card>
           )}
 
-          {testMutation.isError && (
+          {testMutation.isError && sameValues(testMutation.variables, connection) && (
             <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(testMutation.error, t('AddDeviceDialog.discover.connect.testError'))}
             </div>
           )}
 
-          {discoverMutation.isError && (
+          {discoverMutation.isError && sameValues(discoverMutation.variables, connection) && (
             <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(discoverMutation.error, t('AddDeviceDialog.discover.connect.discoverError'))}

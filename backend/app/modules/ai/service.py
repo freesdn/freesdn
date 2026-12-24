@@ -25,12 +25,14 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import ResourceClosedError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
-from app.core.dependencies import CurrentUser
+from app.core.dependencies import CurrentUser, is_unscoped_org_admin
 from app.core.redaction import mask_config
+from app.core.site_access import request_need_var
 from app.core.url_secrets import reply_text
 from app.modules.ai.models import AIConversation, AIMessage, AIProviderConfig, LLMCallLog
 from app.modules.ai.providers.base import LLMResponse, ToolCall
@@ -814,6 +816,11 @@ async def _execute_tool(tc: ToolCall, user: CurrentUser, db: AsyncSession) -> di
     if tool.permission and not user.has_permission(tool.permission):
         return {"error": f"Permission denied: requires {tool.permission}"}
 
+    # As the page of the same rows, which goes by the role: a site admin and an operator
+    # hold the permission, and the page refuses them (E1212).
+    if tool.org_admin and not is_unscoped_org_admin(user):
+        return {"error": "Permission denied: requires an organization admin"}
+
     # As the module's own routes, which answer 403 (E415). A caller without an organization
     # has no switch to ask, as there.
     if tool.module and user.organization_id:
@@ -822,11 +829,27 @@ async def _execute_tool(tc: ToolCall, user: CurrentUser, db: AsyncSession) -> di
         if await is_module_explicitly_disabled(db, user.organization_id, tool.module):
             return {"error": f"The '{tool.module}' module is disabled for this organization"}
 
+    # In a savepoint: a statement of the tool that the database refuses ends the
+    # transaction it is in, and the chat's own rows are in that one (E1213). Not as a
+    # context manager, which would refuse a tool that commits on this session, as one that
+    # stages a change does.
+    savepoint = await db.begin_nested()
+    level = request_need_var.set(tool.site_need or request_need_var.get())
+    answer: dict[str, Any] | None = None
     try:
-        return await tool.handler(user=user, db=db, **tc.arguments)  # type: ignore[no-any-return]
+        answer = await tool.handler(user=user, db=db, **tc.arguments)
+        # Fails after a refused statement the tool answered with an error of its own.
+        await db.execute(text("SELECT 1"))
     except Exception as e:
         logger.warning("Tool %s failed: %s", tc.name, e, exc_info=True)
-        return {"error": reply_text(e)}
+        with suppress(ResourceClosedError):  # the tool ended it itself
+            await savepoint.rollback()
+        return answer or {"error": reply_text(e)}
+    finally:
+        request_need_var.reset(level)
+    with suppress(ResourceClosedError):
+        await savepoint.commit()
+    return answer or {}
 
 
 # =============================================================================

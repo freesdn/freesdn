@@ -279,15 +279,9 @@ export function UniFiRadiusTab({ controllerId, site, isActive }: Props) {
                 : t('UniFiRadiusTab.dialog.createTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiRadiusTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.radius.{confirm?.kind === 'delete' ? 'delete' : 'create'}_user
-              </code>{' '}
-              {t('UniFiRadiusTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.kind === 'delete' ? confirm.label : confirm?.name}
-              </code>
-              {t('UniFiRadiusTab.dialog.suffix')}
+              {confirm?.kind === 'delete'
+                ? t('UniFiStage.delete', { name: confirm.label })
+                : t('UniFiStage.create', { name: confirm?.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

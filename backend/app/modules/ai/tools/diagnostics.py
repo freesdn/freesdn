@@ -196,6 +196,7 @@ register_tool(
         },
         handler=_get_device_health,
         permission="device:read",
+        site_need="read",
     )
 )
 
@@ -217,5 +218,6 @@ register_tool(
         },
         handler=_get_bandwidth_usage,
         permission="device:read",
+        site_need="read",
     )
 )

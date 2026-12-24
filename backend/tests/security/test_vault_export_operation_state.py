@@ -248,6 +248,61 @@ async def test_changed_destination_or_referenced_owner_refuses_old_binding(
     assert "Changed owned ciphertext" not in second.text
 
 
+@pytest.mark.parametrize("operation", ["create", "download_recorded"])
+async def test_a_sync_of_the_appliance_does_not_end_the_export(operations, operation):
+    """E921: a sync writes its status into the controller's config every few minutes, and an
+    export to or from that TrueNAS then ended with 409."""
+    f = operations
+    headers, _ = credentials(f, "jwt")
+    first = await call(f, "jwt", operation, headers)
+    f.expected, before = first.json()["binding"], f.last.storage
+    async with AsyncSession(f.engine) as db:
+        controller = await db.get(Controller, f.controller)
+        controller.config = {
+            **controller.config,
+            "last_sync_duration_seconds": 3.2,
+            "runtime_status": {"state": "online"},
+            "_fabric_storage_health": {"tank": "ONLINE"},
+        }
+        await db.commit()
+
+    second = await call(f, "jwt", operation, headers)
+
+    assert second.status_code == 200, second.text
+    assert second.json()["binding"] == f.expected
+    # The callers compare the whole plan before they use it, not only the binding.
+    assert f.last.storage == before
+
+
+@pytest.mark.parametrize("operation", ["create", "download_recorded"])
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"host": "changed.example.invalid"},
+        {"port": 8443},
+        {"use_ssl": False},
+        {"verify_ssl": False},
+        {"credential_id": uuid4()},
+        {"config": {"username": "changed", "password": "Owned encrypted reference"}},
+        {"config": {"username": "owned", "password": "Changed owned ciphertext"}},
+        {"config": {"username": "owned"}},
+    ],
+    ids=lambda changed: "-".join([*changed, *changed.get("config", {})]),
+)
+async def test_every_change_of_the_address_or_the_login_ends_the_export(
+    operations, operation, changed
+):
+    """E921: only the status of a sync is left out of what the export is bound to."""
+    f = operations
+    headers, _ = credentials(f, "jwt")
+    f.expected = (await call(f, "jwt", operation, headers)).json()["binding"]
+    async with AsyncSession(f.engine) as db:
+        await db.execute(update(Controller).where(Controller.id == f.controller).values(**changed))
+        await db.commit()
+
+    assert (await call(f, "jwt", operation, headers)).status_code == 409
+
+
 @pytest.mark.parametrize("kind", ["jwt", "key"])
 @pytest.mark.parametrize(
     "change", ["unchanged", "actor-disabled", "controller-host", "site-foreign", "backup-deleted"]

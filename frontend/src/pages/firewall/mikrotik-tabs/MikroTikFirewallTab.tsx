@@ -81,6 +81,8 @@ import { getRouterId } from './_shared';
 import { otherSettings } from './ruleMatch';
 import { flagOn } from '@/lib/vendorFlag';
 
+import { ListCut } from './_shared/ListCut';
+import { RowStepsFoot, useRowSteps } from './_shared/RowSteps';
 import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikFirewallTabProps {
   controllerId: string;
@@ -699,6 +701,9 @@ export function MikroTikFirewallTab({
     setOrderDirty(false);
   }
 
+  const filterSteps = useRowSteps(orderedFilters);
+  const natSteps = useRowSteps(natRows);
+
   if (filterQ.isLoading && natQ.isLoading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -808,6 +813,7 @@ export function MikroTikFirewallTab({
           </div>
         </CardHeader>
         <CardContent>
+          <ListCut list={filterQ.data?.data} />
           {filterQ.isError ? (
             <ErrorState
               message={getApiErrorMessage(filterQ.error, t('MikroTikFirewallTab.filter.loadError'))}
@@ -849,11 +855,11 @@ export function MikroTikFirewallTab({
                     </tr>
                   </thead>
                   <SortableContext
-                    items={localOrder}
+                    items={filterSteps.rows.map(getRouterId)}
                     strategy={verticalListSortingStrategy}
                   >
                     <tbody>
-                      {orderedFilters.map((row) => (
+                      {filterSteps.rows.map((row) => (
                         <SortableFilterRow
                           key={getRouterId(row)}
                           row={row}
@@ -866,6 +872,7 @@ export function MikroTikFirewallTab({
                       ))}
                     </tbody>
                   </SortableContext>
+                  <RowStepsFoot steps={filterSteps} />
                 </table>
               </DndContext>
             </div>
@@ -887,6 +894,7 @@ export function MikroTikFirewallTab({
           </div>
         </CardHeader>
         <CardContent>
+          <ListCut list={natQ.data?.data} />
           {natQ.isError ? (
             <ErrorState
               message={getApiErrorMessage(natQ.error, t('MikroTikFirewallTab.nat.loadError'))}
@@ -919,7 +927,7 @@ export function MikroTikFirewallTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {natRows.map((row) => {
+                  {natSteps.rows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
                     const natLabel =
                       asStr(row.comment) !== '-'
@@ -970,6 +978,7 @@ export function MikroTikFirewallTab({
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={natSteps} />
               </table>
             </div>
           )}

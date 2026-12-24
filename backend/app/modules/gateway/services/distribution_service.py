@@ -83,6 +83,8 @@ _ALLOWED_ACTIONS: frozenset[str] = frozenset(
 #: Steps with which an OPNsense can reload its firewall rules (E503: where Dnsmasq serves
 #: DHCP).
 _DHCP_STEPS = frozenset({"create_dhcp_scope", "delete_dhcp_scope", "suppress_dhcp"})
+#: ... and those that load them themselves.
+_ALIAS_STEPS = frozenset({"create_alias", "delete_alias"})
 
 
 #: A create a distribution runs, and the delete that undoes it with the one parameter
@@ -216,9 +218,10 @@ def _router_writes(gateway_id: UUID, action: str, params: dict[str, Any]) -> lis
             DirectWrite(gateway_id, "mikrotik.interfaces.vlan", "delete", params.get("iface_id"))
         ]
     if action == "delete_vlan" and params.get("bridge"):
-        # Taken away, an entry of a bridge's VLAN table decides what it decides when made.
+        # Refused when FreeSDN surely comes in by it, which only the entry's id tells.
         row = {"bridge": params["bridge"], "vlan-ids": str(params["vlan_id"])}
-        return [DirectWrite(gateway_id, "mikrotik.interfaces.bridge_vlan", "create", None, row)]
+        kind = "mikrotik.interfaces.bridge_vlan"
+        return [DirectWrite(gateway_id, kind, "delete", params.get("entry_id"), row)]
     return []
 
 
@@ -1477,6 +1480,7 @@ class DistributionService:
         """A change-group member per write step of the plan, in tier order."""
         from app.core.device_slot import gateway_slot_key
         from app.services.adapter_staging import GroupMember
+        from app.services.device_writes import yes_answers
 
         members: list[Any] = []
         by_key: dict[int, str] = {}
@@ -1524,8 +1528,7 @@ class DistributionService:
                 planned_site: Any = planned_site,
                 params: dict[str, Any] = params,
                 loaded_first: bool = any(
-                    earlier.get("device_id") == device_id
-                    and earlier.get("action") in ("create_alias", "delete_alias")
+                    earlier.get("device_id") == device_id and earlier.get("action") in _ALIAS_STEPS
                     for earlier in ordered[:index]
                 ),
             ) -> str | None:
@@ -1557,8 +1560,8 @@ class DistributionService:
                     return f"Adapter missing method: {action}"
                 if action == "create_vlan":
                     return await limb_refusal(build_adapter(gw), gw.name, params["vlan_id"])
-                if action in _DHCP_STEPS:
-                    return await self._rules_wait(gw, action, loaded_first)
+                if action in _DHCP_STEPS | _ALIAS_STEPS:
+                    return await self._rules_wait(gw, action, params, loaded_first)
                 return None
 
             async def _perform(
@@ -1603,6 +1606,7 @@ class DistributionService:
                     adapter = build_adapter(gw)
                     from app.adapters.mikrotik.adapter import MikroTikAdapter
                     from app.services.adapter_opnsense_firewall import (
+                        a_direct_load_goes_out,
                         hand_down_restore_point,
                         settle_direct_load,
                     )
@@ -1612,7 +1616,9 @@ class DistributionService:
                         if getattr(gw.vendor, "value", gw.vendor) == "opnsense":
                             # As a gateway page's write: an alias step loads the staged
                             # rules waiting there too, and a DHCP step may (E208, E503).
-                            await hand_down_restore_point(self.db, gw.id, feature, adapter)
+                            if not await self._removes_no_scope(adapter, action, params):
+                                await hand_down_restore_point(self.db, gw.id, feature, adapter)
+                                await a_direct_load_goes_out(self.db, gw.id, feature, adapter)
                         if isinstance(adapter, MikroTikAdapter):
                             # With the router's turn and the gateway held, over the very
                             # connection the step is written by.
@@ -1693,7 +1699,10 @@ class DistributionService:
                     },
                     # The step it is: a run whose request stopped has its results
                     # rebuilt by it, never by the order of its rows (review of G10-3).
-                    own_payload={"distribution_step": key},
+                    own_payload={
+                        "distribution_step": key,
+                        **yes_answers(confirmed=self._cut_off_confirmed),
+                    },
                     perform=_perform,
                     preflight=_preflight,
                     slot_key=gateway_slot_key(gw) if gw is not None else None,
@@ -1723,20 +1732,49 @@ class DistributionService:
             return None
         return gw
 
+    @staticmethod
+    async def _removes_no_scope(adapter: Any, action: str, params: dict[str, Any]) -> bool:
+        """Whether this step takes a DHCP scope of FreeSDN's off an OPNsense whose Dnsmasq has
+        none, as on most limbs: nothing is deleted, so no rules are reloaded, and the run was
+        refused for them (E716)."""
+        if action not in ("suppress_dhcp", "delete_dhcp_scope"):
+            return False
+        interface = params.get("interface") or f"vlan{params.get('vlan_id')}"
+        return not await adapter.has_dnsmasq_scope(interface)
+
     async def _rules_wait(
-        self, gw: GatewayConnection, action: str, loaded_first: bool
+        self, gw: GatewayConnection, action: str, params: dict[str, Any], loaded_first: bool
     ) -> str | None:
-        """Why this DHCP step may not make an OPNsense reload its firewall rules (E503), asked
-        before the first step runs: refused at its own turn, it left the run half done.
-        ``loaded_first``: an alias step before it loads the changes that wait, with a way
-        back; not so those that cut FreeSDN off."""
-        from app.services.adapter_opnsense_firewall import why_rules_wait
+        """Why this DHCP or alias step may not make an OPNsense reload its firewall rules
+        (E503, E714, E764), asked before the first step runs: refused at its own turn, it left
+        the run half done. ``loaded_first``: an alias step before it loads the changes that
+        wait, with a way back; not so those that cut FreeSDN off."""
+        from fastapi import HTTPException
+
+        from app.services.adapter_opnsense_firewall import (
+            hand_down_restore_point,
+            why_no_alias_step,
+            why_rules_wait,
+        )
 
         if getattr(gw.vendor, "value", gw.vendor) != "opnsense":
             return None
         async with build_adapter(gw) as adapter:
+            if await self._removes_no_scope(adapter, action, params):
+                return None
             client = getattr(adapter, "client", None)
-            waits = await why_rules_wait(self.db, gw.id, f"distribution.{action}", client)
+            if action in _ALIAS_STEPS:
+                waits = await why_no_alias_step(self.db, gw.id, client)
+                if waits is None:
+                    try:
+                        # What the step asks at its own turn (``_perform``).
+                        await hand_down_restore_point(
+                            self.db, gw.id, f"distribution.{action}", adapter
+                        )
+                    except HTTPException as refused:
+                        return str(refused.detail)
+            else:
+                waits = await why_rules_wait(self.db, gw.id, f"distribution.{action}", client)
         if waits is None or (loaded_first and not waits.cut_off):
             return None
         return f"{waits.reason}; {waits.way_on}; nothing was sent"

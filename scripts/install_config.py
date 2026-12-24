@@ -15,10 +15,13 @@ import re
 import secrets
 import stat
 import string
+import subprocess
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 
 def validate_origin(domain: str, email: str) -> None:
@@ -505,9 +508,30 @@ def _generate(key: str) -> str:
     return "admin:" + value if key == "FLOWER_BASIC_AUTH" else value
 
 
+def public_address(values: Mapping[str, str | None]) -> str:
+    """The address to write as PUBLIC_BASE_URL, or "" to leave it: the name (or IP
+    address) an operator gave CADDY_SITE_ADDRESS by hand, while PUBLIC_BASE_URL still is
+    the default. Agents are sent there, so theirs was wss://localhost, and nothing said so
+    (E1131). ``:80`` and a list of addresses name no one host: those are left alone."""
+    now, port = values.get("PUBLIC_BASE_URL", ""), values.get("EDGE_HTTPS_PORT", "")
+    site = values.get("CADDY_SITE_ADDRESS") or "localhost"
+    if now is None or port is None or site == "localhost":
+        return ""  # None: written in a form the installer does not read.
+    if not re.fullmatch(r"(https?://localhost(:\d+)?/?)?", now):
+        return ""
+    try:
+        validate_origin(site, "")
+    except ValueError:
+        return ""
+    port = port or "8443"  # what docker-compose.yml publishes
+    return "https://" + site + (":" + port if port.isdigit() and port != "443" else "")
+
+
 def configure(
     root: Path, tier: str, dev: bool = False, domain: str = "", email: str = ""
-) -> tuple[Path, bool, list[str]]:
+) -> tuple[Path, bool, list[str], list[str]]:
+    """Write the environment file. Returns it, whether it is new, the settings it gained
+    and what to say about the others: names only, never a value."""
     validate_origin(domain, email)
     if tier not in {"lite", "pro", "max"}:
         raise ValueError("Unknown deployment tier")
@@ -571,6 +595,37 @@ def configure(
             "networks such as 192.168.10.0/24, separated by commas: correct it, or take it "
             "out, and run the installer again. Nothing was changed."
         )
+    notes: list[str] = []
+    if not fresh:
+        values = file_values([a for _, a in entries if a is not None], os.environ)
+        overrides = {k: v for k, v in overrides.items() if values.get(k) != v}
+        own = "https://" + re.escape(domain) + r"(:\d+)?/?"
+        if re.fullmatch(own, values.get("FRONTEND_URL") or "", re.IGNORECASE):
+            # --domain was given before (only it writes FRONTEND_URL; PUBLIC_BASE_URL is also
+            # set by hand, for the agents): what the file says is the operator's, such as
+            # other ports or ``:80`` behind a proxy of their own. A second run with --domain
+            # reset all of it without a word (E1112). A default is nobody's choice, and
+            # --email is taken as typed.
+            template = file_values(dotenv_assignments(example_text), {})
+            defaults = {"", "localhost", "https://localhost", '["https://localhost"]'}
+            kept = [
+                k
+                for k in overrides
+                if k in values
+                and values[k] not in defaults | {template.get(k, "")}
+                and k != "CADDY_ACME_EMAIL"
+            ]
+            overrides = {k: v for k, v in overrides.items() if k not in kept}
+            if kept:
+                notes.append(
+                    f"kept {', '.join(kept)} as set there, which is not what --domain sets "
+                    "on a new installation"
+                )
+        if overrides:
+            notes.append("changed for --domain: " + ", ".join(overrides))
+        elif not domain and not dev and (address := public_address(values)):
+            overrides = {"PUBLIC_BASE_URL": address}
+            notes.append("set PUBLIC_BASE_URL to the address in CADDY_SITE_ADDRESS")
     for lines, assigned in entries:
         # ``export KEY=value`` and ``KEY: value`` are KEY to Compose,
         # and a line inside a quoted value is part of it.
@@ -611,7 +666,7 @@ def configure(
         key + "=" + value for key, value in overrides.items() if key not in seen
     )
     write_private(path, "\n".join(output) + "\n", None if fresh else existing[1])
-    return path, fresh, added
+    return path, fresh, added, notes
 
 
 #: What the app reads as true.
@@ -773,7 +828,9 @@ def malformed_subnets(assignments: Assignments, environ: Mapping[str, str]) -> i
 OVERRIDE = "docker-compose.override.yml"
 
 
-def compose_files(root: Path, dev: bool = False, ha: bool = False) -> list[str]:
+def compose_files(
+    root: Path, dev: bool = False, ha: bool = False, overlays: Sequence[str] = ()
+) -> list[str]:
     """The Compose files of the installation in ``root``, in their order. install.sh and
     scripts/selfheal.py both take them from here: with a list of its own, a restart by the
     second undid what the operator's override file had changed through the first."""
@@ -782,9 +839,134 @@ def compose_files(root: Path, dev: bool = False, ha: bool = False) -> list[str]:
         files.append("docker-compose.dev.yml")
     if ha:
         files.append("docker-compose.ha.yml")
-    if (root / OVERRIDE).is_file():
+    files += [name for name in overlays if name not in files]
+    if (root / OVERRIDE).is_file() and OVERRIDE not in files:
         files.append(OVERRIDE)
     return files
+
+
+VPN = "docker-compose.vpn.yml"
+
+
+def _note(root: Path, used: str) -> Path:
+    return root / (used + ".overlays")
+
+
+def remember(root: Path, used: str, files: Sequence[str]) -> None:
+    """Note the overlays FreeSDN is started with, beside its environment file ``used``. The
+    labels ``more_files`` reads go with the containers: after a stop the next start left the
+    VPN out without a word."""
+    always = ("docker-compose.yml", "docker-compose.dev.yml", OVERRIDE)
+    names = [name for name in files if name not in always]
+    note = _note(root, used)
+    try:
+        if names:
+            note.write_text("\n".join(names) + "\n", encoding="utf-8")
+        else:
+            note.unlink(missing_ok=True)
+    except OSError:
+        print(f"Cannot write {note.name}: give the same options at every start", file=sys.stderr)
+
+
+def more_files(root: Path, used: str, files: Sequence[str], project: str = "") -> list[str]:
+    """The Compose files this installation was last started with that are not in ``files``:
+    as noted by ``remember``, and as Docker keeps them in the labels of the containers, which
+    also has those of a stack that was started by hand."""
+    if not (root / used).is_file():
+        return []  # A first installation.
+    listed = ""
+    try:
+        if _note(root, used).is_file():
+            listed = _note(root, used).read_text(encoding="utf-8") + "\n"
+        content = (root / used).read_text(encoding="utf-8")
+        name = project or env_value(content, "COMPOSE_PROJECT_NAME")
+        label = "com.docker.compose.project"
+        if name:
+            listed += subprocess.run(
+                ["docker", "ps", "--all", "--filter", f"label={label}={name}"]
+                + ["--format", '{{.Label "' + label + '.config_files"}}'],
+                capture_output=True, text=True, timeout=30, check=False,
+            ).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # No Docker, or a file nobody can read: what follows says so.
+    # docker-compose.prod.yml only includes docker-compose.yml.
+    known = {re.split(r"[/\\]", f)[-1] for f in files} | {"docker-compose.prod.yml"}
+    gone: list[str] = []
+    for path in filter(None, (part.strip() for part in re.split(r"[,\n]", listed))):
+        file = re.split(r"[/\\]", path)[-1]
+        if file in known or not file.endswith((".yml", ".yaml")):
+            continue
+        known.add(file)
+        # One that is nowhere any more was taken away by the operator, which is what the
+        # installer says to do with an override that is not wanted.
+        if (root / file).exists():
+            gone.append(file)
+        elif (root / path).exists():
+            gone.append(path)
+    return gone
+
+
+def flags_for(files: Sequence[str]) -> str:
+    """The options of install.sh and start.sh that name these files."""
+    return " ".join("--ha" if f == "docker-compose.ha.yml" else "--overlay " + f for f in files)
+
+
+def down_arguments(root: Path, used: str, gone: Sequence[str]) -> list[str]:
+    """What Compose needs to stop the containers of the files ``gone`` too. The VPN's has a
+    profile, which may have been given in the shell of that day only."""
+    args = [arg for name in gone for arg in ("-f", name)]
+    try:
+        listed = env_value((root / used).read_text(encoding="utf-8"), "COMPOSE_PROFILES")
+    except (OSError, ValueError):
+        listed = ""
+    profiles = [name.strip() for name in (listed or "").split(",") if name.strip()]
+    if "vpn" not in profiles and any(name.endswith(VPN) for name in gone):
+        args += [arg for name in [*profiles, "vpn"] for arg in ("--profile", name)]
+    return args
+
+
+def left_out(root: Path, used: str, files: Sequence[str], project: str = "") -> str:
+    """What to say when this run would leave out a Compose file FreeSDN was last started
+    with, or "". An upgrade without docker-compose.vpn.yml, or with --ha forgotten, took the
+    tunnels or the standby out of the stack and called that a success (E1115)."""
+    gone = more_files(root, used, files, project)
+    if not gone:
+        return ""
+    more = down_arguments(root, used, gone)
+    command = ["docker", "compose", *(["-p", project] if project else []), "--env-file", used]
+    command += [arg for name in files for arg in ("-f", name)] + more + ["down"]
+    profile = (
+        f"  ({VPN} needs its profile as well: add vpn to COMPOSE_PROFILES in {used})\n"
+        if "--profile" in more
+        else ""
+    )
+    return (
+        f"FreeSDN was last started with {', '.join(gone)}, which this run would leave out. "
+        f"Nothing was changed.\n  To keep it, run this again with: {flags_for(gone)}\n{profile}"
+        f"  To do without it from now on, stop FreeSDN with this (your data stays), then run "
+        f"this again:\n    {' '.join(command)} && rm -f {used}.overlays"
+    )
+
+
+#: Names of settings whose value is a secret, and a password inside a URL.
+_SECRET_NAME = re.compile(r"SECRET|PASSW|TOKEN|SALT|_KEY$|_AUTH$|PRIVATE")
+_URL_PASSWORD = re.compile(r"(://[^/\s:@]*:)[^@\s]+@")
+
+
+def hide_secrets(text: str, content: str) -> str:
+    """``text`` (the end of a log) without the secrets of the environment file ``content``,
+    as they are written there and as a URL carries them."""
+    try:
+        values = file_values(dotenv_assignments(content), os.environ)
+    except UnresolvedSetting:
+        values = {"SECRET": None}
+    found = {v for k, v in values.items() if _SECRET_NAME.search(k)}
+    if None in found:
+        return "(not shown: a secret in the environment file is in a form that is not read here)\n"
+    hidden = {v for v in found if v and len(v) >= 4}
+    for value in sorted(hidden | {quote(v, safe="") for v in hidden}, key=len, reverse=True):
+        text = text.replace(value, "***")
+    return _URL_PASSWORD.sub(r"\1***@", text)
 
 
 def main() -> None:
@@ -807,8 +989,37 @@ def main() -> None:
         "--compose-files", action="store_true", help="change nothing; list the Compose files"
     )
     parser.add_argument("--ha", action="store_true", help="with --compose-files: the HA overlay")
+    parser.add_argument(
+        "--overlay", action="append", default=[], help="with --compose-files: one more file"
+    )
+    parser.add_argument(
+        "--check-running", action="store_true",
+        help="change nothing; exit 3 if FreeSDN was started with a Compose file not named here",
+    )
+    parser.add_argument(
+        "--remember", action="store_true",
+        help="note the overlays named here for the next run; change nothing else",
+    )
+    parser.add_argument(
+        "--hide-secrets", action="store_true",
+        help="change nothing; copy the input to the output without the file's secrets",
+    )
     args = parser.parse_args()
     used = ".env.dev" if args.dev else ".env." + args.tier
+    files = compose_files(Path.cwd(), args.dev, args.ha, args.overlay)
+    for name in args.overlay:
+        if not Path(name).is_file():
+            parser.exit(3, f"--overlay: there is no {name} in this folder\n")
+    if args.check_running:
+        said = left_out(Path.cwd(), used, files)
+        parser.exit(3 if said else 0, said + "\n" if said else "")
+    if args.remember:
+        remember(Path.cwd(), used, files)
+        return
+    if args.hide_secrets:
+        content = Path(used).read_text(encoding="utf-8")
+        print(hide_secrets(sys.stdin.buffer.read().decode("utf-8", "replace"), content), end="")
+        return
     if args.plain_env_notes:
         print("\n".join(plain_env_notes(Path.cwd(), used)))
         return
@@ -816,10 +1027,10 @@ def main() -> None:
         print("\n".join(newly_used_settings(Path.cwd(), used)))
         return
     if args.compose_files:
-        print("\n".join(compose_files(Path.cwd(), args.dev, args.ha)))
+        print("\n".join(files))
         return
     try:
-        path, fresh, added = configure(
+        path, fresh, added, notes = configure(
             Path.cwd(), args.tier, args.dev, args.domain, args.email
         )
     except (OSError, UnicodeError, ValueError) as exc:
@@ -840,6 +1051,8 @@ def main() -> None:
     if added:
         # Names only: generated values never reach the installer's output.
         print(f"{path.name}: added missing {', '.join(added)}")
+    for note in notes:
+        print(f"{path.name}: {note}")
     if not args.dev:
         try:
             key_state = ensure_backup_key_placeholder(Path.cwd(), path)

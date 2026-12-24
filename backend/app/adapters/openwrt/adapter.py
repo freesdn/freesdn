@@ -44,11 +44,13 @@ from functools import wraps
 from typing import Any, ClassVar, cast
 
 from app.adapters.base import (
+    OUTCOME_UNKNOWN,
     AdapterManifest,
     AdapterResult,
     BaseAdapter,
     DeviceTypeCapabilities,
     DiscoveredDevice,
+    answer_lost,
     same_addresses,
 )
 from app.adapters.capabilities import Capability
@@ -61,6 +63,7 @@ from app.adapters.openwrt.client import (
     OpenWRTAPIError,
     OpenWRTClient,
     OpenWRTUnsettledWriteError,
+    _permission_denied,
     is_diagnostic_target,
 )
 from app.adapters.wireguard_link import wireguard_public_key
@@ -68,6 +71,12 @@ from app.core.tls_errors import failure_name
 from app.core.url_secrets import exception_text, reply_text
 
 logger = logging.getLogger(__name__)
+
+
+def _load_of(info: dict[str, Any]) -> list[float]:
+    """The load averages of ``ubus call system info``, which sends them times 65536, as the
+    kernel keeps them (OpenWrt 25.12 lab: 18624 while /proc/loadavg says 0.28)."""
+    return [round(value / 65536, 2) for value in info.get("load") or []]
 
 
 def _public_key_of(private_key: Any) -> str:
@@ -192,8 +201,9 @@ def _uci_proto(value: Any) -> str:
 
 def _dnsmasq_server(server: Any) -> str:
     """dnsmasq names a server port as ``ip#port``; the gateway API (Unbound's
-    syntax) as ``ip@port``."""
-    return str(server or "").replace("@", "#")
+    syntax) as ``ip@port``. In dnsmasq's own syntax an ``@`` names the interface or the
+    address to ask from (``10.0.0.1@wg0``): only a number after it is a port."""
+    return re.sub(r"@(\d+)(?=@|$)", r"#\1", str(server or ""))
 
 
 #: netifd's section types for static routes. It reads a ``route`` as IPv4 only: an IPv6
@@ -1220,16 +1230,19 @@ class OpenWRTAdapter(BaseAdapter):
         the reason says that too (E259)."""
         try:
             return await self._api.uci_get_all(config)
-        except OpenWRTAPIError as exc:
-            if exc.code not in (4, 6) or await self._has(capability) is not None:
+        except (OpenWRTAPIError, AdapterAuthenticationError) as exc:
+            # The client raises "permission denied" (6) in the class of a failed login.
+            denied = _permission_denied("uci", "get", {"config": config}) in str(exc)
+            code = 6 if denied else getattr(exc, "code", None)
+            if code not in (4, 6) or await self._has(capability) is not None:
                 raise
-            if exc.code == 4:
+            if code == 4:
                 return {"values": {}}
             raise OpenWRTAPIError(
                 f"FreeSDN may read neither this router's package list (ubus rpc-sys "
                 f"packagelist) nor its {config} settings, so it cannot tell whether {config} "
                 f"is installed. {exc}",
-                exc.code,
+                code,
             ) from exc
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
@@ -1307,7 +1320,7 @@ class OpenWRTAdapter(BaseAdapter):
                     "kernel": board.get("kernel", ""),
                     "uptime": info.get("uptime", 0),
                     "memory": info.get("memory", {}),
-                    "load": info.get("load", []),
+                    "load": _load_of(info),
                 }
             )
         except Exception as exc:
@@ -2620,7 +2633,7 @@ class OpenWRTAdapter(BaseAdapter):
             info = await self._api.get_system_info()
             release = board.get("release", {})
             memory = info.get("memory", {})
-            load = info.get("load", [0, 0, 0])
+            load = _load_of(info)
             return AdapterResult.ok(
                 data={
                     "hostname": board.get("hostname", ""),
@@ -2651,7 +2664,7 @@ class OpenWRTAdapter(BaseAdapter):
         try:
             info = await self._api.get_system_info()
             memory = info.get("memory", {})
-            load = info.get("load", [0, 0, 0])
+            load = _load_of(info)
             mem_total = memory.get("total", 0)
             mem_free = memory.get("free", 0)
             mem_used = mem_total - mem_free if mem_total else 0
@@ -2678,6 +2691,12 @@ class OpenWRTAdapter(BaseAdapter):
             await self._api.reboot()
             return AdapterResult.ok(message="Device rebooting")
         except Exception as exc:
+            if answer_lost(exc):
+                return AdapterResult.fail(
+                    "The router's answer to the reboot was lost, so it may be restarting "
+                    f"({exception_text(exc)})",
+                    error_code=OUTCOME_UNKNOWN,
+                )
             return AdapterResult.fail(exception_text(exc))
 
     async def halt_device(self, device_id: str = "") -> AdapterResult:

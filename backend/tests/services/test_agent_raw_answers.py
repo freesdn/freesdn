@@ -10,6 +10,7 @@ failed too, and the report counted as handled: the agent never sent it again.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,6 +18,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -324,6 +326,74 @@ async def test_a_heartbeat_with_a_zero_byte_is_a_sign_of_life(
     assert "\x00" not in str(sample.await_args)
 
 
+@pytest_asyncio.fixture
+async def beat(db_session: AsyncSession, agent: RemoteAgent, monkeypatch):
+    """Send heartbeats over one connection; returns the agent's capabilities after each."""
+    monkeypatch.setattr(ra.AgentConnection, "_record_heartbeat_sample", AsyncMock())
+    info = ra.AgentInfo(agent_id=str(agent.id), site_id=agent.site_id, site_name="Lab")
+    connection = ra.AgentConnection(info, websocket=None)
+
+    async def send(sent: datetime, **capabilities: Any) -> dict[str, Any]:
+        capabilities = {"scan_types": ["quick"], **capabilities}
+        frame = {"type": "heartbeat", "payload": {"capabilities": capabilities}}
+        await connection._handle_report(
+            AgentReport.from_dict({**frame, "timestamp": sent.isoformat()})
+        )
+        await db_session.refresh(agent)
+        assert agent.capabilities["scan_types"] == ["quick"]
+        return agent.capabilities
+
+    return send
+
+
+@pytest.mark.parametrize(
+    ("hours", "says"), [(-26, "1 day, 2:00:0"), (2, "ahead of")], ids=["behind", "ahead"]
+)
+async def test_a_clock_that_is_off_is_named(beat, caplog, hours: int, says: str) -> None:
+    """E1142. An adopted device that an agent a day behind finds never came online, and
+    nothing named the clock. The value goes when the clock is right again."""
+    with caplog.at_level("WARNING", logger=ra.logger.name):
+        for _ in range(2):
+            now = datetime.now(UTC)
+            capabilities = await beat(now + timedelta(hours=hours))
+            assert abs(capabilities["clock_offset_seconds"] - hours * 3600) < 10
+    (record,) = [r for r in caplog.records if r.name == ra.logger.name]
+    assert says in record.getMessage()
+
+    # One that nearly agrees is right, and the agent's own word for it does not count.
+    capabilities = await beat(datetime.now(UTC) - timedelta(minutes=4), clock_offset_seconds=9)
+    assert "clock_offset_seconds" not in capabilities
+
+
+async def test_a_time_without_a_zone_is_utc(beat) -> None:
+    assert "clock_offset_seconds" not in await beat(datetime.now(UTC).replace(tzinfo=None))
+
+
+async def test_the_listeners_that_are_down_are_kept_short(beat) -> None:
+    """E1199. The page of the agent shows them; what an agent sends has no bounds."""
+    since = "2026-12-23T10:00:00+00:00"
+    lldp = {"name": "LLDP", "reason": "failed:\n Network is down", "since": since}
+    capabilities = await beat(datetime.now(UTC), listeners_down=[lldp])
+    assert capabilities["listeners_down"] == [
+        {"name": "LLDP", "reason": "failed: Network is down", "since": since}
+    ]
+
+    odd = [
+        7,
+        {"reason": "no name"},
+        {"name": "n" * 99, "reason": "r" * 999, "since": "yesterday", "more": "x"},
+        {"name": "CDP", "reason": {"a": 1}},
+    ]
+    capabilities = await beat(datetime.now(UTC), listeners_down=[*odd, *[lldp] * 50])
+    first, second, *others = capabilities["listeners_down"]
+    assert first == {"name": "n" * 40, "reason": "r" * 200, "since": None}
+    assert second == {"name": "CDP", "reason": "", "since": None}
+    assert len(others) == 6
+
+    for nothing in ([], "LLDP", None):
+        assert "listeners_down" not in await beat(datetime.now(UTC), listeners_down=nothing)
+
+
 async def test_a_neighbour_with_a_zero_byte_in_its_name_is_stored(
     db_session: AsyncSession, site: Site, agent: RemoteAgent, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -382,11 +452,160 @@ async def test_the_desktop_agent_s_neighbours_are_cleaned_too(
         request, db_session, CurrentUser(account, ["discovery:write"])
     )
 
-    assert (answer["created"], answer["updated"]) == (1, 0)
+    assert (answer["created"], answer["updated"], answer["skipped"]) == (1, 0, 1)
     (stored,) = (
         await db_session.scalars(select(TopologyEdge).where(TopologyEdge.site_id == site.id))
     ).all()
     assert (stored.neighbor_chassis_id, stored.neighbor_system_name) == ("sw-1", "core")
+
+
+IPV6_AS_BYTES = "20:01:0d:b8:00:00:00:00:00:00:00:00:00:00:00:01"
+MAC = "0200000000aa"
+
+
+async def test_one_neighbour_that_does_not_fit_does_not_cost_the_others(
+    db_session: AsyncSession, site: Site, caplog: pytest.LogCaptureFixture
+) -> None:
+    """E1134. One too long text, or the IPv6 address of a switch as an agent up to 1.0.5
+    writes it, and the desktop agent's whole scan was refused with 422."""
+    account = User(
+        id=uuid4(),
+        email="admin@example.com",
+        organization_id=site.organization_id,
+        role=UserRole.ORG_ADMIN,
+        is_active=True,
+    )
+    edge = {"local_interface": "eth0", "neighbor_port_id": "1"}
+    with caplog.at_level("WARNING", logger=discovery.logger.name):
+        request = discovery._TopologyEdgesRequest.model_validate(
+            {
+                "site_id": str(site.id),
+                "edges": [
+                    {**edge, "neighbor_chassis_id": "sw-1", "neighbor_mgmt_address": IPV6_AS_BYTES},
+                    {**edge, "neighbor_chassis_id": "sw-2\nERROR forged", "vlan_id": 0},
+                    # The MAC address a switch gives as its management address
+                    {**edge, "neighbor_chassis_id": "sw-3", "neighbor_mgmt_address": MAC},
+                ],
+            }
+        )
+
+    answer = await discovery.push_topology_edges(
+        request, db_session, CurrentUser(account, ["discovery:write"])
+    )
+
+    assert (answer["created"], answer["updated"], answer["skipped"]) == (2, 0, 1)
+    stored = await db_session.scalars(select(TopologyEdge).where(TopologyEdge.site_id == site.id))
+    assert {(row.neighbor_chassis_id, row.neighbor_mgmt_address) for row in stored} == {
+        ("sw-1", "2001:db8::1"),
+        ("sw-3", None),
+    }
+    (record,) = [r for r in caplog.records if r.name == discovery.logger.name]
+    said = record.getMessage()
+    assert "sw-2" in said and "vlan_id" in said and "2 of 3" in said and "\n" not in said
+
+
+def test_a_batch_with_nothing_right_in_it_is_still_refused() -> None:
+    edge = {"local_interface": "eth0", "neighbor_port_id": "1", "neighbor_chassis_id": ""}
+    for edges in ([edge], [], "x", [{**edge, "neighbor_chassis_id": "sw"}] * 501):
+        with pytest.raises(ValidationError):
+            discovery._TopologyEdgesRequest.model_validate(
+                {"site_id": str(uuid4()), "edges": edges}
+            )
+
+
+@pytest.mark.parametrize(
+    ("via", "neighbor", "stored"),
+    [
+        (
+            "CDP",
+            {
+                "device_id": "core-sw",
+                "port_id": "Gi0/1",
+                "addresses": ["192.0.2.1", "192.0.2.2"],
+                "capabilities": {"router": False, "bridge": True, "switch": True, "raw": 10},
+                "software_version": "IOS XE 17",
+                "native_vlan": 42,
+            },
+            ("cdp", "core-sw", "core-sw", "192.0.2.1", ["bridge", "switch"], "IOS XE 17", 42),
+        ),
+        (  # As an agent from 1.0.6 sends it, with the names of LLDP beside those of CDP
+            "CDP",
+            {
+                "device_id": "core-sw",
+                "chassis_id": "core-sw",
+                "system_name": "core-sw",
+                "port_id": "Gi0/1",
+                "mgmt_address": "192.0.2.1",
+                "capabilities": ["switch"],
+                "vlan_id": 42,
+            },
+            ("cdp", "core-sw", "core-sw", "192.0.2.1", ["switch"], None, 42),
+        ),
+        (
+            "LLDP",
+            {
+                "chassis_id": "02:00:00:00:00:01",
+                "port_id": "1",
+                "system_name": "edge-sw",
+                "management_address": IPV6_AS_BYTES,
+                "system_capabilities": {"available": 0x34, "enabled": 0x14},
+            },
+            (
+                "lldp",
+                "02:00:00:00:00:01",
+                "edge-sw",
+                "2001:db8::1",
+                ["bridge", "router"],
+                None,
+                None,
+            ),
+        ),
+        (
+            "LLDP",
+            {"chassis_id": "sw", "port_id": "1", "management_address": "0a" * 30},
+            ("lldp", "sw", None, None, None, None, None),
+        ),
+        (
+            "LLDP",
+            {"chassis_id": "sw", "port_id": "1", "management_address": MAC},
+            ("lldp", "sw", None, None, None, None, None),
+        ),
+    ],
+)
+async def test_a_neighbour_is_stored_with_what_its_listener_heard(
+    db_session: AsyncSession,
+    site: Site,
+    agent: RemoteAgent,
+    via: str,
+    neighbor: dict[str, Any],
+    stored: tuple[Any, ...],
+) -> None:
+    """E1136. Of CDP nothing was stored at all, and of LLDP neither the management address
+    nor what the neighbour is."""
+    registry = ra.AgentRegistryService.__new__(ra.AgentRegistryService)
+    registry._connections = {
+        str(agent.id): SimpleNamespace(info=SimpleNamespace(site_id=agent.site_id))
+    }
+    report = AgentReport(
+        type=AgentReportType.TOPOLOGY_UPDATE,
+        payload={"local_interface": "eth0", "discovered_via": via, "neighbor": neighbor},
+    )
+    report.agent_id = str(agent.id)
+
+    await registry._persist_topology_update(report)
+
+    (edge,) = (
+        await db_session.scalars(select(TopologyEdge).where(TopologyEdge.site_id == site.id))
+    ).all()
+    assert (
+        edge.protocol,
+        edge.neighbor_chassis_id,
+        edge.neighbor_system_name,
+        edge.neighbor_mgmt_address,
+        edge.neighbor_capabilities,
+        edge.neighbor_system_description,
+        edge.vlan_id,
+    ) == stored
 
 
 # ── What an agent says of its own update ────────────────────────

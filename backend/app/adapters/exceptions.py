@@ -8,7 +8,11 @@ Custom exceptions for adapter operations.
 """
 
 import contextlib
-from typing import Any
+from typing import Any, Literal
+
+#: The parameters, in the query or the body of a request, that answer a 409 of type
+#: ``confirmation_required``. The page sends the one the answer names.
+ConfirmWith = Literal["confirmed", "confirm_cut_off", "confirm_public_host"]
 
 
 class AdapterError(Exception):
@@ -151,9 +155,20 @@ class AdapterConfirmationRequiredError(AdapterError):
     type-to-confirm dialog). The app-level handler maps this to HTTP 409 with
     ``type=confirmation_required`` so the frontend can prompt and resubmit —
     instead of the op surfacing as an opaque 500.
+
+    ``confirm_with``: the request's parameter that answers this question, which the
+    answer names beside the type. None where no single one does.
     """
 
-    pass
+    def __init__(
+        self,
+        message: str,
+        adapter_id: str | None = None,
+        *,
+        confirm_with: ConfirmWith | None = None,
+    ):
+        super().__init__(message, adapter_id)
+        self.confirm_with = confirm_with
 
 
 class AdapterConnectionError(AdapterError):

@@ -13,6 +13,8 @@ failover, quorum preservation or guest health.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import json
 import re
@@ -28,6 +30,7 @@ from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterOutcomeUnknownError
 from app.adapters.proxmox.adapter import HA_GROUPS_REPLACED, HA_RULES_ABSENT, MISSING_PRIVILEGE
 from app.adapters.proxmox.permissions import has_privileges
+from app.adapters.validation import validate_upid
 from app.core.dependencies import CurrentUser
 from app.core.site_access import assert_site_access_for_request
 from app.core.url_secrets import reply_text
@@ -213,6 +216,26 @@ def _planned_rule(options: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _require_whole_task_list(adapter: Any, node: str) -> None:
+    """Proxmox does not refuse the task list of a node without Sys.Audit there, it leaves the
+    tasks of others out. Part of the review, so that a person hears it before they confirm
+    (E1023); the send reviews again."""
+    granted = await adapter.get_task_control_permissions(node)
+    if not granted.success:
+        raise HTTPException(
+            502,
+            detail=f"The account's rights on /nodes/{node} could not be read; no write was sent",
+        )
+    if not has_privileges(granted.data, "Sys.Audit"):
+        raise HTTPException(
+            403,
+            detail=(
+                f"A node restart or shutdown requires Sys.Audit on /nodes/{node}, to see which "
+                "tasks are running there; no write was sent"
+            ),
+        )
+
+
 async def review_state(adapter: Any, action: str, target: str, group: str = "") -> dict[str, Any]:
     validate_target(action, target)
     if group and (action != "ha.resource.create" or not _NAME.fullmatch(group)):
@@ -265,6 +288,8 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
         n["name"] == target and n["online"] == 1 for n in nodes
     ):
         raise HTTPException(409, detail="The reviewed node is not online")
+    if action.startswith("node."):
+        await _require_whole_task_list(adapter, target)
     online = {n["name"] for n in nodes if n["online"] == 1}
     guests = []
     if not isinstance(raw.get("guests"), list):
@@ -374,10 +399,62 @@ def _check_options(plan: dict[str, Any], snapshot: dict[str, Any]) -> None:
             raise HTTPException(409, detail="HA group nodes must be distinct cluster members")
 
 
+# A guest's console open in a browser is a task as well, and nothing is lost with it. The
+# node's own shells ("vncshell", "spiceshell") are not among these: a package upgrade may be
+# running in one.
+_CONSOLE_TASKS = {"vncproxy", "vzvncproxy", "termproxy", "spiceproxy"}
+# How many tasks are asked for their status before a node goes down.
+_TASK_READS = 20
+
+
+async def _listed_tasks(adapter: Any, node: str) -> list[Any]:
+    result = await adapter.get_tasks(node, limit=200, source="active")
+    if not result.success:
+        raise HTTPException(
+            502, detail="The running tasks of the node could not be read; no write was sent"
+        )
+    return [t for t in result.data if t.is_running and t.task_type not in _CONSOLE_TASKS]
+
+
+async def _refuse_over_running_tasks(adapter: Any, node: str) -> None:
+    """The last look before a node goes down (E981): a clone, backup or restore that runs on
+    it would be cut off. Pending Changes does not know those started in Proxmox itself, by a
+    schedule, or whose change was resolved while Proxmox did not answer."""
+    listed = await _listed_tasks(adapter, node)
+    # The list is up to about ten seconds old, the status of a task looks for its process: a
+    # guest stopped just now does not count. A task whose status is not read counts as running.
+    ended = set()
+    with contextlib.suppress(Exception):
+        async with asyncio.timeout(10):
+            for task in listed[:_TASK_READS]:
+                now = await adapter.get_task_status(node, validate_upid(task.upid))
+                if now.success and now.data.status == "stopped":
+                    ended.add(task.upid)
+    left = [t for t in listed if t.upid not in ended]
+    if listed and not left:
+        # Those reads can take ten seconds, and a task may have started meanwhile (E1024). Read
+        # once more, not until it is quiet: what is new in the list counts as running.
+        left = [t for t in await _listed_tasks(adapter, node) if t.upid not in ended]
+    running = sorted({f"{t.task_type} {t.id}".strip() for t in left})
+    if running:
+        more = f" and {len(running) - 5} more" if len(running) > 5 else ""
+        raise HTTPException(
+            409,
+            detail=(
+                f"Tasks are still running on node {node} and would be cut off: "
+                f"{', '.join(running[:5])}{more}. Wait for them or stop them, then review "
+                "again. If one cannot be stopped, such as a backup to a storage that is gone, "
+                "restart or shut down the node in Proxmox itself."
+            ),
+        )
+
+
 async def apply_cluster_operation(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise confirmation_required("Cluster operations require explicit confirmation")
+        raise confirmation_required(
+            "Cluster operations require explicit confirmation", confirm_with="confirmed"
+        )
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -411,6 +488,7 @@ async def apply_cluster_operation(domain: Any, change: Any) -> AdapterResult:
         _check_options(plan, current["snapshot"])
         action, target, options = plan["action"], plan["target"], plan["options"]
         if action.startswith("node."):
+            await _refuse_over_running_tasks(adapter, target)
             method = adapter.reboot_node if action == "node.reboot" else adapter.shutdown_node
             result = await method(target, confirmed=True, force=True)
         elif action == "ha.resource.create":
@@ -518,7 +596,9 @@ async def guard_cluster_conflicts(db: AsyncSession, change: AdapterPendingChange
     A brief controller lock covers the conflict check and durable claim commit.
     Independent registrations and external/native operators are outside this lock.
     """
-    if not change.feature.startswith("proxmox.") or change.controller_id is None:
+    from app.services.proxmox_task_tracking import followed_changes, is_followed
+
+    if not is_followed(change.feature) or change.controller_id is None:
         return
     key = f"cluster-operation:{change.organization_id}:{change.controller_id}"
     lock = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big", signed=True)
@@ -527,7 +607,7 @@ async def guard_cluster_conflicts(db: AsyncSession, change: AdapterPendingChange
         AdapterPendingChange.organization_id == change.organization_id,
         AdapterPendingChange.controller_id == change.controller_id,
         AdapterPendingChange.id != change.id,
-        AdapterPendingChange.feature.startswith("proxmox."),
+        followed_changes(),
         or_(
             AdapterPendingChange.status.in_(["applying", "reconciliation_required"]),
             (AdapterPendingChange.status == "applied")
@@ -600,7 +680,9 @@ class HypervisorClusterOperationService:
                 403, detail="Cluster operations require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise confirmation_required("Cluster operations require explicit confirmation")
+            raise confirmation_required(
+                "Cluster operations require explicit confirmation", confirm_with="confirmed"
+            )
         feature, operation = ACTIONS[action]
         change = await self.ops._record(
             controller_id,

@@ -54,6 +54,7 @@ import type { TopologyNode as APITopologyNode, TopologyGraph } from '@/lib/api';
 import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
+import { formatLocale } from '@/lib/formatLocale';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SearchBar } from '@/components/ui/search-bar';
@@ -719,7 +720,7 @@ function TopologyCanvas({
         nodeColor={miniMapNodeColor}
         nodeStrokeWidth={2}
         maskColor="hsl(var(--background) / 0.85)"
-        className="!bg-muted/50 !border-border !shadow-lg [&_svg]:!bg-transparent"
+        className="!bg-muted/50 !border-border !shadow-lg [&_svg]:!bg-transparent max-sm:hidden"
         pannable
         zoomable
       />
@@ -1169,7 +1170,8 @@ export default function TopologyPage() {
   );
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 64px - 24px)' }}>
+    // The map takes what is left of the window. On a phone that was a strip under the numbers, so it has a height of its own.
+    <div className="flex flex-col sm:h-[calc(100vh-5.5rem)]">
       {/* Header */}
       <PageHeader
         icon={Network}
@@ -1181,7 +1183,7 @@ export default function TopologyPage() {
 
       {!maySaveLayout && !mayReboot && <div className="mt-4"><ViewOnlyNote show /></div>}
 
-      {graphQuery.isError && (
+      {graphQuery.isError && graph && (
         <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive mt-4">
           {t('TopologyPage.error.loadFailed')}
         </div>
@@ -1192,12 +1194,17 @@ export default function TopologyPage() {
         <div className="mt-4">
           <StatsGrid
             stats={[
-              { title: t('TopologyPage.stats.devices'), value: graph.stats.total_nodes, icon: Server },
+              { title: t('TopologyPage.stats.devices'), value: graph.truncated ? `${graph.stats.total_nodes}+` : graph.stats.total_nodes, icon: Server },
               { title: t('TopologyPage.stats.links'), value: graph.stats.total_edges, icon: Network },
               { title: t('TopologyPage.stats.orphans'), value: graph.stats.orphan_count, icon: Activity },
               { title: t('TopologyPage.stats.types'), value: Object.keys(graph.stats.nodes_by_type || {}).length, icon: Layers },
             ]}
           />
+          {graph.truncated && (
+            <p role="note" className="mt-2 text-sm text-muted-foreground">
+              {t('TopologyPage.stats.cut', { max: new Intl.NumberFormat(formatLocale()).format(graph.max_nodes ?? graph.nodes.length) })}
+            </p>
+          )}
         </div>
       )}
 
@@ -1220,7 +1227,7 @@ export default function TopologyPage() {
               <SelectTrigger
                 aria-label={t('common:filterLabels.layout')}
                 title={siteId ? undefined : t('TopologyPage.toolbar.layoutDisabledHint')}
-                className="w-[140px] h-8 text-xs"
+                className="w-auto min-w-[140px] max-w-[280px] h-8 text-xs"
               >
                 <SelectValue placeholder={t('TopologyPage.layoutAlgorithm.custom')} />
               </SelectTrigger>
@@ -1283,7 +1290,7 @@ export default function TopologyPage() {
       </Card>
 
       {/* Canvas */}
-      <div ref={canvasContainerRef} className="flex-1 min-h-0 mt-4 rounded-lg border border-border overflow-hidden bg-background">
+      <div ref={canvasContainerRef} className="mt-4 h-[65dvh] shrink-0 overflow-hidden rounded-lg border border-border bg-background sm:h-auto sm:min-h-[20rem] sm:flex-1">
         {graphQuery.isLoading ? (
           <div className="flex items-center justify-center h-full">
             <div className="text-center">

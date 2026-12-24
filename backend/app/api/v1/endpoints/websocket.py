@@ -22,7 +22,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.websockets import WebSocketDisconnected
 
+import app.core.access_changes  # noqa: F401  (tells the manager below of a changed access)
 from app.api.v1.deps import get_current_active_user
 from app.core.events import Event, EventType
 from app.core.security import verify_token
@@ -78,6 +80,16 @@ def _mark_revalidated(conn_info: Any) -> None:
     """The connection's session was checked now: its next check is one interval on."""
     conn_info.last_revalidated = datetime.now(UTC)
     conn_info.revalidated_monotonic = _monotonic()
+
+
+#: When a person's access last changed, on :data:`_monotonic`, as far as this process was
+#: told: a feed that checks its viewer itself (a camera's) asks for it.
+_access_changed: dict[str, float] = {}
+
+
+def access_changed_since(user_id: str, moment: float) -> bool:
+    """Whether this person's access changed since ``moment``: their check is due now."""
+    return _access_changed.get(user_id, float("-inf")) >= moment
 
 
 #: Upper bound on the site filter a client may request in one frame.
@@ -254,14 +266,17 @@ class ConnectionManager:
         connection_id: str,
         user_id: str,
         organization_id: str | None = None,
+        **sign_in: Any,
     ) -> None:
-        """Accept a new WebSocket connection."""
+        """Accept a new WebSocket connection. ``sign_in``: what its checks go by
+        (:func:`_sign_in_of`)."""
         await websocket.accept()
 
         self._connections[connection_id] = ConnectionInfo(
             websocket=websocket,
             user_id=user_id,
             organization_id=organization_id,
+            **sign_in,
         )
 
         if user_id not in self._user_connections:
@@ -556,7 +571,7 @@ class ConnectionManager:
         Returns the number of sockets closed.
         """
         retired = await self._detach_organization(organization_id)
-        await self._close_retired(retired, organization_id)
+        await self._close_retired(retired, f"retired organization {organization_id}")
         return len(retired)
 
     async def _detach_organization(self, organization_id: str) -> list[ConnectionInfo]:
@@ -575,7 +590,7 @@ class ConnectionManager:
             retired.append(info)
         return retired
 
-    async def _close_retired(self, retired: list[ConnectionInfo], organization_id: str) -> None:
+    async def _close_retired(self, retired: list[ConnectionInfo], whose: str) -> None:
         """Tell and close detached sockets all at once, each step bounded.
 
         One after another, every stalled socket used to add two send timeouts
@@ -599,11 +614,7 @@ class ConnectionManager:
         if not retired:
             return
         await asyncio.gather(*(_close(info) for info in retired))
-        logger.info(
-            "Closed %d realtime socket(s) of retired organization %s",
-            len(retired),
-            organization_id,
-        )
+        logger.info("Closed %d realtime socket(s) of %s", len(retired), whose)
 
     async def close_organization(self, organization_id: str) -> None:
         """Close a retired organization's member sockets on EVERY API process.
@@ -624,7 +635,41 @@ class ConnectionManager:
             )
         except Exception:
             logger.exception("Could not tell the other processes to close org %s", organization_id)
-        await self._close_retired(retired, organization_id)
+        await self._close_retired(retired, f"retired organization {organization_id}")
+
+    async def recheck_user_local(self, user_id: str) -> None:
+        """Make the regular check of this person's sockets now, in this process: one whose
+        session ended is closed, the others go by the sites the person has now."""
+        _access_changed[user_id] = _monotonic()
+        ended: list[ConnectionInfo] = []
+        for cid in list(self._user_connections.get(user_id, ())):
+            info = self._connections.get(cid)
+            if info is None:
+                continue
+            if not await _revalidate_ws_session(info):
+                await self.disconnect(cid)
+                ended.append(info)
+                continue
+            await _set_site_scope(info)
+        await self._close_retired(ended, f"user {user_id}")
+
+    async def recheck_user(self, user_id: str) -> None:
+        """:meth:`recheck_user_local` in EVERY API process, none waiting for another."""
+
+        async def _tell_the_others() -> None:
+            from app.services.websocket_pubsub import get_ws_pubsub
+
+            try:
+                await asyncio.wait_for(
+                    get_ws_pubsub().publish_control(
+                        {"kind": "user_access_changed", "user_id": user_id}
+                    ),
+                    timeout=self._BROADCAST_SEND_TIMEOUT_SECONDS,
+                )
+            except Exception:
+                logger.exception("Could not tell the other processes to check user %s", user_id)
+
+        await asyncio.gather(self.recheck_user_local(user_id), _tell_the_others())
 
     @property
     def active_connections(self) -> int:
@@ -633,6 +678,10 @@ class ConnectionManager:
 
 # Global connection manager
 manager = ConnectionManager()
+
+
+#: Checks another process asked for: held until they end.
+_asked_checks: set[asyncio.Task[None]] = set()
 
 
 async def handle_ws_control(payload: dict[str, Any]) -> None:
@@ -644,6 +693,12 @@ async def handle_ws_control(payload: dict[str, Any]) -> None:
     kind = payload.get("kind")
     if kind == "organization_retired" and payload.get("organization_id"):
         await manager.close_organization_local(str(payload["organization_id"]))
+    elif kind == "user_access_changed" and payload.get("user_id"):
+        # Not waited for: a browser that stopped reading would hold up the orders behind
+        # this one, an agent's command among them, whose sender waits three seconds.
+        task = asyncio.create_task(manager.recheck_user_local(str(payload["user_id"])))
+        _asked_checks.add(task)
+        task.add_done_callback(_asked_checks.discard)
     elif kind in ("agent_deleted", "agent_disabled") and payload.get("agent_id"):
         from app.api.v1.endpoints import agents as agents_endpoint
 
@@ -810,17 +865,29 @@ async def authenticate_websocket(
         return None
 
 
+def _sign_in_of(auth: dict[str, Any]) -> dict[str, Any]:
+    """What a socket's checks go by, on it from the moment it is registered: a changed
+    access can have it checked before it is set up (``recheck_user_local``), and without
+    these a valid sign-in looked like an ended one."""
+    return {
+        "token_version": auth.get("token_version", 0),
+        "access_jti": auth.get("access_jti"),
+        "role": auth.get("role"),
+    }
+
+
 async def _load_ws_site_scope(user_id: str, role: str | None) -> tuple[bool, list[str]]:
     """Resolve the per-user site scope for a WebSocket connection.
 
     The JWT carries no site grants, so we load UserSiteAccess from the DB at
     connect (and on revalidation). Mirrors CurrentUser.is_site_limited:
-    super_admin / org_admin are never site-limited; any other role with >=1
-    grant becomes site-limited and is constrained to its granted site IDs.
+    super_admin / org_admin (``admin`` is one) are never site-limited; any other
+    role with >=1 grant becomes site-limited and is constrained to its granted
+    site IDs.
     Returns ``(is_site_limited, accessible_site_ids)``. Fails CLOSED on error
     (treat as limited-with-no-sites) so a DB hiccup can't widen exposure.
     """
-    if role in ("super_admin", "org_admin"):
+    if role in ("super_admin", "admin", "org_admin"):
         return False, []
     try:
         from sqlalchemy import select
@@ -844,6 +911,19 @@ async def _load_ws_site_scope(user_id: str, role: str | None) -> tuple[bool, lis
     except Exception:
         logger.exception("WS site-scope load failed for user %s — failing closed", user_id)
         return True, []
+
+
+async def _set_site_scope(info: ConnectionInfo) -> None:
+    """Put the sites a socket's person has now on it. They are read again as long as the
+    person's access changed meanwhile: the check of that change put the new ones there, and
+    the old ones, read before it, went over them for another five minutes. Nothing is
+    awaited between the last look and the writing."""
+    while True:
+        asked = _monotonic()
+        limited, sites = await _load_ws_site_scope(info.user_id, info.role)
+        if not access_changed_since(info.user_id, asked):
+            break
+    info.is_site_limited, info.accessible_site_ids = limited, sites
 
 
 class _WSAuthPrincipal:
@@ -1250,7 +1330,7 @@ async def websocket_endpoint(
             websocket=websocket,
             user_id=auth["user_id"],
             organization_id=auth.get("organization_id"),
-            token_version=auth.get("token_version", 0),
+            **_sign_in_of(auth),
         )
         if auth["user_id"] not in manager._user_connections:
             manager._user_connections[auth["user_id"]] = set()
@@ -1271,24 +1351,19 @@ async def websocket_endpoint(
             connection_id,
             auth["user_id"],
             auth.get("organization_id"),
+            **_sign_in_of(auth),
         )
 
     # load the server-enforced per-user site scope (UserSiteAccess)
     # and stamp it on the connection — applies to BOTH registration paths.
-    _limited, _sites = await _load_ws_site_scope(auth["user_id"], auth.get("role"))
     _ci = manager._connections.get(connection_id)
     if _ci is not None:
-        _ci.is_site_limited = _limited
-        _ci.accessible_site_ids = _sites
+        await _set_site_scope(_ci)
         # SECURITY (WS session revocation): enforce token_version + per-device
         # access-jti revocation at CONNECT. The REST path checks every request;
         # the WS path otherwise deferred this to the ~5-min periodic
         # revalidation, leaving a window where a just-revoked token could open a
-        # fresh socket. Stamp both fields uniformly (covers the query-param path,
-        # whose manager.connect() does not set them) then fail closed on revoke.
-        _ci.token_version = auth.get("token_version", 0)
-        _ci.access_jti = auth.get("access_jti")
-        _ci.role = auth.get("role")
+        # fresh socket. Fail closed on revoke.
         if not await _revalidate_ws_session(_ci):
             with contextlib.suppress(Exception):
                 await websocket.send_json(
@@ -1362,9 +1437,7 @@ async def websocket_endpoint(
                         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                         return
                     _mark_revalidated(_ci)
-                    _limited, _sites = await _load_ws_site_scope(_ci.user_id, auth.get("role"))
-                    _ci.is_site_limited = _limited
-                    _ci.accessible_site_ids = _sites
+                    await _set_site_scope(_ci)
                 # Ignore duplicate auth messages after initial authentication; only
                 # after the check above, so they cannot keep a revoked session open.
                 if data.get("type") == WSMessageType.AUTH:
@@ -1393,11 +1466,7 @@ async def websocket_endpoint(
                     # refresh the site scope too, so a grant
                     # revoked mid-session tightens the live socket within one
                     # revalidation interval (parity with token_version checks).
-                    _limited, _sites = await _load_ws_site_scope(
-                        conn_info.user_id, auth.get("role")
-                    )
-                    conn_info.is_site_limited = _limited
-                    conn_info.accessible_site_ids = _sites
+                    await _set_site_scope(conn_info)
             except json.JSONDecodeError:
                 await manager.send_personal(
                     connection_id,
@@ -1407,7 +1476,8 @@ async def websocket_endpoint(
                     },
                 )
 
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, WebSocketDisconnected):
+        # The second one when a send found the browser gone before the read did.
         pass
     finally:
         await manager.disconnect(connection_id)

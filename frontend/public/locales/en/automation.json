@@ -24,6 +24,11 @@
       "webhook": "Webhook"
     },
     "actionTypes": {
+      "cameraPtz": "Move camera",
+      "cameraSnapshot": "Camera snapshot",
+      "cameraMotionDetection": "Camera motion detection",
+      "cameraReboot": "Reboot camera",
+      "fabricOperation": "Fabric operation",
       "deviceReboot": "Reboot device",
       "devicePoeCycle": "PoE cycle",
       "deviceLocate": "Locate device",
@@ -124,6 +129,7 @@
         }
       },
       "actions": {
+        "keptHint": "The settings of this action are kept. They can only be changed through the API.",
         "typeLabel": "Action {{n}} type",
         "remove": "Remove action {{n}}",
         "removeLast": "A rule needs at least one action.",

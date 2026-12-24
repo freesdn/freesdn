@@ -202,3 +202,35 @@ def test_the_allowed_shortfall_scales_with_the_window():
     assert cam_tasks._allowed_shortfall(10) == 2
     assert cam_tasks._allowed_shortfall(60) == 6
     assert cam_tasks._allowed_shortfall(3600) == 10
+
+
+@pytest.mark.parametrize(
+    ("device_type", "vendor", "asked"),
+    [
+        ("onvif", None, True),
+        ("onvif", "ONVIF", True),  # what the import stores when no maker is known
+        ("onvif", "Dahua", False),
+        ("onvif", "Hikvision", True),
+        ("hikvision", None, True),
+        ("hikvision", "Acme", True),
+    ],
+)
+async def test_a_hold_asks_no_recorder_that_is_not_hikvision(
+    db_session, evidence, device_type, vendor, asked
+) -> None:
+    """E1198. Fails on the old export: Hikvision's requests went to an ONVIF recorder with
+    its login. One that names no vendor, or may be a Hikvision under another name, is
+    still tried."""
+    arch = await _hold(db_session, seconds=6)
+    camera = await db_session.get(Camera, arch.camera_id)
+    nvr = await db_session.get(NVR, camera.nvr_id)
+    nvr.device_type, nvr.vendor = device_type, vendor
+    await db_session.flush()
+
+    await cam_tasks._archive_evidence(arch.id)
+
+    await db_session.refresh(arch)
+    assert len(_Recorder.overlays) == asked
+    assert (arch.status, arch.error) == (
+        ("ready", None) if asked else ("failed", "This recorder does not offer footage exports")
+    )

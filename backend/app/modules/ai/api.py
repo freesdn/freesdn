@@ -8,7 +8,9 @@ FreeSDN - AI Module API
 Chat, conversation management, and provider configuration endpoints.
 """
 
+import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -26,6 +28,7 @@ from app.core.dependencies import (
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.db import get_session
+from app.modules.ai.governance import tokens_this_month
 from app.modules.ai.models import AIConversation, AIMessage, AIProviderConfig, OrgLLMPolicy
 from app.modules.ai.service import (
     AIChatService,
@@ -216,7 +219,8 @@ async def _get_or_create_org_policy(session: AsyncSession, organization_id: UUID
     )
     row = result.scalar_one_or_none()
     if row is None:
-        row = OrgLLMPolicy(organization_id=organization_id)
+        # Counted from now: without it nobody could tell a count of last month (E865)
+        row = OrgLLMPolicy(organization_id=organization_id, budget_reset_at=datetime.now(UTC))
         session.add(row)
         await session.flush()
     return row
@@ -548,7 +552,7 @@ async def list_providers(
 
     org_policy = policy_row.llm_org_policy if policy_row else "disabled"
     org_budget = policy_row.monthly_token_budget if policy_row else 100_000
-    org_used = policy_row.tokens_used_this_month if policy_row else 0
+    org_used = tokens_this_month(policy_row)
 
     out = []
     for provider_id in ("openai", "anthropic", "ollama"):
@@ -608,7 +612,9 @@ async def update_provider(
             # validate_target_host check (which permitted any RFC1918
             # address — so an admin could redirect OpenAI traffic with
             # the org's API key to an attacker-controlled host).
-            _validate_provider_base_url(provider_id, body.base_url)
+            # In a thread: it looks the name up, and a name server that does not answer held
+            # up every other request (E871).
+            await asyncio.to_thread(_validate_provider_base_url, provider_id, body.base_url)
         config.base_url = body.base_url
     if body.default_model is not None:
         config.default_model = body.default_model
@@ -652,7 +658,7 @@ async def update_provider(
         settings=config.settings,
         llm_org_policy=policy_row.llm_org_policy if policy_row else "disabled",
         monthly_token_budget=policy_row.monthly_token_budget if policy_row else 100_000,
-        tokens_used_this_month=policy_row.tokens_used_this_month if policy_row else 0,
+        tokens_used_this_month=tokens_this_month(policy_row),
     )
 
 
@@ -854,7 +860,7 @@ async def get_governance_usage(
     policy_row = result.scalar_one_or_none()
 
     budget = getattr(policy_row, "monthly_token_budget", 100_000) if policy_row else 100_000
-    used = getattr(policy_row, "tokens_used_this_month", 0) if policy_row else 0
+    used = tokens_this_month(policy_row)
     policy = getattr(policy_row, "llm_org_policy", "disabled") if policy_row else "disabled"
 
     return {

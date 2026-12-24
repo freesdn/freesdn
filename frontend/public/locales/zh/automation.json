@@ -24,6 +24,11 @@
       "webhook": "Webhook"
     },
     "actionTypes": {
+      "cameraPtz": "移动摄像头",
+      "cameraSnapshot": "摄像头截图",
+      "cameraMotionDetection": "摄像头移动侦测",
+      "cameraReboot": "重启摄像头",
+      "fabricOperation": "Fabric 操作",
       "deviceReboot": "重启设备",
       "devicePoeCycle": "PoE 重启",
       "deviceLocate": "定位设备",
@@ -121,6 +126,7 @@
         }
       },
       "actions": {
+        "keptHint": "此操作的设置会保留，只能通过 API 更改。",
         "typeLabel": "操作 {{n}} 的类型",
         "remove": "删除操作 {{n}}",
         "removeLast": "规则至少需要一个操作。",

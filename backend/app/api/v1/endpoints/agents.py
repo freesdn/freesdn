@@ -1547,9 +1547,9 @@ async def get_agent_registry(db: AsyncSession) -> AgentRegistryService:
 # via the same ``upsert_batch`` the agent's scan results use.
 #
 # One row per report, one session per row -- the same shape the collector's own
-# UDP receivers use. The agent rate-limits syslog to 100 reports/second before
-# it sends (listeners/base.py::RateLimiter), which bounds this; if that ceiling
-# is ever raised, batch here first.
+# UDP receivers use. The connection's 10 messages a second bound this: what an
+# agent sends past them is dropped before it gets here (remote_agent.py,
+# _LinesOverTheRate). If that is ever raised, batch here first.
 
 #: Per-line bound on an agent-forwarded log message. ``CollectorLog.message`` is
 #: Text, so this is an abuse bound rather than a column limit; it matches the

@@ -112,4 +112,37 @@ describe('VLAN alignment tab', { timeout: 20_000 }, () => {
     expect(await screen.findByRole('button', { name: 'Sync all' })).toBeEnabled();
     expect(screen.queryByText(/Nothing to copy/)).toBeNull();
   });
+
+  it('copies one VLAN after the other and says once what failed', async () => {
+    useSiteStore.setState({ selectedSiteId: 's1' });
+    const missing = { ...item({}, { present: false, network_id: null }) };
+    const two = [missing, { ...missing, vlan_id: 30, name: 'Cameras', controllers: missing.controllers.map((c) => (c.present ? { ...c, network_id: 'n3' } : c)) }];
+    align.mockResolvedValue({ data: { alignment_score: 0.5, total_vlans: 2, total_controllers: 2, items: two } } as never);
+    let answerFirst: (value: unknown) => void = () => {};
+    vi.mocked(networkApi.distributeVlan)
+      .mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }) as never)
+      .mockResolvedValueOnce({ data: { results: [{ controller_name: 'South', success: false, message: 'Read-only mode is on' }], succeeded: 0, failed: 1 } } as never);
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole('button', { name: 'Sync all' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText(/They get only the VLAN ID and name/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Copy VLANs' }));
+    await waitFor(() => expect(networkApi.distributeVlan).toHaveBeenCalledTimes(1));
+    answerFirst({ data: { results: [{ controller_name: 'South', success: true }], succeeded: 1, failed: 0 } });
+    expect(await screen.findByText('1 of 2 failed')).toBeInTheDocument();
+    expect(screen.getByText('30 Cameras (South): Read-only mode is on')).toBeInTheDocument();
+    expect(vi.mocked(networkApi.distributeVlan).mock.calls).toEqual([['n1', ['c2']], ['n3', ['c2']]]);
+    expect(screen.queryByText('VLAN copied')).toBeNull();
+  });
+
+  it('says that a copy has no subnet, gateway or DHCP settings', async () => {
+    useSiteStore.setState({ selectedSiteId: 's1' });
+    align.mockResolvedValue(answer(item({}, { present: false, network_id: null })));
+    vi.mocked(networkApi.distributeVlan).mockResolvedValue({ data: { results: [{ controller_name: 'South', success: true }], succeeded: 1, failed: 0 } } as never);
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole('button', { name: 'Copy' }));
+    expect(await screen.findByText(/^20 Voice\. Only the VLAN ID and name were copied/)).toBeInTheDocument();
+  });
 });

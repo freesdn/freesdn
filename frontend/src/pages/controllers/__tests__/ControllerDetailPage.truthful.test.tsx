@@ -45,8 +45,8 @@ const metadata = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function mount(type: string, meta: unknown, tab = 'overview') {
-  vi.mocked(controllersApi.getById).mockResolvedValue({ data: controller(type) } as never);
+function mount(type: string, meta: unknown, tab = 'overview', over: Record<string, unknown> = {}) {
+  vi.mocked(controllersApi.getById).mockResolvedValue({ data: { ...controller(type), ...over } } as never);
   if (meta instanceof Error) vi.mocked(controllersApi.getMetadata).mockRejectedValue(meta);
   else vi.mocked(controllersApi.getMetadata).mockResolvedValue({ data: meta } as never);
   return renderWithProviders(<ControllerDetailPage />, {
@@ -219,6 +219,24 @@ describe('ControllerDetailPage devices and names', () => {
   });
 });
 
+it('shows the status a connection test left on the server', async () => {
+  const user = userEvent.setup();
+  mount('omada', metadata());
+  expect((await screen.findAllByText('Connected')).length).toBeGreaterThan(0);
+  vi.mocked(controllersApi.test).mockResolvedValue({ data: { success: false, message: 'No answer', error: 'No answer' } } as never);
+  vi.mocked(controllersApi.getById).mockResolvedValue({ data: { ...controller('omada'), status: 'disconnected' } } as never);
+  await user.click(screen.getByRole('button', { name: 'Test connection' }));
+  expect((await screen.findAllByText('Disconnected')).length).toBeGreaterThan(0);
+  expect(screen.queryByText('Connected')).toBeNull();
+});
+
+it('counts the devices nobody has asked yet apart from the ones that are not online', async () => {
+  mount('omada', metadata({ device_counts: { total: 5, online: 2, offline: 3, switches: 5, access_points: 0, gateways: 0 } }), 'overview', { unknown_device_count: 2 });
+  expect(await screen.findByText('2 online, 1 not online, 2 unknown')).toBeInTheDocument();
+  expect(screen.getByText('Not online').parentElement).toHaveTextContent('1Not online');
+  expect(screen.getByText('Unknown').parentElement).toHaveTextContent('2Unknown');
+});
+
 it('offers no change to an account that may only look', async () => {
   const before = useAuthStore.getState().user;
   useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['controller:read'] }) });
@@ -230,4 +248,21 @@ it('offers no change to an account that may only look', async () => {
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }
+});
+
+it('shows the uptime of a controller that gives no CPU or memory figures', async () => {
+  mount('omada', metadata({ runtime_status: { uptime: 90_061 } }));
+  await screen.findByRole('heading', { name: 'Voice' });
+  expect(await screen.findByText('Uptime')).toBeInTheDocument();
+  expect(screen.queryByText(/unavailable for this controller version/)).not.toBeInTheDocument();
+  expect(screen.queryByText('CPU')).not.toBeInTheDocument();
+});
+
+it('draws no PoE bar when a switch does not say what it draws', async () => {
+  const poe = { total_budget_watts: 370, total_consumed_watts: null, total_remaining_watts: null, switches_with_poe: 2 };
+  const { container } = mount('omada', metadata({ poe_budget: poe, client_count: null }));
+  expect(await screen.findByText('Not every PoE switch says how much it draws, so there is no total.')).toBeInTheDocument();
+  expect(screen.getByText('N/A / 370.0W')).toBeInTheDocument();
+  expect(container.querySelector('.bg-success[style*="width"]')).toBeNull();
+  expect(statCard('Clients').textContent).not.toMatch(/0/);
 });

@@ -722,3 +722,16 @@ def test_the_limits_survive_the_trip_through_the_in_memory_registry() -> None:
 def test_the_send_path_checks_before_it_sends() -> None:
     src = inspect.getsource(NotificationService.send)
     assert src.index("_rate_limit_exceeded") < src.index("await self.try_provider(")
+
+
+@pytest.mark.parametrize("kind", sorted(_CONFIGS))
+async def test_a_provider_without_its_settings_is_not_tried_again(captured, kind: str) -> None:
+    """E976: a provider saved without its key or number fails the same way every time; its
+    messages were sent again five times over an hour and shown as "retrying"."""
+    from app.tasks.notification_retry import is_transient_error
+
+    result = await _CONFIGS[kind][0]({}).send(TO, PAYLOAD)
+
+    assert result.success is False and captured.calls == []
+    assert "missing required setting" in (result.error or "")
+    assert not is_transient_error(result.error)

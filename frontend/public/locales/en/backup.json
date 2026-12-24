@@ -300,16 +300,6 @@
         "description": "Runs twice daily"
       }
     },
-    "timezones": {
-      "easternUs": "Eastern time (US)",
-      "centralUs": "Central time (US)",
-      "mountainUs": "Mountain time (US)",
-      "pacificUs": "Pacific time (US)",
-      "londonUk": "London (UK)",
-      "parisEu": "Paris (EU)",
-      "tokyoJapan": "Tokyo (Japan)",
-      "sydneyAustralia": "Sydney (Australia)"
-    },
     "deleteScheduleDialog": {
       "title": "Delete schedule",
       "description": "Delete the schedule \"{{name}}\"? The backups it already made stay."
@@ -531,6 +521,74 @@
     }
   },
   "StorageLocationsPage": {
+    "types": {
+      "local": {
+        "name": "Local folder",
+        "description": "A folder on the server FreeSDN runs on."
+      },
+      "s3": {
+        "name": "Amazon S3 or compatible",
+        "description": "A bucket on Amazon S3 or on storage with the same API, such as MinIO."
+      },
+      "sftp": {
+        "name": "SFTP",
+        "description": "A server you reach over SFTP."
+      },
+      "ftp": {
+        "name": "FTPS (TLS required)",
+        "description": "A server you reach over FTP with TLS. FTP without TLS is not allowed."
+      },
+      "google_drive": {
+        "name": "Google Drive",
+        "description": "A folder in Google Drive."
+      },
+      "dropbox": {
+        "name": "Dropbox",
+        "description": "A folder in Dropbox."
+      },
+      "truenas": {
+        "name": "TrueNAS that FreeSDN manages",
+        "description": "Uses the API key FreeSDN already has for the TrueNAS. Needs TrueNAS SCALE 25.04 or newer. Each backup gets its own dataset under the path you choose."
+      },
+      "webdav": {
+        "name": "WebDAV",
+        "description": "A WebDAV server, such as Nextcloud or ownCloud."
+      }
+    },
+    "fieldLabels": {
+      "path": "Path",
+      "local-path": "Folder",
+      "bucket": "Bucket name",
+      "region": "Region",
+      "endpoint_url": "Endpoint URL (for S3-compatible storage)",
+      "access_key": "Access key",
+      "secret_key": "Secret key",
+      "path_prefix": "Path prefix",
+      "host_key_sha256": "Server fingerprint (from the administrator of the server)",
+      "host": "Host",
+      "port": "Port",
+      "username": "Username",
+      "password": "Password",
+      "private_key_path": "Path of the private key",
+      "remote_path": "Folder on the server",
+      "use_tls": "TLS required (trusted server certificate)",
+      "credentials_json": "Service account JSON",
+      "folder_id": "Folder ID",
+      "client_id": "OAuth client ID",
+      "client_secret": "OAuth client secret",
+      "access_token": "Access token",
+      "refresh_token": "Refresh token",
+      "app_key": "App key",
+      "app_secret": "App secret",
+      "folder_path": "Folder",
+      "controller_id": "TrueNAS",
+      "dataset_path": "Dataset path",
+      "url": "WebDAV URL"
+    },
+    "fieldPlaceholders": {
+      "credentials_json": "Paste the content of the downloaded key file (JSON)",
+      "controller_id": "Choose a TrueNAS that FreeSDN manages"
+    },
     "transport": {
       "reviewRequired": "Security review required: update this destination before backups can run. A previous successful connection test does not satisfy the new policy.",
       "ftp": "Plaintext FTP is disabled. FTPS requires TLS for control and data and a trusted certificate matching the configured hostname. Install your private CA in the worker trust store if needed; certificate verification cannot be disabled.",
@@ -558,6 +616,7 @@
       "default": "Default"
     },
     "status": {
+      "failedReason": "The last test failed: {{reason}}",
       "active": "Active",
       "inactive": "Inactive",
       "connected": "Connected",
@@ -580,7 +639,7 @@
     "deleteDialog": {
       "title": "Delete storage location",
       "confirmPrefix": "Are you sure you want to delete",
-      "confirmSuffix": "? Existing backups stored in this location will not be removed, but you won't be able to access them through FreeSDN.",
+      "confirmSuffix": "? FreeSDN refuses this while backups are still stored there. Delete those on the Backups page first.",
       "usedByChecking": "Checking whether schedules use this location…",
       "usedByUnknown": "FreeSDN could not check whether schedules use this location. Look at the schedules before you delete it.",
       "usedBy_one": "{{count}} schedule uses this location: {{names}}.",
@@ -621,6 +680,7 @@
       "connectionSettings": "Connection settings",
       "updateConnectionSettings": "Update connection settings",
       "leaveEmptyHint": "Leave fields empty to keep existing values",
+      "loginAgain": "A new address or port needs the password or access keys again. FreeSDN never sends a stored password to a new address.",
       "showSecrets": "Show secrets",
       "hideSecrets": "Hide secrets",
       "setAsDefault": "Set as default",
@@ -760,6 +820,7 @@
       "refused": "Export not started"
     },
     "history": {
+      "loadError": "The saved versions could not be loaded.",
       "title": "{{name}}: configuration history",
       "redactedNote": "Changes against the previous version. Secret values are replaced by fingerprints: a changed fingerprint means the secret changed.",
       "versions": "Versions",

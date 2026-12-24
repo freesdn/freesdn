@@ -4,7 +4,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { asClause, keyLabel } from '../statusText';
+import i18n from 'i18next';
+import { asClause, auditActionText, keyLabel, resourceTypeText } from '../statusText';
 
 describe('keyLabel', () => {
   it('reads a field name in sentence case', () => {
@@ -22,6 +23,24 @@ describe('keyLabel', () => {
   it('leaves an empty key as it is', () => {
     expect(keyLabel('')).toBe('');
     expect(keyLabel('__')).toBe('__');
+  });
+});
+
+// The audit log showed "Mfa disable" and "Call hangup", and English words in Spanish and Chinese.
+describe('words of the audit log', () => {
+  const t = i18n.t.bind(i18n) as unknown as Parameters<typeof auditActionText>[0];
+  it.each([
+    ['user.mfa_reset', 'Reset MFA'], ['mfa_disable', 'Turn off MFA'], ['logout_all', 'Sign out everywhere'],
+    ['call_hangup', 'Hang up call'], ['uninstall', 'Uninstall'], ['credential.delete', 'Delete'],
+    ['wlan_mfa_swap', 'Wlan MFA swap'],
+  ])('%s is shown as %s', (action, words) => {
+    expect(auditActionText(t, action)).toBe(words);
+  });
+  it('names the kind of thing', () => {
+    expect(resourceTypeText(t, 'camera_group')).toBe('Camera group');
+    expect(resourceTypeText(t, 'sso_provider')).toBe('SSO provider');
+    expect(resourceTypeText(t, 'voip.phone')).toBe('Phone');
+    expect(resourceTypeText(t, 'sip_trunk')).toBe('SIP trunk');
   });
 });
 

@@ -103,6 +103,10 @@ def _refuse_if_read_only(action: str) -> None:
         )
 
 
+class BackupBaseUnreadableError(AdapterError):
+    """The dataset that holds the backups is not listed, is locked or has no mountpoint."""
+
+
 class TrueNASAdapter(BaseAdapter):
     """Read-only adapter for TrueNAS storage appliances.
 
@@ -372,9 +376,10 @@ class TrueNASAdapter(BaseAdapter):
         """List ZFS pools with usage + health, normalized."""
         return [parse_pool(p) for p in await self._api.list_pools()]
 
-    async def get_datasets(self) -> list[Dataset]:
-        """List ZFS datasets, normalized."""
-        return [parse_dataset(d) for d in await self._api.list_datasets()]
+    async def get_datasets(self, names: list[str] | None = None) -> list[Dataset]:
+        """List ZFS datasets, normalized; ``names`` where only those are of interest."""
+        rows = await (self._api.list_datasets(names) if names else self._api.list_datasets())
+        return [parse_dataset(d) for d in rows]
 
     async def get_snapshots(self) -> list[Snapshot]:
         """List ZFS snapshots, normalized."""
@@ -678,6 +683,34 @@ class TrueNASAdapter(BaseAdapter):
         api = self._require_ws()
         child = self._backup_child_name(base_dataset_path, backup_id)
         return await api.delete_dataset(child, recursive=True, force=True)
+
+    async def backup_datasets(self, *, base_dataset_path: str) -> dict[str, bool]:
+        """The backups that have a dataset under this base, by id, read in one call; and
+        whether that dataset is unlocked and has a mountpoint.
+
+        Only an appliance that can read the base itself can say that a backup is not there.
+        After a restart the base can be locked, or its pool not imported, and the appliance
+        then finds none of the files that are on it. So the base has to be listed, unlocked
+        and mounted; if not, this raises. How TrueNAS lists it in those states is an
+        assumption: the recordings hold unlocked datasets with a mountpoint only. ``key_loaded``
+        does not tell: it is false for a dataset without encryption, too.
+        """
+        api = self._require_ws()
+        base = self._backup_child_name(base_dataset_path, "any").rpartition("/")[0]
+        readable = {
+            str(row.get("id")): row.get("locked") is False
+            and isinstance(row.get("mountpoint"), str)
+            and row["mountpoint"].startswith("/")
+            for row in await api.list_datasets()
+        }
+        if not readable.get(base):
+            raise BackupBaseUnreadableError(f"TrueNAS cannot say which backups are in {base!r}")
+        under = f"{base}/"
+        return {
+            name.removeprefix(under): can
+            for name, can in readable.items()
+            if name.startswith(under)
+        }
 
     @staticmethod
     def _backup_child_name(base_dataset_path: str, backup_id: str) -> str:

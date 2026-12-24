@@ -35,7 +35,9 @@ describe('certificate operation review', () => {
   it('shows only metadata after review and requires exact typed confirmation', async () => {
     vi.mocked(hypervisorApi.uploadCustomCertificate).mockResolvedValue(ok({ action: 'upload', target: 'pve1', request_id: 'id', change_id: 'receipt', status: 'applied', message: 'Recorded', provider_task: { status: 'pending' } }));
     const { user, queryClient } = setup();
+    expect(screen.getByText('Upload certificate · pve1')).toBeInTheDocument();
     await uploadReview(user);
+    expect(screen.getByText(/^Overwrite: (Yes|No) · Restart: (Yes|No) · Early renewal: (Yes|No)$/)).toBeInTheDocument();
     expect(screen.queryByDisplayValue('private-key-fixture')).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain('private-key-fixture');
     expect(JSON.stringify(queryClient.getQueryCache().getAll())).not.toContain('private-key-fixture');

@@ -803,7 +803,10 @@ async def get_network_overview(
     wireless_clients = 0
     try:
         client_q = (
-            select(func.count())
+            select(
+                func.count().label("total"),
+                func.count().filter(DeviceClient.ssid.is_not(None)).label("wireless"),
+            )
             .select_from(DeviceClient)
             .join(Device, DeviceClient.device_id == Device.id)
             .where(
@@ -812,8 +815,8 @@ async def get_network_overview(
                 DeviceClient.is_online.is_(True),
             )
         )
-        total_clients = (await session.execute(client_q)).scalar() or 0
-        wireless_clients = total_clients  # DeviceClient tracks wireless clients
+        client_row = (await session.execute(client_q)).one()
+        total_clients, wireless_clients = client_row.total, client_row.wireless
     except SQLAlchemyError:
         pass
 
@@ -878,7 +881,8 @@ async def get_network_overview(
         devices_online=device_row.online,
         devices_offline=device_row.offline,
         total_clients=total_clients,
-        wired_clients=0,
+        # Every client was called wireless; the wired ones have no SSID.
+        wired_clients=total_clients - wireless_clients,
         wireless_clients=wireless_clients,
         guest_clients=0,
         total_rx_bytes=total_rx_bytes,
@@ -1364,17 +1368,42 @@ async def get_enterprise_analytics(
     by_manufacturer = [{"name": r.manufacturer, "count": r.total} for r in mfr_rows]
 
     # ── 2. Network Clients ───────────────────────────────────────────────────
+    # A client that left keeps its row, with its last band, signal and traffic, and nothing
+    # removes it: the phones of a year counted as today's (E1152). The total is the clients
+    # seen in the period, as in /sites/{id}/clients; everything else is about those online now.
     client_sub = select(Device.id).where(device_filter)
+    seen_in_period = and_(
+        DeviceClient.device_id.in_(client_sub), DeviceClient.last_seen >= window_start
+    )
+    online_now = and_(seen_in_period, DeviceClient.is_online.is_(True))
     client_q = select(
         func.count().label("total"),
-        func.count().filter(DeviceClient.is_online == True).label("online"),  # noqa: E712
-        func.count().filter(DeviceClient.band == "2.4GHz").label("band_2g"),
-        func.count().filter(DeviceClient.band == "5GHz").label("band_5g"),
-        func.count().filter(DeviceClient.band == "6GHz").label("band_6g"),
-        func.avg(DeviceClient.signal_dbm).label("avg_signal"),
-        func.sum(DeviceClient.tx_bytes).label("total_tx"),
-        func.sum(DeviceClient.rx_bytes).label("total_rx"),
-    ).where(DeviceClient.device_id.in_(client_sub))
+        func.count().filter(online_now).label("online"),
+        func.count().filter(online_now, DeviceClient.band == "2.4GHz").label("band_2g"),
+        func.count().filter(online_now, DeviceClient.band == "5GHz").label("band_5g"),
+        func.count().filter(online_now, DeviceClient.band == "6GHz").label("band_6g"),
+        # On an SSID, so wireless, whatever band its controller names or leaves out: the
+        # pages counted it as wired (E867).
+        func.count()
+        .filter(
+            online_now,
+            DeviceClient.ssid.is_not(None),
+            func.coalesce(DeviceClient.band, "").not_in(("2.4GHz", "5GHz", "6GHz")),
+        )
+        .label("band_unknown"),
+        # The rest of those online. The page took it from the total, which has everyone of
+        # the period in it: phones that left were wired clients (E1152).
+        func.count()
+        .filter(
+            online_now,
+            DeviceClient.ssid.is_(None),
+            func.coalesce(DeviceClient.band, "").not_in(("2.4GHz", "5GHz", "6GHz")),
+        )
+        .label("wired"),
+        func.avg(DeviceClient.signal_dbm).filter(online_now).label("avg_signal"),
+        func.sum(DeviceClient.tx_bytes).filter(online_now).label("total_tx"),
+        func.sum(DeviceClient.rx_bytes).filter(online_now).label("total_rx"),
+    ).where(seen_in_period)
     cr = (await session.execute(client_q)).one()
 
     # Signal distribution
@@ -1389,7 +1418,7 @@ async def get_enterprise_analytics(
             ).label("quality"),
             func.count().label("count"),
         )
-        .where(DeviceClient.device_id.in_(client_sub))
+        .where(online_now)
         .where(DeviceClient.signal_dbm.isnot(None))
         .group_by("quality")
     )
@@ -1399,7 +1428,7 @@ async def get_enterprise_analytics(
     # Top SSIDs
     ssid_q = (
         select(DeviceClient.ssid, func.count().label("clients"))
-        .where(DeviceClient.device_id.in_(client_sub))
+        .where(online_now)
         .where(DeviceClient.ssid.isnot(None))
         .group_by(DeviceClient.ssid)
         .order_by(func.count().desc())
@@ -1760,6 +1789,8 @@ async def get_enterprise_analytics(
             "band_2g": cr.band_2g or 0,
             "band_5g": cr.band_5g or 0,
             "band_6g": cr.band_6g or 0,
+            "band_unknown": cr.band_unknown or 0,
+            "wired": cr.wired or 0,
             "avg_signal_dbm": round(float(cr.avg_signal or 0), 1) if cr.avg_signal else None,
             "total_tx_bytes": int(cr.total_tx or 0),
             "total_rx_bytes": int(cr.total_rx or 0),
@@ -1774,7 +1805,8 @@ async def get_enterprise_analytics(
             "total_poe_watts": round(float(pr.total_poe_watts or 0), 1),
             "total_tx_bytes": int(pr.total_tx or 0),
             "total_rx_bytes": int(pr.total_rx or 0),
-            "total_errors": int(pr.total_errors or 0),
+            # None: no port said how many. That is not "no errors" (E864).
+            "total_errors": None if pr.total_errors is None else int(pr.total_errors),
         },
         "sites": sites,
         "total_sites": total_sites,

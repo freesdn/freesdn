@@ -230,6 +230,9 @@ export default function DiscoveryPage() {
     queryKey: ['voip-discovery-scan', selectedScan?.id],
     queryFn: () => voipApi.getDiscoveryScan(selectedScan!.id),
     enabled: !!selectedScan?.id && showResultsDialog,
+    // Opened while the scan ran, it showed the first devices only for 5 minutes, also after the scan had ended.
+    staleTime: 0,
+    refetchInterval: (query) => (['pending', 'running'].includes(query.state.data?.data?.status ?? '') ? 5_000 : false),
   });
   const scanDetail: DiscoveryScan | undefined = scanDetailRes?.data;
   // A failed scan stores its error as a row without a device.
@@ -237,7 +240,7 @@ export default function DiscoveryPage() {
 
   // Templates for auto-onboard
   const templatesQuery = useQuery({
-    queryKey: ['voip-templates-list'],
+    queryKey: ['voip-templates', 'names'],
     queryFn: () => everyPhoneTemplate(),
     staleTime: 60_000,
   });
@@ -636,6 +639,7 @@ export default function DiscoveryPage() {
                 <span className="text-muted-foreground font-mono">{formatPercent(progress?.percent ?? 0)}</span>
               </div>
               <Progress
+                aria-label={t('VoipDiscoveryPage.liveScan.overallProgress')}
                 value={progress?.percent ?? 0}
                 className={cn(
                   'h-3',

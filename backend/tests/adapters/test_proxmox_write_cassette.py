@@ -901,6 +901,38 @@ async def cloudinit_lifecycle(px: Any) -> None:
     await _delete(px, HOME, vmid)
 
 
+async def cloudinit_address(px: Any) -> None:
+    """E1067: a new address saved alone keeps the gateway and the IPv6 part of the guest,
+    which is read before the write. An address that did not change is not written.
+    E1090: the write carries the digest of that read, and an older one is refused."""
+    vmid = 9912
+    await _absent(px, vmid)
+    await _create(px, vmid)
+
+    async def save(value: str) -> str:
+        got = await px.update_cloudinit_settings(HOME, vmid, {"ipconfig0": value}, force=True)
+        assert got.success, got.error
+        read = await px.get_vm_config(HOME, vmid)
+        assert read.success, read.error
+        return str(read.data["ipconfig0"])
+
+    rest = "gw=192.0.2.1,ip6=2001:db8::10/64,gw6=2001:db8::1"
+    whole = await save(f"ip=192.0.2.10/24,{rest}")
+    assert set(whole.split(",")) == {"ip=192.0.2.10/24", *rest.split(",")}
+    moved = await save("ip=192.0.2.11/24")
+    assert set(moved.split(",")) == {"ip=192.0.2.11/24", *rest.split(",")}
+    assert await save("ip=192.0.2.11/24") == moved
+    leased = await save("ip=dhcp")
+    assert set(leased.split(",")) == {"ip=dhcp", "ip6=2001:db8::10/64", "gw6=2001:db8::1"}
+    stale = {"ipconfig0": "ip=192.0.2.12/24", "digest": "0" * 40}
+    refused = await px.update_guest_cloudinit(HOME, vmid, stale, force=True)
+    assert (refused.success, refused.error) == (False, CHANGED_SINCE_READ)
+    unchanged = await px.get_vm_config(HOME, vmid)
+    assert unchanged.success, unchanged.error
+    assert unchanged.data["ipconfig0"] == leased
+    await _delete(px, HOME, vmid)
+
+
 SCENARIOS: list[tuple[str, Scenario]] = [
     ("config_and_snapshots", config_and_snapshots),
     ("power_and_migrate", power_and_migrate),
@@ -914,6 +946,7 @@ SCENARIOS: list[tuple[str, Scenario]] = [
     ("backup_prune_lifecycle", backup_prune_lifecycle),
     ("certificate_lifecycle", certificate_lifecycle),
     ("cloudinit_lifecycle", cloudinit_lifecycle),
+    ("cloudinit_address", cloudinit_address),
     ("node_reboot", node_reboot),
     ("node_shutdown", node_shutdown),  # last: it leaves pve2 off when recorded
 ]

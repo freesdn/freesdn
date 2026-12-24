@@ -91,6 +91,7 @@ class _Box:
         self.spec = spec
         self.items: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.sent: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -118,6 +119,7 @@ class _Box:
         if uuid not in self.items and not UUID_RE.match(uuid):
             return httpx.Response(200, json={"result": "failed"})
         posted = json.loads(request.content)[spec.key]
+        self.sent.append(posted)
         self.items.setdefault(uuid, {}).update(posted)  # the upsert
         return httpx.Response(200, json={"result": "saved"})
 
@@ -150,6 +152,71 @@ async def test_an_update_of_an_id_the_box_holds_reads_it_then_sets_it(spec: Spec
     assert box.calls[-2:] == [("GET", spec.path("get", HELD)), ("POST", spec.path("set", HELD))]
     assert list(box.items) == [HELD]
     assert box.items[HELD]["kept"] == "1"
+
+
+def _choice(chosen: str, *others: str) -> dict[str, Any]:
+    """A field with a list to choose from, as OPNsense's getters answer it."""
+    return {key: {"value": key, "selected": int(key == chosen)} for key in (*others, chosen)}
+
+
+def _spec_of(key: str) -> Spec:
+    return next(spec for spec in SPECS if spec.key == key)
+
+
+@pytest.mark.parametrize(
+    ("change", "sent"),
+    [
+        ({"descr": "x"}, {"descr": "x", "if": "vlan01", "tag": "20"}),
+        ({"tag": "30"}, {"tag": "30", "if": "vlan01"}),
+        ({"if": "vtnet1", "tag": "30"}, {"if": "vtnet1", "tag": "30"}),
+    ],
+)
+async def test_a_vlan_edit_names_its_interface_and_tag(
+    change: dict[str, str], sent: dict[str, str]
+) -> None:
+    """E1056: OPNsense makes the device's name from the interface and the tag in the
+    request. A rename sent neither, so a VLAN called ``vtnet0_vlan20``, or one on another
+    VLAN, got a new device, or was refused while it was assigned."""
+    box = _Box(_spec_of("vlan"))
+    box.items[HELD] = {"if": _choice("vlan01", "vtnet0", "vtnet1"), "tag": "20", "descr": "old"}
+    given = dict(change)
+    await box.client().update_vlan_item(HELD, change, force=True)
+    assert box.sent == [sent]
+    assert change == given  # a staged change's own payload stays as it was
+
+
+@pytest.mark.parametrize(
+    ("change", "sent"),
+    [
+        (
+            {"hours": "4"},
+            {"hours": "4", "command": "acmeclient cron-auto-renew", "parameters": "a b"},
+        ),
+        ({"parameters": ""}, {"parameters": "", "command": "acmeclient cron-auto-renew"}),
+        (
+            {"command": "firmware poll", "parameters": ""},
+            {"command": "firmware poll", "parameters": ""},
+        ),
+    ],
+)
+async def test_a_cron_edit_names_its_command_and_parameters(
+    change: dict[str, str], sent: dict[str, str]
+) -> None:
+    """E1057: OPNsense compares both with those of a job a plugin made, and refused a new
+    time for it with "command and parameter may not be changed"."""
+    box = _Box(_spec_of("job"))
+    command = _choice("acmeclient cron-auto-renew", "firmware poll")
+    box.items[HELD] = {"origin": "AcmeClient", "command": command, "parameters": "a b"}
+    await box.client().update_cron_job(HELD, change, force=True)
+    assert box.sent == [sent]
+
+
+async def test_a_command_the_box_no_longer_offers_is_not_sent_empty() -> None:
+    """E1057: with nothing selected, an empty command would be a change to none."""
+    box = _Box(_spec_of("job"))
+    box.items[HELD] = {"command": {"firmware poll": {"value": "x", "selected": 0}}}
+    await box.client().update_cron_job(HELD, {"hours": "4"}, force=True)
+    assert box.sent == [{"hours": "4"}]
 
 
 async def test_the_alias_getter_lists_the_other_aliases_for_an_unknown_id() -> None:

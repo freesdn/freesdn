@@ -73,6 +73,12 @@ def _service(result: AdapterResult, db, org) -> GatewayService:
     adapter = SimpleNamespace(
         create_firewall_rule=lambda _payload: _async(result),
         delete_firewall_rule=lambda _vendor_id: _async(result),
+        # A history entry to go back to, and a load that leaves the alias tables alone, so
+        # the change is made unasked.
+        client=SimpleNamespace(
+            config_history=lambda: _async([object()]),
+            each_load_fills_the_tables=lambda: _async(False),
+        ),
     )
     gateway = SimpleNamespace(
         id=uuid.uuid4(), vendor="opnsense", org_id=org.id, site_id=None, host="192.0.2.1"

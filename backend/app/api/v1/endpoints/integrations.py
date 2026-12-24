@@ -439,13 +439,16 @@ async def _delivery_stats(session: AsyncSession, webhook_ids: list[UUID]) -> dic
         stats.setdefault(row.webhook_id, {}).update(
             delivery_count_7d=row.total, success_count_7d=row.delivered
         )
-    # The webhook alone decides whether anything is sent, and it has a page of its own
-    # to switch it off: the integration still said that it was on (E494).
+    # The webhook alone decides whether anything is sent, and which events: it has a page
+    # of its own to switch it off or to change them. The integration still said that it was
+    # on (E494), and showed the events it was made with (E1216).
     sending = await session.execute(
-        select(Webhook.id, Webhook.enabled).where(Webhook.id.in_(webhook_ids))
+        select(Webhook.id, Webhook.enabled, Webhook.event_types).where(Webhook.id.in_(webhook_ids))
     )
     for row in sending:
-        stats.setdefault(row.id, {})["is_enabled"] = row.enabled
+        stats.setdefault(row.id, {}).update(
+            is_enabled=row.enabled, event_subscriptions=row.event_types or []
+        )
     return stats
 
 
@@ -459,7 +462,7 @@ def _integration_to_response(i: Any, stats: dict[UUID, Any] | None = None) -> di
         "integration_type": i.integration_type,
         "webhook_id": str(i.webhook_id),
         "is_enabled": delivered.get("is_enabled", i.is_enabled),
-        "event_subscriptions": i.event_subscriptions or [],
+        "event_subscriptions": delivered.get("event_subscriptions", i.event_subscriptions or []),
         "config": i.config or {},
         "last_delivery_at": delivered.get("last_delivery_at"),
         "last_delivery_status": delivered.get("last_delivery_status"),

@@ -3,6 +3,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { actionNames } from './auditActionNames';
 import { auditActionText, resourceTypeText, securityEventText, statusText } from '@/lib/statusText';
 import { useQuery } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -26,6 +27,7 @@ import {
   Unlock,
   LogIn,
   LogOut,
+  Plus,
   UserPlus,
   Settings,
 } from 'lucide-react';
@@ -61,7 +63,7 @@ import { relativeTime } from '@/lib/relativeTime';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
-import { useStepBack } from '@/hooks/useStepBack';
+import { useFirstPageOf, useStepBack } from '@/hooks/useStepBack';
 
 // date-fns throws a RangeError on an invalid Date, which takes the whole page
 // down with the route error boundary. A missing or malformed timestamp on one
@@ -113,10 +115,6 @@ const auditApi = {
 };
 
 const PER_PAGE = 50;
-
-/** The names an action is recorded under: user accounts write "user.create" where everything else writes "create". */
-const actionNames = (action: string): string[] =>
-  ['create', 'update', 'delete'].includes(action) ? [action, `user.${action}`] : [action];
 
 /** Previous and next under a list the server answers 50 rows at a time. */
 function ListPages({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
@@ -410,7 +408,7 @@ function SecurityEventsTab() {
           />
         </div>
         <Select value={severityFilter} onValueChange={(v) => { setSeverityFilter(v); setPage(1); }}>
-          <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-[150px]">
+          <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-auto min-w-[150px] max-w-[280px]">
             <SelectValue placeholder={t('SecurityPage.events.severityPlaceholder')} />
           </SelectTrigger>
           <SelectContent>
@@ -646,6 +644,7 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
   });
 
   const logs: AuditLog[] = logsData?.items || [];
+  useFirstPageOf(selectedSiteId ?? '', () => setPage(1));
   useStepBack(page, logsData && Math.ceil((logsData.total ?? 0) / PER_PAGE), setPage);
 
   const getStatusColor = (status: string) => {
@@ -661,7 +660,7 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
   };
 
   const getActionIcon = (action: string) => {
-    if (action.includes('create')) return <UserPlus className="h-4 w-4 text-success" />;
+    if (action.includes('create')) return <Plus className="h-4 w-4 text-success" />;
     if (action.includes('update')) return <Settings className="h-4 w-4 text-info" />;
     if (action.includes('delete')) return <XCircle className="h-4 w-4 text-destructive" />;
     if (action.includes('login')) return <LogIn className="h-4 w-4 text-purple-500" />;
@@ -686,7 +685,7 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
           />
         </div>
         <Select value={actionFilter} onValueChange={(v) => { setActionFilter(v); setPage(1); }}>
-          <SelectTrigger aria-label={t('common:filterLabels.action')} className="w-[150px]">
+          <SelectTrigger aria-label={t('common:filterLabels.action')} className="sm:w-auto sm:min-w-[190px] sm:max-w-[280px]">
             <SelectValue placeholder={t('SecurityPage.audit.actionPlaceholder')} />
           </SelectTrigger>
           <SelectContent>

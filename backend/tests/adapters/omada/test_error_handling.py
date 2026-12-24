@@ -213,6 +213,12 @@ class TestNoSite:
         with pytest.raises(OmadaApiError):  # not "nobody is connected"
             await no_site_adapter.get_clients()
 
+    @pytest.mark.parametrize("read", ["get_switch_clients", "get_switch_mac_table"])
+    async def test_a_switchs_clients_no_site(self, no_site_adapter: OmadaAdapter, read: str):
+        """Review of E856: "nobody is connected", and an empty table (E863)."""
+        with pytest.raises(OmadaApiError, match="no site"):
+            await getattr(no_site_adapter, read)("AA:BB:CC:DD:EE:01")
+
     @pytest.mark.asyncio
     async def test_get_port_profiles_no_site(self, no_site_adapter: OmadaAdapter):
         with pytest.raises(OmadaApiError):

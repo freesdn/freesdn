@@ -11,7 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CameraAccessPanel } from '@/components/cameras/CameraAccessPanel';
 import { demoAxiosAdapter } from '@/demo/mockApi';
-import { alertRulesApi, controllersApi, firmwareApi, networkApi, sitePickerQuery, sitesApi, sitesApiV2, switchesApi, usersApi, voipApi, vpnApi } from '@/lib/api';
+import { alertRulesApi, cameraAccessApi, controllersApi, firmwareApi, networkApi, sitePickerQuery, sitesApi, sitesApiV2, switchesApi, voipApi, vpnApi } from '@/lib/api';
 import { api } from '@/lib/api/client';
 import { everyController, everySite, everyTunnel } from '@/lib/api/everyRow';
 import { renderWithProviders } from '@/test-utils';
@@ -45,11 +45,11 @@ afterEach(() => {
 
 it('offers every user when giving access to a camera', async () => {
   const user = userEvent.setup();
-  vi.spyOn(usersApi, 'list').mockImplementation(paged(many(230, (n) => ({ id: `u-${n}`, email: `person-${n}@example.com` })), 200) as never);
+  vi.spyOn(cameraAccessApi, 'listPeople').mockImplementation(paged(many(230, (n) => ({ id: `u-${n}`, name: `Person ${n}`, role: 'viewer' })), 200) as never);
   renderWithProviders(<CameraAccessPanel cameraId="cam-1" cameraName="Lobby" />);
   await user.click((await screen.findAllByRole('button', { name: /Grant access|Add/ }))[0]);
   await user.click(await screen.findByRole('combobox', { name: 'User' }));
-  expect(await screen.findByRole('option', { name: 'person-230@example.com' })).toBeInTheDocument();
+  expect(await screen.findByRole('option', { name: 'Person 230 (Viewer)' })).toBeInTheDocument();
 }, 30_000);
 
 it('reads every site for the choosers', async () => {

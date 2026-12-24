@@ -84,12 +84,19 @@ describe('a plugin that is installed but does not run', () => {
     renderWithProviders(<MarketplacePage />);
   };
 
-  // The server updates only a plugin that runs, and answered "not installed" for the others.
-  it.each([['disabled', 'Installed, disabled'], ['error', 'Installed, not running']])('is shown as such (%s), and offers no update', async (status, label) => {
-    show(status);
-    expect(await screen.findByRole('button', { name: label })).toBeDisabled();
+  it('a disabled one is shown as such, and is enabled before its update', async () => {
+    show('disabled');
+    expect(await screen.findByRole('button', { name: 'Installed, disabled' })).toBeDisabled();
     expect(screen.getByText(/Version 1\.0\.1 is available\. Enable the plugin first/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /update to/i })).not.toBeInTheDocument();
+  });
+
+  // An update that failed leaves it in "error", and updating it again is the way out (E904).
+  it('one in error can be installed again', async () => {
+    show('error');
+    expect(await screen.findByRole('button', { name: 'Install v1.0.1 again' })).toBeEnabled();
+    expect(screen.getByText('Installed, not running')).toBeInTheDocument();
+    expect(screen.queryByText(/Enable the plugin first/)).not.toBeInTheDocument();
   });
 
   it('offers the update of one that runs', async () => {

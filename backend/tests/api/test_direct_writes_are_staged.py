@@ -376,3 +376,35 @@ async def test_device_control_config_action_is_refused_in_read_only_mode(
     assert result.success is False and result.error_code == "READ_ONLY"
     assert adapter.calls == []
     assert await _ledger(db_session) == []
+
+
+@pytest.mark.parametrize("route", ["forget_ap", "upgrade_ap_firmware"])
+async def test_a_confirmed_access_point_write_says_so_in_its_record(
+    monkeypatch, db_session, world, mode, route
+) -> None:
+    """E782: both ask before they start, and that a person had said yes was in no record."""
+    from app.api.v1.endpoints import access_points as m
+
+    adapter = _Adapter()
+    _ap_radio(monkeypatch, world, adapter)
+    await getattr(m, route)("ap", confirmed=True, session=db_session, _user=world.user)
+    assert adapter.calls, "the device write did not happen"
+    (row,) = await _ledger(db_session)
+    assert row.status == "applied" and row.payload.get("confirmed") is True
+
+
+@pytest.mark.parametrize("route", ["forget_device", "upgrade_device_firmware"])
+async def test_a_confirmed_device_write_says_so_in_its_record(
+    monkeypatch, db_session, world, mode, route
+) -> None:
+    """E782 for the devices page, whose flag is called ``confirm``."""
+    from app.api.v1.endpoints import devices as m
+
+    adapter = _Adapter()
+    _device_led(monkeypatch, world, adapter)
+    await getattr(m, route)(
+        world.device.id, confirm=True, session=db_session, current_user=world.user
+    )
+    assert adapter.calls, "the device write did not happen"
+    (row,) = await _ledger(db_session)
+    assert row.status == "applied" and row.payload.get("confirmed") is True

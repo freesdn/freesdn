@@ -207,8 +207,11 @@ export function WizardDialog<T extends FieldValues>({
     // 2. Run optional async validate hook
     if (currentStep.validate) {
       setIsAdvancing(true);
+      const checked = JSON.stringify(form.getValues());
       try {
         const err = await currentStep.validate(form.getValues());
+        // The answer is about other values than the form holds now: stay, and "Next" checks those.
+        if (checked !== JSON.stringify(form.getValues())) return;
         if (err) {
           setStepError(err);
           return;

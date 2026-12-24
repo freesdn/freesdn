@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 import { WizardDialog, type WizardStep } from '@/components/ui/wizard-dialog';
 import {
-  FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage,
+  FormControl, FormDescription, FormField, FormGroup, FormItem, FormLabel, FormMessage,
 } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -52,7 +52,7 @@ import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { CONTROLLER_SYNC_FLOOR } from '@/lib/syncFloor';
 import { FailedRead } from '@/components/ui/empty-state';
-import { useAskedRequest } from '@/hooks/useAskedRequest';
+import { useLoginToHost } from '@/hooks/useLoginToHost';
 
 interface AddControllerModalProps {
   open: boolean;
@@ -227,9 +227,9 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
   const allSites = useMemo(() => sitesData?.items ?? [], [sitesData]);
   const sites = useWritableSites<{ id: string; name: string }>(allSites);
 
-  const ask = useAskedRequest();
+  const login = useLoginToHost();
   const createMutation = useMutation({
-    mutationFn: (payload: Record<string, unknown>) => ask((confirmed) => controllersApi.create(payload, confirmed)),
+    mutationFn: (payload: Record<string, unknown>) => login.send(String(payload.host ?? ''), (confirmed) => controllersApi.create(payload, confirmed)),
   });
 
   const handleOpenChange = (next: boolean) => {
@@ -242,6 +242,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
       setTestError(null);
       setIsTesting(false);
       setCurrentType('');
+      login.forget();
     }
     onOpenChange(next);
   };
@@ -270,6 +271,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
           setTestError={setTestError}
           setIsTesting={setIsTesting}
           setCurrentType={setCurrentType}
+          login={login}
         />
       ),
       // For Omada, probe remote sites and stash them so step 2 can render.
@@ -291,7 +293,8 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
             omada_id: values.omada_id,
             cloud_region: values.cloud_region,
           };
-          const response = await controllersApi.probeRemoteSites(probePayload);
+          const response = await login.send(values.host || 'cloud', (confirmed) => controllersApi.probeRemoteSites(probePayload, confirmed));
+          if (!response) return t('AddControllerModal.probe.notSent');
           const data = response.data;
           setRemoteSites(data.remote_sites || []);
           const initialMappings: Record<string, string> = {};
@@ -336,6 +339,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
     return [stepOne, stepTwo];
   }, [
     t,
+    login,
     isOmadaType,
     showPassword,
     sites,
@@ -405,6 +409,8 @@ interface ConnectionDetailsStepProps {
   setTestError: (e: string | null) => void;
   setIsTesting: (b: boolean) => void;
   setCurrentType: (s: string) => void;
+  /** Asks before the login goes to a public address; one yes counts for the whole dialog. */
+  login: ReturnType<typeof useLoginToHost>;
 }
 
 function ConnectionDetailsStep({
@@ -420,6 +426,7 @@ function ConnectionDetailsStep({
   setTestError,
   setIsTesting,
   setCurrentType,
+  login,
 }: ConnectionDetailsStepProps) {
   const { t } = useTranslation('common');
   const cloudRegions = useMemo(() => buildCloudRegions(t), [t]);
@@ -526,8 +533,8 @@ function ConnectionDetailsStep({
         omada_id: omadaId,
         cloud_region: cloudRegion,
       };
-      const response = await controllersApi.testConnection(payload);
-      if (tested !== connectionChanges.current) return;
+      const response = await login.send(host || 'cloud', (confirmed) => controllersApi.testConnection(payload, confirmed));
+      if (!response || tested !== connectionChanges.current) return;
       setTestResult(response.data);
       if (!response.data.success) {
         setTestError(response.data.error || response.data.message || t('AddControllerModal.testErrors.failed'));
@@ -630,7 +637,7 @@ function ConnectionDetailsStep({
           render={({ field }) => (
             <FormItem>
               <FormLabel>{t('AddControllerModal.connectionMode.label')}</FormLabel>
-              <div className="grid grid-cols-2 gap-2">
+              <FormGroup aria-label={t('AddControllerModal.connectionMode.label')} className="grid grid-cols-2 gap-2">
                 <button
                   aria-pressed={field.value === 'local'}
                   type="button"
@@ -657,7 +664,7 @@ function ConnectionDetailsStep({
                   <Cloud className="h-4 w-4" />
                   {t('AddControllerModal.connectionMode.cloud')}
                 </button>
-              </div>
+              </FormGroup>
               <FormDescription>
                 {field.value === 'cloud'
                   ? t('AddControllerModal.connectionMode.descriptionCloud')

@@ -197,6 +197,7 @@
       "sendWelcomeEmail": "发送包含登录说明的欢迎邮件"
     },
     "actions": {
+      "goToDashboard": "前往仪表板",
       "goToLogin": "前往登录",
       "completing": "正在完成设置…",
       "complete": "完成设置"

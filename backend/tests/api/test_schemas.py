@@ -9,7 +9,7 @@ Covers:
 - DeviceCreate / DeviceBase field validation
 - MAC address format validation
 - IP address format validation
-- VLAN ID range validation (VlanConfig: 1-4094)
+- VLAN ID range validation (VlanChangeIn: 1-4094)
 - DeviceUpdate partial-update semantics
 """
 
@@ -163,38 +163,38 @@ class TestDeviceUpdate:
 
 
 # ---------------------------------------------------------------------------
-# VLAN ID range validation (VlanConfig from switches endpoint)
+# VLAN ID range validation (VlanChangeIn, what a request gives a switch port)
 # ---------------------------------------------------------------------------
 
-from app.api.v1.endpoints.switches import VlanConfig
+from app.api.v1.endpoints.switches import VlanChangeIn, VlanConfig
 
 
 class TestVlanIdRange:
     """IEEE 802.1Q VLAN IDs must be in range 1-4094."""
 
     def test_valid_vlan_id_min(self):
-        v = VlanConfig(native_vlan=1)
+        v = VlanChangeIn(native_vlan=1)
         assert v.native_vlan == 1
 
     def test_valid_vlan_id_max(self):
-        v = VlanConfig(native_vlan=4094)
+        v = VlanChangeIn(native_vlan=4094)
         assert v.native_vlan == 4094
 
     def test_valid_vlan_id_mid(self):
-        v = VlanConfig(native_vlan=100)
+        v = VlanChangeIn(native_vlan=100)
         assert v.native_vlan == 100
 
     def test_rejects_vlan_id_zero(self):
         with pytest.raises(ValidationError):
-            VlanConfig(native_vlan=0)
+            VlanChangeIn(native_vlan=0)
 
     def test_rejects_vlan_id_negative(self):
         with pytest.raises(ValidationError):
-            VlanConfig(native_vlan=-1)
+            VlanChangeIn(native_vlan=-1)
 
     def test_rejects_vlan_id_above_4094(self):
         with pytest.raises(ValidationError):
-            VlanConfig(native_vlan=4095)
+            VlanChangeIn(native_vlan=4095)
 
     # voice_vlan / guest_vlan range tests removed with the fields.
     #

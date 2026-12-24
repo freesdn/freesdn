@@ -372,7 +372,10 @@ def _required_apply_permission(feature: str) -> str:
     # IS the hypervisor module. VM destroy / node shutdown / snapshot
     # rollback are the most catastrophic writes in the platform; we
     # apply the strictest tier the hypervisor module exposes.
-    if feature.startswith("proxmox."):
+    # A migration the request itself made is resolved here like a staged one (E914).
+    from app.services.proxmox_task_tracking import is_followed
+
+    if is_followed(feature):
         return "hypervisor:write"
     # FreePBX / VoIP config writes — the VoIP module's manage tier. Matches
     # the permission the direct voip/api.py write endpoints already enforce.
@@ -421,7 +424,9 @@ def _required_apply_role(feature: str) -> str | None:
     governs access; non-None enforces ``has_min_role(role)`` on top
     of the permission check.
     """
-    if feature.startswith(_CATASTROPHIC_FEATURE_PREFIXES):
+    from app.services.proxmox_task_tracking import DIRECT_MIGRATION_FEATURES
+
+    if feature.startswith(_CATASTROPHIC_FEATURE_PREFIXES) or feature in DIRECT_MIGRATION_FEATURES:
         return "site_admin"
     return None
 
@@ -1094,11 +1099,17 @@ async def list_pending_changes_by_gateway(
     await GatewayServiceBase(session)._resolve_controller_or_gateway(
         gateway_id, user.organization_id
     )
+    prefixes = [_VENDOR_PREFIX[vendor_lower]]
+    if vendor_lower == "proxmox":
+        # Held back by one of these, an operator is sent here to look (E914).
+        from app.services.proxmox_task_tracking import DIRECT_MIGRATION_FEATURES
+
+        prefixes += sorted(DIRECT_MIGRATION_FEATURES)
     staging = AdapterStagingService(session)
     changes = await staging.list_pending(
         organization_id=user.organization_id,
         controller_id=gateway_id,
-        feature_prefix=_VENDOR_PREFIX[vendor_lower],
+        feature_prefixes=prefixes,
         status_filter=None if status_filter == "all" else status_filter,
         limit=limit,
     )

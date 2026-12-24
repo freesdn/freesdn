@@ -547,7 +547,7 @@ export function ModulesSettingsTab() {
             />
           </div>
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger aria-label={t('common:filterLabels.category')} className="w-[120px] @xl:w-[160px] h-8 text-sm shrink-0">
+            <SelectTrigger aria-label={t('common:filterLabels.category')} className="w-auto min-w-[120px] @xl:min-w-[160px] h-8 text-sm shrink-0">
               <SelectValue placeholder={t('ModulesSettingsTab.toolbar.categoryPlaceholder')} />
             </SelectTrigger>
             <SelectContent>

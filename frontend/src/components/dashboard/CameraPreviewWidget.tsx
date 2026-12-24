@@ -16,6 +16,7 @@ import {
   Camera,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { statusText } from '@/lib/statusText';
 import { cn } from '@/lib/utils';
 import { camerasApi } from '@/lib/api/cameras';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
@@ -180,9 +181,9 @@ function CameraThumb({
         {/* The dot's colour is the camera's state; say it for screen readers and on hover. */}
         <span
           className={cn('h-2 w-2 rounded-full', statusColors[camera.status])}
-          title={t(`statusValues.${camera.status}`)}
+          title={statusText(t, camera.status)}
         />
-        <span className="sr-only">{t(`statusValues.${camera.status}`)}</span>
+        <span className="sr-only">{statusText(t, camera.status)}</span>
         {camera.isRecording && (
           <span className="text-[10px] font-medium text-destructive-foreground bg-destructive px-1 rounded">
             {t('CameraPreviewWidget.recording')}

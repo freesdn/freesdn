@@ -228,7 +228,8 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
                             "guest from the archive, and Proxmox refuses a VMID in "
                             "use; prune permanently deletes backup files); "
                             "re-apply with confirmed=true "
-                            "(the Pending-Changes drawer's typed-APPLY step)"
+                            "(the Pending-Changes drawer's typed-APPLY step)",
+                            confirm_with="confirmed",
                         )
 
                 # ── Ad-hoc backup ──────────────────────────────────────

@@ -195,8 +195,9 @@ class TestHydrationKeepsTheAuthor:
 
         grants: dict[str, object] = {}
 
-        async def _grants(_db, actor_id):
+        async def _grants(_db, actor_id, *, need):
             grants["actor_id"] = actor_id
+            grants["need"] = need
             return None
 
         monkeypatch.setattr(site_access_mod, "resolve_actor_site_grants", _grants)
@@ -217,6 +218,8 @@ class TestHydrationKeepsTheAuthor:
         assert gate["permission"] == "network:write"
         # ...so did the site-grant resolution...
         assert grants["actor_id"] == author
+        # ...for a write, which a grant that only reads is not enough for (E956)...
+        assert grants["need"] == "write"
         # ...and so did the operation the executor actually ran.
         assert seen["actor_id"] == author
         assert seen["organization_id"] == org

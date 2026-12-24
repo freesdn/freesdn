@@ -73,6 +73,7 @@ import {
   getApiErrorMessage,
 } from '@/lib/api';
 import { everyController } from '@/lib/api/everyRow';
+import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { useWebSocketStore } from '@/stores';
 import { useToast } from '@/hooks/use-toast';
@@ -96,6 +97,7 @@ import {
   ScanHistoryPanel,
 } from '@/components/discovery';
 import type { DiscoveredDevice } from '@/components/discovery/DiscoveredDeviceCard';
+import { isKnownHost, knownDevicesQuery } from '@/components/discovery/knownDevices';
 import { SCAN_HISTORY_KEY } from '@/components/discovery/useScanHistory';
 import { deviceTypeText } from '@/components/discovery/driverText';
 import { AgentDiscoveriesTab } from '@/components/discovery/AgentDiscoveriesTab';
@@ -153,7 +155,7 @@ type DiscoveryTab = 'network' | 'controllers' | 'agent' | 'discovered' | 'topolo
 // Helpers: convert API device shape → component device shape
 // ─────────────────────────────────────────────────────────────────────
 
-function toComponentDevice(d: ApiDiscoveredDevice): DiscoveredDevice {
+function toComponentDevice(d: ApiDiscoveredDevice, known: boolean): DiscoveredDevice {
   return {
     ip: d.ip_address,
     mac: d.mac_address,
@@ -161,7 +163,8 @@ function toComponentDevice(d: ApiDiscoveredDevice): DiscoveredDevice {
     vendor: d.vendor,
     device_type: d.device_type,
     open_ports: d.open_ports,
-    confidence: d.vendor_confidence ?? d.device_type_confidence,
+    // 0 to 100. The scan sends 0 for what it did not judge, which read as "Low match" on every host without a driver.
+    confidence: d.vendor_confidence || d.device_type_confidence || undefined,
     driver_match: d.driver_match
       ? {
           driver_id: d.driver_match.driver_id,
@@ -171,8 +174,8 @@ function toComponentDevice(d: ApiDiscoveredDevice): DiscoveredDevice {
           is_manageable: d.is_manageable,
         }
       : undefined,
-    is_adopted: d.adopted,
-    status: d.adopted ? 'adopted' : d.driver_match ? 'matched' : 'new',
+    is_adopted: known,
+    status: known ? 'adopted' : d.driver_match ? 'matched' : 'new',
     fingerprint: (d as any).fingerprint_data as Record<string, unknown> | undefined,
   };
 }
@@ -589,7 +592,8 @@ export default function DiscoveryPage() {
       });
       setSelectionMode(false);
       setSelectedDevices(new Set());
-      queryClient.invalidateQueries({ queryKey: ['devices'] });
+      queryClient.invalidateQueries({ queryKey: ['discovered-hosts'] });
+      forgetDeviceLists(queryClient);
     },
     onError: (err: any) => {
       toast({
@@ -700,12 +704,9 @@ export default function DiscoveryPage() {
   }, []);
 
   // ── Computed: convert API devices to component devices, filter ──
-  const componentDevices: DiscoveredDevice[] = (scanResults?.devices || []).map(toComponentDevice);
-
-  const handleBulkAdopt = useCallback(() => {
-    const devices = componentDevices.filter((d) => selectedDevices.has(d.ip));
-    if (devices.length > 0) bulkAdoptMutation.mutate(devices);
-  }, [selectedDevices, bulkAdoptMutation, componentDevices]);
+  const { data: knownDevices = [] } = useQuery({ ...knownDevicesQuery, enabled: !!scanResults?.devices?.length });
+  const componentDevices: DiscoveredDevice[] = (scanResults?.devices || []).map((d) =>
+    toComponentDevice(d, isKnownHost({ ip: d.ip_address, mac: d.mac_address }, adoptSiteId, knownDevices)));
 
   const filteredDevices = componentDevices.filter((d) => {
     const q = searchQuery.trim().toLowerCase();
@@ -718,6 +719,12 @@ export default function DiscoveryPage() {
       textMatches(d.mac, q)
     );
   });
+
+  // Only ticked devices the search leaves showing: hidden ones were adopted unseen.
+  const shownSelection = filteredDevices.filter((d) => !d.is_adopted && selectedDevices.has(d.ip));
+  const handleBulkAdopt = () => {
+    if (shownSelection.length > 0) bulkAdoptMutation.mutate(shownSelection);
+  };
 
   // Reset controller status
   useEffect(() => {
@@ -846,7 +853,7 @@ export default function DiscoveryPage() {
 
                   {sites.length > 0 && (
                     <Select onValueChange={handleFillFromSite}>
-                      <SelectTrigger aria-label={t('DiscoveryPage.networkScan.fillFromSite')} className="w-48">
+                      <SelectTrigger aria-label={t('DiscoveryPage.networkScan.fillFromSite')} className="w-auto min-w-[192px] max-w-[280px]">
                         <SelectValue placeholder={t('DiscoveryPage.networkScan.fillFromSite')} />
                       </SelectTrigger>
                       <SelectContent>
@@ -1021,12 +1028,12 @@ export default function DiscoveryPage() {
                 </CardHeader>
 
                 {/* Bulk action bar */}
-                {selectionMode && selectedDevices.size > 0 && (
+                {selectionMode && shownSelection.length > 0 && (
                   <div className="mx-6 mb-4 p-3 rounded-lg bg-primary/5 border border-primary/20 flex items-center justify-between">
                     <span className="text-sm font-medium">
-                      {selectedDevices.size === 1
-                        ? t('DiscoveryPage.results.selectedOne', { count: selectedDevices.size })
-                        : t('DiscoveryPage.results.selectedOther', { count: selectedDevices.size })}
+                      {shownSelection.length === 1
+                        ? t('DiscoveryPage.results.selectedOne', { count: shownSelection.length })
+                        : t('DiscoveryPage.results.selectedOther', { count: shownSelection.length })}
                     </span>
                     <div className="flex gap-2">
                       <Button

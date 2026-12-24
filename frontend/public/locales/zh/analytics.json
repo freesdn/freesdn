@@ -21,6 +21,7 @@
       "traffic": "流量"
     },
     "common": {
+      "bandUnknown": "频段未知",
       "noData": "无数据",
       "noDataAvailable": "暂无可用数据",
       "wired": "有线",
@@ -29,6 +30,7 @@
       "total": "合计"
     },
     "overview": {
+      "otherStatus": "其他状态",
       "organizationHealth": "组织健康度",
       "acrossSitesDevices": "覆盖 {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
       "unit": {
@@ -48,13 +50,14 @@
       "memoryLabel": "内存",
       "memoryBarName": "内存 %",
       "stats": {
+        "portHealthDescNoCount": "{{down}} 个断开 · 未统计错误",
         "healthScore": "健康评分",
         "devices": "设备",
         "devicesDesc": "{{online}} 在线 · {{offline}} 离线",
-        "networkClients": "网络客户端",
-        "networkClientsDesc": "{{online}} 在线",
-        "activeIncidents": "活动事件",
-        "activeIncidentsDesc": "共 {{total}} 起事件",
+        "networkClients": "出现过的客户端",
+        "networkClientsDesc": "所选时段内 · 目前 {{online}} 在线",
+        "activeIncidents": "活动事故",
+        "activeIncidentsDesc": "共 {{total}} 起事故",
         "avgCpu": "平均 CPU",
         "avgMemory": "平均内存",
         "avgTemperature": "平均温度",
@@ -103,7 +106,7 @@
     "insights": {
       "allSitesSecurity": "安全数据按所有站点统计，不仅限于所选站点。",
       "securityPosture": "安全态势",
-      "allSites": "安全、审计和事件按所有站点统计，不仅限于所选站点。",
+      "allSites": "安全、审计和事故按所有站点统计，不仅限于所选站点。",
       "eventsLabel": "事件",
       "totalLabel": "合计",
       "stats": {
@@ -123,6 +126,7 @@
         "lastHours": "最近 {{hours}} 小时"
       },
       "incidentStatus": {
+        "mitigating": "缓解中",
         "open": "未处理",
         "investigating": "调查中",
         "resolved": "已解决",
@@ -139,21 +143,20 @@
         "empty": "无来源数据"
       },
       "incidents": {
-        "title": "事件",
+        "title": "事故",
         "description": "共 {{total}} 起 · {{open}} 起未处理",
-        "empty": "无事件 · 一切正常"
+        "empty": "无事故 · 一切正常"
       }
     },
     "wifi": {
       "radar": {
         "signalStrength": "信号强度",
         "signalQuality": "信号质量",
-        "bandDiversity": "频段多样性",
-        "connectivity": "连接性"
+        "bandDiversity": "频段多样性"
       },
       "stats": {
         "wirelessClients": "无线客户端",
-        "ofTotal": "共 {{total}} 个",
+        "ofTotal": "共 {{total}} 个目前在线",
         "avgSignal": "平均信号",
         "clientUpload": "客户端上传",
         "clientDownload": "客户端下载"
@@ -188,9 +191,10 @@
         "poor": "差"
       },
       "stats": {
-        "totalClients": "客户端总数",
-        "online": "在线",
-        "reachable": "{{pct}}% 可达"
+        "inPeriod": "所选时段内",
+        "totalClients": "出现过的客户端",
+        "online": "目前在线",
+        "reachable": "占出现过的客户端的 {{pct}}%"
       },
       "connectionType": {
         "title": "连接类型",
@@ -219,7 +223,7 @@
       },
       "avgSignalStrength": {
         "title": "平均信号强度",
-        "description": "覆盖所有无线客户端",
+        "description": "覆盖目前在线的无线客户端",
         "empty": "无信号数据",
         "dbmAverage": "dBm 平均值"
       }
@@ -270,6 +274,7 @@
         "wattsConsumed": "消耗瓦数"
       },
       "portErrors": {
+        "noCount": "没有端口提供错误数",
         "title": "端口错误",
         "recentDetected": "端口自上次重置以来的计数",
         "healthy": "健康 · 无错误",
@@ -294,7 +299,7 @@
     "summary": {
       "sites": "站点",
       "devicesOnline": "在线设备",
-      "phones": "电话",
+      "phones": "话机",
       "openAlerts": "未处理告警（{{critical}} 个严重）"
     },
     "outliers": {
@@ -311,7 +316,7 @@
     },
     "sections": {
       "devices": "设备",
-      "phones": "电话 (VoIP)",
+      "phones": "话机 (VoIP)",
       "alerts": "告警",
       "controllers": "控制器",
       "firmwareCompliance": "固件合规性"
@@ -322,7 +327,7 @@
       "switches": "交换机",
       "accessPoints": "接入点",
       "cameras": "摄像头",
-      "totalPhones": "电话总数",
+      "totalPhones": "话机总数",
       "managed": "已纳管",
       "open": "未处理",
       "last24h": "近 24 小时",

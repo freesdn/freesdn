@@ -198,7 +198,7 @@ export function UniFiSwitchTab({
     },
     onSuccess: (_data, vars) => {
       toast({
-        title: t('UniFiSwitchTab.toast.staged', { kind: vars.kind }),
+        title: t('UniFiSwitchTab.toast.staged'),
         description: `${vars.mac} · ${t('UniFiSwitchTab.portLabel', {
           port: vars.port_idx,
         })}`,
@@ -216,7 +216,10 @@ export function UniFiSwitchTab({
   });
 
   const switches = query.data?.data?.items ?? [];
-  const macReady = mac.trim().length > 0 && !netProblem('mac', mac);
+  // The uplink ports of a 48-port switch come after 48. Without a known switch: the server's own limit.
+  const ownPorts = switches.find((sw) => sw.mac.toLowerCase() === mac.trim().toLowerCase())?.port_table ?? [];
+  const lastPort = ownPorts.length > 0 ? Math.max(...ownPorts.map((p) => p.port_idx)) : 256;
+  const macReady = mac.trim().length > 0 && !netProblem('mac', mac) && portIdx <= lastPort;
 
   return (
     <Card>
@@ -273,7 +276,7 @@ export function UniFiSwitchTab({
               <IntegerInput
                 id="sw-port"
                 min={1}
-                max={48}
+                max={lastPort}
                 value={portIdx}
                 onValueChange={(n) =>
                   setPortIdx(n)
@@ -488,24 +491,8 @@ export function UniFiSwitchTab({
               })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiSwitchTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                {confirm ? FEATURE[confirm.kind] : ''}
-              </code>{' '}
-              {t('UniFiSwitchTab.dialog.against')}{' '}
-              <code className="font-mono">{confirm?.mac}</code>{' '}
-              {t('UniFiSwitchTab.dialog.onPort')}{' '}
-              <code className="font-mono">{confirm?.port_idx}</code>
-              {confirm?.kind === 'power_cycle' ? (
-                <>
-                  {' '}
-                  {t('UniFiSwitchTab.dialog.powerCyclePrefix')}{' '}
-                  <strong>{t('UniFiSwitchTab.dialog.powerCycleWord')}</strong>{' '}
-                  {t('UniFiSwitchTab.dialog.powerCycleSuffix')}
-                </>
-              ) : (
-                t('UniFiSwitchTab.dialog.suffix')
-              )}
+              {t('UniFiSwitchTab.dialog.body', { name: confirm?.label, port: confirm?.port_idx })}
+              {confirm?.kind === 'power_cycle' && <> {t('UniFiSwitchTab.dialog.powerCycle')}</>}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

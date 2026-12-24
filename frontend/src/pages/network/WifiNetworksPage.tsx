@@ -45,6 +45,7 @@ import {
 } from 'lucide-react';
 import { DataTable, DataTableColumn } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Card,
   CardContent,
@@ -53,6 +54,7 @@ import {
   CardDescription,
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -202,7 +204,9 @@ function getSecurityInfo(sec: string, t: TFunction) {
   };
 }
 
-function bandLabel(band: string) {
+const KNOWN_BANDS = ['2.4ghz', '5ghz', '6ghz', 'both', 'all'];
+
+function bandLabel(band: string, t: TFunction) {
   switch (band) {
     case '2.4ghz':
       return '2.4 GHz';
@@ -211,11 +215,22 @@ function bandLabel(band: string) {
     case '6ghz':
       return '6 GHz';
     case 'all':
-      return '2.4 / 5 GHz';
+      return '2.4 / 5 / 6 GHz';
     case 'both':
-    default:
       return '2.4 / 5 GHz';
+    // A band FreeSDN has no name for used to read "2.4 / 5 GHz".
+    default:
+      return t('WifiNetworksPage.detail.bandUnknown');
   }
+}
+
+/** The VLAN of a network as text: one number, or the controller's own text for several. Undefined: none. */
+const vlanText = (n: Pick<WifiNetwork, 'vlan_id' | 'vlan_in_force'>) => (n.vlan_id ? String(n.vlan_id) : n.vlan_in_force || undefined);
+
+/** Whether a network sends on the band of the filter. "5 GHz" used to leave out every network on 2.4 and 5 GHz. */
+function sendsOn(band: string, filter: string) {
+  const bands = band === 'all' ? ['2.4ghz', '5ghz', '6ghz'] : band === 'both' ? ['2.4ghz', '5ghz'] : [band];
+  return filter === 'both' ? bands.length > 1 : bands.includes(filter);
 }
 
 // Rate limits are stored/transported in kbps (backend model + Omada sync),
@@ -275,10 +290,11 @@ function SecurityBadge({ security }: { security: string }) {
 }
 
 function BandBadge({ band }: { band: string }) {
+  const { t } = useTranslation('network');
   return (
     <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
       <Signal className="h-3 w-3" />
-      {bandLabel(band)}
+      {bandLabel(band, t)}
     </span>
   );
 }
@@ -340,6 +356,9 @@ function WifiFormDialog({
   const [tab, setTab] = useState('basic');
   // A field on a closed tab is not in the page, so the browser does not check it: checked here on save.
   const [problem, setProblem] = useState<'ssid' | 'vlan' | 'password' | null>(null);
+  // Several VLANs have no number to clear: taking them off is a choice of its own.
+  const severalVlans = network && !network.vlan_id ? network.vlan_in_force || undefined : undefined;
+  const [dropVlans, setDropVlans] = useState(false);
 
   const defaultData: WifiNetworkCreate = {
     ssid: network?.ssid || '',
@@ -381,14 +400,16 @@ function WifiFormDialog({
       onSubmit({ ...formData });
       return;
     }
-    // An emptied VLAN or rate limit is sent as null: left out, the network would keep the old one.
-    const submitData: WifiNetworkUpdate = {
-      ...formData,
-      vlan_id: formData.vlan_id ?? null,
-      rate_limit_up: formData.rate_limit_up ?? null,
-      rate_limit_down: formData.rate_limit_down ?? null,
-    };
-    if (!submitData.password) delete submitData.password;
+    // Only what was changed is sent, for the server asks the controller for each field that is named: FreeSDN's record
+    // can be older than the controller, and a rename would bring back the old band. An emptied VLAN or rate limit is
+    // sent as null. A save without a change is sent too: the server repeats what the controller has not taken yet.
+    const submitData: WifiNetworkUpdate = Object.fromEntries(
+      Object.entries(formData)
+        .map(([field, value]) => [field, value ?? null] as const)
+        .filter(([field, value]) => value !== (defaultData[field as keyof WifiNetworkCreate] ?? null)),
+    );
+    if (!formData.password) delete submitData.password;
+    if (severalVlans && dropVlans) submitData.vlan_id = null;
     onSubmit(submitData);
   };
 
@@ -457,6 +478,10 @@ function WifiFormDialog({
                         <SelectItem value="both">{t('WifiNetworksPage.form.bandOptions.both')}</SelectItem>
                         <SelectItem value="2.4ghz">{t('WifiNetworksPage.form.bandOptions.band24')}</SelectItem>
                         <SelectItem value="5ghz">{t('WifiNetworksPage.form.bandOptions.band5')}</SelectItem>
+                        {network?.band === '6ghz' && <SelectItem value="6ghz">{t('WifiNetworksPage.form.bandOptions.band6')}</SelectItem>}
+                        {network?.band && !KNOWN_BANDS.includes(network.band) && (
+                          <SelectItem value={network.band}>{bandLabel(network.band, t)}</SelectItem>
+                        )}
                         <SelectItem value="all">{t('WifiNetworksPage.form.bandOptions.all')}</SelectItem>
                       </SelectContent>
                     </Select>
@@ -466,22 +491,37 @@ function WifiFormDialog({
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="vlan_id">{t('WifiNetworksPage.form.fields.vlanId')}</Label>
-                    <Input
+                    <IntegerInput
                       id="vlan_id"
-                      type="number"
                       min={1}
                       max={4094}
-                      value={formData.vlan_id || ''}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          vlan_id: e.target.value
-                            ? parseInt(e.target.value)
-                            : undefined,
-                        })
-                      }
-                      placeholder={t('WifiNetworksPage.form.placeholders.defaultVlan')}
+                      value={formData.vlan_id || null}
+                      onValueChange={(n) => setFormData({ ...formData, vlan_id: n })}
+                      onClear={() => setFormData({ ...formData, vlan_id: undefined })}
+                      placeholder={dropVlans ? t('WifiNetworksPage.form.placeholders.defaultVlan') : severalVlans ?? t('WifiNetworksPage.form.placeholders.defaultVlan')}
+                      disabled={dropVlans}
+                      aria-describedby={severalVlans ? 'vlan_id_several' : undefined}
                     />
+                    {severalVlans && (
+                      <>
+                        <p id="vlan_id_several" className="text-xs text-muted-foreground">
+                          {t('WifiNetworksPage.form.severalVlans', { vlans: severalVlans })}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <Checkbox
+                            id="vlan_id_none"
+                            checked={dropVlans}
+                            onCheckedChange={(checked) => {
+                              setDropVlans(checked === true);
+                              if (checked === true) setFormData((prev) => ({ ...prev, vlan_id: undefined }));
+                            }}
+                          />
+                          <Label htmlFor="vlan_id_none" className="text-xs font-normal">
+                            {t('WifiNetworksPage.form.dropVlans')}
+                          </Label>
+                        </div>
+                      </>
+                    )}
                     {problem === 'vlan' && (
                       <p role="alert" className="text-xs text-destructive">{t('WifiNetworksPage.form.problems.vlan')}</p>
                     )}
@@ -570,6 +610,7 @@ function WifiFormDialog({
                           variant="ghost"
                           size="sm"
                           className="absolute right-1 top-1 h-7 w-7 p-0"
+                          aria-label={showPassword ? t('common:hidePassword') : t('common:showPassword')}
                           onClick={() => setShowPassword(!showPassword)}
                         >
                           {showPassword ? (
@@ -870,7 +911,7 @@ function WifiDetailPanel({
             <div className="flex items-center gap-2">
               <Signal className="h-4 w-4 text-muted-foreground" />
               <span className="font-semibold text-sm">
-                {bandLabel(network.band)}
+                {bandLabel(network.band, t)}
               </span>
             </div>
           </CardContent>
@@ -885,8 +926,8 @@ function WifiDetailPanel({
             <div className="flex items-center gap-2">
               <Network className="h-4 w-4 text-muted-foreground" />
               <span className="font-semibold text-sm">
-                {network.vlan_id
-                  ? t('WifiNetworksPage.detail.vlanValue', { id: network.vlan_id })
+                {vlanText(network)
+                  ? t('WifiNetworksPage.detail.vlanValue', { id: vlanText(network) })
                   : t('WifiNetworksPage.detail.defaultVlan')}
               </span>
             </div>
@@ -1044,7 +1085,7 @@ export default function WifiNetworksPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // ── Queries / Mutations ────────────────────────
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['wifi-networks', { siteId: selectedSiteId }],
     queryFn: () => wholeList(500, (skip) => networkApi.wifi.list({ site_id: selectedSiteId ?? undefined, skip, limit: 500 })),
   });
@@ -1217,7 +1258,7 @@ export default function WifiNetworksPage() {
         const q = searchQuery.toLowerCase();
         if (
           !n.ssid.toLowerCase().includes(q) &&
-          !(n.vlan_id && String(n.vlan_id).includes(q)) &&
+          !vlanText(n)?.includes(q) &&
           !(n.security && n.security.toLowerCase().includes(q))
         )
           return false;
@@ -1225,7 +1266,7 @@ export default function WifiNetworksPage() {
       if (statusFilter === 'active' && !n.enabled) return false;
       if (statusFilter === 'disabled' && n.enabled) return false;
       if (statusFilter === 'guest' && !n.guest_network) return false;
-      if (bandFilter !== 'all' && n.band !== bandFilter) return false;
+      if (bandFilter !== 'all' && !sendsOn(n.band, bandFilter)) return false;
       return true;
     });
   }, [uniqueNetworks, searchQuery, statusFilter, bandFilter]);
@@ -1281,8 +1322,8 @@ export default function WifiNetworksPage() {
               )}
             </div>
             <div className="text-xs text-muted-foreground flex items-center gap-2">
-              {n.vlan_id ? (
-                <span>{t('WifiNetworksPage.detail.vlanValue', { id: n.vlan_id })}</span>
+              {vlanText(n) ? (
+                <span>{t('WifiNetworksPage.detail.vlanValue', { id: vlanText(n) })}</span>
               ) : (
                 <span>{t('WifiNetworksPage.form.placeholders.defaultVlan')}</span>
               )}
@@ -1448,7 +1489,7 @@ export default function WifiNetworksPage() {
           n.enabled,
           n.security,
           n.band,
-          n.vlan_id ?? '',
+          vlanText(n) ?? '',
           n.hidden,
           n.guest_network,
           n.client_isolation,
@@ -1475,7 +1516,7 @@ export default function WifiNetworksPage() {
             title={t('WifiNetworksPage.page.title')}
             description={t('WifiNetworksPage.page.descriptionShort')}
           />
-          <ErrorState message={t('WifiNetworksPage.page.loadError')} onRetry={() => refetch()} />
+          <ErrorState error={failure} message={t('WifiNetworksPage.page.loadError')} onRetry={() => refetch()} />
         </div>
       );
     }
@@ -1566,7 +1607,7 @@ export default function WifiNetworksPage() {
             className="w-full sm:w-auto"
           />
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+            <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
               <SelectValue placeholder={t('WifiNetworksPage.filters.allStatuses')} />
             </SelectTrigger>
             <SelectContent>
@@ -1577,13 +1618,14 @@ export default function WifiNetworksPage() {
             </SelectContent>
           </Select>
           <Select value={bandFilter} onValueChange={setBandFilter}>
-            <SelectTrigger aria-label={t('common:filterLabels.band')} className="w-full sm:w-[160px]">
+            <SelectTrigger aria-label={t('common:filterLabels.band')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
               <SelectValue placeholder={t('WifiNetworksPage.filters.allBands')} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('WifiNetworksPage.filters.allBands')}</SelectItem>
               <SelectItem value="2.4ghz">2.4 GHz</SelectItem>
               <SelectItem value="5ghz">5 GHz</SelectItem>
+              <SelectItem value="6ghz">6 GHz</SelectItem>
               <SelectItem value="both">{t('WifiNetworksPage.filters.dualBand')}</SelectItem>
             </SelectContent>
           </Select>

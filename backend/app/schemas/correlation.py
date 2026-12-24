@@ -49,7 +49,9 @@ class EventPatternItem(BaseModel):
     """A single event pattern within a correlation rule."""
 
     event_type: str = Field(
-        ..., max_length=255, description="Event type glob, e.g. 'device.offline'"
+        ...,
+        max_length=255,
+        description="Event type glob, e.g. 'device.status.changed' or 'camera.alert.*'",
     )
     min_count: int = Field(1, ge=1, description="Minimum matching events required")
     category: str | None = Field(None, description="Optional event category filter")
@@ -95,8 +97,20 @@ class CorrelationRuleUpdate(BaseModel):
     scope: str | None = Field(None, pattern=r"^(site|device_group|organization)$")
     conditions: dict[str, Any] | None = None
     severity: str | None = Field(None, pattern=r"^(info|low|medium|high|critical)$")
-    auto_resolve_seconds: int | None = None
+    auto_resolve_seconds: int | None = Field(
+        None,
+        ge=0,
+        description="Seconds without a new event until an incident is resolved by itself: "
+        "60 or more, or 0 for never",
+    )
     notification_channels: dict[str, Any] | None = None
+
+    @field_validator("auto_resolve_seconds")
+    @classmethod
+    def _a_minute_or_never(cls, v: int | None) -> int | None:
+        if v is not None and 0 < v < 60:
+            raise ValueError("must be 60 or more, or 0 for never")
+        return v
 
     @field_validator("event_patterns")
     @classmethod

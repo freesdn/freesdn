@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.core.fabric.execution import OperationContext
-from app.core.fabric.operations import OperationTier
+from app.core.fabric.operations import OperationTier, site_need
 from app.core.fabric.templating import resolve_template
 from app.core.url_secrets import reply_text
 
@@ -474,7 +474,7 @@ class Negotiator:
                     logger.exception("Fabric: connection %s could not open a DB session", conn.id)
                     db = None
                     session_cm = None
-            for step in conn.steps:
+            for at, step in enumerate(conn.steps):
                 try:
                     step_rec = await self._run_step(conn, step, context, input_artifact, db)
                 except Exception:
@@ -488,6 +488,17 @@ class Negotiator:
                         "error_code": "STEP_ERROR",
                     }
                 run["steps"].append(step_rec)
+                if len(context["steps"]) == at:
+                    # A step that never ran (gone, refused, crashed) keeps its place, or
+                    # the next steps' {{steps.N...}} read another step's output (E968).
+                    context["steps"].append({"output": {}, "artifact": None, "success": False})
+                op = self._registry.get_operation(step.operation_id)
+                if op is None or any(kind != "application/json" for kind in op.produces):
+                    # It makes the picture the next steps take: none came, so they get
+                    # none, not the one of an earlier step (E969). What an operation
+                    # that is gone made is unknown. One that answers in JSON makes no
+                    # picture: a read between a snapshot and its storing hands it on.
+                    input_artifact = None
                 # thread a produced artifact into the next step's input
                 if step_rec.get("artifact"):
                     from app.core.fabric.execution import ArtifactRef
@@ -583,7 +594,9 @@ class Negotiator:
             artifacts=self._executor._artifacts,
             input_artifact=input_artifact,
             logger=logger,
-            accessible_site_ids=await resolve_actor_site_grants(db, conn.actor_id),
+            accessible_site_ids=await resolve_actor_site_grants(
+                db, conn.actor_id, need=site_need(op)
+            ),
         )
         result = await self._executor.execute(op, ctx)
         # Record into the templating context for downstream steps.

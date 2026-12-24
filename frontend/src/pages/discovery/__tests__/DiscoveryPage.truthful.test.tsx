@@ -108,6 +108,71 @@ it('runs a scan in the demo to its result', async () => {
   expect(await screen.findByText(/^Discovered devices/, undefined, { timeout: 12_000 })).toBeInTheDocument();
 }, 30_000);
 
+it('adopts only the ticked devices the search leaves showing', async () => {
+  const found = (ip: string) => ({ ip_address: ip, hostname: null, vendor: null, open_ports: [], adopted: false, is_manageable: false });
+  answer = (path) => (path.endsWith('/results')
+    ? { scan_id: 's9', status: 'completed', total_discovered: 2, devices: [found('192.0.2.10'), found('198.51.100.20')] }
+    : undefined);
+  const bulk = vi.spyOn(discoveryApi, 'bulkAdoptDevices').mockResolvedValue({ data: { succeeded: 1, failed: 0, results: [] } } as never);
+  const user = userEvent.setup();
+  const { queryClient } = render();
+  const before = [['devices', { siteId: null }], ['discovered-hosts', 'site-1', false]];
+  before.forEach((key) => { queryClient.setQueryDefaults(key, { gcTime: Infinity }); queryClient.setQueryData(key, []); });
+  await user.type(await screen.findByPlaceholderText(/^e\.g\. 192/), '10.20.0.0/24');
+  await user.click(screen.getByRole('button', { name: 'Scan' }));
+  await screen.findByText('Discovered devices (2)', undefined, { timeout: 15_000 });
+  await user.click(screen.getByRole('button', { name: 'Select' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Select 192.0.2.10' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Select 198.51.100.20' }));
+  expect(screen.getByText('2 devices selected')).toBeInTheDocument();
+  await user.type(screen.getByPlaceholderText('Search results…'), '198.51');
+  expect(await screen.findByText('1 device selected')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Bulk adopt' }));
+  await waitFor(() => expect(bulk).toHaveBeenCalledTimes(1));
+  expect(bulk.mock.calls[0][0].map((d) => d.ip_address)).toEqual(['198.51.100.20']);
+  await waitFor(() => expect(before.map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true]));
+  bulk.mockRestore();
+}, 40_000);
+
+it('offers no device that FreeSDN has already', async () => {
+  const site = demoIds.hq;
+  const found = (ip: string, mac: string | null) => ({ ip_address: ip, mac_address: mac, hostname: null, vendor: null, vendor_confidence: 0, device_type_confidence: 0, open_ports: [], is_manageable: false });
+  const device = (id: string, ip: string, mac: string | null, site_id = site) => ({ id, site_id, ip_address: ip, mac_address: mac });
+  answer = (path) => {
+    if (path.endsWith('/results')) {
+      return { scan_id: 's9', status: 'completed', total_discovered: 5, devices: [
+        found('192.0.2.10', '02:00:00:00:00:10'), // in FreeSDN
+        found('192.0.2.11', null), // its MAC address was not seen: the address decides
+        found('192.0.2.12', '02:00:00:00:00:12'), // another device had this address
+        found('192.0.2.13', null), // the same address at another site
+        found('192.0.2.14', '02:00:00:00:00:14'),
+      ] };
+    }
+    if (path === '/devices/') {
+      const items = [
+        device('d1', '192.0.2.10', '02-00-00-00-00-10', 'elsewhere'), device('d2', '192.0.2.11', '02:00:00:00:00:11'),
+        device('d3', '192.0.2.12', '02:00:00:00:00:99'), device('d4', '192.0.2.13', null, 'elsewhere'),
+      ];
+      return { items, total: items.length };
+    }
+    return undefined;
+  };
+  useSiteStore.setState({ selectedSiteId: site });
+  const user = userEvent.setup();
+  render();
+  await user.type(await screen.findByPlaceholderText(/^e\.g\. 192/), '192.0.2.0/24');
+  await user.click(screen.getByRole('button', { name: 'Scan' }));
+  await screen.findByText('Discovered devices (5)', undefined, { timeout: 15_000 });
+  await waitFor(() => expect(screen.getAllByText('Device adopted')).toHaveLength(2));
+  expect(screen.getAllByRole('button', { name: 'Adopt device' })).toHaveLength(3);
+  // 0 is what the scan sends for a vendor it did not judge.
+  expect(screen.queryByText('Low match')).toBeNull();
+  // Nor can it be ticked for a bulk adoption, which the server refuses for it.
+  await user.click(screen.getByRole('button', { name: 'Select' }));
+  expect(screen.getAllByRole('checkbox', { name: /^Select 192/ }).map((box) => box.getAttribute('aria-label'))).toEqual(['Select 192.0.2.12', 'Select 192.0.2.13', 'Select 192.0.2.14']);
+  useSiteStore.setState({ selectedSiteId: null });
+}, 40_000);
+
 it('asks the agent for the full scan, by the name the agent knows', async () => {
   // agent/src/freesdn_agent/services/async_scan_manager.py: an unknown name ("deep") ran as a quick ping scan.
   const user = userEvent.setup();

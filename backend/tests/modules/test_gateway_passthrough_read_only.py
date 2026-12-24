@@ -37,7 +37,7 @@ class _Gateway:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    box = SimpleNamespace(calls=[], audited=[], read_only=False)
+    box = SimpleNamespace(calls=[], audited=[], parameters=[], read_only=False)
     gw = SimpleNamespace(
         id=uuid4(),
         name="fw",
@@ -53,6 +53,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _audited(_db: Any, *, perform: Any, action: str, **_k: Any) -> Any:
         result = await perform()
         box.audited.append(action)
+        box.parameters.append(_k["parameters"])
         return result
 
     monkeypatch.setattr(rf, "is_adapter_read_only", lambda: box.read_only)
@@ -92,3 +93,11 @@ async def test_backup_and_restart_still_run_and_are_audited(world) -> None:
 
     assert world.calls == ["connect", "create_backup", "connect", "restart_service:unbound"]
     assert world.audited == ["create_backup", "restart_service"]
+
+
+@pytest.mark.parametrize("answer", [{"confirm_cut_off": True}, {}])
+async def test_a_confirmed_restart_says_so_in_its_record(world, answer) -> None:
+    """E728: that the operator accepted that it may cut FreeSDN off was in no record."""
+    body = api.ServiceRestartRequest(gateway_id=world.gw.id, service_name="unbound")
+    await api.restart_service(body, world.user, None, **answer)
+    assert world.parameters == [{"service": "unbound", **answer}]

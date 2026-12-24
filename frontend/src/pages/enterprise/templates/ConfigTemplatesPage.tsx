@@ -11,6 +11,7 @@ import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
+import { typedNumber } from '@/lib/typedNumber';
 import {
   FileCode2,
   Plus,
@@ -49,10 +50,11 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { TypeBadge } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type ConfigTemplate } from '@/lib/api';
 import { changedChoice, changedDescription } from '@/lib/changedDescription';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -90,7 +92,7 @@ export default function ConfigTemplatesPage() {
       scope_id: z.string(),
       device_type: z.string(),
       config: z.string(),
-      priority: z.coerce.number().int().min(0).max(999),
+      priority: typedNumber((n) => n.int().min(0).max(999)),
     })
     .superRefine((data, ctx) => {
       if (data.scope !== 'organization' && !data.scope_id) {
@@ -134,7 +136,7 @@ export default function ConfigTemplatesPage() {
         priority: 100,
       };
 
-  const { data: templates, isLoading, isError, refetch } = useQuery({
+  const { data: templates, isLoading, error: failure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     // Every template (500 is the most the server gives, its default is 100), and the scope filter in the page: the cards count them all.
     queryKey: ['enterprise', 'templates'],
     queryFn: () => enterpriseApi.listTemplates({ limit: 500 }).then(r => r.data),
@@ -176,18 +178,12 @@ export default function ConfigTemplatesPage() {
     onError: errToast(t('ConfigTemplatesPage.errors.updateFailed')),
   });
 
+  const bulkRun = useBulkRun();
+  const templatesChanged = () => queryClient.invalidateQueries({ queryKey: ['enterprise', 'templates'] });
   const deleteMutation = useMutation({
     mutationFn: (id: string) => enterpriseApi.deleteTemplate(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['enterprise', 'templates'] }),
     onError: errToast(t('ConfigTemplatesPage.errors.deleteFailed')),
-  });
-
-  // Clone server-side so the real (unredacted) config is copied, a
-  // client-side duplicate would copy the "***REDACTED***" placeholders.
-  const duplicateMutation = useMutation({
-    mutationFn: (id: string) => enterpriseApi.duplicateTemplate(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['enterprise', 'templates'] }),
-    onError: errToast(t('ConfigTemplatesPage.errors.duplicateFailed')),
   });
 
   function openEdit(t: ConfigTemplate) {
@@ -302,11 +298,11 @@ export default function ConfigTemplatesPage() {
     },
   ];
 
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader icon={FileCode2} title={t('ConfigTemplatesPage.header.title')} description={t('ConfigTemplatesPage.header.descriptionShort')} />
-        <ErrorState message={t('ConfigTemplatesPage.errors.loadFailed')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('ConfigTemplatesPage.errors.loadFailed')} onRetry={() => refetch()} />
       </div>
     );
   }
@@ -323,6 +319,7 @@ export default function ConfigTemplatesPage() {
         refreshing={isLoading}
         primaryAction={{ label: t('ConfigTemplatesPage.actions.newTemplate'), icon: Plus, onClick: () => setShowCreateDialog(true), disabled: !mayWrite }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayWrite} />
 
@@ -348,7 +345,7 @@ export default function ConfigTemplatesPage() {
           className="w-full sm:w-80"
         />
         <Select value={filterScope} onValueChange={setFilterScope}>
-          <SelectTrigger aria-label={t('common:filterLabels.scope')} className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.scope')} className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]">
             <Filter className="h-4 w-4 mr-2 text-muted-foreground" />
             <SelectValue placeholder={t('ConfigTemplatesPage.filter.scopePlaceholder')} />
           </SelectTrigger>
@@ -388,7 +385,8 @@ export default function ConfigTemplatesPage() {
             label: t('ConfigTemplatesPage.bulk.duplicate'),
             icon: Copy,
             onClick: () => {
-              selectedTemplates.forEach((tpl) => duplicateMutation.mutate(tpl.id));
+              // Cloned by the server: only it has the real config, this page has "***REDACTED***" in its place.
+              void bulkRun(selectedTemplates, (tpl) => tpl.name, (tpl) => enterpriseApi.duplicateTemplate(tpl.id), templatesChanged);
               setSelectedTemplates([]);
             },
           },
@@ -406,7 +404,7 @@ export default function ConfigTemplatesPage() {
                 destructive: true,
               });
               if (ok) {
-                selectedTemplates.forEach((tpl) => deleteMutation.mutate(tpl.id));
+                void bulkRun(selectedTemplates, (tpl) => tpl.name, (tpl) => enterpriseApi.deleteTemplate(tpl.id), templatesChanged);
                 setSelectedTemplates([]);
               }
             },
@@ -543,13 +541,15 @@ export default function ConfigTemplatesPage() {
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{scopeLabel(scope)}</FormLabel>
-                      <ScopeTargetSelect
-                        key={scope}
-                        kind={scope}
-                        value={field.value}
-                        onChange={(id) => { field.onChange(id); form.clearErrors('scope_id'); }}
-                        label={scopeLabel(scope)}
-                      />
+                      <FormControl>
+                        <ScopeTargetSelect
+                          key={scope}
+                          kind={scope}
+                          value={field.value}
+                          onChange={(id) => { field.onChange(id); form.clearErrors('scope_id'); }}
+                          label={scopeLabel(scope)}
+                        />
+                      </FormControl>
                       <FormMessage />
                     </FormItem>
                   )}

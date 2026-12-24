@@ -66,6 +66,13 @@ describe('ReconciliationPage', () => {
     expect(await within(dialog).findByRole('switch', { name: 'Auto-remediate' })).toBeDisabled();
     expect(within(dialog).getByText(/cannot apply a whole configuration/)).toBeInTheDocument();
     expect(within(dialog).getByText('Push: Failed')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/The last push failed/)).toBeNull();
+  });
+
+  it('says why the last push failed', async () => {
+    vi.mocked(enterpriseApi.getDeviceConfig).mockResolvedValue({ data: { ...config, push_error: 'The switch refused the login.' } } as never);
+    const { dialog } = await inspect();
+    expect(await within(dialog).findByText('The last push failed: The switch refused the login.')).toBeInTheDocument();
   });
 
   it('switches a stored auto-remediate off', async () => {

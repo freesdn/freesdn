@@ -19,7 +19,7 @@ import { Loader2, Server, Eye, EyeOff, XCircle, CheckCircle, TestTube, Zap, Info
 import { z } from 'zod';
 import { deviceHostValid } from '@/lib/hostUrl';
 import { FormDialog } from '@/components/ui/form-dialog';
-import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
+import { FormControl, FormDescription, FormField, FormGroup, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -29,7 +29,8 @@ import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { CONTROLLER_SYNC_FLOOR } from '@/lib/syncFloor';
 import { FailedRead } from '@/components/ui/empty-state';
-import { useAskedRequest } from '@/hooks/useAskedRequest';
+import { useLoginToHost } from '@/hooks/useLoginToHost';
+import { useTestResult } from '@/hooks/useTestResult';
 
 interface AddHypervisorDialogProps {
   open: boolean;
@@ -114,15 +115,29 @@ const defaultValues: HypervisorFormValues = {
   realm: 'pam',
 };
 
+/** What a connection test sends. */
+const connectionOf = (v: HypervisorFormValues): Record<string, unknown> => ({
+  controller_type: 'proxmox',
+  host: v.host.trim(),
+  port: v.port,
+  username: v.auth_mode === 'password' ? v.username : '',
+  password: v.auth_mode === 'password' ? v.password : '',
+  use_ssl: v.use_ssl,
+  verify_ssl: v.verify_ssl,
+  realm: v.realm,
+  ...(v.auth_mode === 'token' ? { token_id: v.token_id, token_secret: v.token_secret } : {}),
+});
+
 export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogProps) {
   const { t } = useTranslation('hypervisor');
   // Start on the site picked in the header (All Sites leaves it to the user).
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const queryClient = useQueryClient();
   const [showSecret, setShowSecret] = useState(false);
-  const [testResult, setTestResult] = useState<TestResult | null>(null);
+  const test = useTestResult<TestResult>();
   const [isTesting, setIsTesting] = useState(false);
-  const [testError, setTestError] = useState<string | null>(null);
+  // What is missing for a test.
+  const missing = useTestResult<string>();
 
   const schema = buildSchema(t);
 
@@ -136,7 +151,8 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
 
   const sites = useWritableSites<{ id: string; name: string }>(sitesQuery.data?.items || []);
 
-  const ask = useAskedRequest();
+  // One yes to a public address counts for the test and for adding it.
+  const login = useLoginToHost();
   const createMutation = useMutation({
     mutationFn: async (data: HypervisorFormValues) => {
       const config: Record<string, string> = { realm: data.realm || 'pam' };
@@ -144,7 +160,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
         config.token_id = data.token_id;
         config.token_secret = data.token_secret;
       }
-      return ask((confirmed) => controllersApi.create({
+      return login.send(data.host.trim(), (confirmed) => controllersApi.create({
         name: data.name,
         site_id: data.site_id,
         controller_type: 'proxmox',
@@ -162,6 +178,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
     onSuccess: (saved) => {
       // Asked about a public address, and the answer was no: the dialog keeps what was filled in.
       if (!saved) return;
+      login.forget();
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
       onOpenChange(false);
     },
@@ -171,8 +188,9 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
     if (!next) {
       // Clear ephemeral test state on close so it doesn't persist on reopen.
       setShowSecret(false);
-      setTestResult(null);
-      setTestError(null);
+      test.clear();
+      missing.clear();
+      login.forget();
       setIsTesting(false);
     }
     onOpenChange(next);
@@ -197,60 +215,46 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
           // Trigger validation but allow test even if some fields aren't filled
           // (we read raw values via form.getValues)
           const v = form.getValues();
+          const payload = connectionOf(v);
           if (!v.host || !v.host.trim()) {
-            setTestError(t('AddHypervisorDialog.validation.hostRequired'));
+            missing.set(payload, t('AddHypervisorDialog.validation.hostRequired'));
             return;
           }
           // A URL or host:port in the host field fails the test with an error that does not say why; show the field's.
           if (!deviceHostValid(v.host)) {
             await form.trigger('host');
-            setTestError(t('common:netInput.deviceHost'));
+            missing.set(payload, t('common:netInput.deviceHost'));
             return;
           }
           if (v.auth_mode === 'token') {
             if (!v.token_id.trim() || !v.token_secret.trim()) {
-              setTestError(t('AddHypervisorDialog.validation.tokenIdAndSecretRequired'));
+              missing.set(payload, t('AddHypervisorDialog.validation.tokenIdAndSecretRequired'));
               return;
             }
           } else {
             if (!v.username.trim() || !v.password) {
-              setTestError(t('AddHypervisorDialog.validation.usernameAndPasswordRequired'));
+              missing.set(payload, t('AddHypervisorDialog.validation.usernameAndPasswordRequired'));
               return;
             }
           }
 
           setIsTesting(true);
-          setTestResult(null);
-          setTestError(null);
+          test.clear();
+          missing.clear();
           try {
-            const payload: Record<string, unknown> = {
-              controller_type: 'proxmox',
-              host: v.host.trim(),
-              port: v.port,
-              username: v.auth_mode === 'password' ? v.username : '',
-              password: v.auth_mode === 'password' ? v.password : '',
-              use_ssl: v.use_ssl,
-              verify_ssl: v.verify_ssl,
-              realm: v.realm,
-            };
-            if (v.auth_mode === 'token') {
-              payload.token_id = v.token_id;
-              payload.token_secret = v.token_secret;
-            }
-            const response = await controllersApi.testConnection(payload);
-            setTestResult(response.data);
-            if (!response.data.success) {
-              setTestError(response.data.error || response.data.message || t('AddHypervisorDialog.test.failed'));
-            }
+            const response = await login.send(v.host.trim(), (confirmed) => controllersApi.testConnection(payload, confirmed));
+            if (response) test.set(payload, response.data);
           } catch (err: unknown) {
             const detail = getApiErrorMessage(err, t('AddHypervisorDialog.test.failed'));
-            setTestResult({ success: false, message: detail, error: detail });
-            setTestError(detail);
+            test.set(payload, { success: false, message: detail, error: detail });
           } finally {
             setIsTesting(false);
           }
         };
 
+        const connection = connectionOf(form.watch());
+        const testResult = test.of(connection);
+        const testError = missing.of(connection);
         const authMode = form.watch('auth_mode');
         const host = form.watch('host');
         const tokenId = form.watch('token_id');
@@ -350,7 +354,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('AddHypervisorDialog.fields.authMethod')}</FormLabel>
-                  <div className="grid grid-cols-2 gap-2">
+                  <FormGroup aria-label={t('AddHypervisorDialog.fields.authMethod')} className="grid grid-cols-2 gap-2">
                     <button
                       aria-pressed={field.value === 'token'}
                       type="button"
@@ -375,7 +379,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                     >
                       {t('AddHypervisorDialog.authModes.password')}
                     </button>
-                  </div>
+                  </FormGroup>
                   <FormDescription>
                     {field.value === 'token'
                       ? t('AddHypervisorDialog.authDescriptions.token')

@@ -18,6 +18,7 @@ from uuid import UUID
 
 from app.core.backup_artifacts import recorded_identity
 from app.core.vault_export_proof import InvalidVaultProof, bind_export_value
+from app.models.core import CONTROLLER_REACH_CONFIG_KEYS
 from app.modules.backup.models import BackupStorageType
 from app.schemas.backup import BackupCreate
 
@@ -113,6 +114,16 @@ class ControllerStorageSnapshot:
     deleted_at: object
 
 
+def controller_destination_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The part of a controller's ``config`` that decides where and as whom FreeSDN signs in.
+
+    A sync keeps its own status in ``config`` too, every few minutes. With all of it in the
+    commitment, an export to or from a TrueNAS ended with 409 when a sync wrote meanwhile
+    (E921). Named keys, the ones whose change also ends a staged write to the controller.
+    """
+    return {key: config[key] for key in CONTROLLER_REACH_CONFIG_KEYS if key in config}
+
+
 def _controller_value(
     controller: ControllerStorageSnapshot | None, config: dict[str, Any], org: str
 ) -> dict[str, Any]:
@@ -153,7 +164,7 @@ def _controller_value(
         "credential_id": _uuid(controller.credential_id)
         if controller.credential_id is not None
         else None,
-        "config": controller.config,
+        "config": controller_destination_config(controller.config),
         "is_active": True,
         "deleted_at": None,
     }

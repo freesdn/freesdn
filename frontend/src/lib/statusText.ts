@@ -10,8 +10,8 @@ export function humanizeValue(value: string): string {
 
 const ACRONYMS = new Set([
   'ac', 'api', 'arp', 'bgp', 'cpu', 'dhcp', 'dns', 'gps', 'http', 'https', 'id', 'ip', 'ipv4', 'ipv6', 'lan', 'mac',
-  'mtu', 'nat', 'ntp', 'poe', 'rtp', 'rx', 'sip', 'snmp', 'ssh', 'ssid', 'ssl', 'tls', 'tx', 'url', 'uuid', 'vlan',
-  'vpn', 'wan', 'wan2',
+  'mfa', 'mtu', 'nat', 'ntp', 'nvr', 'pbx', 'poe', 'rtp', 'rx', 'sip', 'snmp', 'ssh', 'ssid', 'ssl', 'sso', 'tls', 'tx',
+  'url', 'uuid', 'vlan', 'vpn', 'wan', 'wan2',
 ]);
 
 /**
@@ -49,7 +49,7 @@ export function securityEventText(t: Translate, code: string | null | undefined)
 export function auditActionText(t: Translate, action: string | null | undefined): string {
   if (action == null || action === '') return '-';
   const verb = action.split('.').pop() ?? action;
-  return t(`common:auditActions.${verb.toLowerCase()}`, { defaultValue: humanizeValue(verb) });
+  return t(`common:auditActions.${verb.toLowerCase()}`, { defaultValue: keyLabel(verb) });
 }
 
 /**
@@ -72,7 +72,9 @@ export function notificationCategoryText(t: Translate, category: string | null |
 /** An audit resource type ("dns_record"), translated through common:resourceTypes; unknown types are humanised. */
 export function resourceTypeText(t: Translate, type: string | null | undefined): string {
   if (type == null || type === '') return '-';
-  return t(`common:resourceTypes.${type.toLowerCase()}`, { defaultValue: humanizeValue(type) });
+  // "voip.phone": the part after the dot is the kind.
+  const kind = type.split('.').pop() || type;
+  return t(`common:resourceTypes.${kind.toLowerCase()}`, { defaultValue: keyLabel(kind) });
 }
 
 export type StatusTone = 'success' | 'warning' | 'destructive' | 'muted';
@@ -107,4 +109,10 @@ export const STATUS_TONE_DOT: Record<StatusTone, string> = {
  */
 export function asClause(text: string): string {
   return text.trim().replace(/[\s.。]+$/u, '');
+}
+
+/** What an agent scans for ("quick", "full"), as the schedule form names it. */
+export function scanTypeText(t: Translate, type: string | null | undefined): string {
+  if (type == null || type === '') return '-';
+  return t(`common:AgentSchedulesPanel.scanTypes.${type}`, { defaultValue: humanizeValue(type) });
 }

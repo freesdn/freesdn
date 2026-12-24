@@ -39,7 +39,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from app.adapters.base import AdapterResult, validate_host
 from app.adapters.exceptions import AdapterError
+from app.adapters.proxmox.adapter import GUEST_AGENT_REFUSED
 from app.api.v1.deps import get_db, require_min_role
 from app.core.dependencies import (
     changes_nothing,
@@ -145,6 +147,7 @@ from app.modules.hypervisor.sdn_schemas import (
 from app.modules.hypervisor.service import HypervisorService, evaluate_with_hysteresis
 from app.services.adapter_preflight_common import confirmation_required
 from app.services.hypervisor_sdn import HypervisorSdnService
+from app.services.public_host import refuse_a_blocked_name
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +157,18 @@ router = APIRouter()
 # ═══════════════════════════════════════════════════════════════════════════
 # HELPERS
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+class GuestAgentError(HTTPException):
+    """A failed call to a VM's guest agent. When Proxmox said that the VM's agent cannot be
+    asked, the error's ``type`` says so (``guest_agent_not_running``,
+    ``guest_agent_not_enabled``, ``guest_agent_vm_stopped``): the page tells what to do, not
+    to try again (E732), and nothing was run or written (E779)."""
+
+    def __init__(self, status_code: int, result: AdapterResult, otherwise: str) -> None:
+        super().__init__(status_code, detail=reply_text(result.error) or otherwise)
+        code = result.error_code
+        self.error_type = code.lower() if code and code in GUEST_AGENT_REFUSED else None
 
 
 async def _get_controller(
@@ -388,9 +403,7 @@ async def get_node_detail(
     try:
         svc = HypervisorService(session)
         return await svc.get_node_detail(ctrl, node)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(e))
-    except ConnectionError as e:
+    except (ConnectionError, ValueError) as e:  # not read, or not in a form we can read
         raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
@@ -500,9 +513,7 @@ async def get_vm_config(
         # auth_key, snmp community, etc. that may appear in
         # operator-supplied VM custom fields.
         return redact_secrets(config) if isinstance(config, dict) else config
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(e))
-    except ConnectionError as e:
+    except (ConnectionError, ValueError) as e:  # not read, or not in a form we can read
         raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
@@ -1193,9 +1204,7 @@ async def get_task_status(
     try:
         svc = HypervisorService(session)
         return await svc.get_task_status(ctrl, node, upid)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(e))
-    except ConnectionError as e:
+    except (ConnectionError, ValueError) as e:  # not read, or not in a form we can read
         raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
@@ -1997,9 +2006,7 @@ async def get_guest_agent_info(
         svc = HypervisorService(session)
         result = await svc.get_guest_agent_info(ctrl, node, vmid)
         if not result.success:
-            raise HTTPException(
-                status_code=502, detail=reply_text(result.error) or "Guest agent not available"
-            )
+            raise GuestAgentError(502, result, "Guest agent not available")
         raw = result.data
         # Parse guest agent network interfaces
         interfaces = []
@@ -2637,13 +2644,15 @@ async def remote_migrate_vm(
     current_user=Depends(require_min_role("site_admin")),
 ):
     ctrl = await _get_controller(controller_id, session, current_user)
+    await refuse_a_blocked_name("target_host", validate_host, body.target_host)
     # a source-destroying remote migration must be explicitly
     # confirmed — never silent. (The default is now delete_source=false; this
     # guards the case where an operator sets delete_source=true.)
     if body.delete_source and not body.confirmed:
         raise confirmation_required(
             "Remote migration with delete_source=true permanently destroys the "
-            "source VM after transfer; resubmit with confirmed=true to proceed."
+            "source VM after transfer; resubmit with confirmed=true to proceed.",
+            confirm_with="confirmed",
         )
     try:
         svc = HypervisorService(session)
@@ -2678,13 +2687,15 @@ async def remote_migrate_container(
     current_user=Depends(require_min_role("site_admin")),
 ):
     ctrl = await _get_controller(controller_id, session, current_user)
+    await refuse_a_blocked_name("target_host", validate_host, body.target_host)
     # a source-destroying remote migration must be explicitly
     # confirmed — never silent. (The default is now delete_source=false; this
     # guards the case where an operator sets delete_source=true.)
     if body.delete_source and not body.confirmed:
         raise confirmation_required(
             "Remote migration with delete_source=true permanently destroys the "
-            "source container after transfer; resubmit with confirmed=true to proceed."
+            "source container after transfer; resubmit with confirmed=true to proceed.",
+            confirm_with="confirmed",
         )
     try:
         svc = HypervisorService(session)
@@ -2873,9 +2884,7 @@ async def agent_exec(
             ctrl, node, vmid, body.command, body.input_data, confirmed=confirmed
         )
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Agent exec failed"
-            )
+            raise GuestAgentError(400, result, "Agent exec failed")
         # Guest output flows straight to the FE — whatever the
         # command printed (cat /etc/shadow, env, env | grep PASS)
         # would otherwise be returned verbatim.
@@ -2909,9 +2918,7 @@ async def agent_exec_status(
         svc = HypervisorService(session)
         result = await svc.agent_exec_status(ctrl, node, vmid, pid)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Agent exec status failed"
-            )
+            raise GuestAgentError(400, result, "Agent exec status failed")
         # The exec-status payload carries stdout/stderr from the
         # finished command — redact the same way as agent_exec.
         return redact_secrets(result.data)
@@ -2944,9 +2951,7 @@ async def agent_file_read(
         svc = HypervisorService(session)
         result = await svc.agent_file_read(ctrl, node, vmid, body.file)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Agent file read failed"
-            )
+            raise GuestAgentError(400, result, "Agent file read failed")
         # File contents flow through unredacted otherwise — reading
         # /home/.bash_history, /etc/cloud/cloud.cfg, etc. would
         # surface secrets the guest has on disk.
@@ -2988,9 +2993,7 @@ async def agent_file_write(
             ctrl, node, vmid, body.file, body.content, confirmed=confirmed
         )
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Agent file write failed"
-            )
+            raise GuestAgentError(400, result, "Agent file write failed")
         return result.data
     except HTTPException:
         raise
@@ -3416,9 +3419,7 @@ async def get_node_sensors(
         svc = HypervisorService(session)
         data = await svc.get_node_sensors(ctrl, node)
         return NodeSensors(**data)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(e))
-    except ConnectionError as e:
+    except (ConnectionError, ValueError) as e:  # not read, or not in a form we can read
         raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
@@ -3474,9 +3475,7 @@ async def get_disk_smart(
     try:
         svc = HypervisorService(session)
         return await svc.get_disk_smart(ctrl, node, disk)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(e))
-    except ConnectionError as e:
+    except (ConnectionError, ValueError) as e:  # not read, or not in a form we can read
         raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through

@@ -128,6 +128,28 @@ async def test_an_undo_with_nothing_made_before_it_counts() -> None:
     assert ledger.accepted == 1
 
 
+async def test_what_is_put_back_in_more_writes_than_it_took_is_no_write_taken() -> None:
+    """E1065: a pfSense peer changed in one write goes back in two, or the other way round.
+    One of them refused: each counts."""
+    from app.adapters.apply_context import putting_back, writes_taken
+
+    answered = _counted({})
+    with counting_device_writes() as ledger:
+        await answered()  # an earlier write, which stays
+        taken = writes_taken()
+        await answered()
+        with putting_back(taken):
+            await answered()
+            await answered()
+        assert ledger.accepted == 1
+
+        await answered()
+        with pytest.raises(AdapterRefusedError), putting_back(taken):
+            await answered()
+            await _counted(exc=_refused())()
+    assert (ledger.accepted, ledger.refused) == (3, 1)
+
+
 def _routeros_scope(*, pool_delete: BaseException | None = None) -> Any:
     adapter, api = _make_adapter_with_mock_api()
     api.get_interfaces = AsyncMock(return_value=[{".id": "*1", "name": "ether2"}])

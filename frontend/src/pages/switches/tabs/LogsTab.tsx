@@ -25,8 +25,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import type { SwitchEvent } from '@/lib/api';
-import { formatDateTime } from '@/lib/formatLocale';
-import { humanizeValue } from '@/lib/statusText';
+import { humanizeValue, statusText } from '@/lib/statusText';
+import { formatEventTime } from './_formatters';
 import { ReadState, wasRead, type CardRead } from './ReadState';
 
 export interface LogsTabProps {
@@ -63,12 +63,16 @@ export function LogsTab({ alerts, events }: LogsTabProps) {
                     }`} />
                     <div className="flex-1 min-w-0">
                       <p className="text-sm">{alert.message || t('LogsTab.alerts.noDescription')}</p>
-                      <div className="flex items-center gap-2 mt-1">
-                        <Badge variant="outline" className="text-xs">{alert.level || 'info'}</Badge>
+                      <div className="flex flex-wrap items-center gap-2 mt-1">
+                        <Badge variant="outline" className="text-xs">{statusText(t, alert.level || 'info')}</Badge>
                         {alert.timestamp && (
                           <span className="text-xs text-muted-foreground">
-                            {formatDateTime(new Date(alert.timestamp * 1000))}
+                            {formatEventTime(alert.timestamp)}
                           </span>
+                        )}
+                        {/* The list can hold the alerts of the whole site. */}
+                        {(alert.device_name || alert.device_mac) && (
+                          <span className="text-xs text-muted-foreground">{alert.device_name || alert.device_mac}</span>
                         )}
                       </div>
                     </div>
@@ -110,14 +114,14 @@ export function LogsTab({ alerts, events }: LogsTabProps) {
                   {switchEvents.map((event, i) => (
                     <TableRow key={event.id || i}>
                       <TableCell className="text-xs whitespace-nowrap">
-                        {event.timestamp ? formatDateTime(new Date(event.timestamp * 1000)) : '-'}
+                        {formatEventTime(event.timestamp)}
                       </TableCell>
                       <TableCell>
                         <Badge
                           variant={event.level === 'error' || event.level === 'critical' ? 'destructive' : 'secondary'}
                           className="text-xs"
                         >
-                          {event.level || 'info'}
+                          {statusText(t, event.level || 'info')}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-xs">{event.category ? humanizeValue(event.category) : '-'}</TableCell>

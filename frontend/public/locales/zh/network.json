@@ -125,6 +125,7 @@
       "schedule": "计划"
     },
     "detail": {
+      "bandUnknown": "未知频段",
       "wlanGroup": "WLAN 组：{{name}}",
       "wifiNetwork": "WiFi 网络",
       "idLabel": "ID：{{id}}",
@@ -147,6 +148,8 @@
       "unlimited": "无限制"
     },
     "form": {
+      "severalVlans": "在控制器上，此网络使用 VLAN {{vlans}}。除非您输入单个 VLAN 或选择不使用 VLAN，否则保持不变。",
+      "dropVlans": "不使用 VLAN",
       "createTitle": "创建 WiFi 网络",
       "editTitle": "编辑 WiFi 网络",
       "createDescription": "添加新的 WiFi 网络/SSID。它将自动在控制器上创建。",
@@ -174,6 +177,7 @@
         "unlimited": "无限制"
       },
       "bandOptions": {
+        "band6": "仅 6 GHz",
         "both": "双频 (2.4 和 5 GHz)",
         "band24": "仅 2.4 GHz",
         "band5": "仅 5 GHz",
@@ -513,9 +517,8 @@
       "scoreTitle": "VLAN 对齐评分",
       "scoreSummary": "{{controllers}}上共 {{vlans}}",
       "matrixTitle": "VLAN x 控制器矩阵",
-      "matrixDescription": "显示哪些 VLAN 存在于哪些控制器上",
+      "matrixDescription": "显示哪些 VLAN 存在于哪些控制器上。复制时只包含 VLAN ID 和名称。",
       "syncAll": "全部同步",
-      "syncAllConfirm": "在所有控制器上同步所有未对齐的 VLAN？这将从源控制器复制缺失的 VLAN。",
       "columnVlan": "VLAN",
       "columnName": "名称",
       "columnStatus": "状态",
@@ -537,12 +540,11 @@
       "loadFailed": "无法加载 VLAN"
     },
     "toast": {
+      "copied": "VLAN 已复制",
+      "copiedOnlyName": "{{names}}。只复制了 VLAN ID 和名称，不包括子网、网关或 DHCP 设置。",
       "errorTitle": "错误",
       "successTitle": "成功",
       "operationFailed": "操作失败",
-      "distributeSuccess": "VLAN 分发成功。",
-      "distributeFailed": "VLAN 分发失败：{{error}}",
-      "distributePartial": "已在 {{count}} 个控制器上创建；{{failed}} 个拒绝：{{error}}",
       "bulkDeleteTitle": "批量删除",
       "bulkDeleteMessage": "为安全起见，请逐个删除 VLAN。",
       "controllerUnconfirmed": "控制器未确认删除",
@@ -563,7 +565,7 @@
       },
       "syncAll": {
         "title": "将缺失的 VLAN 复制到其他控制器？",
-        "body": "FreeSDN 会立即在缺少该 VLAN 的控制器上创建每个缺失的 VLAN，内容复制自已有该 VLAN 的控制器。设置不同的 VLAN 保持不变。Omada 以外的控制器只会收到 VLAN ID 和名称，不包括子网、网关或 DHCP 设置。",
+        "body": "FreeSDN 会立即在缺少该 VLAN 的控制器上创建每个缺失的 VLAN。这些控制器只会收到 VLAN ID 和名称，不包括子网、网关或 DHCP 设置。设置不同的 VLAN 保持不变。",
         "action": "复制 VLAN"
       }
     },

@@ -249,3 +249,57 @@ async def test_system_controller_endpoint_refuses_site_features() -> None:
             assert resp.status_code == 400
     finally:
         _clear(app)
+
+
+# ── Who may stage a change may take it back ──────────────────────
+
+
+@pytest.mark.parametrize(
+    ("feature", "permissions", "answer"),
+    [
+        ("monitoring.snmp", ["network:write"], 403),
+        ("monitoring.syslog", ["network:write"], 403),
+        ("monitoring.snmp", ["network:write", "controller:write"], 418),
+        ("site.time", ["network:write"], 418),
+    ],
+)
+async def test_a_monitoring_change_is_staged_with_the_right_to_discard_it(
+    monkeypatch: pytest.MonkeyPatch, feature: str, permissions: list[str], answer: int
+) -> None:
+    """E1168: a custom role with ``network:write`` alone could stage an SNMP or syslog
+    change, and neither apply nor discard it (both ask for ``controller:write``)."""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import adapter_omada_system
+    from app.api.v1.endpoints.adapter_omada_vpn import _required_apply_permission
+
+    monkeypatch.setattr(
+        adapter_omada_system.GatewaySystemService,
+        "stage_change",
+        AsyncMock(side_effect=HTTPException(418, detail="staged")),
+    )
+    app = _get_app()
+    _override_app(app, _fake_user(permissions=permissions), AsyncMock())
+    url = f"/api/v1/gateway-system/{uuid.uuid4()}/sites/{uuid.uuid4()}/changes/{feature}"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            resp = await c.post(
+                url,
+                params={"operation": "update"},
+                json={"payload": {}},
+                headers=_BEARER_HEADERS,
+            )
+    finally:
+        _clear(app)
+
+    assert resp.status_code == answer, resp.text
+    assert (_required_apply_permission(feature) in permissions) is (answer == 418)
+
+
+def test_no_default_role_loses_the_monitoring_changes() -> None:
+    """E1168: each role that may write to the network may write to the controller."""
+    from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, _permission_granted_by
+
+    for role, granted in DEFAULT_ROLE_PERMISSIONS.items():
+        if _permission_granted_by("network:write", granted):
+            assert _permission_granted_by("controller:write", granted), role

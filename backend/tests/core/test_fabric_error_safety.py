@@ -9,11 +9,13 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 from app.core.fabric import executor as module
 from app.core.fabric.execution import ArtifactRef, OperationContext, OperationResult
 from app.core.fabric.executor import OperationExecutor
 from app.core.fabric.operations import Operation, OperationTier
+from app.core.url_secrets import REPLY_TEXT_HIDDEN
 
 CANARY = "qualification-only-private-detail"
 DETAIL = "postgresql://synthetic:" + CANARY + "@fixture.invalid/db payload=" + CANARY
@@ -93,6 +95,41 @@ async def test_staging_failure_is_private_and_not_retried(monkeypatch, caplog, o
     result = await OperationExecutor().execute(operation(write=True, overlay=overlay), ctx)
     assert_private(result, caplog, "STAGE_FAILED")
     stage.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "detail", "said"),
+    [
+        (400, "clone does not take 'pool'", "could not stage change: clone does not take 'pool'"),
+        (400, "bad url http://ops:pw@pve/", f"could not stage change: {REPLY_TEXT_HIDDEN}"),
+        (
+            400,
+            {"message": "clone does not take 'pool'", "url": "http://ops:pw@pve/"},
+            f"could not stage change: {REPLY_TEXT_HIDDEN}",
+        ),
+        (
+            400,
+            {"message": "clone does not take 'pool'", "password": "x"},
+            f"could not stage change: {REPLY_TEXT_HIDDEN}",
+        ),
+        # E1071, review: a hidden value sent back is answered 422.
+        (422, "psk was sent as the sign", "could not stage change: psk was sent as the sign"),
+        (409, "row 17 is locked", "could not stage change"),
+    ],
+)
+async def test_only_a_refused_parameter_is_explained(monkeypatch, status, detail, said):
+    """E915: the caller can correct a parameter; other failures stay private."""
+    from app.services.adapter_staging import AdapterStagingService
+
+    monkeypatch.setattr(
+        module, "_controller_in_org", AsyncMock(return_value=SimpleNamespace(site_id=uuid4()))
+    )
+    stage = AsyncMock(side_effect=HTTPException(status, detail=detail))
+    monkeypatch.setattr(AdapterStagingService, "stage_change", stage)
+    ctx = OperationContext(uuid4(), {"controller_id": str(uuid4())}, db=object())
+    result = await OperationExecutor().execute(operation(write=True), ctx)
+    assert (result.error, result.error_code) == (said, "STAGE_FAILED")
 
 
 @pytest.mark.asyncio

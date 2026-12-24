@@ -61,6 +61,11 @@ export interface ApiErrorInfo {
    * ``adapter_timeout``, ``invalid_value``. Null otherwise.
    */
   type: string | null;
+  /**
+   * For a question (409, ``confirmation_required``): the name of the parameter that answers it, e.g. ``confirmed`` or
+   * ``confirm_cut_off``. Null when the server does not say it in a field; its message may name it then.
+   */
+  confirmWith: string | null;
   /** Per-field validation messages (422). Empty when there are none. */
   fieldErrors: ApiFieldError[];
   /** The backend's request ID, for matching a failure to its server log line. */
@@ -258,6 +263,7 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
     kind: 'client',
     status: null,
     type: null,
+    confirmWith: null,
     fieldErrors: [],
     requestId: null,
     retryAfter: null,
@@ -319,6 +325,7 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
     const envelope = data.error;
     if (isDict(envelope)) {
       info.type = nonEmptyString(envelope.type);
+      info.confirmWith = nonEmptyString(envelope.confirm_with);
       info.requestId = nonEmptyString(envelope.request_id);
       if (isDict(envelope.message)) info.detail = envelope.message;
       if (Array.isArray(envelope.details)) info.fieldErrors = toFieldErrors(envelope.details);
@@ -369,6 +376,16 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
 }
 
 /**
+ * True when a sign-in check failed without the server saying no: no answer, too many requests, a proxy or a server
+ * that restarts. The session may still be good then; only an answer such as 401 ends it.
+ */
+export function isSessionUnknown(error: unknown): boolean {
+  const { kind, status } = parseApiError(error);
+  if (kind === 'http') return status !== null && (status === 408 || status === 429 || status >= 500);
+  return kind === 'network' || kind === 'timeout';
+}
+
+/**
  * The message to show an operator for any thrown value.
  *
  * Replaces ``err?.response?.data?.detail || fallback``, which misses the
@@ -399,6 +416,12 @@ export function getApiErrorMessage(error: unknown, fallback?: string): string {
 export function refusalOr(error: unknown, fallback: string): string {
   const { status, message } = parseApiError(error, fallback);
   return status && status >= 400 && status < 500 ? message : fallback;
+}
+
+/** Why a page could not load: the server's own words when it refused or cannot answer now (503), else the page's text. */
+export function loadFailureText(error: unknown, message: string): string {
+  const info = parseApiError(error, message);
+  return info.status === 503 ? info.message : refusalOr(error, message);
 }
 
 /**

@@ -73,7 +73,7 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
   const thresholdOptions = buildThresholdOptions(t);
   const [thresholdHours, setThresholdHours] = useRememberedState<string>('backupThresholdHours', '24');
 
-  const { data: reportResp, isLoading, isError, refetch } = useQuery({
+  const { data: reportResp, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['hypervisor', 'backup-age', controllerId, thresholdHours],
     queryFn: () => hypervisorApi.getBackupAgeReport(controllerId, parseInt(thresholdHours)),
     enabled: !!controllerId,
@@ -81,6 +81,12 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
   });
   const report: any = reportResp?.data || {};
   const vms: any[] = report?.vms || report?.guests || [];
+
+  // One storage that does not answer leaves every older guest "Unknown", so the report names it.
+  const failures: { node: string; storage?: string | null }[] = report.read_failures ?? [];
+  const notRead = [...new Set(failures.map((f) => (f.storage
+    ? t('BackupAgeTab.errors.storageOnNode', { storage: f.storage, node: f.node })
+    : f.node === 'cluster' ? t('BackupAgeTab.errors.nodeList') : f.node)))];
 
   const statusOf = (v: any) => backupAgeStatus(v, report.complete ?? true);
   const counts = backupAgeCounts({ ...report, vms });
@@ -204,7 +210,7 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
         <div className="flex items-center gap-2">
           <Label className="text-sm">{t('BackupAgeTab.labels.threshold')}</Label>
           <Select value={thresholdHours} onValueChange={setThresholdHours}>
-            <SelectTrigger aria-label={t('BackupAgeTab.labels.threshold')} className="w-[140px]">
+            <SelectTrigger aria-label={t('BackupAgeTab.labels.threshold')} className="w-auto min-w-[140px] max-w-[280px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -219,12 +225,15 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
       {isLoading ? (
         <Skeleton className="h-64" />
       ) : isError ? (
-        <ErrorState message={t('BackupAgeTab.errors.loadReport')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('BackupAgeTab.errors.loadReport')} onRetry={() => refetch()} />
       ) : (
         <>
           {report.complete === false && (
             <div role="status" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
               {t('BackupAgeTab.errors.incomplete')}
+              {notRead.length > 0 && (
+                <span className="mt-1 block break-words">{t('BackupAgeTab.errors.notRead', { places: notRead.join(', ') })}</span>
+              )}
             </div>
           )}
           {/* Summary Cards */}
@@ -321,7 +330,7 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
       <Card>
         <CardHeader
           className={cn('pb-2 cursor-pointer', PRESSABLE_FOCUS)}
-          onClick={() => setPruneExpanded(!pruneExpanded)} {...pressable(() => setPruneExpanded(!pruneExpanded))}
+          onClick={() => setPruneExpanded(!pruneExpanded)} {...pressable(() => setPruneExpanded(!pruneExpanded), { expanded: pruneExpanded })}
         >
           <CardTitle className="text-sm flex items-center gap-2">
             {pruneExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}

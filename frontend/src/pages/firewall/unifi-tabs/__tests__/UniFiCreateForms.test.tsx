@@ -13,7 +13,10 @@ import userEvent from '@testing-library/user-event';
 import { UniFiFirewallTab } from '../UniFiFirewallTab';
 import { UniFiTrafficTab } from '../UniFiTrafficTab';
 import { UniFiDnsTab } from '../UniFiDnsTab';
+import { UniFiRoutingTab } from '../UniFiRoutingTab';
 import { UniFiVpnTab } from '../UniFiVpnTab';
+import { UniFiRadiosTab } from '../UniFiRadiosTab';
+import { UniFiWlanGroupsTab } from '../UniFiWlanGroupsTab';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 
@@ -38,6 +41,25 @@ async function pick(user: ReturnType<typeof userEvent.setup>, select: string, op
   await user.click(await screen.findByRole('option', { name: option }));
 }
 
+describe('UniFi radios tab', () => {
+  it('stages the channel and power that were typed, not the number a text begins with', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<UniFiRadiosTab {...props} />);
+    await user.type(await screen.findByLabelText('AP MAC'), '02:00:00:00:00:01');
+    const channel = screen.getByLabelText('Channel');
+    await user.type(channel, '36abc');
+    expect(screen.getByText(/Enter auto or a channel number/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stage update' })).toBeDisabled();
+    await user.clear(channel);
+    await user.type(channel, 'Auto');
+    await user.type(screen.getByLabelText('TX power (dBm)'), '20');
+    await user.click(screen.getByRole('button', { name: 'Stage update' }));
+    await user.click(await screen.findByRole('button', { name: 'Stage' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({ payload: { channel: 'auto', tx_power: 20 } });
+  });
+});
+
 describe('UniFi firewall tab', () => {
   it('offers no policy create and says where to make one', async () => {
     renderWithProviders(<UniFiFirewallTab {...props} />);
@@ -57,6 +79,40 @@ describe('UniFi firewall tab', () => {
     const [url, body] = vi.mocked(api.post).mock.calls[0];
     expect(url).toContain('/changes/unifi.firewall.create_group');
     expect(body).toEqual({ payload: { site: 'default', name: 'Branch printers', group_type: 'port-group' } });
+  });
+
+  it('calls a pair of zones denied only when the controller says so', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { items: [{
+      zone: 'Internal', zone_id: 'z1', cells: [
+        { to_zone: 'External', action: 'ALLOW' }, { to_zone: 'Guest', action: 'block' },
+        { to_zone: 'Hotspot', action: 'custom_rules' }, { to_zone: 'VPN', allowed: false },
+      ],
+    }] } } as never);
+    const user = userEvent.setup();
+    renderWithProviders(<UniFiFirewallTab {...props} />);
+    await pick(user, 'View', 'Zone matrix (read-only)');
+    expect(await screen.findByText('External: allow')).toBeInTheDocument();
+    expect(screen.getByText('Guest: deny')).toBeInTheDocument();
+    expect(screen.getByText('Hotspot: Custom rules')).toBeInTheDocument();
+    expect(screen.getByText('VPN: deny')).toBeInTheDocument();
+  });
+});
+
+describe('UniFi lists', () => {
+  it('say where a static route goes, by the names the controller uses', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { items: [{
+      _id: 'r1', name: 'to-branch', type: 'static-route', 'static-route_type': 'nexthop-route',
+      'static-route_network': '198.51.100.0/24', 'static-route_nexthop': '192.0.2.1', enabled: true,
+    }] } } as never);
+    renderWithProviders(<UniFiRoutingTab {...props} />);
+    expect(await screen.findByText(/198\.51\.100\.0\/24 → 192\.0\.2\.1/)).toBeInTheDocument();
+  });
+
+  it('do not say that no SSID uses a WLAN group when the controller did not tell', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { items: [{ _id: 'g1', name: 'Default' }, { _id: 'g2', name: 'Branch', wlan_ids: ['w1'] }] } } as never);
+    renderWithProviders(<UniFiWlanGroupsTab {...props} />);
+    expect(await screen.findByText(/1 SSID/)).toBeInTheDocument();
+    expect(screen.queryByText(/0 SSIDs/)).toBeNull();
   });
 });
 

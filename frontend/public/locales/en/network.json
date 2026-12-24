@@ -125,6 +125,7 @@
       "schedule": "Schedule"
     },
     "detail": {
+      "bandUnknown": "Unknown band",
       "wlanGroup": "WLAN group: {{name}}",
       "wifiNetwork": "WiFi network",
       "idLabel": "ID: {{id}}",
@@ -147,6 +148,8 @@
       "unlimited": "Unlimited"
     },
     "form": {
+      "severalVlans": "On the controller, this network uses VLAN {{vlans}}. That stays as it is unless you enter one VLAN or choose no VLAN.",
+      "dropVlans": "No VLAN",
       "createTitle": "Create WiFi network",
       "editTitle": "Edit WiFi network",
       "createDescription": "Add a new WiFi network/SSID. It will be created on the controller automatically.",
@@ -174,6 +177,7 @@
         "unlimited": "Unlimited"
       },
       "bandOptions": {
+        "band6": "6 GHz only",
         "both": "Both (2.4 & 5 GHz)",
         "band24": "2.4 GHz only",
         "band5": "5 GHz only",
@@ -515,9 +519,8 @@
       "scoreTitle": "VLAN alignment score",
       "scoreSummary": "{{vlans}} across {{controllers}}",
       "matrixTitle": "VLAN x Controller Matrix",
-      "matrixDescription": "Shows which VLANs are present on which controllers",
+      "matrixDescription": "Shows which VLANs are present on which controllers. A copy takes only the VLAN ID and name.",
       "syncAll": "Sync all",
-      "syncAllConfirm": "Sync all misaligned VLANs across all controllers? This will copy missing VLANs from a source controller.",
       "columnVlan": "VLAN",
       "columnName": "Name",
       "columnStatus": "Status",
@@ -539,13 +542,11 @@
       "loadFailed": "Failed to load VLANs"
     },
     "toast": {
+      "copied": "VLAN copied",
+      "copiedOnlyName": "{{names}}. Only the VLAN ID and name were copied, not the subnet, gateway or DHCP settings.",
       "errorTitle": "Error",
       "successTitle": "Success",
       "operationFailed": "Operation failed",
-      "distributeSuccess": "VLAN distributed successfully.",
-      "distributeFailed": "Failed to distribute VLAN: {{error}}",
-      "distributePartial_one": "Created on {{count}} controller; {{failed}} refused it: {{error}}",
-      "distributePartial_other": "Created on {{count}} controllers; {{failed}} refused it: {{error}}",
       "bulkDeleteTitle": "Bulk delete",
       "bulkDeleteMessage": "Please delete VLANs individually for safety.",
       "controllerUnconfirmed": "The controller did not confirm the deletion",
@@ -566,7 +567,7 @@
       },
       "syncAll": {
         "title": "Copy missing VLANs to other controllers?",
-        "body": "FreeSDN creates each missing VLAN right away on the controllers that lack it, copied from a controller that has it. VLANs whose settings differ are left as they are. Controllers other than Omada get only the VLAN ID and name, not the subnet, gateway or DHCP settings.",
+        "body": "FreeSDN creates each missing VLAN right away on the controllers that lack it. They get only the VLAN ID and name, not the subnet, gateway or DHCP settings. VLANs whose settings differ are left as they are.",
         "action": "Copy VLANs"
       }
     },

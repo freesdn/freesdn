@@ -267,11 +267,8 @@ async def test_a_record_of_series_all_stale_is_kept_whole(monkeypatch):
 
 
 class _Normal:
-    def of(self, _series):
-        return self
-
-    def normal(self, _value, _threshold) -> bool:
-        return True
+    def judge(self, _series, _recent, _threshold):
+        return SimpleNamespace(anomalous=False)
 
 
 async def test_an_anomaly_series_gone_for_a_day_no_longer_holds_the_alert():

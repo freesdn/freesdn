@@ -70,6 +70,22 @@ describe('SSO provider form: OIDC', () => {
   });
 });
 
+describe('SSO provider form: an emptied field', () => {
+  it('takes the logout address of a SAML provider away', async () => {
+    const user = await edit({ protocol: 'saml', saml_entity_id: 'urn:idp', saml_sso_url: 'https://idp.example.test/sso', saml_slo_url: 'https://idp.example.test/slo' });
+    const field = screen.getByLabelText(/SLO/);
+    expect(field).toHaveValue('https://idp.example.test/slo');
+    await user.clear(field);
+    expect(await save(user)).toMatchObject({ saml_slo_url: null });
+  });
+
+  it('goes back to the default scopes of an OIDC provider', async () => {
+    const user = await edit({ protocol: 'oidc', oidc_client_id: 'c', oidc_issuer: 'https://idp.example.test', oidc_scopes: 'openid groups' });
+    await user.clear(screen.getByLabelText(/scopes/i));
+    expect(await save(user)).toMatchObject({ oidc_scopes: null });
+  });
+});
+
 describe('SSO provider form: LDAP user filter', () => {
   it('starts a new provider with the filter the server uses', async () => {
     const user = userEvent.setup();
@@ -83,7 +99,7 @@ describe('SSO provider form: LDAP user filter', () => {
   it('writes nothing over a provider without a stored filter', async () => {
     const user = await edit({});
     expect(screen.getByLabelText(/user filter/i)).toHaveValue('');
-    expect(await save(user)).not.toHaveProperty('ldap_user_search_filter');
+    expect((await save(user)).ldap_user_search_filter).toBeUndefined();
   });
 
   it('keeps a stored filter, and goes back to the default when it is cleared', async () => {
@@ -139,5 +155,34 @@ describe('SSO provider form: LDAP certificate', () => {
     const user = await edit({});
     await fillIn(user, screen.getByLabelText(/CA certificate/), '-----BEGIN CERTIFICATE-----');
     expect(await save(user)).toMatchObject({ ldap_tls_ca_cert: '-----BEGIN CERTIFICATE-----', ldap_use_tls: true });
+  });
+});
+
+describe('SSO provider form: the role a new account gets', () => {
+  const as = (role: string) => useAuthStore.setState({ user: { id: 'u', organization_id: 'o1', role } as unknown as User });
+  const choices = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole('combobox', { name: /default role/i }));
+    return (await screen.findAllByRole('option')).map((option) => option.textContent);
+  };
+
+  it('offers an organization admin only roles below their own, which is what the server takes', async () => {
+    as('org_admin');
+    const user = await edit({ jit_provisioning: true });
+    expect(await choices(user)).toEqual(['Viewer', 'Operator', 'Site admin']);
+    await user.click(screen.getByRole('option', { name: 'Site admin' }));
+    expect(screen.getByText(/or of every site if none is granted/)).toBeInTheDocument();
+    expect(await save(user)).toMatchObject({ default_role: 'site_admin' });
+  });
+
+  it('offers a super admin the organization admin too', async () => {
+    as('super_admin');
+    expect(await choices(await edit({}))).toEqual(['Viewer', 'Operator', 'Site admin', 'Org admin']);
+  });
+
+  it('shows a higher role set by someone else, and does not send it along with another change', async () => {
+    as('org_admin');
+    const user = await edit({ default_role: 'org_admin' });
+    expect(screen.getByRole('combobox', { name: /default role/i })).toHaveTextContent('Org admin');
+    expect(await save(user)).not.toHaveProperty('default_role');
   });
 });

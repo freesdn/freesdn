@@ -201,7 +201,7 @@ while :; do
     else
         why=$(unusable)
         if [ -n "$why" ]; then
-            phase blocked "cannot start tailscaled: $why. If an older privileged vpn container or the development image wrote it as root, hand it back to uid 1001 once: docker compose run --rm --no-deps --user 0 --cap-add CHOWN --entrypoint chown tailscale -R 1001:1001 /var/lib/tailscale /var/run/tailscale"
+            phase blocked "cannot start tailscaled: $why. If an older privileged vpn container or the development image wrote it as root, hand it back to uid 1001 once: docker compose run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_READ_SEARCH --entrypoint chown tailscale -R 1001:1001 /var/lib/tailscale /var/run/tailscale"
         elif socket_answers; then
             phase waiting "another tailscaled already answers on $SOCKET (the api container of an older release, during an upgrade); waiting for it to stop"
         else

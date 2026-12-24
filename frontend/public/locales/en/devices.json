@@ -148,6 +148,7 @@
       "managedUnmanaged": "{{managed}} managed · {{unmanaged}} unmanaged"
     },
     "cards": {
+      "otherVendors": "Other vendors",
       "healthOverview": "Health overview",
       "byType": "By type",
       "byVendor": "By vendor"
@@ -291,6 +292,8 @@
       "retry": "Retry"
     },
     "toast": {
+      "adoptSent": "Adoption sent",
+      "adoptSentDescription": "The device goes online once a later sync of its controller confirms it.",
       "credentialUpdated": "Credential updated",
       "updateFailed": "Update failed",
       "rebootSent": "Reboot sent",
@@ -300,6 +303,7 @@
       "unmanaged": "Unmanaged"
     },
     "actions": {
+      "adopt": "Adopt",
       "reboot": "Reboot",
       "back": "Back to devices",
       "more": "More actions"
@@ -311,6 +315,11 @@
       "removeDevice": "Remove device"
     },
     "banner": {
+      "canBeAdopted": {
+        "waiting": "Not adopted",
+        "failed": "Adoption failed",
+        "description": "Its controller can adopt it. The controller then manages the device and gives it the settings of its site."
+      },
       "adoptionInProgress": {
         "title": "Adoption in progress",
         "withController": "Waiting for the controller to validate this device. It will go online once the next controller sync confirms it.",

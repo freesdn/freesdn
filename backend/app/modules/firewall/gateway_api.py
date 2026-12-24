@@ -32,6 +32,7 @@ from app.modules.firewall.gateway_service import (
     GatewayAggregateReadError,
     GatewayBackupInventoryError,
     GatewayCertificateInventoryError,
+    GatewayCheckOffError,
     GatewayConfigBackupUnavailableError,
     GatewayConfigComparisonError,
     GatewayConfigDownloadError,
@@ -103,8 +104,10 @@ from app.modules.firewall.schemas import (
     StaticRouteRequest,
     WireGuardPeerRequest,
     WireGuardServerRequest,
+    refuse_blocked_addresses,
 )
 from app.modules.firewall.sync_interval import interval_that_applies
+from app.services.public_host import CONFIRM_PUBLIC_HOST, look_up
 
 router = APIRouter(prefix="/gateways", tags=["Firewall Gateways"])
 
@@ -118,9 +121,9 @@ Confirmed = Annotated[
 ConfirmCutOff = Annotated[
     bool,
     Query(
-        description="OPNsense: make the change although the firewall reloads its rules with it "
-        "and holds saved changes that would cut FreeSDN off when they start (refused with 409 "
-        "confirmation_required otherwise)."
+        description="OPNsense: make the change although it may cut FreeSDN off from the "
+        "firewall: it starts saved changes that did, or nothing could put it back (refused with "
+        "409 confirmation_required otherwise)."
     ),
 ]
 
@@ -253,6 +256,7 @@ async def create_gateway(
     body: GatewayConnectionCreate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Add a new gateway connection."""
     try:
@@ -272,6 +276,8 @@ async def create_gateway(
             sync_enabled=body.sync_enabled,
             sync_interval_seconds=body.sync_interval_seconds,
             settings=body.settings,
+            confirm_public_host=confirm_public_host,
+            current_user=current_user,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -287,12 +293,15 @@ async def update_gateway(
     body: GatewayConnectionUpdate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Update a gateway connection."""
     try:
         gw = await svc.update_gateway(
             gateway_id,
             current_user.organization_id,
+            confirm_public_host=confirm_public_host,
+            current_user=current_user,
             **body.model_dump(exclude_unset=True),
         )
         from app.services.device_sync import trigger_device_registry_sync
@@ -353,6 +362,7 @@ async def test_gateway_connection(
     body: GatewayTestRequest,
     current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Test connectivity to a gateway without saving anything."""
     assert_can_probe_unsaved(current_user)
@@ -365,6 +375,8 @@ async def test_gateway_connection(
         api_secret=body.api_secret,
         username=body.username,
         password=body.password,
+        confirm_public_host=confirm_public_host,
+        current_user=current_user,
     )
     return GatewayTestResponse(**result)
 
@@ -378,7 +390,8 @@ async def test_existing_gateway(
 ):
     """Test connectivity of an already-saved gateway against its STORED host.
 
-    An optional body may toggle ``verify_ssl`` only. Host/port are NOT
+    An optional body may toggle ``verify_ssl`` only; turning off a certificate check
+    that is saved as on needs firewall.manage_rules. Host/port are NOT
     overridable here (replaying the stored credentials to a
     caller-chosen host would leak the firewall's admin secrets); to test an
     edited host/port before saving, use the unsaved POST /gateways/test
@@ -389,10 +402,17 @@ async def test_existing_gateway(
             gateway_id,
             current_user.organization_id,
             verify_ssl=(body.verify_ssl if body else None),
+            may_skip_check=current_user.has_permission("firewall.manage_rules"),
         )
         return GatewayTestResponse(**result)
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
+    except GatewayCheckOffError:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Testing this gateway without its certificate check needs the permission to "
+            "change it (firewall.manage_rules).",
+        )
     except GatewayConnectionTestError:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Gateway changed during its connection test; retry the test"
@@ -585,6 +605,7 @@ async def push_firewall_rule(
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     confirmed: Confirmed = False,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Push a firewall rule to the remote gateway."""
     try:
@@ -593,6 +614,7 @@ async def push_firewall_rule(
             current_user.organization_id,
             body.model_dump(),
             confirmed=confirmed,
+            confirm_cut_off=confirm_cut_off,
         )
         return GatewayRulePushResponse(**result)
     except GatewayNotFoundError:
@@ -606,6 +628,7 @@ async def delete_vendor_rule(
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     confirmed: Confirmed = False,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Delete a firewall rule on the remote gateway by vendor ID."""
     try:
@@ -614,6 +637,7 @@ async def delete_vendor_rule(
             current_user.organization_id,
             vendor_rule_id,
             confirmed=confirmed,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -941,6 +965,7 @@ async def create_source_nat_rule(
     body: SourceNATRuleRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Create a source NAT rule on the gateway."""
     try:
@@ -948,6 +973,7 @@ async def create_source_nat_rule(
             gateway_id,
             current_user.organization_id,
             body.model_dump(),
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -959,6 +985,7 @@ async def delete_source_nat_rule(
     vendor_id: str,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Delete a source NAT rule on the gateway."""
     try:
@@ -966,6 +993,7 @@ async def delete_source_nat_rule(
             gateway_id,
             current_user.organization_id,
             vendor_id,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -996,6 +1024,7 @@ async def create_alias(
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     confirmed: Confirmed = False,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Create a firewall alias on the gateway."""
     try:
@@ -1004,6 +1033,7 @@ async def create_alias(
             current_user.organization_id,
             body.model_dump(),
             confirmed=confirmed,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -1016,6 +1046,7 @@ async def update_alias(
     body: AliasRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Update a firewall alias on the gateway."""
     try:
@@ -1024,6 +1055,7 @@ async def update_alias(
             current_user.organization_id,
             vendor_id,
             body.model_dump(),
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -1036,6 +1068,7 @@ async def delete_alias(
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     confirmed: Confirmed = False,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Delete a firewall alias on the gateway."""
     try:
@@ -1044,6 +1077,7 @@ async def delete_alias(
             current_user.organization_id,
             vendor_id,
             confirmed=confirmed,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -1602,6 +1636,7 @@ async def run_ping(
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
     """Run a ping from the gateway to a target host."""
+    refuse_blocked_addresses(body.host, await look_up(body.host))
     try:
         return await svc.run_live_ping(
             gateway_id,
@@ -1621,6 +1656,7 @@ async def run_traceroute(
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
     """Run a traceroute from the gateway to a target host."""
+    refuse_blocked_addresses(body.host, await look_up(body.host))
     try:
         return await svc.run_live_traceroute(
             gateway_id,
@@ -1639,6 +1675,7 @@ async def run_dns_lookup(
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
 ):
     """Run a DNS lookup from the gateway."""
+    refuse_blocked_addresses(body.hostname, await look_up(body.hostname), "hostname")
     try:
         return await svc.run_live_dns_lookup(
             gateway_id,
@@ -2069,6 +2106,7 @@ async def toggle_firewall_rule(
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     enabled: bool = Query(True, description="Set rule enabled (true) or disabled (false)"),
     confirmed: Confirmed = False,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Toggle (enable/disable) a firewall rule by vendor ID."""
     try:
@@ -2078,6 +2116,7 @@ async def toggle_firewall_rule(
             vendor_rule_id,
             enabled=enabled,
             confirmed=confirmed,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -2091,6 +2130,7 @@ async def update_firewall_rule(
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     confirmed: Confirmed = False,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Update a firewall rule by vendor ID."""
     # Only what the edit names: a field left out (the action included) keeps the
@@ -2105,6 +2145,7 @@ async def update_firewall_rule(
             payload,
             opened=opened,
             confirmed=confirmed,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -2122,6 +2163,7 @@ async def update_source_nat_rule(
     body: SourceNATRuleUpdateRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Update a source NAT (outbound NAT) rule."""
     payload = body.model_dump(exclude_unset=True)
@@ -2133,6 +2175,7 @@ async def update_source_nat_rule(
             vendor_id,
             payload,
             opened=opened,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
@@ -3273,6 +3316,7 @@ async def bulk_rule_operations(
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     confirmed: Confirmed = False,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """
     Perform bulk operations on firewall rules.
@@ -3299,6 +3343,7 @@ async def bulk_rule_operations(
             body.action,
             body.rule_uuids,
             confirmed=confirmed,
+            confirm_cut_off=confirm_cut_off,
         )
     except GatewayNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")

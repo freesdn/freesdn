@@ -43,6 +43,9 @@ _NF5_RECORD = struct.Struct("!IIIHHIIIIHHBBBBHHBBH")
 # templates from other sources.
 _MAX_TEMPLATES_PER_SOURCE = 256
 
+# The largest count PostgreSQL's BIGINT holds.
+_MAX_COUNT = 2**63 - 1
+
 
 def _parse_v5(data: bytes) -> list[dict[str, Any]]:
     if len(data) < _NF5_HEADER.size:
@@ -281,6 +284,10 @@ class NetFlowReceiver:
         self._dropped_packets: int = 0
         self._rejected_packets: int = 0
         self._dropped_unknown_source: int = 0
+        # Rows dropped because devices of several sites have the source IP.
+        self._dropped_ambiguous_source: int = 0
+        # Rows dropped because the database did not say whose the source IP is.
+        self._dropped_lookup_failed: int = 0
         self._flush_task: asyncio.Task[None] | None = None
         self._classifier: Any = None
 
@@ -356,6 +363,12 @@ class NetFlowReceiver:
         else:
             return
 
+        # A count no exporter can have (a template of an earlier configuration, read against
+        # records of a new one) fits no column, and the INSERT it was part of failed: every
+        # exporter's flows of that minute were lost with it (E1156).
+        storable = [f for f in flows if max(f["bytes_in"], f["packets"]) <= _MAX_COUNT]
+        self._dropped_packets += len(flows) - len(storable)
+        flows = storable
         if not flows:
             return
 
@@ -366,7 +379,12 @@ class NetFlowReceiver:
         if self._resolver is not None:
             resolved = await self._resolver.resolve(source_ip)
             if resolved is None:
-                self._dropped_unknown_source += 1
+                if source_ip in getattr(self._resolver, "ambiguous", ()):
+                    self._dropped_ambiguous_source += 1
+                elif source_ip in getattr(self._resolver, "unanswered", ()):
+                    self._dropped_lookup_failed += 1
+                else:
+                    self._dropped_unknown_source += 1
                 logger.info(
                     "collector.netflow.dropped source_ip=%s reason=unknown_source",
                     source_ip,
@@ -392,6 +410,16 @@ class NetFlowReceiver:
                 app_name, app_category = self._classifier.classify(
                     proto, dest_port, organization_id=org_id, dest_ip=f.get("dest_ip")
                 )
+                if not app_name:
+                    # A record is one direction, and an answer has the application's port
+                    # and address at its source: downloads counted for no application, so
+                    # the figures per application were uploads (E1159).
+                    app_name, app_category = self._classifier.classify(
+                        proto,
+                        f.get("source_port") or 0,
+                        organization_id=org_id,
+                        dest_ip=f.get("source_ip"),
+                    )
                 if app_name:
                     f["app_name"] = app_name
                 if app_category:

@@ -439,7 +439,9 @@ def matches_task(upid: Any, node: str) -> bool:
 async def apply_certificate(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise confirmation_required("Certificate changes require explicit confirmation")
+        raise confirmation_required(
+            "Certificate changes require explicit confirmation", confirm_with="confirmed"
+        )
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -616,7 +618,9 @@ class HypervisorCertificateService:
                 403, detail="Certificate changes require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise confirmation_required("Certificate changes require explicit confirmation")
+            raise confirmation_required(
+                "Certificate changes require explicit confirmation", confirm_with="confirmed"
+            )
         _, site = await self.ops._target(controller_id)
         change_id = uuid5(
             _REQUEST_NAMESPACE, f"{site.organization_id}:{self.ops.user.id}:{body.request_id}"

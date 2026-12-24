@@ -201,6 +201,13 @@
       "online": "Acepta registros"
     },
     "callState": {
+      "ring": "Llamando",
+      "dialing": "Marcando",
+      "offhook": "Descolgado",
+      "reserved": "Estableciendo",
+      "down": "Estableciendo",
+      "busy": "Ocupado",
+      "unknown": "Desconocido",
       "up": "En curso",
       "ringing": "Timbrando"
     },
@@ -1779,7 +1786,8 @@
       "pbxSystems": "Sistemas PBX"
     },
     "distribution": {
-      "vendor": "Distribución por proveedor",
+      "others": "Otros ({{count}})",
+      "vendor": "Distribución por fabricante",
       "model": "Distribución por modelo",
       "firmware": "Versiones de firmware",
       "noData": "Sin datos",
@@ -1792,6 +1800,10 @@
     }
   },
   "CallLogsPage": {
+    "importNone": "Las llamadas de {{names}} no están en esta lista: la conexión no tiene una aplicación de la API de administración de FreePBX (OAuth2), que es la que da los registros.",
+    "importFailed": "No se pudieron leer registros de llamadas de {{name}}: {{reason}}",
+    "importFailedThrough": "Las llamadas de {{name}} están completas solo hasta el {{day}}. La última importación falló: {{reason}}",
+    "importPartial": "{{name}} tuvo más llamadas de las que admite una importación el {{days}}. Aquí faltan algunas.",
     "title": "Historial de llamadas",
     "subtitle": "{{count}} registros de llamadas",
     "subtitle_one": "{{count}} registro de llamada",

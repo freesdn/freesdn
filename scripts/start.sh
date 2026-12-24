@@ -3,7 +3,8 @@
 # Convenience wrapper for the self-healing orchestrator.
 #
 # Usage:
-#   ./scripts/start.sh              # Start with self-healing
+#   ./scripts/start.sh              # Start the stack and wait until it is healthy
+#   ./scripts/start.sh --tier pro   # The same, where there is more than one .env.<tier>
 #   ./scripts/start.sh --check      # Health check only
 #   ./scripts/start.sh --stop       # Stop stack
 #   ./scripts/start.sh --restart    # Full restart
@@ -31,4 +32,12 @@ if [ -z "$PYTHON" ]; then
     exit 1
 fi
 
-exec "$PYTHON" scripts/selfheal.py "$@"
+# Without an action selfheal.py only shows the status; this script starts.
+ACTION=--up
+for arg in "$@"; do
+    case "$arg" in
+        --status|--check|--monitor|--restart|--stop|--up|-h|--help) ACTION="" ;;
+    esac
+done
+
+exec "$PYTHON" scripts/selfheal.py ${ACTION:+"$ACTION"} "$@"

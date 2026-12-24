@@ -38,7 +38,9 @@ def own_secrets(*values: Any) -> frozenset[str]:
     for value in values:
         text = value.strip() if isinstance(value, str) else ""
         if len(text) >= SHORT_SECRET:
-            found.add(text)
+            # As ``repr`` shows it, too: so the HTTP library quotes a header that it refuses,
+            # for a key with a line break inside.
+            found |= {text, repr(text)[1:-1]}
     return frozenset(found)
 
 

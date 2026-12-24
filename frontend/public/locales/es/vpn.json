@@ -227,6 +227,7 @@
       "checking": "Comprobando…"
     },
     "reconnect": {
+      "lastError": "Último error:",
       "resetToast": "Reconexión restablecida",
       "resetFailed": "No se pudo restablecer la reconexión",
       "retrying": "Reconectando… intento {{attempt}}/{{max}} (próximo reintento en {{seconds}}s)",
@@ -234,6 +235,7 @@
       "reset": "Restablecer"
     },
     "health": {
+      "notChecked": "Sin comprobar",
       "title": "Historial de estado",
       "uptime": "Tiempo activo:",
       "avg": "Prom.: {{value}}ms",
@@ -243,9 +245,10 @@
       "healthy": "Saludable",
       "unhealthy": "No saludable",
       "latency": "Latencia:",
-      "cut": "Solo se muestran las {{shown}} comprobaciones más recientes, desde {{date}}. La disponibilidad de arriba se refiere a ellas."
+      "sampled": "{{shown}} comprobaciones, repartidas de forma uniforme por el período elegido. Se hicieron más; la disponibilidad de arriba se calcula con estas."
     },
     "connectionCard": {
+      "notChecked": "FreeSDN no ve si este túnel está activo. Introduce su IP remota, una dirección dentro del túnel, para que le haga ping.",
       "endpoint": "Extremo:",
       "localIp": "IP local:",
       "latency": "Latencia:",
@@ -302,6 +305,8 @@
       "setupKeyKeepHelp": "La clave guardada nunca se muestra. Déjalo vacío para conservarla."
     },
     "deleteDialog": {
+      "takesDown": "FreeSDN desconecta primero esta VPN. Los dispositivos a los que solo llega por ella quedarán sin conexión, y tú también si has entrado por aquí.",
+      "staysConnected": "El servidor sigue conectado a Tailscale. Para salir de la tailnet, desconecta primero.",
       "deletedToast": "Conexión eliminada",
       "deletedDesc": "{{name}} se ha eliminado.",
       "deleteFailed": "No se pudo eliminar la conexión",
@@ -346,7 +351,7 @@
       "remoteSubnets": "Subredes remotas",
       "remoteSubnetsHelp": "Lista separada por comas de subredes accesibles a través de esta conexión VPN.",
       "healthCheckIp": "IP de comprobación de estado",
-      "healthCheckIpHelp": "Dirección IP a la que hacer ping para la supervisión del estado de la VPN.",
+      "healthCheckIpHelp": "Dirección IP a la que hace ping la prueba de conexión de este sitio.",
       "saveConfiguration": "Guardar configuración",
       "wireguardInterfacePlaceholder": "p. ej. wg0",
       "networkGroupPlaceholder": "p. ej. red-oficina",
@@ -354,6 +359,7 @@
       "healthCheckIpPlaceholder": "p. ej. 192.168.1.1"
     },
     "templateDialog": {
+      "typeNotPushed": "FreeSDN solo puede configurar por sí mismo túneles WireGuard en las puertas de enlace. Un túnel de este tipo se rechaza al habilitarlo, salvo que su configuración completa haya llegado mediante la API (OpenVPN en OPNsense).",
       "createdToast": "Plantilla creada",
       "createdDesc": "{{name}} se ha creado.",
       "createFailed": "No se pudo crear la plantilla",
@@ -367,7 +373,7 @@
       "topologyHubSpoke": "Concentrador y radios",
       "topologyFullMesh": "Malla completa",
       "defaultSubnets": "Subredes predeterminadas",
-      "defaultSubnetsHelp": "CIDR separados por comas a incluir de forma predeterminada.",
+      "defaultSubnetsHelp": "CIDR separados por comas, guardados con la plantilla como nota. Un túnel transporta las subredes de sus dos sitios.",
       "creating": "Creando…",
       "createTemplate": "Crear plantilla"
     },
@@ -387,6 +393,8 @@
       "certScanFailed": "Falló el análisis de certificados"
     },
     "wsEvents": {
+      "healthDegradedNamed": "{{name}} responde con lentitud: {{latency}} ms. El límite es {{limit}} ms.",
+      "tunnelStatusChangedTo": "Nuevo estado de un túnel VPN: {{status}}.",
       "connectionDown": "Conexión VPN caída",
       "connectionDownNamed": "{{name}} se ha desconectado.",
       "connectionDownGeneric": "Una conexión VPN se cayó.",
@@ -398,7 +406,6 @@
       "tunnelStatusChanged": "Estado del túnel cambiado",
       "tunnelStatusChangedNamed": "{{name}} ahora está {{status}}.",
       "tunnelStatusChangedGeneric": "El estado de un túnel VPN ha cambiado.",
-      "updated": "actualizado",
       "reconnectStarted": "Reconexión iniciada",
       "reconnectStartedNamed": "Intentando reconectar {{name}}…",
       "reconnectStartedGeneric": "Se inició un intento de reconexión de VPN.",
@@ -497,6 +504,7 @@
       "certificates": "Certificados"
     },
     "overlayDiscovery": {
+      "unread": "Sin respuesta de {{names}}. En esta lista faltan los dispositivos que solo están ahí.",
       "heading": "Descubiertos en tu malla",
       "subtitle": "Dispositivos encontrados en tu superposición conectada (Tailscale / NetBird). Adopta uno para gestionarlo o ignóralo.",
       "refresh": "Actualizar",
@@ -529,8 +537,9 @@
       "emptyDescription": "Crea primero los sitios y luego configura el acceso VPN para la red de cada sitio."
     },
     "eventsTab": {
+      "siteLimited": "Tu cuenta solo ve los eventos de sus propios sitios. Los que no pertenecen a ningún sitio no se muestran.",
       "heading": "Eventos de VPN",
-      "subtitle": "Eventos de las conexiones y túneles VPN de las últimas 24 horas, los más recientes primero, hasta 100.",
+      "subtitle": "Eventos de las conexiones y túneles VPN de las últimas 24 horas, los más recientes primero, hasta 200.",
       "severityLabel": "Gravedad:",
       "loadError": "No se pudieron cargar los eventos de VPN.",
       "searchPlaceholder": "Buscar eventos…",
@@ -540,11 +549,11 @@
       "siteOnly": "Los eventos que no pertenecen a ningún sitio no se muestran mientras haya un sitio seleccionado."
     },
     "severity": {
-      "all": "todas",
-      "info": "info",
-      "warning": "advertencia",
-      "error": "error",
-      "critical": "crítica"
+      "all": "Todas",
+      "info": "Info",
+      "warning": "Advertencia",
+      "error": "Error",
+      "critical": "Crítica"
     },
     "metricsTab": {
       "heading": "Métricas de VPN",
@@ -620,7 +629,7 @@
       "scanning": "Analizando…",
       "scanCertificates": "Analizar certificados",
       "emptyTitle": "Ningún certificado conocido vence en los próximos 90 días",
-      "emptyDescription": "Ejecuta un análisis para buscar certificados VPN que FreeSDN aún no conoce.",
+      "emptyDescription": "Ejecuta un análisis para buscar certificados en la configuración VPN de tus sitios. Las conexiones OpenVPN no se analizan.",
       "colSite": "Sitio",
       "colVpnType": "Tipo de VPN",
       "colSubject": "Asunto",
@@ -630,6 +639,7 @@
       "itemName": "certificados"
     },
     "statusLabel": {
+      "not_checked": "Sin comprobar",
       "connected": "Conectada",
       "active": "Activa",
       "online": "En línea",
@@ -657,8 +667,7 @@
       "other": "{{count}} túneles"
     },
     "error": {
-      "title": "No se pudieron cargar los datos de topología",
-      "description": "Verifica que las API de VPN y de Sitios estén accesibles y vuelve a actualizar."
+      "title": "No se pudieron cargar los datos de topología"
     },
     "empty": {
       "title": "No hay túneles S2S configurados",

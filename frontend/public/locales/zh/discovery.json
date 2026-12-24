@@ -159,7 +159,7 @@
         "description": "请输入至少一个 IP、CIDR 或范围"
       },
       "deviceAdopted": {
-        "title": "设备已接管",
+        "title": "设备已纳管",
         "description": "{{ip}} 已成功接管"
       }
     }

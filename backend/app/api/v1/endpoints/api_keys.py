@@ -147,7 +147,10 @@ async def create_api_key(
                 _UserModel.deleted_at,
             )
             .where(_UserModel.id == current_user.id)
-            .with_for_update()
+            # Not against rows that only refer to the account: the key's record waits for
+            # the audit chain, which a sign-in of this account holds while its security
+            # event waits here.
+            .with_for_update(key_share=True)
         )
     ).one_or_none()
     if (

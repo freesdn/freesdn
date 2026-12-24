@@ -61,3 +61,18 @@ export function isUpdateAvailable(
 ): boolean {
   return compareVersions(installed, latest) === -1;
 }
+
+/**
+ * What the marketplace can offer for an installed plugin: the newer version of one that runs, or, for one left in
+ * "error" by a failed update or start, the version the catalogue has, also when it is the same (E904). A disabled one
+ * is enabled first; the server refuses to go back to an older version.
+ */
+export function pluginUpdateOffer(
+  status: string | null | undefined,
+  installed: string | null | undefined,
+  latest: string | null | undefined,
+): 'update' | 'repair' | null {
+  if (!installed || !latest) return null;
+  if (status === 'error') return compareVersions(installed, latest) === 1 ? null : 'repair';
+  return (status == null || status === 'installed') && isUpdateAvailable(installed, latest) ? 'update' : null;
+}

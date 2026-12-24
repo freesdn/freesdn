@@ -24,6 +24,7 @@
       "placeholder": "按标题、描述或来源搜索告警…"
     },
     "filters": {
+      "acknowledged": "已确认",
       "severityPlaceholder": "严重程度",
       "allSeverities": "所有严重程度",
       "critical": "严重",
@@ -74,6 +75,7 @@
       "activeRules": "{{count}} 条活动规则"
     },
     "detail": {
+      "stillToSettle": "此告警由自动化或无权更改该防火墙的人员解决。FreeSDN 仍会考虑它所指的问题，并可能拒绝对该防火墙的更改。处理完毕后，请在此解决该告警。这需要该防火墙的写入权限。",
       "status": "状态",
       "source": "来源",
       "description": "描述",
@@ -92,6 +94,7 @@
       "confirm": "确认抑制"
     },
     "ruleDetail": {
+      "suppressionReason": "原因",
       "occurrences": "发生次数",
       "notificationsSent": "已发送通知",
       "acknowledged": "已确认",
@@ -139,6 +142,7 @@
       "incidentsUpdated": "更新 {{count}} 个"
     },
     "status": {
+      "still_to_settle": "已解决，未了结",
       "firing": "触发中",
       "acknowledged": "已确认",
       "resolved": "已解决",

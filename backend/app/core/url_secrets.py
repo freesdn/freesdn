@@ -29,11 +29,16 @@ or that has a part in ``CREDENTIAL_PARAMS``. A login: an ``@`` with ``:`` or
 ``//token@host``, a backslash read as "/"), or after "//" across spaces; an
 email address (``admin@example.com``) or ``git@host:path`` is not one.
 
+The groups of a whole hardware address, fingerprint or IPv6 address are not names:
+"ca" is a credential's name, and one hardware address in fifty has that pair before a
+colon, which hid the whole text (E1239). What stands before the address is judged as ever.
+
 A secret with no credential-like name (``?p=hunter2``) is not recognised.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Callable
 from typing import Any, overload
@@ -77,12 +82,25 @@ _WEB_SCHEME = re.compile(r"(?i)(?:https?|ftp|wss?):")
 _NAME_WORDS = re.compile(r"[A-Za-z0-9]+")
 #: Where a name splits into the parts checked against ``CREDENTIAL_PARAMS``.
 _NAME_PARTS = re.compile(r"[^A-Za-z0-9]+")
+#: Two hex digits joined by ":", as many as there are.
+_HEX_PAIRS = re.compile(r"(?<!\w)[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})+(?!\w)")
+#: How many of them make a hardware address (EUI-48, EUI-64) or a fingerprint (MD5, SHA-1,
+#: SHA-256). Any other number is judged as names: "ca:" before an address makes seven.
+_WHOLE_PAIRS = frozenset({6, 8, 16, 20, 32})
+#: What may be an IPv6 address. Every address in use starts with "::" or with four digits,
+#: the first of them 2, 3 or f, so "ca:" and "196:" (a phone's setting) stay names.
+_IPV6 = re.compile(r"(?<![\w:.])(?:[23Ff][0-9A-Fa-f]{3}|:)(?::[0-9A-Fa-f]{0,4}){1,8}(?![\w:])")
 #: Runs of non-space text, where a login is looked for.
 _RUNS = re.compile(r"\S+")
 
 
 def _without_controls(text: str) -> str:
     return "".join(char for char in text if char.isprintable() or char == " ")
+
+
+def _controls_as_spaces(text: str) -> str:
+    """A log line or an error may have a line break right before the name: "failed\\ntoken=x"."""
+    return "".join(char if char.isprintable() else " " for char in text)
 
 
 def _readings(text: str) -> list[str] | None:
@@ -94,6 +112,8 @@ def _readings(text: str) -> list[str] | None:
     """
     cleaned = _without_controls(text)
     readings = [cleaned]
+    if cleaned != text:
+        readings.append(_controls_as_spaces(text))
     for start in (text, cleaned):
         for decode in (unquote, unquote_plus):
             current = start
@@ -105,6 +125,8 @@ def _readings(text: str) -> list[str] | None:
                     break
                 current = decoded
                 readings.append(_without_controls(current))
+                if readings[-1] != current:
+                    readings.append(_controls_as_spaces(current))
             else:
                 if decode(current) != current:
                     return None
@@ -117,6 +139,30 @@ def _names_a_credential(name: str, is_secret_name: Callable[[str], bool]) -> boo
     return any(part.lower() in CREDENTIAL_PARAMS for part in _NAME_PARTS.split(name) if part)
 
 
+def _without_addresses(reading: str) -> str:
+    """``reading`` with a " : " for each whole address in it, so its groups are no names.
+
+    The ":" keeps what stands before the address a name: "password 02:00:5e:00:53:01". The
+    spaces keep it apart from a ":" before it: "196::" would read as an address itself.
+    """
+
+    def pairs(match: re.Match[str]) -> str:
+        whole = match.group(0).count(":") + 1 in _WHOLE_PAIRS
+        return " : " if whole else match.group(0)
+
+    def ipv6(match: re.Match[str]) -> str:
+        found = match.group(0)
+        # The last ":" may belong to the sentence: "2001:db8::1: no answer".
+        address = found[:-1] if found.endswith(":") and not found.endswith("::") else found
+        try:
+            ipaddress.IPv6Address(address)
+        except ValueError:
+            return found
+        return " : " + found[len(address) :]
+
+    return _IPV6.sub(ipv6, _HEX_PAIRS.sub(pairs, reading))
+
+
 def _holds_credential_name(reading: str, is_secret_name: Callable[[str], bool]) -> bool:
     """Whether a credential-like name stands before an "=" or ":" in ``reading``.
 
@@ -126,6 +172,7 @@ def _holds_credential_name(reading: str, is_secret_name: Callable[[str], bool]) 
     word (``pass word``). Every character belongs to one name, so this is
     linear.
     """
+    reading = _without_addresses(reading)
     floor = 0
     for index, char in enumerate(reading):
         if char not in "=:":

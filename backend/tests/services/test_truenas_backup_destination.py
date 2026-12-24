@@ -46,6 +46,7 @@ import pytest
 
 from app.adapters.exceptions import AdapterError
 from app.modules.backup.models import Backup
+from app.schemas.backup import SupportedStorageTypes
 from app.services.backup import (
     SUPPORTED_STORAGE_TYPES,
     BackupStorageBackend,
@@ -194,8 +195,15 @@ def test_the_offered_type_advertises_working_retention():
     """
     spec = next(t for t in SUPPORTED_STORAGE_TYPES if t["id"] == "truenas")
 
-    assert spec.get("supports_delete") is True
-    assert "dataset" in spec["description"].lower()
+    assert "retention prunes it by destroying that dataset" in spec["description"]
+
+
+def test_the_answer_loses_nothing_of_the_offered_types():
+    """The page could not tell that the TrueNAS field takes a TrueNAS only: the answer model
+    had no such field, and the picker offered every controller."""
+    answer = SupportedStorageTypes.model_validate({"types": SUPPORTED_STORAGE_TYPES})
+
+    assert answer.model_dump(exclude_unset=True) == {"types": SUPPORTED_STORAGE_TYPES}
 
 
 class _RecordingDB:
@@ -362,7 +370,7 @@ def _patch_lookup(monkeypatch, controller, site_organization_id=None):
     import app.db.session as session_mod
 
     monkeypatch.setattr(
-        session_mod, "AsyncSessionLocal", lambda: _FakeSession(controller, site_organization_id), raising=False
+        session_mod, "CelerySessionLocal", lambda: _FakeSession(controller, site_organization_id)
     )
 
 

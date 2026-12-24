@@ -18,6 +18,7 @@ where they can be, and the outcome reports every device.
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -234,6 +235,17 @@ class _Gateway:
         return AdapterResult.ok()
 
 
+class _ChangesInPlace(_Gateway):
+    """A gateway that had the side already and gives it its old values back."""
+
+    def undo_ends_the_side(self, tunnel_id: str) -> bool:
+        return False
+
+    async def undo_vpn_push(self, mac: str, tunnel_id: str) -> AdapterResult:
+        self.log.append(f"put back {self.name}")
+        return AdapterResult.ok({"put_back": True}, message="its key has to be entered again")
+
+
 class _NoTunnels:
     """An adapter that cannot receive a tunnel (anything but OPNsense today)."""
 
@@ -311,6 +323,108 @@ async def test_a_refused_push_removes_the_side_already_pushed(db_session, world,
     assert log == ["push a", "push b", "remove a"]
     assert "Side b: b refused the tunnel" in tunnel.error_message
     assert "undone because Side b failed" in tunnel.error_message
+
+
+async def test_a_side_whose_first_read_is_lost_is_undone_on_the_other_gateway(
+    db_session, world, mode
+) -> None:
+    """E1150: a router that stopped answering before the first write to it was taken for one
+    that may have the tunnel: the other gateway kept a side whose peer it was not."""
+    from app.adapters.mikrotik.adapter import MikroTikAdapter
+
+    asked: list[str] = []
+
+    def no_answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.method)
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    router = MikroTikAdapter(host="192.0.2.1", username="u", password="p")
+    router._api._client = httpx.AsyncClient(
+        base_url=router._api.base_url, transport=httpx.MockTransport(no_answer)
+    )
+
+    class _Router(_Gateway):
+        async def push_vpn_config(self, mac: str, config: Any) -> AdapterResult:
+            self.log.append(f"push {self.name}")
+            return await router.push_vpn_config(mac, config)
+
+    log: list[str] = []
+    a, b = world.gateways
+    svc = _service(db_session, {a.id: _Gateway(log, "a"), b.id: _Router(log, "b")})
+    tunnel = _tunnel(world)
+    key = base64.b64encode(bytes(range(32))).decode()
+    tunnel.config_b = {
+        "vpn_type": "wireguard",
+        "private_key": key,
+        "listen_port": 51822,
+        "peer_public_key": key,
+        "peer_endpoint": "198.51.100.11:51820",
+        "allowed_ips": ["10.251.1.0/24"],
+    }
+
+    assert await svc._push_to_gateways(tunnel) is False
+    assert set(asked) == {"GET"}
+    assert log == ["push a", "push b", "remove a"]
+    assert "undone because Side b failed" in tunnel.error_message
+
+
+@pytest.mark.parametrize(
+    ("config", "undo"),
+    [
+        pytest.param({"peer_public_key": "k"}, "put back a", id="FreeSDN's own side"),
+        pytest.param({"server": {}, "peer": {}}, "remove a", id="a template's sections"),
+        pytest.param({"vpn_type": "openvpn", "instance": {}}, "remove a", id="OpenVPN"),
+    ],
+)
+async def test_the_undo_puts_back_only_a_side_that_is_changed_in_place(
+    db_session, world, mode, config: dict[str, Any], undo: str
+) -> None:
+    """E1065: OPNsense changes a side with FreeSDN's generated keys in place, and makes a
+    template's WireGuard sections and an OpenVPN instance new at every push: the undo of
+    those still removes what the push made."""
+    log: list[str] = []
+    a, b = world.gateways
+    svc = _service(
+        db_session, {a.id: _ChangesInPlace(log, "a"), b.id: _Gateway(log, "b", refuse=True)}
+    )
+    tunnel = _tunnel(world)
+    tunnel.config_a = config
+
+    assert await svc._push_to_gateways(tunnel) is False
+    assert log == ["push a", "push b", undo]
+    # What the gateway says of the side it put back was in the change's record only.
+    said = "undone because Side b failed (its key has to be entered again)"
+    assert (said in tunnel.error_message) is undo.startswith("put back")
+
+
+async def test_a_push_keeps_only_what_somebody_has_to_act_on(db_session, world, mode) -> None:
+    """E1103: both sides took the push, and what their gateways said was dropped."""
+    a, b = world.gateways
+    said = {
+        a: "WireGuard tunnel x changed in place; it was switched off before and is on now; "
+        "its peer was made new, so a preshared key set on it by hand has to be entered again",
+        b: "WireGuard tunnel x changed in place",
+    }
+
+    class _Says(_Gateway):
+        async def push_vpn_config(self, mac: str, config: dict[str, Any]) -> AdapterResult:
+            await super().push_vpn_config(mac, config)
+            return AdapterResult.ok({}, message=self.says)
+
+    adapters = {device.id: _Says([], "x") for device in said}
+    for device, words in said.items():
+        adapters[device.id].says = words  # type: ignore[attr-defined]
+    svc = _service(db_session, adapters)
+
+    assert await svc._push_to_gateways(_tunnel(world)) is True
+    assert svc.push_notes == (
+        "Side a: it was switched off before and is on now; its peer was made new, so a "
+        "preshared key set on it by hand has to be entered again"
+    )
+    # The next push has its own.
+    said[a] = adapters[a.id].says = said[b]  # type: ignore[attr-defined]
+    assert await svc._push_to_gateways(_tunnel(world)) is True
+    assert svc.push_notes == ""
 
 
 @pytest.mark.parametrize(
@@ -616,11 +730,14 @@ async def test_read_only_turned_on_while_a_member_waits_for_its_turn(
     )
 
     # Nothing more is sent once read-only is on, the undo included: a is reported as
-    # still applied, to be removed on the device, and the group needs reconciling.
+    # still applied, to be undone on the device, and the group needs reconciling.
     assert log == ["apply a"]
     assert [(m.key, m.status) for m in outcome.members] == [("a", "applied"), ("b", "failed")]
     assert "Read-only mode is on" in (outcome.members[1].reason or "")
     assert "undoing it failed (Read-only mode is on" in (outcome.members[0].reason or "")
+    # Not "remove it": the member may have changed what was there and worked (E762 review).
+    left = "; check the device and undo it there if needed"
+    assert (outcome.members[0].reason or "").endswith(left)
     rows = await _group_rows(db_session, outcome.group_id)
     assert rows == {"t-a group": "applied", "t-b group": "failed", "t-a compensate": "failed"}
     assert (await _group(db_session, outcome.group_id)).phase == "needs_reconciliation"
@@ -2931,7 +3048,7 @@ async def test_an_answer_never_keeps_a_secret_the_applier_opened(db_session, wor
 
     staging = AdapterStagingService(db_session)
     await staging.apply_group_now(
-        [_keyed(world, "open", 0, log, perform=_opens_and_quotes, payload={"private_key": "***"})],
+        [_keyed(world, "open", 0, log, perform=_opens_and_quotes, payload={"private_key": "v1:s"})],
         force=True,
         actor_id=None,
     )
@@ -3239,3 +3356,27 @@ async def test_a_renewal_that_cannot_reach_the_database_closes_the_unsent_member
     rows = await _group_rows(db_session, outcome.group_id)
     assert rows["t-b group"] == "failed"
     assert "applying" not in rows.values()
+
+
+@pytest.mark.parametrize(("operation", "written"), [("create", False), ("delete", True)])
+async def test_a_hidden_value_in_a_groups_change_is_not_written(
+    db_session, world, mode, operation, written
+) -> None:
+    """E1071, review: a tunnel's template that an earlier version saved with ``***`` as its
+    key was pushed to both gateways, and the tunnel's key was then ``***``. A removal sends
+    no values."""
+    log: list[str] = []
+    change = {"operation": operation, "payload": {"config": {"psk": "***", "name": "s2s"}}}
+    members = [_keyed(world, "a", 0, log, **change), _keyed(world, "b", 1, log, **change)]
+    staging = AdapterStagingService(db_session)
+
+    if written:
+        assert (await staging.apply_group_now(members, force=True, actor_id=None)).applied
+        assert log == ["apply a", "apply b"]
+        return
+    with pytest.raises(HTTPException) as refused:
+        await staging.apply_group_now(members, force=True, actor_id=None)
+
+    assert refused.value.status_code == 422
+    assert "config.psk was sent as the sign for a hidden value" in refused.value.detail
+    assert log == [] and await _rows(db_session) == []

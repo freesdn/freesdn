@@ -78,7 +78,7 @@ logger = logging.getLogger(__name__)
 # ``AdapterResult`` envelope and decoded payloads.
 _APPLY: dict[tuple[str, str], str] = {
     ("proxmox.vm.create", "create"): "create_vm",
-    ("proxmox.vm.config", "update"): "update_vm_config",
+    ("proxmox.vm.config", "update"): "update_vm_settings",
     # destroy is irreversible — the dual-gate is the last guardrail.
     ("proxmox.vm.destroy", "delete"): "delete_vm",
     ("proxmox.vm.clone", "create"): "clone_vm",
@@ -92,7 +92,7 @@ _APPLY: dict[tuple[str, str], str] = {
     ("proxmox.vm.migrate", "create"): "migrate_vm",
     ("proxmox.vm.remote_migrate", "create"): "remote_migrate_vm",
     ("proxmox.vm.resize_disk", "update"): "resize_vm_disk",
-    ("proxmox.vm.cloudinit", "update"): "update_guest_cloudinit",
+    ("proxmox.vm.cloudinit", "update"): "update_cloudinit_settings",
     ("proxmox.vm.cloudinit_regenerate", "create"): "regenerate_cloudinit",
     # EXTRA-SENSITIVE — the staging row IS the audit trail. These
     # features execute arbitrary guest-side commands / writes. Anyone
@@ -441,27 +441,24 @@ def clone_options(options: dict[str, Any], allowed: frozenset[str]) -> dict[str,
     return options
 
 
-def _filter_vm_create_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Drop unknown keys from a VM create/clone/config payload.
+def takes_vm_setting(key: str) -> bool:
+    """Whether a staged VM change may set ``key``: an allow-listed name, or one of the
+    documented numbered resources."""
+    return key in _VM_CREATE_ALLOWED_KEYS or any(
+        key.startswith(prefix) and key[len(prefix) :].isdigit()
+        for prefix in _VM_CREATE_ALLOWED_PREFIXES
+    )
 
-    Keeps the allow-listed scalar keys plus any key starting with one
-    of the documented numbered-resource prefixes. Always strips
-    ``force`` so it can't collide with the applier's keyword-only
+
+def _filter_vm_create_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The settings of a VM clone/config payload that may be sent.
+
+    A change with any other key is refused when it is staged and before it is applied
+    (``adapter_proxmox_payload.refuse_unknown_keys``); nothing else is sent here either.
+    Always strips ``force`` so it can't collide with the applier's keyword-only
     ``force=True``.
     """
-    filtered: dict[str, Any] = {}
-    for k, v in payload.items():
-        if k == "force":
-            continue
-        if k in _VM_CREATE_ALLOWED_KEYS:
-            filtered[k] = v
-            continue
-        if any(
-            k.startswith(prefix) and k[len(prefix) :].isdigit()
-            for prefix in _VM_CREATE_ALLOWED_PREFIXES
-        ):
-            filtered[k] = v
-    return filtered
+    return {k: v for k, v in payload.items() if k != "force" and takes_vm_setting(k)}
 
 
 # cloudinit-only allow-list. The general ``proxmox.vm.config``
@@ -484,6 +481,14 @@ _VM_CLOUDINIT_ALLOWED_KEYS: frozenset[str] = frozenset(
 _VM_CLOUDINIT_ALLOWED_PREFIXES: tuple[str, ...] = ("ipconfig",)
 
 
+def takes_cloudinit_setting(key: str) -> bool:
+    """Whether a staged cloud-init change may set ``key``."""
+    return key in _VM_CLOUDINIT_ALLOWED_KEYS or any(
+        key.startswith(prefix) and key[len(prefix) :].isdigit()
+        for prefix in _VM_CLOUDINIT_ALLOWED_PREFIXES
+    )
+
+
 def _filter_cloudinit_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Restrict cloudinit-feature payloads to documented cloud-init keys.
 
@@ -491,22 +496,13 @@ def _filter_cloudinit_payload(payload: dict[str, Any]) -> dict[str, Any]:
     operator sees the shape mismatch at apply time rather than having
     foreign keys silently dropped — silent-drop hides intent in the
     audit trail.
+
+    ``force`` and ``confirmed`` are no settings: the apply adds its confirmation to every
+    Proxmox payload, so a change with its settings beside the guest was always refused (E942).
     """
-    allowed: dict[str, Any] = {}
-    rejected: list[str] = []
-    for k, v in payload.items():
-        if k == "force":
-            continue
-        if k in _VM_CLOUDINIT_ALLOWED_KEYS:
-            allowed[k] = v
-            continue
-        if any(
-            k.startswith(prefix) and k[len(prefix) :].isdigit()
-            for prefix in _VM_CLOUDINIT_ALLOWED_PREFIXES
-        ):
-            allowed[k] = v
-            continue
-        rejected.append(k)
+    settings = {k: v for k, v in payload.items() if k not in ("force", "confirmed")}
+    allowed = {k: v for k, v in settings.items() if takes_cloudinit_setting(k)}
+    rejected = [k for k in settings if k not in allowed]
     if rejected:
         raise HTTPException(
             400,

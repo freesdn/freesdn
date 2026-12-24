@@ -22,11 +22,14 @@ export const collectorModule: FrontendModuleManifest = {
       path: '/collector',
       component: lazy(() => import('@/pages/collector/CollectorPage')),
       title: 'Observability',
+      // Everything on both pages is a log entry or a count of them.
+      permission: 'collector.logs.read',
     },
     {
       path: '/collector/logs',
       component: lazy(() => import('@/pages/collector/LogExplorerPage')),
       title: 'Log Explorer',
+      permission: 'collector.logs.read',
     },
   ],
   navItems: [

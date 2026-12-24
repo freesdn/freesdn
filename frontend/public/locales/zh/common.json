@@ -93,6 +93,61 @@
     "fullName": "张伟"
   },
   "statusValues": {
+    "fence": "隔离中",
+    "freeze": "已冻结",
+    "migrate": "迁移中",
+    "relocate": "转移中",
+    "recovery": "恢复中",
+    "adopted": "已纳管",
+    "adopting": "纳管中",
+    "adoption_failed": "纳管失败",
+    "auth_error": "登录被拒绝",
+    "bounced": "被退回",
+    "bound": "已绑定",
+    "busy": "忙线",
+    "decommissioned": "已停用",
+    "discovered": "已发现",
+    "executing": "执行中",
+    "generated": "已生成",
+    "idle": "空闲",
+    "ignored": "已忽略",
+    "in_call": "通话中",
+    "in_progress": "进行中",
+    "in_use": "使用中",
+    "locked": "已锁定",
+    "unlocked": "未锁定",
+    "managed": "已纳管",
+    "monitored": "仅监控",
+    "needs_inspection": "需要检查",
+    "never": "从未",
+    "no_answer": "无应答",
+    "not_checked": "未检查",
+    "not_configured": "未配置",
+    "not_ready": "未就绪",
+    "offered": "已提供",
+    "progress": "进行中",
+    "pushed": "已下发",
+    "quarantined": "已隔离",
+    "reconciliation_required": "需要验证",
+    "registered": "已注册",
+    "unregistered": "未注册",
+    "retry": "重试中",
+    "revoked": "已吊销",
+    "ringing": "振铃中",
+    "rolled_back": "已回滚",
+    "rolling_back": "回滚中",
+    "sent": "已发送",
+    "suspended": "已暂停",
+    "trial": "试用",
+    "unencrypted": "未加密",
+    "upgrading": "升级中",
+    "validating": "验证中",
+    "verifying": "验证中",
+    "waiting": "等待中",
+    "static": "静态",
+    "dynamic": "动态",
+    "permit": "允许",
+    "deny": "拒绝",
     "online": "在线",
     "offline": "离线",
     "unknown": "未知",
@@ -170,6 +225,7 @@
     "syncing": "同步中",
     "on": "开启",
     "off": "关闭",
+    "missing_method": "缺少方法",
     "lease_lost": "已中断（租约丢失）",
     "mitigating": "缓解中",
     "suppressed": "已抑制",
@@ -464,9 +520,12 @@
       "addRule": "添加绊线",
       "editTitle": "绘制越界绊线",
       "direction": {
+        "any": "双向",
         "both": "双向",
-        "left-to-right": "从左到右",
-        "right-to-left": "从右到左"
+        "left-right": "从左到右",
+        "right-left": "从右到左",
+        "A-B": "从 A 到 B",
+        "B-A": "从 B 到 A"
       }
     },
     "intrusion": {
@@ -509,7 +568,7 @@
       "failedToStart": "扫描启动失败"
     },
     "form": {
-      "intro": "通过代理的 WebSocket 立即下发扫描。扫描器完成时卡片会实时更新。",
+      "intro": "代理会立即开始扫描，随后此窗口会显示进度。",
       "scanTypeLabel": "扫描类型",
       "scanTypeFilterNote": "已按该代理公布的能力进行筛选。",
       "targetsLabel": "目标（可选，每行一个或以逗号分隔）",
@@ -601,6 +660,7 @@
     "needsManage": "需要管理摄像头的权限"
   },
   "CameraNotOffered": {
+    "recorder": "此录像机不提供此功能。",
     "text": "此摄像头不提供此功能。"
   },
   "CameraHealthPanel": {
@@ -722,6 +782,14 @@
     "helpText": "如果您认为应启用此模块，请联系您的管理员。"
   },
   "ProtectedRoute": {
+    "waiting": {
+      "title": "正在等待 FreeSDN 服务器",
+      "description": "服务器没有告知当前登录的用户。此页面会自动再次询问。",
+      "nextTry": "{{seconds}} 秒后重试",
+      "trying": "正在询问服务器…",
+      "tryNow": "立即重试",
+      "signIn": "重新登录"
+    },
     "loading": "加载中…",
     "unauthorized": {
       "title": "访问被拒绝",
@@ -846,6 +914,7 @@
       "failed": "连接测试失败"
     },
     "probe": {
+      "notSent": "未发送登录信息，因此未读取站点。",
       "networkError": "网络错误：无法连接到 FreeSDN 后端。请确保后端服务器正在运行且可访问。",
       "failed": "探测远程站点失败：{{message}}。请查看浏览器控制台和后端日志以获取更多详情。",
       "unknownError": "未知错误"
@@ -942,7 +1011,6 @@
       "updateEmailFailed": "更新邮箱失败",
       "fillAllFields": "请填写所有字段",
       "passwordsDoNotMatch": "两次输入的新密码不一致",
-      "passwordTooShort": "密码至少需要 8 个字符",
       "changePasswordFailed": "修改密码失败"
     },
     "success": {
@@ -957,6 +1025,14 @@
     }
   },
   "UserProfile": {
+    "passwordRules": {
+      "minLength": "至少 12 个字符",
+      "uppercase": "一个大写字母",
+      "lowercase": "一个小写字母",
+      "number": "一个数字",
+      "specialChar": "一个特殊字符",
+      "notMet": "新密码不符合其下方列出的规则"
+    },
     "header": {
       "title": "账户设置",
       "subtitle": "管理您的账户和安全设置"
@@ -977,6 +1053,7 @@
       "organizationNotLoaded": "无法加载名称"
     },
     "password": {
+      "elsewhere": "此账户在此没有密码。您通过组织的登录服务登录，密码需在该服务中更改。",
       "title": "修改密码",
       "current": "当前密码",
       "new": "新密码",
@@ -985,6 +1062,10 @@
       "signsOut": "更改密码会使您在所有设备（包括此设备）上退出登录，并吊销您的所有 API 密钥。"
     },
     "mfa": {
+      "codeOrBackup": "验证器应用中的代码，或一个备份代码",
+      "continue": "继续",
+      "noPasswordHere": "我通过 SSO 登录，在此没有密码",
+      "usePassword": "使用我的密码",
       "title": "双因素认证",
       "manualEntryKey": "手动输入密钥：",
       "backupCodes": "备份代码（请妥善保存！）：",
@@ -1001,6 +1082,7 @@
       "manualInstructions": "在您的验证器应用（Google Authenticator、Authy 或其他应用）中，选择通过输入设置密钥来添加账户：输入下面的密钥，并选择“基于时间”。请立即保存备份代码，之后不会再次显示。"
     },
     "messages": {
+      "mfaSetupExpired": "此 MFA 设置已过期。请重新开始以获取新的密钥。",
       "profileUpdated": "个人资料更新成功",
       "profileUpdateFailed": "更新个人资料失败",
       "passwordsDoNotMatch": "两次输入的密码不一致",
@@ -1477,6 +1559,9 @@
     "form": {
       "userLabel": "用户",
       "userPlaceholder": "选择用户…",
+      "person": "{{name}}（{{role}}）",
+      "unnamed": "未命名账户，{{id}}",
+      "nobody": "没有可授予访问权限的人员。组织管理员可以查看所有摄像头，而您不能为自己授予访问权限。",
       "accessLevelLabel": "访问级别",
       "expiresLabel": "过期时间（天）",
       "expiresPlaceholder": "永不",
@@ -1497,15 +1582,15 @@
   },
   "AgentDiscoveriesTab": {
     "title": "代理发现",
-    "showAdopted": "显示已采纳",
+    "showAdopted": "显示已纳管",
     "selectSitePrompt": "请选择一个站点以查看代理发现。",
     "filterPlaceholder": "按 IP、MAC、主机名、厂商筛选…",
-    "adoptSelected": "采纳所选",
-    "adoptCount": "采纳（{{count}}）",
+    "adoptSelected": "纳管所选",
+    "adoptCount": "纳管（{{count}}）",
     "loadError": "无法加载已发现的主机。",
     "loading": "加载中…",
     "empty": "尚无已发现的主机。请从代理或通过“代理扫描”选项卡运行扫描。",
-    "selectAllAria": "选择全部可采纳项",
+    "selectAllAria": "选择全部可纳管项",
     "probeTooltip": "深度探测此主机",
     "columns": {
       "ip": "IP",
@@ -1518,7 +1603,7 @@
     },
     "status": {
       "moved": "与 {{name}} 的 MAC 地址相同，该设备的地址为 {{ip}}",
-      "adopted": "已采纳",
+      "adopted": "已纳管",
       "new": "新",
       "known": "已知 · {{detail}}",
       "knownTooltip": "FreeSDN 已知：{{name}}（{{detail}}）"
@@ -1535,11 +1620,11 @@
         "title": "深度探测失败"
       },
       "adoptComplete": {
-        "title": "采纳完成",
-        "description": "已采纳 {{succeeded}}/{{total}}，失败 {{failed}}"
+        "title": "纳管完成",
+        "description": "已纳管 {{succeeded}}/{{total}}，失败 {{failed}}"
       },
       "adoptFailed": {
-        "title": "采纳失败"
+        "title": "纳管失败"
       }
     }
   },
@@ -1913,6 +1998,7 @@
       "requestAccess": "申请访问"
     },
     "notices": {
+      "tooManyWrong": "错误的密码或验证码次数过多。您已在所有设备上退出登录，API 密钥已吊销。请重新登录。",
       "passwordChanged": "您的密码已更改，API 密钥已吊销。请使用新密码登录。",
       "mfaEnabled": "双因素认证已启用。请重新登录，届时会要求您输入验证码。",
       "mfaDisabled": "双因素认证已禁用。请重新登录。"
@@ -2168,12 +2254,12 @@
   "SameDevice": {
     "bodyMoved": "{{name}} 的地址将从 {{from}} 改为 {{ip}}，其他内容保持不变。不会添加新设备。仅当该设备确实更换了地址时才确认：路由器在每个网络中的 MAC 地址都相同，中继器也会代其后面的机器应答。",
     "doneMoved": "{{name}} 现在的 IP 地址为 {{ip}}",
-      "action": "此主机就是 {{name}}…",
-      "title": "此主机是 {{name}} 吗？",
-      "body": "{{name}} 将获得此主机的 MAC 地址（{{mac}}）和 IP 地址（{{ip}}），其他内容保持不变。不会添加新设备。MAC 地址之后无法撤回。",
-      "confirm": "是，同一台设备",
-      "done": "{{name}} 现在的 MAC 地址为 {{mac}}",
-      "failed": "设备未更改"
+    "action": "此主机就是 {{name}}…",
+    "title": "此主机是 {{name}} 吗？",
+    "body": "{{name}} 将获得此主机的 MAC 地址（{{mac}}）和 IP 地址（{{ip}}），其他内容保持不变。不会添加新设备。MAC 地址之后无法撤回。",
+    "confirm": "是，同一台设备",
+    "done": "{{name}} 现在的 MAC 地址为 {{mac}}",
+    "failed": "设备未更改"
   },
   "AdoptDeviceDialog": {
     "taken": "在此站点中，地址 {{ip}} 已属于 {{names}}，因此无法将此主机添加为新设备。",
@@ -2523,6 +2609,60 @@
     }
   },
   "auditActions": {
+    "sessions_ended": "因密码或验证码多次错误而退出所有会话",
+    "download": "下载",
+    "rollback": "回滚",
+    "site_access": "更改站点访问权限",
+    "adapter_read_only": "更改只读模式",
+    "client_refused": "已拒绝客户端",
+    "cycle_poe_port": "端口重新上电",
+    "kick_client": "断开客户端",
+    "read": "查看",
+    "enable": "启用",
+    "disable": "禁用",
+    "install": "安装",
+    "uninstall": "卸载",
+    "upgrade": "升级",
+    "sync": "同步",
+    "register": "注册",
+    "migrated": "迁移到其他设备",
+    "provision": "配置下发",
+    "factory_reset": "恢复出厂设置",
+    "logout_all": "退出所有会话",
+    "session_revoke": "结束会话",
+    "password_change": "更改密码",
+    "password_reset": "重置密码",
+    "mfa_enable": "启用 MFA",
+    "mfa_disable": "禁用 MFA",
+    "mfa_change": "更改 MFA",
+    "mfa_reset": "重置 MFA",
+    "reboot_device": "重启",
+    "reboot_phone": "重启",
+    "restart_device": "重启",
+    "disable_device": "禁用设备",
+    "start_patrol": "开始巡航",
+    "stop_patrol": "停止巡航",
+    "call_originate": "发起通话",
+    "call_hangup": "挂断通话",
+    "call_transfer": "转接通话",
+    "create_backup": "创建备份",
+    "restart_service": "重启服务",
+    "block_client": "阻止客户端",
+    "unblock_client": "取消阻止客户端",
+    "forget_client": "忘记客户端",
+    "set_port_poe": "设置端口 PoE",
+    "update_port_override": "更改端口",
+    "update_switch_port": "更改端口",
+    "update_radio": "更改射频",
+    "update_wlan_password": "更改 Wi-Fi 密码",
+    "enable_wlan": "启用或禁用 Wi-Fi",
+    "create_firewall_policy": "创建防火墙策略",
+    "create_firewall_zone": "创建防火墙区域",
+    "configure": "配置",
+    "deploy": "部署",
+    "revoke": "撤销",
+    "scan": "扫描",
+    "backup": "备份",
     "create": "创建",
     "update": "更新",
     "delete": "删除",
@@ -2592,6 +2732,7 @@
       "managedDevices": "受管设备 ({{count}})"
     },
     "poe": {
+      "noTotal": "并非每台 PoE 交换机都提供用电量，因此没有合计。",
       "title": "PoE 功率预算",
       "consumedBudget": "已用 / 预算",
       "remaining": "{{watts}} 剩余，分布在 {{count}} 台 PoE 交换机上"
@@ -2799,6 +2940,7 @@
     }
   },
   "TopologyDiscoveryTab": {
+    "agentPort": "代理端口 {{port}}",
     "title": "代理拓扑",
     "selectSitePrompt": "选择一个站点以查看其拓扑。",
     "countBadge": "{{hosts}} / {{subnets}}",
@@ -2813,7 +2955,7 @@
       "vlanBadge": "VLAN {{id}}"
     },
     "legend": {
-      "adopted": "已采纳",
+      "adopted": "已纳管",
       "discovered": "已发现",
       "lldp": "LLDP"
     }
@@ -2961,7 +3103,7 @@
       "Gateway Switch Advanced": "网关高级交换",
       "Gateway Diagnostics": "网关诊断",
       "Gateway Insights": "网关洞察",
-      "Pending Changes": "待应用更改",
+      "Pending Changes": "待处理更改",
       "Automation Rules": "自动化规则",
       "Alert Rules": "告警规则",
       "Notification Providers": "通知提供商",
@@ -2974,7 +3116,7 @@
       "Credentials": "凭据",
       "Agents": "代理",
       "Agent Downloads": "代理下载",
-      "Agent Releases": "代理发布版本",
+      "Agent Releases": "代理版本",
       "Users": "用户",
       "Roles": "角色",
       "Organizations": "组织",
@@ -3053,7 +3195,7 @@
   "filters": "筛选",
   "updated": "已更新",
   "relative": {
-    "never": "从不",
+    "never": "从未",
     "justNow": "刚刚",
     "minutesAgo": "{{n}} 分钟前",
     "hoursAgo": "{{n}} 小时前",
@@ -3075,12 +3217,25 @@
     "stillBusy": "设备仍然繁忙",
     "retry": "重试"
   },
+  "CapabilityReason": {
+    "switchedOff": "已在 FreeSDN 保存的此设备记录中关闭",
+    "notThroughController": "FreeSDN 无法通过此设备的控制器执行此操作",
+    "notThisType": "此类型的设备不具备此功能"
+  },
+  "BulkRun": {
+    "failed": "{{total}} 项中有 {{failed}} 项失败"
+  },
   "BulkDelete": {
     "allDeleted_one": "已删除 {{count}} 项。",
     "allDeleted_other": "已删除 {{count}} 项。",
     "noneDeleted_one": "未删除任何项：{{reason}}",
     "noneDeleted_other": "未删除任何项（{{count}} 项失败）：{{reason}}",
     "someFailed": "已删除 {{deleted}} 项，{{failed}} 项未删除：{{reason}}"
+  },
+  "RowSteps": {
+    "more": "再显示 {{next}} 条",
+    "all": "全部显示",
+    "left": "还有 {{left}} 条未显示"
   },
   "ReadOnlyBadge": {
     "label": "只读",
@@ -3186,6 +3341,30 @@
     "vpn_disconnect": "VPN 断开"
   },
   "resourceTypes": {
+    "data_export": "数据导出",
+    "data_import": "数据导入",
+    "staged_change": "待处理更改",
+    "firewall_rule": "防火墙规则",
+    "wifi_network": "Wi-Fi 网络",
+    "alert_rule": "告警规则",
+    "api_key": "API 密钥",
+    "camera_event": "摄像头事件",
+    "camera_group": "摄像头组",
+    "camera_view": "摄像头视图",
+    "client": "客户端",
+    "integration": "集成",
+    "nvr": "NVR",
+    "permission": "权限",
+    "plugin": "插件",
+    "recording": "录像",
+    "session": "会话",
+    "webhook": "Webhook",
+    "phone": "话机",
+    "pbx": "PBX",
+    "gateway": "网关",
+    "sso_provider": "SSO 提供商",
+    "notification_provider": "通知提供商",
+    "fabric_connection": "Fabric 连接",
     "device": "设备",
     "user": "用户",
     "site": "站点",

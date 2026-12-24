@@ -558,14 +558,16 @@ async def test_an_agent_behind_a_nat_does_not_say_so_either(w: Any, name: str | 
 
 
 @pytest.mark.parametrize(
-    ("kind", "status"), [("camera", "offline"), ("switch", "offline"), ("server", "online")]
+    ("kind", "status"),
+    [("camera", "offline"), ("switch", "offline"), ("server", "online"), ("nvr", "online")],
 )
 async def test_an_adopted_device_that_is_not_the_agent_is_enough(
     w: Any, kind: str, status: str
 ) -> None:
     """Review of the fix of E672: a scan of two cameras, and not of the agent, which it does
     not know from its hosts then. The one that was left was no proof, and the dead one stayed
-    online for good. A server may be the agent's own machine, behind a NAT."""
+    online for good. A server, or a recorder that is a PC, may be the agent's own machine,
+    behind a NAT."""
     agent = await w.db.get(RemoteAgent, w.agent)
     agent.last_ip, agent.last_hostname = "203.0.113.9", "edge-box"
     await _aim(w, _CAMERA["ip_address"], _OTHER["ip_address"])

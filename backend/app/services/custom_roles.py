@@ -73,6 +73,11 @@ class CustomRoleService:
         slug: str,
         exclude_id: UUID | None = None,
     ) -> bool:
+        from app.core.dependencies import ROLE_HIERARCHY
+
+        if slug in ROLE_HIERARCHY:
+            # A built-in role: the custom one was shown with that role's users (E898).
+            return True
         stmt = select(CustomRole.id).where(
             CustomRole.organization_id == organization_id,
             CustomRole.slug == slug,

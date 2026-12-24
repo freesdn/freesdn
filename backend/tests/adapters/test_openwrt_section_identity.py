@@ -383,6 +383,27 @@ async def test_domain_override_entries_read_as_dnsmasq_writes_them() -> None:
 
 
 @pytest.mark.parametrize(
+    ("server", "shown"),
+    [
+        ("10.0.0.1@wg0", "10.0.0.1@wg0"),
+        ("10.0.0.1#5353@wg0", "10.0.0.1@5353@wg0"),
+        ("10.0.0.1@192.0.2.9#5353", "10.0.0.1@192.0.2.9@5353"),
+        ("fd00::1#53", "fd00::1@53"),
+    ],
+)
+async def test_a_domain_override_keeps_the_interface_it_asks_from(server: str, shown: str) -> None:
+    """E1074: any edit of ``/corp/10.0.0.1@wg0`` wrote ``10.0.0.1#wg0``, a port that is no
+    number."""
+    fake = _dnsmasq(f"/corp.invalid/{server}")
+    adapter = _adapter(fake)
+    [row] = _rows(await adapter.get_dns_domain_overrides())
+    assert row["server"] == shown
+    result = await adapter.update_dns_domain_override(row["id"], {**row, "domain": "new.invalid"})
+    assert result.success, result.error
+    assert fake.packages["dhcp"][0]["server"] == [f"/new.invalid/{server}"]
+
+
+@pytest.mark.parametrize(
     ("domain", "server"),
     [
         ("", "192.0.2.1"),

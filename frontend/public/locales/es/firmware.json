@@ -164,13 +164,10 @@
       "targetFirmware": "Firmware objetivo",
       "selectFirmwarePlaceholder": "Selecciona una versión de firmware",
       "criticalSuffix": "(Crítica)",
-      "scheduleOptional": "Programación (opcional)",
-      "leaveEmptyHint": "Déjalo vacío para iniciar de inmediato",
       "backupBefore": "Copia de seguridad antes de actualizar",
       "backupBeforeHint": "Crear una copia de seguridad de la configuración antes de actualizar",
       "rollbackOnFailure": "Revertir si falla",
       "rollbackOnFailureHint": "Restaurar la versión anterior si falla la actualización",
-      "scheduleUpgrade": "Programar actualización",
       "startUpgrade": "Iniciar actualización"
     },
     "releaseNotesDialog": {

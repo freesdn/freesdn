@@ -336,11 +336,10 @@
       "openProviderDocs": "在新标签页中打开 {{name}} 密钥页面"
     },
     "errors": {
+      "loadProviders": "加载 AI 提供商设置失败",
       "saveFailed": "保存配置失败",
       "governanceUpdateFailed": "更新治理设置失败",
-      "governanceLoadFailed": "加载治理数据失败",
-      "loadProvidersPrefix": "加载 AI 提供商设置失败。您可能需要",
-      "loadProvidersSuffix": "权限。"
+      "governanceLoadFailed": "加载治理数据失败"
     },
     "policy": {
       "disabled": {
@@ -357,6 +356,7 @@
       }
     },
     "governance": {
+      "noBudget": "预算为 0，因此不会进行任何 AI 调用。",
       "title": "LLM 治理",
       "description": "控制允许使用的 LLM 提供商并设置令牌预算",
       "noProviderHint": "在设置治理策略之前，请先在上方配置至少一个 AI 提供商。",
@@ -366,6 +366,7 @@
       "usageSummary": "已使用 {{percent}}% · 剩余 {{remaining}} 个令牌"
     },
     "callLog": {
+      "loadError": "无法加载调用日志。",
       "title": "最近的 LLM 调用",
       "description": "保护隐私的审计日志 · 仅记录字段名称，不含内容",
       "columns": {
@@ -849,6 +850,8 @@
       "dependencies_other": "{{count}} 个依赖"
     },
     "row": {
+      "reinstall": "重新安装 v{{version}}",
+      "enableToUpdate": "请先启用该插件，然后再更新。",
       "selectAria": "选择 {{name}}",
       "by": "作者",
       "homepage": "主页",
@@ -856,6 +859,7 @@
       "updateTo": "将 {{from}} 更新到 {{to}}"
     },
     "status": {
+      "upgrading": "正在更新",
       "installed": "已安装",
       "disabled": "已禁用",
       "error": "错误"
@@ -903,6 +907,9 @@
       "updateFailed": "无法更新插件"
     },
     "schedules": {
+      "pausedCoordination": "已暂停：Valkey 没有响应，FreeSDN 无法确保只有一个进程运行它。",
+      "pausedSettings": "已暂停：FreeSDN 无法读取此计划任务是否已启用。",
+      "paused": "已暂停：{{reason}}",
       "title": "计划任务",
       "everyHours": "每 {{count}} 小时",
       "everyMinutes": "每 {{count}} 分钟",
@@ -916,6 +923,7 @@
       "toggleAria": "启用或禁用 {{name}} 计划任务"
     },
     "supervision": {
+      "lastError": "上次错误：",
       "title": "监管",
       "reset": "解除隔离",
       "calls_other": "{{count}} 次调用",
@@ -1034,14 +1042,16 @@
       "userFilterInvalid": "过滤器中登录名的位置需要写成 {username}，使用单层花括号。"
     },
     "provisioning": {
+      "siteAdminHint": "管理已授权站点的设备和控制器；未授权任何站点时，则管理所有站点。",
       "legend": "用户预配",
       "autoCreate": "首次 SSO 登录时自动创建用户（JIT 预配）",
       "defaultRole": "默认角色"
     },
     "roles": {
+      "org_admin": "组织管理员",
+      "site_admin": "站点管理员",
       "viewer": "查看者",
-      "operator": "操作员",
-      "admin": "管理员"
+      "operator": "操作员"
     },
     "test": {
       "ok": "正常",

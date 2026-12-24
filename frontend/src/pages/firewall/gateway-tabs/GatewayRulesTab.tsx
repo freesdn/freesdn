@@ -19,6 +19,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { gatewayRuleVendorId, isAutomaticGatewayRow, isReadOnlyGatewayRow } from './gatewayRuleId';
 import { useGatewayTableEmpty } from './useGatewayNotSupported';
+import { ruleActionVariant } from '@/lib/ruleAction';
 import { flagOn } from '@/lib/vendorFlag';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
 import { filledColumns } from '@/lib/filledColumns';
@@ -71,8 +72,8 @@ export function GatewayRulesTab({
     { id: 'action', header: t('GatewayRulesTab.columns.action'), accessorFn: (r: any) => r.action ?? r.type, cell: (r: any) => {
       const action = r.action ?? r.type;
       return (
-        <Badge variant={action === 'pass' || action === 'accept' || action === 'allow' ? 'default' : 'destructive'} className="text-xs uppercase">
-          {action}
+        <Badge variant={ruleActionVariant(action)} className="text-xs uppercase">
+          {action || '-'}
         </Badge>
       );
     }},

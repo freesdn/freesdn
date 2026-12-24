@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
+import { refreshPbxLists } from './refreshAfterPbxSync';
 import { countSyncGaps, groupSyncGaps, joinLabels } from './pbxSyncGaps';
 import { SectionBoundary } from '@/components/SectionBoundary';
 import { Badge } from '@/components/ui/badge';
@@ -63,6 +64,7 @@ import { cn, trimFormText } from '@/lib/utils';
 import { PBXTypeBadge } from './components';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 import type {
   PBXSystem, PBXDashboard, Extension, RingGroup,
   Trunk, Queue, IVR, ActiveCall, VoicemailBox,
@@ -81,7 +83,7 @@ import { PBX_TAB_PANEL_ID, PBXTabBar, pbxTabId } from './pbx-tabs/PBXTabBar';
 import { PBXSettingsTab } from './pbx-tabs/PBXSettingsTab';
 import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { formatClock, formatUnit } from '@/lib/duration';
-import { keyLabel } from '@/lib/statusText';
+import { humanizeValue, keyLabel } from '@/lib/statusText';
 import { formatPercent } from '@/lib/number';
 import { useUIStore } from '@/stores';
 import { FREEPBX_RING_GROUP_STRATEGIES, ringStrategyLabel } from './ringStrategy';
@@ -410,16 +412,18 @@ export default function PBXDetailPage() {
     onSuccess: () => {
       toast({ title: t('PBXDetailPage.toast.pbxDeleted') });
       // The list it returns to is cached for 5 minutes; without this it still showed the deleted PBX.
-      queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
+      void refreshPbxLists(queryClient);
       navigate('/voip/pbx');
     },
     onError: (err: unknown) =>
       toast({ title: t('PBXDetailPage.toast.pbxDeleteFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
+  const ask = useAskedRequest();
   const updatePBXMutation = useMutation({
-    mutationFn: (data: any) => voipApi.updatePBX(pbxId!, data),
-    onSuccess: () => {
+    mutationFn: (data: any) => ask((confirmed) => voipApi.updatePBX(pbxId!, data, confirmed)),
+    onSuccess: (saved) => {
+      if (!saved) return;
       toast({ title: t('PBXDetailPage.toast.settingsSaved') });
       // The header's name and address come from the dashboard read, and the PBX lists are cached for 5 minutes:
       // refresh all three so a rename shows at once.
@@ -1109,10 +1113,14 @@ export default function PBXDetailPage() {
       id: 'state',
       header: t('PBXDetailPage.columns.state'),
       cell: (row) => {
+        // Every state Asterisk gives a channel (freepbx/constants.py): only two had a word, the rest showed the code.
         const s = (row.state || '').toLowerCase();
-        if (s === 'up') return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-success/10 text-success">{t('PBXDetailPage.callState.up')}</span>;
-        if (s === 'ringing') return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-warning/10 text-warning">{t('PBXDetailPage.callState.ringing')}</span>;
-        return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{row.state || '-'}</span>;
+        const tone = s === 'up' ? 'bg-success/10 text-success' : s === 'ringing' ? 'bg-warning/10 text-warning' : 'bg-muted text-muted-foreground';
+        return (
+          <span className={cn('px-2 py-0.5 text-xs font-medium rounded-full', tone)}>
+            {s ? t(`PBXDetailPage.callState.${s}`, { defaultValue: humanizeValue(row.state ?? '') }) : '-'}
+          </span>
+        );
       },
     },
     {

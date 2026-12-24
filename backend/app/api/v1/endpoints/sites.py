@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,11 +35,34 @@ from app.schemas import (
     SiteUpdate,
     SiteWithStats,
 )
+from app.services.audit import ResourceType, log_request_change
 
 router = APIRouter()
 
 
 # ── helpers ──────────────────────────────────────────────────
+
+
+async def _record_site_change(
+    session: AsyncSession,
+    request: Request | None,
+    actor: User,
+    site: Site,
+    action: str,
+    changes: dict[str, Any] | None = None,
+) -> None:
+    """Record who made, changed or deleted a site: nothing did (E955)."""
+    await log_request_change(
+        session,
+        request,
+        actor=actor,
+        action=f"site.{action}",
+        resource_type=ResourceType.SITE,
+        resource=site,
+        organization_id=site.organization_id,
+        site_id=site.id,
+        changes=changes,
+    )
 
 
 async def _check_site_access(
@@ -222,6 +245,7 @@ async def create_site(
     site_data: SiteCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Create a new site (ORG_ADMIN+ required)."""
 
@@ -312,6 +336,7 @@ async def create_site(
             detail="Site slug already exists in this organization",
         ) from exc
     await session.refresh(site)
+    await _record_site_change(session, request, current_user, site, "create")
 
     return site
 
@@ -399,6 +424,7 @@ async def update_site(
     site_data: SiteUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Partial update a site (admin required)."""
 
@@ -426,14 +452,20 @@ async def update_site(
         "subnets",
         "gateway_ip",
     }
+    changed = []
     for field, value in update_data.items():
         if field not in _ALLOWED_SITE_FIELDS:
             continue
+        if getattr(site, field) != value:
+            changed.append(field)
         setattr(site, field, value)
 
     site.updated_by = current_user.id
     await session.flush()
     await session.refresh(site)
+    await _record_site_change(
+        session, request, current_user, site, "update", {"changed": sorted(changed)}
+    )
 
     return site
 
@@ -446,6 +478,7 @@ async def delete_site(
     site_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> None:
     """Soft-delete a site (admin required).
 
@@ -476,3 +509,4 @@ async def delete_site(
     site.deleted_at = datetime.now(UTC)
     site.updated_by = current_user.id
     await session.flush()
+    await _record_site_change(session, request, current_user, site, "delete")

@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { TableScroller } from '@/components/ui/table';
 import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
+import { typedNumber } from '@/lib/typedNumber';
 import { useFieldArray, type UseFormReturn } from 'react-hook-form';
 import { PageHeader } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
@@ -29,8 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { automationApi, integrationsApi, AutomationRule, AutomationExecution, getApiErrorMessage } from '@/lib/api';
-import type { EventCategory } from '@/lib/api';
+import { automationApi, AutomationRule, AutomationExecution, getApiErrorMessage } from '@/lib/api';
 import { changedDescription } from '@/lib/changedDescription';
 import { AlertTriangle, Zap, Plus, History, MoreVertical, Pencil, PlayCircle, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -45,10 +45,11 @@ import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state'
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { useEventCategories } from '@/hooks/useEventCategories';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { Switch } from '@/components/ui/switch';
 import { formatElapsedMs } from '@/lib/duration';
-import { humanizeValue } from '@/lib/statusText';
+import { humanizeValue, keyLabel } from '@/lib/statusText';
 import type { AutomationAction } from '@/lib/api/types';
 import {
   TARGET_KEY,
@@ -91,6 +92,17 @@ const ACTION_TYPE_OPTIONS = [
   { value: 'script.run', labelKey: 'scriptRun' },
   { value: 'api.call', labelKey: 'apiCall' },
 ] as const;
+
+// Actions that work but are only created through the API: the form has no fields for their settings, so it does not
+// offer them. A rule that has one shows its name; the field was empty.
+const API_ONLY_ACTIONS: Record<string, string> = {
+  'camera.ptz': 'cameraPtz',
+  'camera.snapshot': 'cameraSnapshot',
+  'camera.motion_detection': 'cameraMotionDetection',
+  'camera.reboot': 'cameraReboot',
+  'fabric.operation': 'fabricOperation',
+};
+const isListedAction = (type: string) => ACTION_TYPE_OPTIONS.some((a) => a.value === type);
 
 // Trigger type icons
 const triggerIcons: Record<string, React.ReactNode> = {
@@ -358,6 +370,9 @@ const ActionRows: React.FC<ActionRowsProps> = ({ form, original, implementedActi
         const key = TARGET_KEY[row.action_type];
         const hiddenKept = keepsHidden(row, original);
         const removable = canRemoveRow(rows, index, original);
+        // The stored type stays in the list also after another one is picked, so that it can be put back.
+        const storedType = row.origin !== null ? storedRows[row.origin]?.action_type : undefined;
+        const apiOnly = storedType !== undefined && !isListedAction(storedType) ? storedType : null;
         const n = index + 1;
         return (
           <div key={field.id} className="space-y-2 rounded-md border border-border p-3">
@@ -374,6 +389,11 @@ const ActionRows: React.FC<ActionRowsProps> = ({ form, original, implementedActi
                     ).map((a) => (
                       <SelectItem key={a.value} value={a.value}>{t(`AutomationPage.actionTypes.${a.labelKey}`)}</SelectItem>
                     ))}
+                    {apiOnly && (
+                      <SelectItem value={apiOnly}>
+                        {t(`AutomationPage.actionTypes.${API_ONLY_ACTIONS[apiOnly] ?? 'other'}`, { defaultValue: keyLabel(apiOnly.replace(/\./g, ' ')) })}
+                      </SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
               </div>
@@ -429,6 +449,8 @@ const ActionRows: React.FC<ActionRowsProps> = ({ form, original, implementedActi
               />
             ) : row.action_type === 'notify.in_app' ? (
               <p className="text-xs text-muted-foreground">{t('AutomationPage.createModal.actions.inAppHint')}</p>
+            ) : row.action_type === apiOnly ? (
+              <p className="text-xs text-muted-foreground">{t('AutomationPage.createModal.actions.keptHint')}</p>
             ) : null}
           </div>
         );
@@ -473,8 +495,8 @@ const createRuleSchema = z
       )
       .min(1)
       .max(MAX_ACTIONS),
-    priority: z.coerce.number().int().min(0).max(1000),
-    cooldown_seconds: z.coerce.number().int().min(0),
+    priority: typedNumber((n) => n.int().min(0).max(1000)),
+    cooldown_seconds: typedNumber((n) => n.int().min(0).max(86_400)), // the server's own limit
   })
   .refine((v) => v.trigger_type !== 'event' || v.event_pattern.trim().length > 0, {
     message: 'Choose the event that triggers this rule',
@@ -524,12 +546,7 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
   // makes a newly published event -- collector.syslog.received, say -- appear
   // here without anyone remembering to add it, which is the same registry the
   // Integrations page and the webhook validator read.
-  const eventsQuery = useQuery<EventCategory[]>({
-    queryKey: ['event-categories'],
-    queryFn: async () => (await integrationsApi.getEventCategories()).data.categories,
-    staleTime: 5 * 60 * 1000,
-    enabled: isOpen,
-  });
+  const eventsQuery = useEventCategories(isOpen);
   const eventCategories = eventsQuery.data ?? [];
 
   // Actions work the same way: the engine reports which action types have a
@@ -927,7 +944,7 @@ export default function AutomationPage() {
             {/* Filters */}
             <div className="flex flex-wrap items-center gap-3">
               <Select value={filterType || 'all'} onValueChange={(v) => setFilterType(v === 'all' ? '' : v)}>
-                <SelectTrigger className="w-full sm:w-[180px]" aria-label={t('AutomationPage.filters.allTriggers')}>
+                <SelectTrigger className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]" aria-label={t('AutomationPage.filters.allTriggers')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -939,7 +956,7 @@ export default function AutomationPage() {
                 </SelectContent>
               </Select>
               <Select value={filterEnabled || 'all'} onValueChange={(v) => setFilterEnabled(v === 'all' ? '' : v)}>
-                <SelectTrigger className="w-full sm:w-[180px]" aria-label={t('AutomationPage.filters.allStatus')}>
+                <SelectTrigger className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]" aria-label={t('AutomationPage.filters.allStatus')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

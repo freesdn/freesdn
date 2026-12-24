@@ -27,11 +27,13 @@ const oldUser = useAuthStore.getState().user;
 const firstLayout = useDashboardLayoutStore.getInitialState().enabledWidgets;
 let failing: RegExp | null;
 let analytics: Record<string, unknown> | null;
+let summary: Record<string, unknown> | null;
 let reads: string[];
 
 beforeEach(() => {
   failing = null;
   analytics = null;
+  summary = null;
   reads = [];
   useSiteStore.setState({ selectedSiteId: null });
   useDashboardLayoutStore.setState({ enabledWidgets: firstLayout, isCustomizing: false });
@@ -39,6 +41,7 @@ beforeEach(() => {
     reads.push(String(config.url));
     if (failing?.test(String(config.url))) throw new Error('503');
     const res = (await demoAxiosAdapter(config)) as AxiosResponse;
+    if (summary && String(config.url).endsWith('/dashboard/summary')) return { ...res, data: { ...res.data, ...summary } };
     return analytics && String(config.url).includes('/dashboard/enterprise') ? { ...res, data: analytics } : res;
   };
 });
@@ -209,3 +212,14 @@ it('syncs the enabled controllers of the selected site only', async () => {
   await waitFor(() => expect(reads.some((url) => /^\/controllers\/[^/]+\/sync$/.test(url))).toBe(true));
   expect(lists).toEqual([expect.objectContaining({ site_id: demoIds.dc, is_active: true })]);
 }, 15_000);
+
+it('shows the incidents being mitigated and the devices nobody has looked at', async () => {
+  analytics = { ...enterpriseAnalytics, incidents: { open: 0, investigating: 0, mitigating: 3, resolved: 0, total: 3 } };
+  summary = { total_devices: 9, devices_online: 4, devices_offline: 1, devices_warning: 0 };
+  show('device-status', 'incidents');
+  renderWithProviders(<DashboardPage />);
+  const tile = (await screen.findByText('Mitigating')).parentElement as HTMLElement;
+  expect(tile).toHaveTextContent('3');
+  const unknown = (await screen.findAllByText('Unknown'))[0].parentElement as HTMLElement;
+  expect(unknown).toHaveTextContent('4');
+});

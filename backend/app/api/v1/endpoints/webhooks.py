@@ -357,7 +357,10 @@ async def list_dead_letters(
     session: AsyncSession = Depends(get_session),
     user: Any = Depends(get_current_active_user),
 ) -> Any:
-    """List dead-letter queue entries for a webhook (deliveries that exhausted all retries)."""
+    """List dead-letter queue entries for a webhook (deliveries that exhausted all retries).
+
+    ``total`` counts the whole list, replayed entries too; ``unreplayed`` those that still wait.
+    """
     require_admin(user)
     from sqlalchemy import func, select
 
@@ -368,12 +371,13 @@ async def list_dead_letters(
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
 
+    # The page took what is not on its first page for waiting ones (E865).
     count_q = (
-        select(func.count())
+        select(func.count(), func.count().filter(WebhookDeadLetter.replayed_at.is_(None)))
         .select_from(WebhookDeadLetter)
         .where(WebhookDeadLetter.webhook_id == webhook_id)
     )
-    total = (await session.execute(count_q)).scalar() or 0
+    total, unreplayed = (await session.execute(count_q)).one()
     pages = max(1, (total + per_page - 1) // per_page)
     offset = (page - 1) * per_page
 
@@ -407,6 +411,7 @@ async def list_dead_letters(
             for r in rows
         ],
         "total": total,
+        "unreplayed": unreplayed,
         "page": page,
         "per_page": per_page,
         "pages": pages,

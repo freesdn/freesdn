@@ -38,7 +38,7 @@ it('names the reason when a client cannot be blocked', { timeout: 20_000 }, asyn
   await user.click((await screen.findAllByRole('checkbox'))[1]);
   await user.click(screen.getByRole('button', { name: 'Block' }));
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /Block/ }));
-  expect(await screen.findByText('Read-only mode is on')).toBeInTheDocument();
+  expect(await screen.findByText('laptop: Read-only mode is on')).toBeInTheDocument();
 });
 
 it('shows the full number of clients and says when only part of them is loaded', { timeout: 20_000 }, async () => {

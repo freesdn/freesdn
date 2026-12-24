@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 FreeSDN
 """The switch, PoE and access point pages: what is sent is what was asked, and what is
-answered is what happened (E376 to E380, E388, E459 to E472, E571, E590).
+answered is what happened (E376 to E380, E388, E459 to E472, E571, E590, E1181 to E1187).
 
 The endpoints run against real rows in PostgreSQL; the controller is a fake adapter that
 records what it is handed and keeps its ports as an Omada controller does. For a vendor
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,11 +22,12 @@ import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import select, update
 
 import app.core.runtime_flags as rf
 from app.adapters import io_policy
-from app.adapters.base import AdapterResult, BaseAdapter
+from app.adapters.base import OUTCOME_UNKNOWN, AdapterResult, BaseAdapter
 from app.adapters.exceptions import (
     AdapterError,
     AdapterOutcomeUnknownError,
@@ -40,7 +42,7 @@ from app.core.dependencies import CurrentUser
 from app.models.core import Controller, Organization, Site, User
 from app.models.devices import Device, DeviceClient, DevicePort
 from app.models.staging import AdapterPendingChange
-from app.modules.network.models import Network, PortProfile
+from app.modules.network.models import LinkAggregationGroup, Network, PortProfile
 from app.services import adapter_factory, controller_sync, device_writes
 from tests.services.test_writes_reach_the_devices_own_site import _Sites
 
@@ -2754,3 +2756,251 @@ async def test_an_access_point_says_what_was_read_of_it(db_session: Any, world: 
     device.device_metadata = {**device.device_metadata, "clientNum": 9}
     await db_session.commit()
     assert (await shown())[1] == (0, 5, 0, 40)  # the live 0, not the 9 of the last sync
+
+
+# ── E1181 to E1187: what the switch page shows is what there is ──────────────
+
+
+async def _shown_lags(db_session: Any, w: Any) -> list[int]:
+    lags = await sw.list_lags(str(w.device.id), session=db_session, _user=w.user)
+    return sorted(lag.lag_id for lag in lags)
+
+
+async def test_a_deleted_lag_leaves_the_page(db_session: Any, world: Any) -> None:
+    """E1181: the switch had deleted it, and it stayed on the page for good. One the
+    switch did not delete, or may not have, stays."""
+
+    class _Lags(_Switch):
+        async def delete_switch_lag(self, _mac: str, lag_id: int) -> AdapterResult:
+            return self._take("lag", lag_id, {})
+
+    world.adapter = _Lags()
+    for number in (1, 2):
+        db_session.add(
+            LinkAggregationGroup(device_id=world.device.id, lag_id=number, name=f"lag{number}")
+        )
+    await db_session.commit()
+
+    async def _delete(number: int) -> Any:
+        return await sw.delete_lag(
+            str(world.device.id), number, session=db_session, _user=world.user
+        )
+
+    for code in ("CONFLICT", OUTCOME_UNKNOWN):
+        world.adapter.answers["lag"] = AdapterResult.fail("no", error_code=code)
+        with pytest.raises((AdapterError, HTTPException)):
+            await _delete(1)
+        assert await _shown_lags(db_session, world) == [1, 2]
+
+    world.adapter.answers.clear()
+    assert (await _delete(1)).success is True
+    assert await _shown_lags(db_session, world) == [2]
+
+
+async def _change_profile(db_session: Any, w: Any, profile: PortProfile, **changes: Any) -> Any:
+    return await sw.update_profile(
+        str(profile.id), sw.SwitchPortProfileUpdate(**changes), session=db_session, _user=w.user
+    )
+
+
+async def test_an_imported_profile_is_changed_on_its_controller(
+    db_session: Any, world: Any
+) -> None:
+    """E1182: the change was saved and answered as done, and the next sync undid it; a
+    deleted one came back."""
+    imported = await _profile(
+        db_session, world, external_id="prof-1", controller_id=world.ctrl.id, native_vlan=10
+    )
+    own = await _profile(db_session, world, controller_id=world.ctrl.id, native_vlan=10)
+
+    async def _delete(profile: PortProfile) -> Any:
+        return await sw.delete_profile(str(profile.id), session=db_session, _user=world.user)
+
+    for attempt in (
+        _change_profile(db_session, world, imported, native_vlan=20),
+        _delete(imported),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            await attempt
+        assert refused.value.status_code == 409
+        assert refused.value.detail == (
+            "This port profile belongs to its controller, and every sync reads it from there "
+            "again. Nothing was changed; change or delete it on the controller."
+        )
+    await db_session.refresh(imported)
+    assert (imported.native_vlan, imported.deleted_at) == (10, None)
+
+    assert (await _change_profile(db_session, world, own, native_vlan=20)).native_vlan == 20
+    assert (await _delete(own))["success"] is True
+
+
+@pytest.mark.parametrize("why", ["mapping", "sync off", "disabled", "deleted"])
+async def test_an_imported_profile_that_no_sync_reads_can_be_deleted(
+    db_session: Any, world: Any, why: str
+) -> None:
+    """Review of E1182: with its site's mapping gone, or its controller deleted or not synced
+    any more, no sync removed the profile, and DELETE answered 409 for good."""
+    second = Site(name="s2", slug=uuid4().hex, organization_id=world.site.organization_id)
+    db_session.add(second)
+    await db_session.flush()
+    both = {"o1": str(world.site.id), "o2": str(second.id)}
+    world.ctrl.site_mappings = both
+    ids = {"external_id": "prof-1", "controller_id": world.ctrl.id}
+    profile = await _profile(db_session, world, **ids)
+    profile.site_id = second.id
+    first = await _profile(db_session, world, **{**ids, "external_id": "prof-2"})
+    await db_session.commit()
+
+    async def _delete(row: PortProfile) -> Any:
+        return await sw.delete_profile(str(row.id), session=db_session, _user=world.user)
+
+    with pytest.raises(HTTPException) as refused:
+        await _delete(profile)
+    assert refused.value.status_code == 409
+
+    if why == "mapping":
+        world.ctrl.site_mappings = {"o1": both["o1"]}
+    elif why == "sync off":
+        world.ctrl.sync_enabled = False
+    elif why == "disabled":
+        world.ctrl.is_active = False
+    else:
+        world.ctrl.deleted_at = datetime.now(UTC)
+    await db_session.commit()
+
+    assert (await _delete(profile))["success"] is True
+    await db_session.refresh(profile)
+    assert profile.deleted_at is not None
+    if why == "mapping":  # the other site is still read
+        with pytest.raises(HTTPException) as refused:
+            await _delete(first)
+        assert refused.value.status_code == 409
+
+
+async def _using(db_session: Any, w: Any) -> dict[str, int]:
+    listed = await sw.list_profiles(None, session=db_session, _user=w.user)
+    return {profile.name: profile.ports_using for profile in listed}
+
+
+async def test_a_profiles_ports_are_counted_as_they_are(db_session: Any, world: Any) -> None:
+    """E1185: "ports using" was the number of ports of the last time it was applied: 1
+    after a third port, and still that when a port had got another profile."""
+    desk = await _profile(db_session, world, native_vlan=10)
+    cams = await _profile(db_session, world, native_vlan=20)
+    cams.name = "cams"
+    await db_session.commit()
+    first, second, third = world.ports
+
+    await _apply(db_session, world, desk, first, second)
+    await _apply(db_session, world, desk, third)
+    assert await _using(db_session, world) == {"desk": 3, "cams": 0}
+
+    await _apply(db_session, world, cams, first)
+    assert await _using(db_session, world) == {"desk": 2, "cams": 1}
+
+    await _patch(db_session, world, 2, name="printer")
+    assert await _using(db_session, world) == {"desk": 2, "cams": 1}
+    await _patch(db_session, world, 2, vlan_config={"native_vlan": 20})  # not the profile's
+    assert await _using(db_session, world) == {"desk": 1, "cams": 1}
+
+    changed = await _change_profile(db_session, world, desk, description="desks")
+    assert changed.ports_using == 1
+
+
+async def test_an_imported_profiles_ports_are_those_its_controller_names(
+    db_session: Any, world: Any
+) -> None:
+    """E1185: 0 for each of them. A sync does not lose what FreeSDN wrote to a port, which
+    overrides the profile the controller names there."""
+
+    class _Ports(_Switch):
+        async def get_ports(self, _mac: str) -> list[dict[str, Any]]:
+            return [
+                {"port_number": n, "native_vlan": 10, "profile_id": "prof-1"} for n in (1, 2, 3)
+            ]
+
+    world.adapter = _Ports()
+    desk = await _profile(db_session, world, native_vlan=20)
+    imported = await _profile(
+        db_session, world, external_id="prof-1", controller_id=world.ctrl.id, native_vlan=10
+    )
+    imported.name = "All"
+    await _apply(db_session, world, desk, world.ports[0])
+
+    await controller_sync._sync_switch_ports(
+        db_session, world.adapter, world.ctrl, {SWITCH_MAC: world.device}
+    )
+    await db_session.commit()
+
+    assert await _using(db_session, world) == {"desk": 1, "All": 2}
+
+
+async def test_the_clients_of_a_switch_are_those_online(db_session: Any, world: Any) -> None:
+    """E1183: every client the switch ever had was counted as connected. The controller's
+    own number stands in only for a switch without a client record."""
+    world.device.device_metadata = {"client_count": 7}
+    await db_session.commit()
+
+    async def _shown() -> tuple[int, int]:
+        listed = await sw.list_switches(
+            None, None, None, page=1, per_page=50, session=db_session, _user=world.user
+        )
+        one = await sw.get_switch(str(world.device.id), session=db_session, _user=world.user)
+        return listed.items[0].connected_clients, one.connected_clients
+
+    assert await _shown() == (7, 7)
+
+    here, gone = (
+        DeviceClient(device_id=world.device.id, mac_address=f"02:00:00:00:00:0{n}", is_online=on)
+        for n, on in ((1, True), (2, False))
+    )
+    db_session.add_all([here, gone])
+    await db_session.commit()
+    assert await _shown() == (1, 1)
+
+    world.adapter = _Reads(AdapterError("busy"), detail={"client_count": 7})
+    assert (await _refresh(db_session, world))["connected_clients"] == 1
+
+    here.is_online = False
+    await db_session.commit()
+    assert await _shown() == (0, 0)
+
+
+async def test_a_profiles_site_and_controller_can_be_taken_off(db_session: Any, world: Any) -> None:
+    """E1187: answered 200 and changed nothing. The profile stays in the list, where one
+    without a site is found by who made it."""
+    maker = User(
+        id=world.user.id,
+        email=f"{uuid4().hex}@example.test",
+        username=uuid4().hex,
+        hashed_password="x",
+        organization_id=world.user.organization_id,
+        role="org_admin",
+    )
+    db_session.add(maker)
+    profile = await _profile(db_session, world, controller_id=world.ctrl.id)
+
+    out = await _change_profile(db_session, world, profile, site_id=None, controller_id=None)
+
+    assert (out.site_id, out.controller_id) == (None, None)
+    assert await _using(db_session, world) == {"desk": 0}
+
+
+async def test_a_profile_is_not_put_on_a_deleted_controller(db_session: Any, world: Any) -> None:
+    """E1187: it was taken, and the profile was in no list from then on."""
+    profile = await _profile(db_session, world)
+    world.ctrl.deleted_at = datetime.now(UTC)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as refused:
+        await _change_profile(db_session, world, profile, controller_id=str(world.ctrl.id))
+
+    assert (refused.value.status_code, refused.value.detail) == (404, "Controller not found")
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_an_access_point_is_not_renamed_to_nothing(name: str) -> None:
+    """E1187: the empty name went to the controller."""
+    with pytest.raises(ValidationError, match="needs a name"):
+        aps.APNameUpdateIn(name=name)
+    assert aps.APNameUpdateIn(name=" lobby ").name == "lobby"

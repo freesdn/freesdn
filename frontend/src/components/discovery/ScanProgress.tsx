@@ -124,7 +124,7 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
             </span>
             <span>{formatPercent(pct, 0)}</span>
           </div>
-          <Progress value={pct} className="h-2" />
+          <Progress value={pct} className="h-2" aria-label={t('ScanProgress.scanning')} />
         </div>
 
         {/* Current activity */}

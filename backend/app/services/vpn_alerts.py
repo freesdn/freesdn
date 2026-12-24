@@ -14,10 +14,13 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
-from app.models.vpn import VPNConnectionRecord, VPNEvent, VPNEventSeverity
+from app.models.core import Site
+from app.models.vpn import SiteToSiteTunnel, VPNConnectionRecord, VPNEvent, VPNEventSeverity
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +61,9 @@ class VPNAlertService:
             tunnel_id=tunnel_id,
             event_type=event_type,
             severity=severity,
-            title=title,
+            # The column's length: a connection's name has 255 characters of its own, and
+            # the event's words around it failed the save of the event (E977).
+            title=title[:255],
             details=details or {},
             source=source,
             actor_id=actor_id,
@@ -132,25 +137,31 @@ class VPNAlertService:
         error: str,
         *,
         source: str = "health_check",
+        message: str | None = None,
     ) -> None:
-        """VPN connection lost — record event, publish, notify."""
+        """VPN connection lost: record event, publish, notify. ``message`` says what happened
+        instead of "lost", for a tunnel that nobody knew was up."""
         org_id = connection.organization_id
         if not org_id:
             return
 
+        what = f": {message}" if message else " lost"
         await self._record_event(
             organization_id=org_id,
             event_type="vpn.disconnected",
             severity=VPNEventSeverity.WARNING,
-            title=f'VPN connection "{connection.name}" lost',
+            title=f'VPN connection "{connection.name}"{what}'[:255],
             details={"error": error[:500], "vpn_type": connection.vpn_type},
             connection_id=connection.id,
             source=source,
         )
 
         payload = self._conn_payload(connection, error=error[:500], ws_type="vpn_connection_down")
+        if message:
+            payload["message"] = message
         await self._publish("vpn.connection.down", payload, priority="high")
-        await self._try_notify(org_id, f"VPN Down: {connection.name}", error[:200])
+        subject = f"VPN {connection.name}: {message}" if message else f"VPN Down: {connection.name}"
+        await self._try_notify(org_id, subject, error[:200])
 
     async def on_connection_restored(
         self,
@@ -158,17 +169,20 @@ class VPNAlertService:
         latency_ms: float | None = None,
         *,
         source: str = "health_check",
+        message: str | None = None,
     ) -> None:
-        """VPN connection restored — record event, publish."""
+        """VPN connection restored: record event, publish. ``message`` as in
+        :meth:`on_connection_down`, whose event this one closes."""
         org_id = connection.organization_id
         if not org_id:
             return
 
+        what = f": {message}" if message else " restored"
         await self._record_event(
             organization_id=org_id,
             event_type="vpn.connected",
             severity=VPNEventSeverity.INFO,
-            title=f'VPN connection "{connection.name}" restored',
+            title=f'VPN connection "{connection.name}"{what}'[:255],
             details={"latency_ms": latency_ms, "vpn_type": connection.vpn_type},
             connection_id=connection.id,
             source=source,
@@ -179,6 +193,8 @@ class VPNAlertService:
             latency_ms=latency_ms,
             ws_type="vpn_connection_restored",
         )
+        if message:
+            payload["message"] = message
         await self._publish("vpn.connection.restored", payload)
 
     async def on_health_degraded(
@@ -294,6 +310,21 @@ class VPNAlertService:
             f"Auto-reconnect exhausted after {total_attempts} attempts. Manual intervention required.",
         )
 
+    async def _tunnel_name(self, tunnel_id: UUID) -> str | None:
+        """The two sites of a tunnel, as its name; None when it is gone."""
+        site_a, site_b = aliased(Site), aliased(Site)
+        found = await self._session.execute(
+            # freesdn:include-deleted -- the names of sites that the tunnel still connects.
+            select(site_a.name, site_b.name)
+            .select_from(SiteToSiteTunnel)
+            .join(site_a, site_a.id == SiteToSiteTunnel.site_a_id)
+            .join(site_b, site_b.id == SiteToSiteTunnel.site_b_id)
+            .where(SiteToSiteTunnel.id == tunnel_id)
+            .execution_options(include_deleted=True)
+        )
+        names = found.first()
+        return f"{names[0]} ↔ {names[1]}" if names else None
+
     async def on_tunnel_status_change(
         self,
         tunnel_id: UUID,
@@ -301,17 +332,18 @@ class VPNAlertService:
         old_status: str,
         new_status: str,
         *,
-        site_a_name: str = "",
-        site_b_name: str = "",
         error_message: str | None = None,
     ) -> None:
+        """Record and publish it, with the names of the tunnel's two sites: a tunnel has none
+        of its own, and its page could only say that some tunnel had changed (E839)."""
         severity = VPNEventSeverity.INFO
         if new_status == "error":
             severity = VPNEventSeverity.ERROR
         elif new_status == "disabled":
             severity = VPNEventSeverity.WARNING
 
-        label = f"{site_a_name} ↔ {site_b_name}" if site_a_name else str(tunnel_id)[:8]
+        name = await self._tunnel_name(tunnel_id)
+        label = name or str(tunnel_id)[:8]
         await self._record_event(
             organization_id=organization_id,
             event_type=f"vpn.tunnel_{new_status}",
@@ -333,6 +365,7 @@ class VPNAlertService:
                 "organization_id": str(organization_id),
                 "old_status": old_status,
                 "new_status": new_status,
+                **({"tunnel_name": name} if name else {}),
                 "ws_type": "vpn_tunnel_status_changed",
             },
         )

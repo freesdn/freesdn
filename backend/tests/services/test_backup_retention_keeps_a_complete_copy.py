@@ -15,14 +15,44 @@ from app.services.backup_retention import backups_to_prune
 
 
 def _rows(*kinds: str) -> list[SimpleNamespace]:
-    """Archives newest first: "c" complete, "p" partial, "o" recorded before 27.01."""
-    omitted = {"c": [], "p": ["voip"], "o": None}
-    return [SimpleNamespace(id=uuid4(), omitted_contributors=omitted[k]) for k in kinds]
+    """Archives newest first: "c" complete, "p" partial, "o" recorded before 27.01, "d" one
+    that was complete until a delete of its file got no answer."""
+    omitted = {"c": [], "p": ["voip"], "o": None, "d": []}
+    return [
+        SimpleNamespace(
+            id=uuid4(),
+            omitted_contributors=omitted[k],
+            metadata_json={"delete_unanswered": True} if k == "d" else {},
+        )
+        for k in kinds
+    ]
 
 
 def test_a_partial_archive_does_not_replace_the_last_complete_one() -> None:
     rows = _rows("p", "c")
     assert backups_to_prune(rows, max_backups=1) == []
+
+
+def test_an_archive_whose_delete_got_no_answer_does_not_replace_it_either() -> None:
+    rows = _rows("p", "d", "c")
+    assert backups_to_prune(rows, max_backups=1) == [rows[1].id]
+
+
+def test_it_stays_while_there_is_no_other_complete_one() -> None:
+    """The delete may never have happened: then its file is the last complete copy."""
+    rows = _rows("p", "d", "d")
+    assert backups_to_prune(rows, max_backups=1) == [rows[2].id]
+    rows = _rows("p", "p", "d", "o")
+    assert backups_to_prune(rows, max_backups=1) == [rows[1].id]
+
+
+def test_it_takes_no_place_of_the_limit_and_goes_in_the_end() -> None:
+    rows = _rows("d", "c", "c", "c")
+    assert backups_to_prune(rows, max_backups=3) == []
+    rows = _rows("c", "d", "c", "c", "c")
+    assert backups_to_prune(rows, max_backups=3) == [rows[4].id]
+    rows = _rows("c", "c", "c", "d", "c")
+    assert backups_to_prune(rows, max_backups=3) == [rows[4].id, rows[3].id]
 
 
 def test_a_new_complete_archive_lets_the_older_ones_go_oldest_first() -> None:

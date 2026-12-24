@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
@@ -135,7 +136,12 @@ async def _other_records(db: AsyncSession, saving: UUID | None) -> list[tuple[st
 
 
 async def refuse_another_spelling(
-    db: AsyncSession, host: str | None, *, org_id: Any, saving: UUID | None = None
+    db: AsyncSession,
+    host: str | None,
+    *,
+    org_id: Any,
+    saving: UUID | None = None,
+    addresses: Iterable[str] | None = None,
 ) -> None:
     """Refuse (409) a controller or gateway saved at ``host`` for ``org_id`` when
     another record reaches the same box under another spelling of its address (a
@@ -143,6 +149,8 @@ async def refuse_another_spelling(
     now. Records spelled alike are one box already and pass.
     The other spelling is named only to its own organization. A host that holds a login
     is refused (422) first, without repeating it: an import has no other check of it.
+
+    ``addresses``: what the host resolves to, for a caller that has looked it up.
 
     The check's lock is held until the caller's transaction ends, so the caller must
     save its record in the same transaction."""
@@ -155,13 +163,18 @@ async def refuse_another_spelling(
             detail="Enter the host without a login; the login has its own fields.",
         )
     # Resolved before the turn is taken: no other save waits on this name.
-    mine = await _addresses(spelling)
+    waited = ""
+    if addresses is None:
+        mine = await _addresses(spelling)
+        waited = f" (FreeSDN waited {RESOLVE_SECONDS:g} seconds)"
+    else:
+        mine = frozenset(address for address in map(normalize_host, addresses) if address)
     if not mine:
         raise HTTPException(
             status_code=422,
             detail=(
-                f"{host} does not resolve to an address (FreeSDN waited "
-                f"{RESOLVE_SECONDS:g} seconds). Try again, or save it with its IP address."
+                f"{host} does not resolve to an address{waited}. Try again, or save it with "
+                "its IP address."
             ),
         )
     await _take_turn(db)

@@ -8,6 +8,7 @@ Pydantic schemas for webhook API request/response validation.
 """
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -102,6 +103,15 @@ class WebhookUpdate(BaseSchema):
     enabled: bool | None = None
     secret: str | None = Field(None, max_length=512)
     verify_ssl: bool | None = None
+
+    @field_validator("name", "event_types", "enabled", "verify_ssl")
+    @classmethod
+    def _required_fields_cannot_be_cleared(cls, v: Any) -> Any:
+        # Runs for a field that is sent, never for one left out. A webhook always has
+        # these: a null failed the save (E974).
+        if v is None:
+            raise ValueError("cannot be null; leave the field out to keep its value")
+        return v
 
     @field_validator("url")
     @classmethod

@@ -21,6 +21,7 @@
       "traffic": "Tráfico"
     },
     "common": {
+      "bandUnknown": "Banda desconocida",
       "noData": "Sin datos",
       "noDataAvailable": "No hay datos disponibles",
       "wired": "Cableado",
@@ -29,6 +30,7 @@
       "total": "Total"
     },
     "overview": {
+      "otherStatus": "Otro estado",
       "organizationHealth": "Estado de la organización",
       "acrossSitesDevices": "En {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
       "unit": {
@@ -48,11 +50,12 @@
       "memoryLabel": "Memoria",
       "memoryBarName": "Memoria %",
       "stats": {
+        "portHealthDescNoCount": "{{down}} caídos · errores sin contar",
         "healthScore": "Puntuación de estado",
         "devices": "Dispositivos",
         "devicesDesc": "{{online}} en línea · {{offline}} fuera de línea",
-        "networkClients": "Clientes de red",
-        "networkClientsDesc": "{{online}} en línea",
+        "networkClients": "Clientes vistos",
+        "networkClientsDesc": "En el periodo elegido · {{online}} en línea ahora",
         "activeIncidents": "Incidentes activos",
         "activeIncidentsDesc": "{{total}} incidentes en total",
         "activeIncidentsDesc_one": "{{total}} incidente en total",
@@ -83,7 +86,7 @@
       },
       "devicesByManufacturer": {
         "title": "Dispositivos por fabricante",
-        "description": "Distribución de proveedores en la flota",
+        "description": "Distribución de fabricantes en la flota",
         "empty": "No hay datos de fabricantes"
       },
       "controllers": {
@@ -125,6 +128,7 @@
         "lastHours": "Últimas {{hours}} h"
       },
       "incidentStatus": {
+        "mitigating": "En mitigación",
         "open": "Abierto",
         "investigating": "En investigación",
         "resolved": "Resuelto",
@@ -151,12 +155,11 @@
       "radar": {
         "signalStrength": "Intensidad de señal",
         "signalQuality": "Calidad de señal",
-        "bandDiversity": "Diversidad de bandas",
-        "connectivity": "Conectividad"
+        "bandDiversity": "Diversidad de bandas"
       },
       "stats": {
         "wirelessClients": "Clientes inalámbricos",
-        "ofTotal": "de {{total}} en total",
+        "ofTotal": "de {{total}} en línea ahora",
         "avgSignal": "Señal promedio",
         "clientUpload": "Subida de clientes",
         "clientDownload": "Descarga de clientes"
@@ -191,9 +194,10 @@
         "poor": "Mala"
       },
       "stats": {
-        "totalClients": "Total de clientes",
-        "online": "En línea",
-        "reachable": "{{pct}}% accesibles"
+        "inPeriod": "En el periodo elegido",
+        "totalClients": "Clientes vistos",
+        "online": "En línea ahora",
+        "reachable": "{{pct}}% de los clientes vistos"
       },
       "connectionType": {
         "title": "Tipo de conexión",
@@ -222,7 +226,7 @@
       },
       "avgSignalStrength": {
         "title": "Intensidad de señal promedio",
-        "description": "En todos los clientes inalámbricos",
+        "description": "En los clientes inalámbricos en línea ahora",
         "empty": "No hay datos de señal",
         "dbmAverage": "promedio en dBm"
       }
@@ -276,6 +280,7 @@
         "wattsConsumed": "Vatios consumidos"
       },
       "portErrors": {
+        "noCount": "Ningún puerto dice cuántos errores tuvo",
         "title": "Errores de puerto",
         "recentDetected": "Contados por los puertos desde su último reinicio",
         "healthy": "Saludable · sin errores",

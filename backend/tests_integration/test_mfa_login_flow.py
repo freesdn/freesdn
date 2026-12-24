@@ -101,8 +101,12 @@ async def _enrol(client: Any, email: str) -> tuple[str, list[str], str]:
     assert token, f"no access token from the pre-MFA login: {first.text}"
     headers = {"Authorization": f"Bearer {token}", **CSRF["headers"]}
 
+    # The first setup asks for the account password too (E1083).
     setup = await client.post(
-        f"{AUTH}/mfa/setup", json={}, headers=headers, cookies=CSRF["cookies"]
+        f"{AUTH}/mfa/setup",
+        json={"password": PASSWORD},
+        headers=headers,
+        cookies=CSRF["cookies"],
     )
     assert setup.status_code == 200, setup.text
     body = setup.json()

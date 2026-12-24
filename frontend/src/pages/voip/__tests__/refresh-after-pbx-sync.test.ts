@@ -9,7 +9,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { QueryClient } from '@tanstack/react-query';
 import { expect, it } from 'vitest';
-import { PBX_SYNC_QUERY_KEYS, refreshAfterPbxSync } from '../refreshAfterPbxSync';
+import { PBX_SYNC_QUERY_KEYS, refreshAfterPbxSync, refreshPbxLists } from '../refreshAfterPbxSync';
 
 const SRC = join(__dirname, '..', '..', '..');
 
@@ -30,6 +30,20 @@ it('refreshes the lists the VoIP pages read after a sync', async () => {
   for (const key of ['voip-all-extensions', 'pbx-trunks', 'pbx-queues']) {
     const [query] = client.getQueryCache().findAll({ queryKey: [key] });
     expect(query?.state.isInvalidated, key).toBe(true);
+  }
+});
+
+it('lets no other list keep the extensions, voicemail and calls of a PBX that was removed', async () => {
+  const client = new QueryClient();
+  const lists = ['voip-pbx', 'voip-all-extensions', 'voip-ring-groups', 'voip-voicemails', 'voip-voicemail-stats', 'voip-call-logs', 'voip-fleet-dashboard'];
+  lists.forEach((key) => client.setQueryData([key, { siteId: null }], []));
+  // The page of the removed PBX is still open for a moment: it is not asked for again.
+  client.setQueryData(['pbx-dashboard', 'p1'], {});
+  await refreshPbxLists(client);
+  const old = client.getQueryCache().getAll().filter((query) => !query.state.isInvalidated).map((query) => query.queryKey[0]);
+  expect(old).toEqual(['pbx-dashboard']);
+  for (const page of ['PBXPage.tsx', 'PBXDetailPage.tsx']) {
+    expect(readFileSync(join(SRC, 'pages', 'voip', page), 'utf-8')).toContain('refreshPbxLists(queryClient)');
   }
 });
 

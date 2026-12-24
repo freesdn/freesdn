@@ -70,12 +70,12 @@ it.each(kinds)('shows unavailable %s reads and retries without exposing diagnost
   await waitFor(() => expect(within(panel(kind)).queryByText(/Gateway status is unavailable|Loading gateway status/)).not.toBeInTheDocument());
 });
 
-it.each(kinds)('hides stale %s status while refresh is pending and after failure', async (kind) => {
+it.each(kinds)('hides the last %s status after a change until the new one is there, and after a failure', async (kind) => {
   const view = await show(kind);
   let reject!: (error: Error) => void;
   state[kind].mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }));
   let request!: Promise<void>;
-  await act(async () => { request = view.queryClient.refetchQueries({ queryKey: ['gateways', ID, kind], exact: true }); });
+  await act(async () => { request = view.queryClient.invalidateQueries({ queryKey: ['gateways', ID, kind], exact: true }); });
   expect(await within(panel(kind)).findByText(/Loading gateway status/)).toBeInTheDocument();
   expect(within(panel(kind)).queryAllByText(/^(Running|Stopped|Enabled|Disabled|On|Off|0)$/)).toHaveLength(0);
   await act(async () => { reject(new Error('owned-private-aggregate-device-error')); await request; });

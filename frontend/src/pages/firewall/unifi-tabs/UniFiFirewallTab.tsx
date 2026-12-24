@@ -45,6 +45,8 @@ import {
 import { useRememberedState } from '@/hooks/useRememberedState';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { ruleVerdict } from '@/lib/ruleAction';
+import { statusText } from '@/lib/statusText';
 const enc = encodeURIComponent;
 
 // Writable resource kinds map to a URL segment + a singular feature
@@ -271,7 +273,7 @@ export function UniFiFirewallTab({
             value={view}
             onValueChange={(v) => setView(v as FirewallView)}
           >
-            <SelectTrigger aria-label={t('UniFiFirewallTab.fields.view')} className="w-48 text-sm">
+            <SelectTrigger aria-label={t('UniFiFirewallTab.fields.view')} className="w-auto min-w-[192px] max-w-[280px] text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -331,7 +333,7 @@ export function UniFiFirewallTab({
                 <div className="space-y-1">
                   <Label className="text-xs">{t('UniFiFirewallTab.fields.groupType')}</Label>
                   <Select value={groupType} onValueChange={(v) => setGroupType(v as GroupType)}>
-                    <SelectTrigger aria-label={t('UniFiFirewallTab.fields.groupType')} className="w-48 text-sm">
+                    <SelectTrigger aria-label={t('UniFiFirewallTab.fields.groupType')} className="w-auto min-w-[192px] max-w-[280px] text-sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -385,18 +387,15 @@ export function UniFiFirewallTab({
                   </div>
                   <div className="mt-1 flex flex-wrap gap-1">
                     {(row.cells ?? []).map((cell, j) => {
-                      const allowed =
-                        cell.allowed ?? cell.action === 'allow';
+                      const verdict = cell.allowed == null ? ruleVerdict(cell.action) : cell.allowed ? 'allow' : 'deny';
                       return (
                         <Badge
                           key={cell.to_zone_id || cell.to_zone || j}
-                          variant={allowed ? 'success' : 'destructive'}
+                          variant={verdict === 'allow' ? 'success' : verdict === 'deny' ? 'destructive' : 'outline'}
                         >
                           {cell.to_zone || cell.to_zone_id || '?'}
                           {': '}
-                          {allowed
-                            ? t('UniFiFirewallTab.matrix.allow')
-                            : t('UniFiFirewallTab.matrix.deny')}
+                          {verdict === 'other' ? statusText(t, cell.action) : t(`UniFiFirewallTab.matrix.${verdict}`)}
                         </Badge>
                       );
                     })}
@@ -468,17 +467,9 @@ export function UniFiFirewallTab({
                 : t('UniFiFirewallTab.dialog.createTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiFirewallTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.firewall.
-                {confirm?.kind === 'delete' ? 'delete' : 'create'}_
-                {confirm ? FEATURE_NOUN[confirm.resource] : ''}
-              </code>{' '}
-              {t('UniFiFirewallTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.kind === 'delete' ? confirm.label : confirm?.name}
-              </code>
-              {t('UniFiFirewallTab.dialog.suffix')}
+              {confirm?.kind === 'delete'
+                ? t('UniFiStage.delete', { name: confirm.label })
+                : t('UniFiStage.create', { name: confirm?.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

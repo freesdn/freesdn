@@ -469,7 +469,7 @@ async def test_the_operation_runs_with_its_params_opened(monkeypatch) -> None:
 
     monkeypatch.setattr(appdb, "async_session_factory", lambda: _Factory())
 
-    async def _unrestricted(_db: Any, _actor: Any) -> None:
+    async def _unrestricted(_db: Any, _actor: Any, *, need: str) -> None:
         return None
 
     monkeypatch.setattr(site_access, "resolve_actor_site_grants", _unrestricted)

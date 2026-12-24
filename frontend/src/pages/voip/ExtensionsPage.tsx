@@ -484,7 +484,7 @@ export default function ExtensionsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={filterPBX} onValueChange={setFilterPBX}>
-          <SelectTrigger aria-label={t('common:filterLabels.pbx')} className="w-full sm:w-[200px]">
+          <SelectTrigger aria-label={t('common:filterLabels.pbx')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]">
             <SelectValue placeholder={t('ExtensionsPage.toolbar.allPbxSystems')} />
           </SelectTrigger>
           <SelectContent>

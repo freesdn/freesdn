@@ -106,7 +106,7 @@ export default function CameraEventsPage() {
   // inside queryFn, embedding rangeStart() (ms-precision, new on every render)
   // in the key made every render a brand-new query that refetched + thrashed the
   // cache, and defeated staleTime.
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error: failure, refetch, isFetching } = useQuery({
     queryKey: ['camera-events', { cameraId, ackFilter, hours, limit }],
     queryFn: () =>
       camerasApi
@@ -291,7 +291,7 @@ export default function CameraEventsPage() {
           resultCount={filteredEvents.length}
         />
         <Select value={cameraId} onValueChange={setCameraId}>
-          <SelectTrigger aria-label={t('common:filterLabels.camera')} className="w-48 h-9"><SelectValue placeholder={t('CameraEventsPage.filters.camera')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.camera')} className="w-auto min-w-[192px] max-w-[280px] h-9"><SelectValue placeholder={t('CameraEventsPage.filters.camera')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('CameraEventsPage.filters.allCameras')}</SelectItem>
             {cameras.map((c) => (
@@ -300,7 +300,7 @@ export default function CameraEventsPage() {
           </SelectContent>
         </Select>
         <Select value={ackFilter} onValueChange={(v) => setAckFilter(v as typeof ackFilter)}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-40 h-9"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-auto min-w-[160px] max-w-[280px] h-9"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="unack">{t('CameraEventsPage.filters.unreviewed')}</SelectItem>
             <SelectItem value="ack">{t('CameraEventsPage.filters.reviewed')}</SelectItem>
@@ -308,7 +308,7 @@ export default function CameraEventsPage() {
           </SelectContent>
         </Select>
         <Select value={String(hours)} onValueChange={(v) => setHours(Number(v))}>
-          <SelectTrigger aria-label={t('common:filterLabels.timeRange')} className="w-36 h-9"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.timeRange')} className="w-auto min-w-[144px] max-w-[280px] h-9"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="1">{t('CameraEventsPage.range.h1')}</SelectItem>
             <SelectItem value="24">{t('CameraEventsPage.range.h24')}</SelectItem>
@@ -342,11 +342,11 @@ export default function CameraEventsPage() {
         })}
       </div>
 
-      {all.isError && <ErrorState variant="compact" message={t('CameraEventsPage.namesFailed')} onRetry={() => all.refetch()} />}
+      {all.isError && <ErrorState variant="compact" error={all.error} message={t('CameraEventsPage.namesFailed')} onRetry={() => all.refetch()} />}
 
       {/* Content */}
       {isError ? (
-        <ErrorState message={t('CameraEventsPage.error')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('CameraEventsPage.error')} onRetry={() => refetch()} />
       ) : isLoading || (selectedSiteId && all.isLoading) ? (
         <div className="flex items-center justify-center py-16 text-muted-foreground">
           <Loader2 className="h-5 w-5 animate-spin mr-2" /> {t('CameraEventsPage.loading')}

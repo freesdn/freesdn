@@ -201,6 +201,13 @@
       "online": "接受注册"
     },
     "callState": {
+      "ring": "呼叫中",
+      "dialing": "拨号中",
+      "offhook": "已摘机",
+      "reserved": "建立中",
+      "down": "建立中",
+      "busy": "忙线",
+      "unknown": "未知",
       "up": "通话中",
       "ringing": "振铃中"
     },
@@ -1754,6 +1761,7 @@
       "pbxSystems": "PBX 系统"
     },
     "distribution": {
+      "others": "其他（{{count}}）",
       "vendor": "厂商分布",
       "model": "型号分布",
       "firmware": "固件版本",
@@ -1767,6 +1775,10 @@
     }
   },
   "CallLogsPage": {
+    "importNone": "{{names}} 的通话不在此列表中：该连接没有 FreePBX 管理 API（OAuth2）应用，而通话记录由它提供。",
+    "importFailed": "无法从 {{name}} 读取通话记录：{{reason}}",
+    "importFailedThrough": "{{name}} 的通话仅完整到 {{day}}。上次导入失败：{{reason}}",
+    "importPartial": "{{name}} 在 {{days}} 的通话数量超过一次导入的上限，此处缺少其中一部分。",
     "title": "通话记录",
     "subtitle": "{{count}} 条通话记录",
     "itemName": "通话",

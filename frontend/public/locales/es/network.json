@@ -125,6 +125,7 @@
       "schedule": "Programación"
     },
     "detail": {
+      "bandUnknown": "Banda desconocida",
       "wlanGroup": "Grupo WLAN: {{name}}",
       "wifiNetwork": "Red WiFi",
       "idLabel": "ID: {{id}}",
@@ -147,6 +148,8 @@
       "unlimited": "Ilimitado"
     },
     "form": {
+      "severalVlans": "En el controlador, esta red usa la VLAN {{vlans}}. Se mantiene así, salvo que indiques una sola VLAN o elijas ninguna.",
+      "dropVlans": "Ninguna VLAN",
       "createTitle": "Crear red WiFi",
       "editTitle": "Editar red WiFi",
       "createDescription": "Agrega una nueva red WiFi/SSID. Se creará automáticamente en el controlador.",
@@ -174,6 +177,7 @@
         "unlimited": "Ilimitado"
       },
       "bandOptions": {
+        "band6": "Solo 6 GHz",
         "both": "Ambas (2.4 y 5 GHz)",
         "band24": "Solo 2.4 GHz",
         "band5": "Solo 5 GHz",
@@ -515,9 +519,8 @@
       "scoreTitle": "Puntuación de alineación de VLAN",
       "scoreSummary": "{{vlans}} en {{controllers}}",
       "matrixTitle": "Matriz VLAN x Controlador",
-      "matrixDescription": "Muestra qué VLAN están presentes en qué controladores",
+      "matrixDescription": "Muestra qué VLAN están presentes en qué controladores. Al copiar solo se pasan el ID y el nombre de la VLAN.",
       "syncAll": "Sincronizar todo",
-      "syncAllConfirm": "¿Sincronizar todas las VLAN desalineadas en todos los controladores? Esto copiará las VLAN faltantes desde un controlador de origen.",
       "columnVlan": "VLAN",
       "columnName": "Nombre",
       "columnStatus": "Estado",
@@ -539,13 +542,11 @@
       "loadFailed": "No se pudieron cargar las VLAN"
     },
     "toast": {
+      "copied": "VLAN copiada",
+      "copiedOnlyName": "{{names}}. Solo se copiaron el ID y el nombre de la VLAN, no la subred, la puerta de enlace ni los ajustes de DHCP.",
       "errorTitle": "Error",
       "successTitle": "Éxito",
       "operationFailed": "La operación falló",
-      "distributeSuccess": "VLAN distribuida correctamente.",
-      "distributeFailed": "No se pudo distribuir la VLAN: {{error}}",
-      "distributePartial_one": "Creada en {{count}} controlador; {{failed}} la rechazaron: {{error}}",
-      "distributePartial_other": "Creada en {{count}} controladores; {{failed}} la rechazaron: {{error}}",
       "bulkDeleteTitle": "Eliminación masiva",
       "bulkDeleteMessage": "Elimina las VLAN individualmente por seguridad.",
       "controllerUnconfirmed": "El controlador no confirmó la eliminación",
@@ -566,7 +567,7 @@
       },
       "syncAll": {
         "title": "¿Copiar las VLAN faltantes a otros controladores?",
-        "body": "FreeSDN crea de inmediato cada VLAN faltante en los controladores que no la tienen, copiándola de un controlador que sí la tiene. Las VLAN con ajustes distintos se dejan como están. Los controladores que no son Omada solo reciben el ID y el nombre de la VLAN, no la subred, la puerta de enlace ni los ajustes de DHCP.",
+        "body": "FreeSDN crea de inmediato cada VLAN faltante en los controladores que no la tienen. Estos solo reciben el ID y el nombre de la VLAN, no la subred, la puerta de enlace ni los ajustes de DHCP. Las VLAN con ajustes distintos se dejan como están.",
         "action": "Copiar VLAN"
       }
     },

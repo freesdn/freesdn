@@ -51,7 +51,7 @@ it('verifies the certificate unless it is turned off, and warns when it is', asy
   await user.click(verify);
   await user.click(screen.getByRole('button', { name: /Next/ }));
   await user.click(await screen.findByRole('button', { name: /Test connection/ }));
-  await waitFor(() => expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({ verify_ssl: true })));
+  await waitFor(() => expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({ verify_ssl: true }), false));
 });
 
 it('saves the name it shows, and the Firewall page reads its lists again', async () => {
@@ -65,7 +65,7 @@ it('saves the name it shows, and the Firewall page reads its lists again', async
   const shown = (await screen.findByLabelText('Gateway name')).getAttribute('placeholder');
   expect(shown).toBe('OPNsense - edge-fw-01');
   await user.click(screen.getByRole('button', { name: /Add gateway/ }));
-  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: shown })));
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: shown }), false));
   await waitFor(() => {
     const keys = invalidate.mock.calls.map(([filter]) => filter?.queryKey?.[0]);
     expect(keys).toEqual(expect.arrayContaining(['gateways', 'fw-gateways', 'fw-gateways-summary']));

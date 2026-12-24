@@ -173,7 +173,7 @@ async def _count_celery_workers(celery_app: Any) -> int | None:
         return None
 
 
-async def check_celery() -> ComponentHealth:
+async def check_celery(*, count_workers: bool = True) -> ComponentHealth:
     """Check Celery worker liveness via a TTL-based heartbeat key in Redis.
 
     We avoid ``celery.control.inspect().ping()`` because with a solo pool
@@ -191,6 +191,9 @@ async def check_celery() -> ComponentHealth:
     and is likely down.
 
     The Redis check uses GET (O(1)), not KEYS/SCAN (O(N)).
+
+    ``count_workers=False`` leaves out the number of live workers: asking for it
+    sends a message to every worker and always waits a full second.
     """
     start = time.monotonic()
     try:
@@ -215,7 +218,7 @@ async def check_celery() -> ComponentHealth:
                 # and is fully exception-safe — failure simply omits the
                 # ``workers`` detail rather than regressing the (already
                 # determined) HEALTHY liveness verdict above.
-                worker_count = await _count_celery_workers(celery_app)
+                worker_count = await _count_celery_workers(celery_app) if count_workers else None
                 if worker_count is not None:
                     details["workers"] = worker_count
 
@@ -310,12 +313,14 @@ def _modules_component(current: ComponentHealth | None) -> ComponentHealth | Non
     return ComponentHealth(status=HealthStatus.DEGRADED, details=details)
 
 
-async def _collect_components(session: AsyncSession) -> dict[str, ComponentHealth]:
+async def _collect_components(
+    session: AsyncSession, *, count_workers: bool
+) -> dict[str, ComponentHealth]:
     """Run all component checks concurrently and assemble the map."""
     db_check, redis_check, celery_check = await asyncio.gather(
         check_database(session),
         check_redis(),
-        check_celery(),
+        check_celery(count_workers=count_workers),
         return_exceptions=True,
     )
     components: dict[str, ComponentHealth] = {}
@@ -426,7 +431,9 @@ async def health_check(
     with NO versions, latencies, or infra metadata. Use the
     authenticated /health/detail for the full picture.
     """
-    components = await _collect_components(session)
+    # Anyone may call this, and it holds a database connection until it answers: no
+    # question to every worker here, whose count the answer does not show anyway (E1190).
+    components = await _collect_components(session, count_workers=False)
     return PublicHealthResponse(
         status=aggregate_status(components),
         timestamp=datetime.now(UTC),
@@ -447,7 +454,7 @@ async def health_detail(
     infrastructure-grade metadata, not something anonymous callers
     should be able to fingerprint.
     """
-    components = await _collect_components(session)
+    components = await _collect_components(session, count_workers=True)
     components["database_backups"] = _database_backup_component()
     components["celery_queues"] = await _celery_queues_component()
     return HealthResponse(

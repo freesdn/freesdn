@@ -17,6 +17,8 @@ const Checkbox = React.forwardRef<
       'disabled:cursor-not-allowed disabled:opacity-50',
       'data-[state=checked]:bg-primary data-[state=checked]:border-primary data-[state=checked]:text-primary-foreground',
       'transition-colors',
+      // On a touch screen 24 by 24 around it takes the tap; the box itself keeps its size.
+      "relative pointer-coarse:before:absolute pointer-coarse:before:-inset-[5px] pointer-coarse:before:content-['']",
       className
     )}
     {...props}

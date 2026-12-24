@@ -853,8 +853,9 @@ def setup_exception_handlers(app: FastAPI) -> None:
         """Destructive op needs explicit confirmation → 409 Conflict.
 
         type=confirmation_required lets the UI detect this, show a type-to-confirm
-        dialog, and resubmit with confirmed=true. More specific than the
-        AdapterError catch-all, so FastAPI routes here.
+        dialog, and resubmit with the parameter confirm_with names set to true (E1001).
+        Without the field no single parameter is known to answer it. More specific than
+        the AdapterError catch-all, so FastAPI routes here.
         """
         request_id = getattr(request.state, "request_id", None)
         return JSONResponse(
@@ -863,6 +864,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 409,
                     "type": "confirmation_required",
+                    **({"confirm_with": exc.confirm_with} if exc.confirm_with else {}),
                     # Own fixed text (no raise passes a device's or a library's text)
                     # that the confirm dialog shows; reply_text would hide some of it.
                     "message": exc.detail if isinstance(exc, HTTPException) else str(exc),

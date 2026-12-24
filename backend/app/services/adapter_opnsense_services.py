@@ -33,9 +33,8 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
-from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_opnsense_firewall import (
-    refuse_while_rules_wait,
+    ReloadsTheRules,
     search_rows,
     started_service_feature,
 )
@@ -50,10 +49,9 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
-class GatewayOpnsenseServicesService(GatewayServiceBase):
+class GatewayOpnsenseServicesService(ReloadsTheRules):
     """Live reads + staged start/stop/restart for OPNsense services."""
 
-    SUPPORTED_CONTROLLER_TYPE = "opnsense"
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
@@ -71,6 +69,12 @@ class GatewayOpnsenseServicesService(GatewayServiceBase):
         }
 
     # ── Apply path ───────────────────────────────────────────────────
+
+    def _reload_of(self, change: Any) -> str | None:
+        # WireGuard, OpenVPN and the packet filter load the saved rules (E503, E709).
+        if change.feature == "opnsense.services.stop":
+            return None
+        return started_service_feature(change.target_id)
 
     def build_applier(self, change: Any) -> Any:
         """Return an awaitable that pushes ``change`` to the controller.
@@ -128,11 +132,7 @@ class GatewayOpnsenseServicesService(GatewayServiceBase):
                 )
                 if reason is not None:
                     raise HTTPException(409, detail=reason)
-            if c.feature != "opnsense.services.stop":
-                # WireGuard, OpenVPN and the packet filter load the saved rules (E503, E709).
-                await refuse_while_rules_wait(
-                    self.db, c.controller_id, started_service_feature(target_id), client
-                )
-            return await method(target_id, force=True)
+            async with self._reload(c, client):
+                return await method(target_id, force=True)
 
         return _apply

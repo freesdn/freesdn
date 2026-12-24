@@ -12,6 +12,8 @@ const Progress = React.forwardRef<
   <ProgressPrimitive.Root
     ref={ref}
     value={value}
+    // Without a name the bar only draws the number printed beside it: a screen reader said "progress bar, 45" for it.
+    aria-hidden={props['aria-label'] || props['aria-labelledby'] ? undefined : true}
     className={cn(
       'relative h-4 w-full overflow-hidden rounded-full bg-secondary',
       className

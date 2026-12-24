@@ -81,6 +81,32 @@ describe('disk health', () => {
   });
 });
 
+it('a recorder without storage information says so, with nothing to try again', async () => {
+  stub.answers[`/cameras/nvrs/${ID}/storage`] = new Status(501, { error: { code: 501, message: 'This recorder does not offer storage information' } });
+  page('storage');
+  expect(await screen.findByText('This recorder does not offer storage information.')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: /refresh|try again|retry/i })).toBeNull();
+});
+
+describe('what an ONVIF recorder does not have is not a failure', () => {
+  const lacks = (what: string) => new Status(501, { error: { code: 501, message: `This recorder does not offer ${what}` } });
+
+  it.each([['ch-status', 'channel-status'], ['holidays', 'holidays']])('%s', async (tab, path) => {
+    stub.answers[`/cameras/nvrs/${ID}/${path}`] = lacks(path);
+    page(tab);
+    expect(await screen.findByText('This recorder does not offer this feature.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
+  });
+
+  it('the channel cards say that they show the last sync', async () => {
+    stub.answers[`/cameras/nvrs/${ID}/channel-status`] = lacks('a channel status');
+    page('channels');
+    expect(await screen.findByText(/cards show the status of the last sync/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
+  });
+});
+
 it('a disk has the number the recorder gives it', async () => {
   // Without a number: null, or 0 from an older server. Its place in the list is another disk's number here.
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});

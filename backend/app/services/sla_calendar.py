@@ -79,13 +79,16 @@ class ReportCalendar:
         reference = (
             reference.replace(tzinfo=UTC) if reference.tzinfo is None else reference.astimezone(UTC)
         )
-        local_day = reference.astimezone(self.timezone).date()
-        for offset in range(370):
-            day = local_day + timedelta(days=offset if forward else -offset)
-            if self._matches(day):
-                candidate = self._utc(day, self.clock)
-                if (forward and candidate > reference) or (not forward and candidate <= reference):
-                    return candidate
+        try:
+            local_day = reference.astimezone(self.timezone).date()
+            for offset in range(370):
+                day = local_day + timedelta(days=offset if forward else -offset)
+                if self._matches(day):
+                    candidate = self._utc(day, self.clock)
+                    if candidate > reference if forward else candidate <= reference:
+                        return candidate
+        except OverflowError as exc:  # beyond the year 9999
+            raise ScheduleTimingError("invalid_schedule_timing") from exc
         raise ScheduleTimingError("invalid_schedule_timing")
 
     def next_run(self, after: datetime) -> datetime:

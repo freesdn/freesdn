@@ -100,6 +100,28 @@ async def test_the_dialog_pair_becomes_the_server_list(
     ]
 
 
+@pytest.mark.parametrize(
+    ("held", "payload", "servers"),
+    [
+        ("192.0.2.1,192.0.2.2", {"primary-ntp": "192.0.2.9"}, "192.0.2.9,192.0.2.2"),
+        ("192.0.2.1,192.0.2.2", {"secondary-ntp": "192.0.2.9"}, "192.0.2.1,192.0.2.9"),
+        ("192.0.2.1,192.0.2.2", {"secondary-ntp": ""}, "192.0.2.1"),
+        ("192.0.2.1,b.example,c.example", {"primary-ntp": ""}, "b.example,c.example"),
+        ("192.0.2.1", {"secondary-ntp": "192.0.2.9"}, "192.0.2.1,192.0.2.9"),
+        ("", {"primary-ntp": "192.0.2.9"}, "192.0.2.9"),
+    ],
+)
+@patch("app.adapters.mikrotik.client._is_adapter_read_only", lambda: False)
+async def test_one_server_of_the_pair_leaves_the_others(
+    held: str, payload: dict[str, Any], servers: str
+) -> None:
+    """E1074: a change with only the first server wrote a list of one, and the router lost
+    its second."""
+    c, request = _client({**SERVERS_STYLE, "servers": held}, [])
+    await c.set_ntp_client(payload, force=True)
+    assert _sent(request)[-1] == ("POST", "/system/ntp/client/set", {"servers": servers})
+
+
 @patch("app.adapters.mikrotik.client._is_adapter_read_only", lambda: False)
 async def test_a_router_with_the_pair_gets_it_as_given() -> None:
     c, request = _client(PAIR_STYLE, [])

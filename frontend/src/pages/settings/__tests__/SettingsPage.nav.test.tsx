@@ -10,8 +10,8 @@ import { renderWithProviders } from '@/test-utils';
 vi.mock('@/components/auth', () => ({ UserProfile: () => <p>Password and MFA</p> }));
 vi.mock('@/pages/settings/AboutSettingsTab', () => ({ AboutSettingsTab: () => <p>About tab</p> }));
 
-const signIn = (permissions: string[]) =>
-  useAuthStore.setState({ user: { id: 'u-1', is_superuser: false, permissions } as unknown as User, isAuthenticated: true });
+const signIn = (permissions: string[], role = 'site_admin') =>
+  useAuthStore.setState({ user: { id: 'u-1', role, is_superuser: false, is_org_admin: role === 'org_admin', permissions } as unknown as User, isAuthenticated: true });
 const open = (tab: string) =>
   // App.tsx mounts the security tab on a route of its own, without the :tab param.
   renderWithProviders(<SettingsPage />, {
@@ -31,6 +31,25 @@ describe('SettingsPage menu', () => {
     signIn(['settings:read']);
     open('security');
     expect(screen.getAllByRole('link', { name: /general/i }).length).toBeGreaterThan(0);
+  });
+
+  const labels = () => new Set(screen.getAllByRole('link').map((a) => a.textContent));
+  it.each([
+    ['site_admin', ['settings:read'], false, false],
+    ['site_admin', ['settings:read', 'ai.admin'], false, true],
+    ['org_admin', ['settings:read'], true, true],
+  ])('a %s with %j: sign-in providers %s, AI providers %s', (role, permissions, sso, ai) => {
+    signIn(permissions, role);
+    open('general');
+    expect(labels().has('SSO providers')).toBe(sso);
+    expect(labels().has('AI providers')).toBe(ai);
+  });
+
+  it('opens General for who may not open the page of a link', async () => {
+    signIn(['settings:read']);
+    open('sso');
+    expect(await screen.findByRole('region', { name: 'General' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /add provider/i })).not.toBeInTheDocument();
   });
 
   it('names the open page', () => {

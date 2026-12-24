@@ -10,10 +10,8 @@
  *   the cache at ``/ip/dns/cache``; the rows are short-lived so we
  *   refetch on demand rather than polling.
  *
- * The static-entry form covers the A / AAAA / CNAME / TXT shapes most
- * operators reach for. Anything more exotic (MX, SRV, regexp) can still
- * be staged via the existing JSON-payload UI but isn't surfaced as a
- * first-class form field yet.
+ * The form makes A, AAAA, CNAME and TXT entries. An entry of another type (MX, NS, SRV, FWD, ...) or one for a
+ * pattern (regexp) is listed with its value; only its name, TTL and comment are edited here.
  */
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,6 +47,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { ListCut } from './_shared/ListCut';
+import { RowStepsFoot, useRowSteps } from './_shared/RowSteps';
 import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
@@ -122,6 +122,24 @@ function asStr(value: unknown): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '-';
 }
+
+const FORM_TYPES = ['A', 'AAAA', 'CNAME', 'TXT'];
+
+/** What an entry answers with; each type has a field of its own. */
+function recordValue(row: MikroTikDNSStaticEntry): string {
+  const text = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+  const mail = text(row['mx-exchange']);
+  const service = text(row['srv-target']);
+  return (
+    text(row.address) || text(row.cname) || text(row.text) || text(row.ns) || text(row['forward-to']) ||
+    (mail && [text(row['mx-preference']), mail].filter(Boolean).join(' ')) ||
+    (service && [service, text(row['srv-port'])].filter(Boolean).join(':')) ||
+    '-'
+  );
+}
+
+/** An entry is for a name or for a pattern of names. */
+const patternOf = (row: MikroTikDNSStaticEntry | null) => (row && !row.name && typeof row.regexp === 'string' ? row.regexp : '');
 
 /** RouterOS leaves the type out for an A record. */
 function recordType(value: unknown): string {
@@ -214,6 +232,10 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
       }),
   });
 
+  const pattern = patternOf(editingStatic);
+  // A type the form has no field for keeps its type and its value.
+  const fixedType = editingStatic && !FORM_TYPES.includes(staticFormOf(editingStatic).type) ? staticFormOf(editingStatic).type : '';
+
   function openNewStatic() {
     setEditingStatic(null);
     setStaticForm(BLANK_STATIC);
@@ -236,7 +258,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
       ttl: staticForm.ttl.trim(),
       comment: staticForm.comment.trim(),
     };
-    if (!trimmed.name) return;
+    if (!trimmed.name && !pattern) return;
     // Per-type required field.
     if (trimmed.type === 'A' || trimmed.type === 'AAAA') {
       if (!trimmed.address) return;
@@ -278,6 +300,9 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
     }
     deleteStaticMut.mutate(id);
   }
+
+  const staticSteps = useRowSteps(staticRows);
+  const cacheSteps = useRowSteps(cacheRows);
 
   if (staticQuery.isLoading && cacheQuery.isLoading) {
     return (
@@ -343,6 +368,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             />
           ) : (
             <div className="overflow-x-auto">
+              <ListCut list={staticQuery.data?.data} />
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
@@ -356,22 +382,25 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                   </tr>
                 </thead>
                 <tbody>
-                  {staticRows.map((row) => {
+                  {staticSteps.rows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
                     const enabled = !flagOn(row.disabled);
-                    const value =
-                      (typeof row.address === 'string' && row.address) ||
-                      (typeof row.cname === 'string' && row.cname) ||
-                      (typeof row.text === 'string' && row.text) ||
-                      '-';
-                    const dnsLabel = asStr(row.name) !== '-' ? asStr(row.name) : id || t('MikroTikDnsTab.entryFallback');
+                    const entryPattern = patternOf(row);
+                    const dnsLabel = asStr(row.name) !== '-' ? asStr(row.name) : entryPattern || id || t('MikroTikDnsTab.entryFallback');
                     return (
                       <tr key={id || row.name || Math.random()} className="border-b last:border-0">
-                        <td className="px-3 py-2 font-medium">{asStr(row.name)}</td>
+                        <td className="px-3 py-2 font-medium">
+                          {entryPattern ? (
+                            <>
+                              <span className="font-mono text-xs">{entryPattern}</span>
+                              <span className="block text-xs font-normal text-muted-foreground">{t('MikroTikDnsTab.pattern')}</span>
+                            </>
+                          ) : asStr(row.name)}
+                        </td>
                         <td className="px-3 py-2">
                           <Badge variant="secondary">{recordType(row.type)}</Badge>
                         </td>
-                        <td className="px-3 py-2 font-mono text-xs">{value}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{recordValue(row)}</td>
                         <td className="px-3 py-2">{asStr(row.ttl)}</td>
                         <td className="px-3 py-2">
                           <Badge variant={enabled ? 'default' : 'secondary'}>
@@ -405,6 +434,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={staticSteps} />
               </table>
             </div>
           )}
@@ -452,6 +482,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             />
           ) : (
             <div className="overflow-x-auto">
+              <ListCut list={cacheQuery.data?.data} />
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
@@ -463,7 +494,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                   </tr>
                 </thead>
                 <tbody>
-                  {cacheRows.map((row, idx) => {
+                  {cacheSteps.rows.map((row, idx) => {
                     const id = (row['.id'] as string | undefined) ?? String(idx);
                     return (
                       <tr key={id} className="border-b last:border-0">
@@ -482,6 +513,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={cacheSteps} />
               </table>
             </div>
           )}
@@ -502,10 +534,11 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
           <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitStatic(); }}>
           <div className="space-y-3">
             <div className="space-y-2">
-              <Label htmlFor="mtk-dns-name">{t('MikroTikDnsTab.dialog.nameLabel')}</Label>
+              <Label htmlFor="mtk-dns-name">{t(pattern ? 'MikroTikDnsTab.dialog.patternLabel' : 'MikroTikDnsTab.dialog.nameLabel')}</Label>
               <Input verbatim
                 id="mtk-dns-name"
-                value={staticForm.name}
+                value={pattern || staticForm.name}
+                disabled={!!pattern}
                 onChange={(e) => setStaticForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder="server.lan"
                 autoFocus
@@ -515,14 +548,15 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
               <Label htmlFor="mtk-dns-type">{t('MikroTikDnsTab.dialog.typeLabel')}</Label>
               <NativeSelect id="mtk-dns-type"
                 value={staticForm.type}
+                disabled={!!fixedType}
                 onChange={(e) => setStaticForm((f) => ({ ...f, type: e.target.value }))}
                 className="w-full"
               >
-                <option value="A">A</option>
-                <option value="AAAA">AAAA</option>
-                <option value="CNAME">CNAME</option>
-                <option value="TXT">TXT</option>
+                {(fixedType ? [fixedType] : FORM_TYPES).map((type) => <option key={type} value={type}>{type}</option>)}
               </NativeSelect>
+              {fixedType && editingStatic && (
+                <p className="text-xs text-muted-foreground">{t('MikroTikDnsTab.dialog.valueKept', { value: recordValue(editingStatic) })}</p>
+              )}
             </div>
             {(staticForm.type === 'A' || staticForm.type === 'AAAA') && (
               <div className="space-y-2">
@@ -592,7 +626,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
               disabled={
                 createStaticMut.isPending ||
                 updateStaticMut.isPending ||
-                staticForm.name.trim().length === 0
+                (!pattern && staticForm.name.trim().length === 0)
               }
             >
               {(createStaticMut.isPending || updateStaticMut.isPending) && (

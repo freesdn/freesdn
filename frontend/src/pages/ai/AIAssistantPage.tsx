@@ -29,6 +29,7 @@ import { useTranslation } from 'react-i18next';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { parseApiError } from '@/lib/api/errors';
 import { useAuthStore } from '@/stores/authStore';
+import { useMaySetUpAi } from '@/components/auth/writeAccess';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -303,7 +304,8 @@ export default function AIAssistantPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   // The server refuses a question, and the list, without this permission.
   const canChat = useAuthStore((s) => s.hasPermission('ai.chat'));
-  const maySeeSettings = useAuthStore((s) => s.hasPermission('settings:read'));
+  const mayRead = useAuthStore((s) => s.hasPermission('settings:read'));
+  const maySeeSettings = useMaySetUpAi() && mayRead;
   const canReadProviders = useAuthStore((s) => Boolean(s.user?.is_org_admin) || s.hasPermission('ai.admin'));
 
   // Load conversations list

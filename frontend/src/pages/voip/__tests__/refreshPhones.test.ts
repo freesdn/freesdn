@@ -15,7 +15,7 @@ it('refreshes the phone lists and the phone counts', async () => {
   const qc = new QueryClient();
   const spy = vi.spyOn(qc, 'invalidateQueries');
   await refreshPhones(qc);
-  expect(spy.mock.calls.map(([f]) => f?.queryKey)).toEqual([['voip-phones'], ['voip-phone-stats']]);
+  expect(spy.mock.calls.map(([f]) => f?.queryKey)).toEqual([['voip-phones'], ['voip-fleet-dashboard']]);
 });
 
 it('no VoIP page refreshes the phone list alone again', () => {

@@ -4,6 +4,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { AxiosError } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
+import '@/lib/i18n';
 import { useAuthStore } from '@/stores/authStore';
 import {
   accountPassword, actorId, archivePassphrase, assertNoSecretCache, backupId, completedDownload,
@@ -52,6 +53,23 @@ describe('actual vault page confirmation workflow', () => {
     // A 409 can also come after the write, so the page does not say that no backup was made.
     expect(alert).toHaveTextContent('Check the backup list before you start another backup.');
     expect(alert).not.toHaveTextContent(/did not make|outcome is unconfirmed/);
+  });
+
+  it.each([
+    ['too short', 'eleven char', 'Must be at least 12 characters'],
+    ['too long', 'x'.repeat(513), 'Must be 512 characters or fewer'],
+  ])('keeps the dialog open and says so when the passphrase is %s', async (_case, passphrase, message) => {
+    fixture.mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'New backup' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create new backup' });
+    fireEvent.change(within(dialog).getByLabelText('Backup name'), { target: { value: 'Owned queued vault' } });
+    fireEvent.click(within(dialog).getByRole('switch', { name: /Full (backup|vault)/ }));
+    fireEvent.change(within(dialog).getByLabelText('Backup passphrase'), { target: { value: passphrase } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create backup' }));
+    expect(await within(dialog).findByText(message)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Start fresh confirmation/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Confirm vault export' })).not.toBeInTheDocument();
+    expect(creations()).toHaveLength(0);
   });
 
   it.each(['local', 'ldap'] as const)('creates through %s confirmation without caching account or archive secrets', async method => {

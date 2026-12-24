@@ -85,7 +85,9 @@ def _loopback_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
         if name.startswith("app.adapters.unifi") and hasattr(module, "validate_controller_host"):
             monkeypatch.setattr(module, "validate_controller_host", lambda host, **_kw: host)
     monkeypatch.setattr("app.core.security_utils.resolve_and_pin_host", lambda host, **_kw: host)
-    monkeypatch.setattr("app.adapters.hikvision.adapter._validate_host_not_ssrf", lambda host: host)
+    monkeypatch.setattr(
+        "app.adapters.hikvision.adapter._validate_host_not_ssrf", lambda host, **_kw: host
+    )
 
 
 def _adapter(vendor: str, port: int) -> Any:

@@ -82,7 +82,7 @@ async def _get_execution_history(
             q = q.where(AutomationExecutionRecord.rule_id == UUID(rule_id))
         except ValueError:
             return {"error": f"Invalid rule_id: {rule_id}"}
-    limit = min(limit, 50)
+    limit = max(1, min(limit, 50))
 
     result = await db.execute(
         q.order_by(AutomationExecutionRecord.triggered_at.desc()).limit(limit)
@@ -125,6 +125,7 @@ register_tool(
         },
         handler=_list_automation_rules,
         permission="automation.rules.read",
+        org_admin=True,
     )
 )
 
@@ -148,5 +149,6 @@ register_tool(
         },
         handler=_get_execution_history,
         permission="automation.rules.read",
+        org_admin=True,
     )
 )

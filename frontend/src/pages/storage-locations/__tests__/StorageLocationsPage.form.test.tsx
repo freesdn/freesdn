@@ -37,6 +37,10 @@ const types = [
     { name: 'controller_id', type: 'controller', controller_type: 'truenas', label: 'TrueNAS Appliance', required: true, placeholder: 'Select a managed TrueNAS' },
     { name: 'dataset_path', type: 'text', label: 'Dataset Path', required: true, default: '/mnt/tank/freesdn-backups' },
   ] },
+  { id: 'sftp', name: 'SFTP', description: '', icon: '', fields: [
+    { name: 'host', type: 'text', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false },
+    { name: 'password', type: 'password', label: 'Password', required: false },
+  ] },
 ];
 const user = (over: Partial<User> = {}) => ({ id: 'u', organization_id: 'o', role: 'org_admin', is_active: true, is_superuser: false,
   is_org_admin: true, mfa_enabled: false, permissions: [], roles: ['org_admin'], username: 'owned', ...over }) as unknown as User;
@@ -85,18 +89,37 @@ it('sets up a TrueNAS location: the appliance is picked by name and the shown de
   await u.type(within(dialog).getByLabelText(/^Name/), 'Basement');
   await u.click(within(dialog).getByRole('combobox', { name: /Storage type/ }));
   await u.click(await screen.findByRole('option', { name: /TrueNAS/ }));
-  expect(await within(dialog).findByLabelText(/Dataset Path/)).toHaveValue('/mnt/tank/freesdn-backups');
+  expect(await within(dialog).findByLabelText(/Dataset path/)).toHaveValue('/mnt/tank/freesdn-backups');
 
   // Without the appliance the form says so instead of creating a location that fails at the first backup.
   await u.click(within(dialog).getByRole('button', { name: 'Create' }));
-  expect(await within(dialog).findByText('TrueNAS Appliance is required')).toBeInTheDocument();
+  expect(await within(dialog).findByText('TrueNAS is required')).toBeInTheDocument();
   expect(created()).toEqual([]);
 
-  await u.click(within(dialog).getByRole('combobox', { name: /TrueNAS Appliance/ }));
+  await u.click(within(dialog).getByRole('combobox', { name: /^TrueNAS/ }));
   await u.click(await screen.findByRole('option', { name: 'Basement NAS' }));
   await u.click(within(dialog).getByRole('button', { name: 'Create' }));
   await waitFor(() => expect(created()).toHaveLength(1));
   expect(created()[0]).toMatchObject({ storage_type: 'truenas', config: { controller_id: NAS, dataset_path: '/mnt/tank/freesdn-backups' } });
+});
+
+it('does not send an optional field that was typed and emptied', async () => {
+  const u = userEvent.setup();
+  mount();
+  await u.click(await screen.findByRole('button', { name: 'Add storage location' }));
+  const dialog = await screen.findByRole('dialog');
+  await u.type(within(dialog).getByLabelText(/^Name/), 'Offsite');
+  await u.click(within(dialog).getByRole('combobox', { name: /Storage type/ }));
+  await u.click(await screen.findByRole('option', { name: /SFTP/ }));
+  await u.type(await within(dialog).findByLabelText(/^Host/), 'backup.example.test');
+  for (const label of [/^Port/, /^Password/]) {
+    await u.type(within(dialog).getByLabelText(label), '22');
+    await u.clear(within(dialog).getByLabelText(label));
+  }
+  await u.click(within(dialog).getByRole('button', { name: 'Create' }));
+  await waitFor(() => expect(created()).toHaveLength(1));
+  expect(created()[0].config).toEqual({ host: 'backup.example.test' });
+  expect(created()[0]).not.toHaveProperty('credentials');
 });
 
 it('saves an edit that leaves the connection settings alone', async () => {
@@ -114,6 +137,20 @@ it('saves an edit that leaves the connection settings alone', async () => {
   // Blank means "keep what is stored", so nothing is sent for it.
   expect(sent).not.toHaveProperty('config');
   expect(sent).not.toHaveProperty('credentials');
+});
+
+it('says that a new address needs the login again, until one is typed', async () => {
+  locations = [location({ storage_type: 'sftp' })];
+  const u = userEvent.setup();
+  mount();
+  fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Edit' }));
+  const dialog = await screen.findByRole('dialog');
+  const host = await within(dialog).findByLabelText(/^Host/);
+  expect(dialog).not.toHaveTextContent('needs the password or access keys again');
+  await u.type(host, 'new.example.test');
+  expect(within(dialog).getByText(/A new address or port needs the password or access keys again/)).toBeInTheDocument();
+  await u.type(within(dialog).getByLabelText(/^Password/), 'x');
+  expect(dialog).not.toHaveTextContent('needs the password or access keys again');
 });
 
 it('names the schedules that lose their destination with the location', async () => {
@@ -167,4 +204,14 @@ it('offers a viewer no change the server refuses, and says who can make it', asy
   expect(screen.getByText(/organization administrator can change storage locations/)).toBeInTheDocument();
   const items = await menu();
   for (const name of ['Edit', 'Delete']) expect(within(items).getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');
+});
+
+it('says why the last test of a location failed, and nothing of it after one that went well', async () => {
+  locations = [
+    location({ last_test_at: '2026-12-22T00:00:00Z', last_test_status: 'failed', last_test_message: 'Permission denied: /mnt/tank' }),
+    location({ id: 'loc-2', name: 'Vault', last_test_at: '2026-12-22T00:00:00Z', last_test_status: 'success', last_test_message: 'Written and read back' }),
+  ];
+  mount();
+  expect(await screen.findByText('The last test failed: Permission denied: /mnt/tank')).toBeInTheDocument();
+  expect(screen.queryByText(/Written and read back/)).toBeNull();
 });

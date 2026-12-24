@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ShieldCheck, ArrowRight } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
@@ -16,11 +17,12 @@ interface SLAComplianceCardProps {
 
 export function SLAComplianceCard({ siteId }: SLAComplianceCardProps) {
   const { t } = useTranslation('enterprise');
-  const { data, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['health', 'sla-summary', { siteId }],
     queryFn: () => slaApi.getSummary({ site_id: siteId }).then((r) => r.data),
     refetchInterval: 60_000,
   });
+  const { data, isLoading, isError } = read;
 
   // Null while no policy has been evaluated (or measured): that is no 0%.
   const compliance = data?.avg_compliance_percent ?? null;
@@ -51,16 +53,13 @@ export function SLAComplianceCard({ siteId }: SLAComplianceCardProps) {
         </CardTitle>
       </CardHeader>
       <CardContent>
+        <ReadProblem read={read} message={t('SLAComplianceCard.error')} className="mb-3" />
         {isLoading ? (
           <div className="space-y-3">
             <Skeleton className="h-20" />
             <Skeleton className="h-6 w-2/3" />
           </div>
-        ) : isError ? (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('SLAComplianceCard.error')}
-          </div>
-        ) : (
+        ) : isError && !data ? null : (
           <div className="space-y-4">
             <div className={cn('rounded-xl p-4 text-center', complianceBg)}>
               <span className={cn('text-4xl font-bold tabular-nums', complianceColor)}>

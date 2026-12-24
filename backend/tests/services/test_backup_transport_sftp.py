@@ -84,7 +84,10 @@ def sftp_peer(tmp_path, monkeypatch):
             return handle
 
         def remove(self, path):
-            self.local(path).unlink()
+            try:
+                self.local(path).unlink()
+            except OSError as exc:
+                return paramiko.SFTPServer.convert_errno(exc.errno)
             return paramiko.SFTP_OK
 
         def rename(self, oldpath, newpath):
@@ -175,3 +178,57 @@ async def test_real_sftp_size_bound(sftp_peer, monkeypatch):
     monkeypatch.setattr("app.services.backup.MAX_BACKUP_IMPORT_BYTES", 10)
     with pytest.raises(StorageConfigurationError, match="size limit"):
         await SFTPStorageBackend(sftp_peer.config).load("/backups/file")
+
+
+async def test_backups_are_read_after_the_server_got_another_address(sftp_peer):
+    """E919: the stored URL had the server's address of that day. After a new one, by DNS or
+    by an edit of the location, no older backup could be restored, checked or deleted."""
+    data = b"vault-content"
+    path = await SFTPStorageBackend(sftp_peer.config).save("test", data, "backup.fsdn")
+    port = sftp_peer.config["port"]
+    assert path.startswith(f"sftp://backup.test:{port}/backups/")
+
+    moved = SFTPStorageBackend({**sftp_peer.config, "host": "moved.test"})
+    written_before = path.replace("backup.test", "8.8.8.8")
+    for stored in (path, written_before):
+        assert await moved.load(stored) == data
+        assert await moved.exists(stored)
+        assert await moved.get_size(stored) == len(data)
+    assert await moved.delete(written_before)
+    assert await moved.exists(path) is False
+
+
+@pytest.mark.parametrize("host", ["8.8.8.8", "the location's own"])
+async def test_a_missing_file_is_not_reported_as_deleted(sftp_peer, host):
+    """E919: a record goes only when its file is known to be gone. A server that was replaced
+    has none of the older ones, whether it has the same name or another."""
+    backend = SFTPStorageBackend(sftp_peer.config)
+    if host != "8.8.8.8":
+        host = sftp_peer.config["host"]
+    with pytest.raises(FileNotFoundError):
+        await backend.delete(f"sftp://{host}:{sftp_peer.config['port']}/backups/a/one.fsdn")
+
+
+@pytest.mark.parametrize(
+    "locator",
+    [
+        "sftp://10.0.0.5:{port}/backups/file",
+        "sftp://127.0.0.2:{port}/backups/file",
+        "sftp://169.254.169.254:{port}/backups/file",
+        "sftp://8.8.8.8/backups/file",
+        "sftp://8.8.8.8:1/backups/file",
+        "ftps://8.8.8.8:{port}/backups/file",
+        "sftp://user@8.8.8.8:{port}/backups/file",
+        "sftp://8.8.8.8:{port}/backups/file?x=1",
+        "sftp://8.8.8.8:{port}/backups/file#x",
+        "sftp://8.8.8.8:{port}/etc/passwd",
+        "sftp://8.8.8.8:{port}/backups/../etc/passwd",
+        "sftp://earlier.test:{port}/backups2/file",
+    ],
+)
+async def test_a_locator_of_another_host_is_bound_as_strictly(sftp_peer, locator):
+    """E919: the same scheme and port, no login, query or fragment, and under the root."""
+    backend = SFTPStorageBackend(sftp_peer.config)
+    with pytest.raises(StorageConfigurationError):
+        await backend.load(locator.format(port=sftp_peer.config["port"]))
+    assert not sftp_peer.authentications

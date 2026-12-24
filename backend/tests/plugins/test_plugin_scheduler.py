@@ -397,6 +397,24 @@ async def test_a_raising_schedule_is_recorded_not_swallowed(stub_session):
     assert "the controller said no" in (last.error or "")
 
 
+async def test_a_timeout_of_the_plugins_own_is_told_apart(stub_session):
+    """E1026: a request of the run that timed out at once was recorded as the run's time
+    limit, "exceeded 300s"."""
+    from app.plugins.scheduler import PluginScheduler
+
+    class Runtime:
+        async def scheduled_scan(self):
+            raise TimeoutError("the licence server did not answer")
+
+    stub_session(None)
+    scheduler = PluginScheduler()
+    scheduler._redis = None
+    await scheduler._run(Runtime(), _key(), _schedule())
+
+    last = scheduler._stats[_key().tuple()].last
+    assert (last.status, last.error) == ("error", "TimeoutError: the licence server did not answer")
+
+
 async def test_a_disabled_schedule_leaves_no_run_record(stub_session):
     """
     ``enabled: false`` with ``last_run: null`` is unambiguous. Recording a
@@ -459,7 +477,8 @@ def test_the_scheduler_stops_before_plugins_do():
     src = (root / "app" / "main.py").read_text(encoding="utf-8")
     shutdown = src.split("    # Shutdown", 1)[1]
     assert "plugin_scheduler.stop()" in shutdown
-    assert shutdown.index("plugin_scheduler.stop()") < shutdown.index("plugin_loader.get_active()")
+    plugins_stop = shutdown.index("plugin_loader.stop_all_plugins()")
+    assert shutdown.index("plugin_scheduler.stop()") < plugins_stop
 
 
 def test_the_scheduler_is_its_own_subsystem():

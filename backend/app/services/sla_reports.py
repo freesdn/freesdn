@@ -12,7 +12,7 @@ summary data.  Optionally renders to PDF/CSV.
 import csv
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -560,10 +560,20 @@ class SLAReportGenerator:
             "enabled",
             "next_run_at",
         }
-        retimed = any(
-            k in {"frequency", "day_of_week", "day_of_month", "timezone", "time_of_day"}
-            for k in data
-        )
+        timing_fields = {"frequency", "day_of_week", "day_of_month", "timezone", "time_of_day"}
+        timing_before = self._timing(schedule)
+        was_enabled = schedule.enabled
+        # A run that came due while the schedule was on, or since it was paused for an error,
+        # is still to be made. One missed while a person had it switched off is not.
+        still_due = was_enabled or schedule.execution_error is not None
+        now = datetime.now(UTC)
+        missed = still_due and schedule.next_run_at is not None and schedule.next_run_at <= now
+        missed_period = self._period_due(schedule, now) if missed else None
+        # What the next run was to cover, once a report was made: what lies before it is
+        # made, or was not planned.
+        planned, planned_run, made_at = None, schedule.next_run_at, schedule.last_generated_at
+        if made_at is not None and planned_run is not None:
+            planned = self._period_due(schedule, planned_run)
         for key, value in data.items():
             if key in allowed_fields:
                 if key == "sla_policy_ids":
@@ -573,17 +583,79 @@ class SLAReportGenerator:
         # Changing the cadence has to move the next fire time, or the edit is
         # cosmetic. Also recompute when a schedule is re-enabled or has never
         # had one -- the second case heals rows created before schedules got a
-        # first fire time at all.
+        # first fire time at all. The page sends the whole form, so a timing value
+        # that was sent is not one that changed: saving or approving a paused
+        # schedule moved its missed run on, and that period's report was never
+        # made (E899). Nor does one that changed drop a missed run whose report the new
+        # timing would have made by now too: its next run makes the one after. A run whose
+        # period ends before the planned one begins is skipped: moved from the 1st to the
+        # 15th, a monthly schedule made the same month's report again.
+        # So is one of an emptied next run: computed without that look at the last report, the
+        # same month came again (E1020).
+        # Computed all the same, which refuses an invalid stored timing.
         if data.get("next_run_at") is None and (
-            schedule.next_run_at is None or retimed or data.get("enabled") is True
+            schedule.next_run_at is None
+            or not timing_fields.isdisjoint(data)
+            or data.get("enabled") is True
         ):
-            schedule.next_run_at = self._compute_next_run(schedule, datetime.now(UTC))
+            next_run = self._compute_next_run(schedule, now)
+            retimed = self._timing(schedule) != timing_before and (
+                missed_period is None or self._period_due(schedule, now) != missed_period
+            )
+            emptied = schedule.next_run_at is None
+            moved = retimed or emptied
+            made_on = None
+            if moved and planned and made_at and planned[0] == schedule.frequency:
+                # No run before the planned period begins has a period that ends after that.
+                # Looked at one by one from today on, a first run set for the year 9999 kept
+                # the worker busy, and every request with it (E988).
+                zone = ReportCalendar.from_schedule(schedule).timezone
+                # No column has the end of its week: after two moves, days can be in no report.
+                made_on = made_at.astimezone(zone).date()
+                if emptied:  # a far run that a person had set counts no more
+                    planned = (planned[0], min(planned[1], made_on), planned[2])
+                begins = datetime.combine(planned[1], time.min, zone)
+                next_run = self._compute_next_run(schedule, max(now, begins))
+            while moved and planned and (due := self._period_due(schedule, next_run)):
+                if due[0] != planned[0] or due[2] > planned[1]:
+                    break
+                next_run = self._compute_next_run(schedule, next_run)
+            # A month or quarter that was planned and lies before the first one of the new
+            # timing would be in no report: moved from the 20th to the 5th on 10 December, the
+            # next run was January's and November had none. The planned run is made first
+            # (E989), unless it passed while a person had the schedule switched off. Not of a
+            # schedule that never ran. A week begins on another day then: moved from Monday to
+            # Wednesday on a Saturday, two days were in no report (E1020), and the planned run
+            # makes the week they are in, unless that one may be made already.
+            due = self._period_due(schedule, next_run)
+            if (
+                moved
+                and planned
+                and due
+                and due[0] == planned[0]
+                and due[1] > planned[1]
+                and planned_run is not None
+                and planned_run < next_run
+                and (still_due or planned_run > now)
+            ):
+                kept = self._period_due(schedule, max(planned_run, now))
+                if due[0] != "weekly" or (kept and made_on and kept[2] > made_on):
+                    next_run = planned_run
+            if (
+                schedule.next_run_at is None
+                or retimed
+                or (schedule.next_run_at <= now and not still_due)
+            ):
+                schedule.next_run_at = next_run
 
         if current_user is not None:
             schedule.execution_scope = await capture_schedule_approval(
                 self.db, current_user, schedule.organization_id, schedule.sla_policy_ids
             )
-            schedule.execution_error = None
+            # A paused schedule saved without being switched on stays paused, and keeps
+            # why: that is what tells its missed run from one a person switched off.
+            if was_enabled or schedule.enabled:
+                schedule.execution_error = None
             schedule.updated_by = current_user.id
         if schedule.delivery_enabled and current_user is None:
             raise ReportDeliveryError("delivery_approval_required")
@@ -655,7 +727,11 @@ class SLAReportGenerator:
                         period_start=period_start,
                         period_end=period_end,
                         policy_ids=policy_ids,
-                        title=f"{schedule.name[:242]} — {now.strftime('%Y-%m-%d')}",
+                        # The schedule's own date: around its midnight UTC has another (E907).
+                        title=(
+                            f"{schedule.name[:242]} - "
+                            f"{now.astimezone(calendar.timezone).strftime('%Y-%m-%d')}"
+                        ),
                         generated_by=actor.id,
                     )
                     await enqueue_notices(self.db, schedule, report)
@@ -682,6 +758,34 @@ class SLAReportGenerator:
         if reports:
             logger.info("Generated %d scheduled SLA reports", len(reports))
         return reports
+
+    @staticmethod
+    def _timing(schedule: SLAReportSchedule) -> tuple[Any, ...]:
+        """The values that decide when a schedule runs: an unset one as the calendar reads
+        it (:meth:`ReportCalendar.from_schedule`), and only the day its frequency uses."""
+        weekly = schedule.frequency == "weekly"
+        day = (schedule.day_of_week or 0) if weekly else (schedule.day_of_month or 1)
+        return (
+            schedule.frequency,
+            day,
+            schedule.timezone or "UTC",
+            schedule.time_of_day or "09:00",
+        )
+
+    @staticmethod
+    def _period_due(schedule: SLAReportSchedule, now: datetime) -> tuple[Any, ...] | None:
+        """What a report made now covers: its frequency, and the dates it starts and ends
+        at in the schedule's own time zone, so that a month stays the same month in
+        another one. None when the timing is invalid."""
+        try:
+            calendar = ReportCalendar.from_schedule(schedule)
+            period = calendar.report_period(now)
+        except ScheduleTimingError:
+            return None
+        return (
+            schedule.frequency,
+            *(edge.astimezone(calendar.timezone).date() for edge in period),
+        )
 
     @staticmethod
     def _compute_next_run(

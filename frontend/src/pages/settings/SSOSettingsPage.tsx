@@ -43,6 +43,7 @@ import {
   FlaskConical,
   RefreshCw,
 } from 'lucide-react';
+import { ROLE_LEVELS, assignableRolesFor } from '@/pages/users/roleLevels';
 import { cn } from '@/lib/utils';
 import { TableScroller } from '@/components/ui/table';
 
@@ -77,6 +78,8 @@ interface FormData {
   // Behavior
   auto_create_users: boolean;
   default_role: string;
+  /** The stored one, while a provider is edited. */
+  saved_default_role?: string;
 }
 
 /** The filter the server uses when none is stored (`SSOProviderBase.ldap_user_search_filter`). */
@@ -149,6 +152,9 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
   const [error, setError] = useState('');
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState<FormData>(emptyForm);
+  // "Admin" was offered to an organization admin too, and refused; "Site admin" was missing.
+  const roleChoices = Array.from(new Set([form.default_role, form.saved_default_role ?? form.default_role, ...assignableRolesFor(user?.role)]))
+    .sort((a, b) => (ROLE_LEVELS[a] ?? 0) - (ROLE_LEVELS[b] ?? 0));
 
   const loadProviders = useCallback(async () => {
     setLoading(true);
@@ -203,6 +209,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       ldap_ca_cert: '', // The reply does not say whether one is stored
       auto_create_users: p.jit_provisioning ?? true,
       default_role: p.default_role || 'viewer',
+      saved_default_role: p.default_role,
     });
     setError('');
     setEditId(p.id);
@@ -220,8 +227,9 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         protocol: form.protocol,
         status: form.is_enabled ? 'active' : form.saved_status === 'testing' ? 'testing' : 'inactive',
         jit_provisioning: form.auto_create_users,
-        default_role: form.default_role,
       };
+      // The server refuses a role that is not below the caller's own, also one that was there before and stays.
+      if (!editId || form.default_role !== form.saved_default_role) payload.default_role = form.default_role;
 
       // SSOProviderCreate requires organization_id; the create endpoint scopes
       // it to the current user's org. Include it so 'Add Provider' doesn't 422.
@@ -229,16 +237,20 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         payload.organization_id = user.organization_id;
       }
 
+      // An emptied field that has a stored value goes as null; left out, the server keeps the old one.
+      const stored = editId ? providers.find((p) => p.id === editId) : undefined;
+      const orCleared = (text: string, before: string | null | undefined) => text.trim() || (before ? null : undefined);
+
       if (form.protocol === 'oidc') {
         payload.oidc_client_id = form.client_id;
         if (form.client_secret) payload.oidc_client_secret = form.client_secret;
         payload.oidc_issuer = form.issuer_url;
         payload.oidc_discovery_url = form.discovery_url.trim() || null;
-        payload.oidc_scopes = form.scopes || undefined;
+        payload.oidc_scopes = orCleared(form.scopes, stored?.oidc_scopes);
       } else if (form.protocol === 'saml') {
         payload.saml_entity_id = form.entity_id;
         payload.saml_sso_url = form.sso_url;
-        payload.saml_slo_url = form.slo_url || undefined;
+        payload.saml_slo_url = orCleared(form.slo_url, stored?.saml_slo_url);
         if (form.certificate) payload.saml_certificate = form.certificate;
       } else if (form.protocol === 'ldap') {
         payload.ldap_url = form.ldap_url;
@@ -246,10 +258,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         payload.ldap_bind_dn = form.ldap_bind_dn;
         if (form.ldap_bind_password) payload.ldap_bind_password = form.ldap_bind_password;
         // Empty means the server's default; a provider that has none stored is left as it is.
-        const storedFilter = editId ? providers.find((p) => p.id === editId)?.ldap_user_search_filter : null;
-        const filter = form.ldap_user_filter.trim();
-        if (filter) payload.ldap_user_search_filter = filter;
-        else if (storedFilter) payload.ldap_user_search_filter = null;
+        payload.ldap_user_search_filter = orCleared(form.ldap_user_filter, stored?.ldap_user_search_filter);
         payload.ldap_use_tls = form.ldap_use_ssl;
         if (form.ldap_ca_cert.trim()) payload.ldap_tls_ca_cert = form.ldap_ca_cert.trim();
       }
@@ -660,11 +669,14 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="viewer">{t('SSOSettingsPage.roles.viewer')}</SelectItem>
-                <SelectItem value="operator">{t('SSOSettingsPage.roles.operator')}</SelectItem>
-                <SelectItem value="org_admin">{t('SSOSettingsPage.roles.admin')}</SelectItem>
+                {roleChoices.map((role) => (
+                  <SelectItem key={role} value={role}>{t(`SSOSettingsPage.roles.${role}`)}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
+            {form.default_role === 'site_admin' && (
+              <p className="text-xs text-muted-foreground">{t('SSOSettingsPage.provisioning.siteAdminHint')}</p>
+            )}
           </div>
         </fieldset>
 

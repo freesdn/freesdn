@@ -11,8 +11,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, Archive, Download, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { useMayWrite } from '@/components/auth/writeAccess';
-import { useAuthStore } from '@/stores/authStore';
+import { useMayExportConfig, useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -66,7 +65,7 @@ export function GatewayBackupsTab({
   // The server's own rule for a change here (modules/firewall/gateway_api.py).
   const mayWrite = useMayWrite('firewall.manage_rules');
   // The configuration file is for super admins: it holds every secret of the gateway.
-  const mayDownload = useAuthStore((s) => !s.user || (s.user.role === 'super_admin' && s.hasPermission('controller:write')));
+  const mayDownload = useMayExportConfig();
   const notSupported = useGatewayNotSupported();
   // Revert confirmation, destructive overwrite of running config.
   const [pendingRevert, setPendingRevert] = useState<{ filename: string; inventory: GatewayBackupMetadata[] } | null>(null);
@@ -141,72 +140,75 @@ export function GatewayBackupsTab({
       </Card>
 
       {/* ─── Config Diff ──────────────────────────────────────── */}
-      <Card className="border-border/50">
-        <CardHeader className="pb-4">
-          <CardTitle className="flex items-center gap-2"><Activity className="h-4 w-4" /> {t('GatewayBackupsTab.diff.title')}</CardTitle>
-          <CardDescription>{t('GatewayBackupsTab.diff.description')}</CardDescription>
-        </CardHeader>
-        {configDiffLoading ? (
-          <CardContent><div className="flex items-center gap-2 text-muted-foreground"><RefreshCw className="h-4 w-4 animate-spin" /> {t('GatewayBackupsTab.diff.generating')}</div></CardContent>
-        ) : (() => {
-          const diff = configDiffData?.data;
-          const comparable = !configDiffError
-            && diff?.comparison_available === true
-            && typeof diff.has_changes === 'boolean'
-            && Array.isArray(diff.diff_lines)
-            && diff.diff_lines.every((line: unknown) => typeof line === 'string')
-            && diff.has_changes === (diff.diff_lines.length > 0)
-            && Number.isInteger(diff.current_size) && diff.current_size > 0
-            && Number.isInteger(diff.backup_size) && diff.backup_size > 0;
-          if (notSupported('config-diff')) return <CardContent>{notSupported('config-diff')}</CardContent>;
-          if (!comparable) {
+      {/* Not asked and not shown without the right: the refusal read like a gateway that did not answer. */}
+      {mayDownload && (
+        <Card className="border-border/50">
+          <CardHeader className="pb-4">
+            <CardTitle className="flex items-center gap-2"><Activity className="h-4 w-4" /> {t('GatewayBackupsTab.diff.title')}</CardTitle>
+            <CardDescription>{t('GatewayBackupsTab.diff.description')}</CardDescription>
+          </CardHeader>
+          {configDiffLoading ? (
+            <CardContent><div className="flex items-center gap-2 text-muted-foreground"><RefreshCw className="h-4 w-4 animate-spin" /> {t('GatewayBackupsTab.diff.generating')}</div></CardContent>
+          ) : (() => {
+            const diff = configDiffData?.data;
+            const comparable = !configDiffError
+              && diff?.comparison_available === true
+              && typeof diff.has_changes === 'boolean'
+              && Array.isArray(diff.diff_lines)
+              && diff.diff_lines.every((line: unknown) => typeof line === 'string')
+              && diff.has_changes === (diff.diff_lines.length > 0)
+              && Number.isInteger(diff.current_size) && diff.current_size > 0
+              && Number.isInteger(diff.backup_size) && diff.backup_size > 0;
+            if (notSupported('config-diff')) return <CardContent>{notSupported('config-diff')}</CardContent>;
+            if (!comparable) {
+              return (
+                <CardContent className="space-y-3">
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {t('GatewayBackupsTab.diff.unavailable', {
+                      defaultValue: 'Comparison unavailable. Both configuration documents must be retrieved successfully; no conclusion about changes can be made.',
+                    })}
+                  </p>
+                  {onRetryConfigDiff && (
+                    <Button variant="outline" size="sm" onClick={onRetryConfigDiff}>
+                      <RefreshCw className="h-4 w-4 mr-1" />
+                      {t('GatewayBackupsTab.diff.retry', { defaultValue: 'Retry comparison' })}
+                    </Button>
+                  )}
+                </CardContent>
+              );
+            }
             return (
               <CardContent className="space-y-3">
-                <p role="status" className="text-sm text-muted-foreground">
-                  {t('GatewayBackupsTab.diff.unavailable', {
-                    defaultValue: 'Comparison unavailable. Both configuration documents must be retrieved successfully; no conclusion about changes can be made.',
-                  })}
-                </p>
-                {onRetryConfigDiff && (
-                  <Button variant="outline" size="sm" onClick={onRetryConfigDiff}>
-                    <RefreshCw className="h-4 w-4 mr-1" />
-                    {t('GatewayBackupsTab.diff.retry', { defaultValue: 'Retry comparison' })}
-                  </Button>
+                <div className="flex items-center gap-4 text-sm">
+                  <Badge variant={diff.has_changes ? 'destructive' : 'default'}>{diff.has_changes ? t('GatewayBackupsTab.diff.changesDetected') : t('GatewayBackupsTab.diff.noChanges')}</Badge>
+                  {diff.summary && <span className="text-muted-foreground">{diff.summary}</span>}
+                </div>
+                {typeof diff.compared_with?.filename === 'string' && (
+                  <p className="text-sm text-muted-foreground">
+                    {t('GatewayBackupsTab.diff.comparedWith', {
+                      timestamp: diff.compared_with.timestamp || '-',
+                      description: diff.compared_with.description || diff.compared_with.filename,
+                      defaultValue: 'Compared with the configuration saved {{timestamp}}: {{description}}',
+                    })}
+                  </p>
+                )}
+                {diff.diff_lines && diff.diff_lines.length > 0 && (
+                  <pre className="text-xs bg-muted p-3 rounded-lg overflow-auto max-h-[400px] font-mono">
+                    {diff.diff_lines.map((line: string, i: number) => (
+                      <div key={i} className={
+                        line.startsWith('+') && !line.startsWith('+++') ? 'text-success' :
+                        line.startsWith('-') && !line.startsWith('---') ? 'text-destructive' :
+                        line.startsWith('@@') ? 'text-info' :
+                        'text-muted-foreground'
+                      }>{line}</div>
+                    ))}
+                  </pre>
                 )}
               </CardContent>
             );
-          }
-          return (
-            <CardContent className="space-y-3">
-              <div className="flex items-center gap-4 text-sm">
-                <Badge variant={diff.has_changes ? 'destructive' : 'default'}>{diff.has_changes ? t('GatewayBackupsTab.diff.changesDetected') : t('GatewayBackupsTab.diff.noChanges')}</Badge>
-                {diff.summary && <span className="text-muted-foreground">{diff.summary}</span>}
-              </div>
-              {typeof diff.compared_with?.filename === 'string' && (
-                <p className="text-sm text-muted-foreground">
-                  {t('GatewayBackupsTab.diff.comparedWith', {
-                    timestamp: diff.compared_with.timestamp || '-',
-                    description: diff.compared_with.description || diff.compared_with.filename,
-                    defaultValue: 'Compared with the configuration saved {{timestamp}}: {{description}}',
-                  })}
-                </p>
-              )}
-              {diff.diff_lines && diff.diff_lines.length > 0 && (
-                <pre className="text-xs bg-muted p-3 rounded-lg overflow-auto max-h-[400px] font-mono">
-                  {diff.diff_lines.map((line: string, i: number) => (
-                    <div key={i} className={
-                      line.startsWith('+') && !line.startsWith('+++') ? 'text-success' :
-                      line.startsWith('-') && !line.startsWith('---') ? 'text-destructive' :
-                      line.startsWith('@@') ? 'text-info' :
-                      'text-muted-foreground'
-                    }>{line}</div>
-                  ))}
-                </pre>
-              )}
-            </CardContent>
-          );
-        })()}
-      </Card>
+          })()}
+        </Card>
+      )}
 
       {/* Revert Backup Confirmation */}
       <AlertDialog open={canRevert} onOpenChange={(o) => { if (!o) setPendingRevert(null); }}>

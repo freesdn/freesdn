@@ -20,6 +20,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -87,13 +88,13 @@ async function stageHotspotChange(
 }
 
 interface VoucherForm {
-  count: string;
-  expire_minutes: string;
-  quota: string;
+  count: number;
+  expire_minutes: number;
+  quota: number;
   note: string;
 }
 
-const BLANK_VOUCHER: VoucherForm = { count: '1', expire_minutes: '480', quota: '1', note: '' };
+const BLANK_VOUCHER: VoucherForm = { count: 1, expire_minutes: 480, quota: 1, note: '' };
 
 type HotspotOp =
   | { kind: 'create-voucher'; form: VoucherForm }
@@ -132,9 +133,9 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
       if (op.kind === 'create-voucher') {
         return stageHotspotChange(controllerId, 'unifi.hotspot.create_voucher', 'create', {
           site,
-          count: Number(op.form.count) || 1,
-          expire_minutes: Number(op.form.expire_minutes) || 480,
-          quota: Number(op.form.quota) || 1,
+          count: op.form.count,
+          expire_minutes: op.form.expire_minutes,
+          quota: op.form.quota,
           note: op.form.note.trim() || undefined,
         });
       }
@@ -210,7 +211,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
         <div className="flex items-center gap-2">
           <Label className="text-xs">{t('UniFiHotspotTab.fields.kind')}</Label>
           <Select value={recordKind} onValueChange={(v) => setRecordKind(v as HotspotKind)}>
-            <SelectTrigger aria-label={t('UniFiHotspotTab.fields.kind')} className="w-44 text-sm">
+            <SelectTrigger aria-label={t('UniFiHotspotTab.fields.kind')} className="w-auto min-w-[176px] max-w-[280px] text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -231,12 +232,11 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
                 <Label htmlFor="hs-count" className="text-xs">
                   {t('UniFiHotspotTab.fields.count')}
                 </Label>
-                <Input
+                <IntegerInput
                   id="hs-count"
-                  type="number"
                   min={1}
                   value={voucher.count}
-                  onChange={(e) => setVoucher((f) => ({ ...f, count: e.target.value }))}
+                  onValueChange={(n) => setVoucher((v) => ({ ...v, count: n }))}
                   className="text-sm"
                 />
               </div>
@@ -244,14 +244,11 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
                 <Label htmlFor="hs-expire" className="text-xs">
                   {t('UniFiHotspotTab.fields.expireMinutes')}
                 </Label>
-                <Input
+                <IntegerInput
                   id="hs-expire"
-                  type="number"
                   min={1}
                   value={voucher.expire_minutes}
-                  onChange={(e) =>
-                    setVoucher((f) => ({ ...f, expire_minutes: e.target.value }))
-                  }
+                  onValueChange={(n) => setVoucher((v) => ({ ...v, expire_minutes: n }))}
                   className="text-sm"
                 />
               </div>
@@ -259,12 +256,11 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
                 <Label htmlFor="hs-quota" className="text-xs">
                   {t('UniFiHotspotTab.fields.quota')}
                 </Label>
-                <Input
+                <IntegerInput
                   id="hs-quota"
-                  type="number"
                   min={1}
                   value={voucher.quota}
-                  onChange={(e) => setVoucher((f) => ({ ...f, quota: e.target.value }))}
+                  onValueChange={(n) => setVoucher((v) => ({ ...v, quota: n }))}
                   className="text-sm"
                 />
               </div>

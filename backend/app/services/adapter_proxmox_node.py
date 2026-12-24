@@ -373,7 +373,8 @@ class GatewayProxmoxNodeService(GatewayServiceBase):
                             f"{service_raw!r} is catastrophic (can break quorum, "
                             "freeze the cluster config filesystem, or trip HA "
                             "fencing); re-apply with confirmed=true "
-                            "(the Pending-Changes drawer's typed-APPLY step)"
+                            "(the Pending-Changes drawer's typed-APPLY step)",
+                            confirm_with="confirmed",
                         )
                     return await method(node, service_raw, action, force=True)
 

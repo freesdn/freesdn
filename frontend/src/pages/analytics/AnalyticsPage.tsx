@@ -73,6 +73,7 @@ import { cn } from '@/lib/utils';
 import { analyticsApi, type EnterpriseAnalytics } from '@/lib/api';
 import { resourceTypeText, statusText } from '@/lib/statusText';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { clientsOnlineBy } from '@/lib/clientCounts';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useAuthStore } from '@/stores/authStore';
@@ -381,7 +382,7 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
   const typeData = useMemo(
     () =>
       Object.entries(fleet.by_type)
-        .map(([type, counts]) => ({ type: typeLabel(type), ...counts }))
+        .map(([type, counts]) => ({ type: typeLabel(type), ...counts, other: Math.max(0, counts.total - counts.online - counts.offline) }))
         .sort((a, b) => b.total - a.total),
     [fleet.by_type],
   );
@@ -402,6 +403,8 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
   );
   // A site without devices has no bar; without a word it would look like 0%.
   const unratedSites = siteData.filter((s) => s.health === null).map((s) => s.name).join(', ');
+
+  const activeIncidents = d.incidents.open + d.incidents.investigating + (d.incidents.mitigating ?? 0);
 
   const headlineStats: StatItem[] = [
     {
@@ -437,9 +440,9 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
     },
     {
       title: t('AnalyticsPage.overview.stats.activeIncidents'),
-      value: d.incidents.open + d.incidents.investigating,
+      value: activeIncidents,
       icon: AlertTriangle,
-      variant: d.incidents.open > 0 ? 'warning' : 'success',
+      variant: activeIncidents > 0 ? 'warning' : 'success',
       // An older server, which names nothing here, counts incidents for the whole organization while a site is selected.
       description: siteSelected && (d.organization_wide?.some((name) => name.startsWith('incidents.')) ?? true)
         ? t('AnalyticsPage.allSitesShort')
@@ -477,10 +480,12 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
       value: `${d.ports.up}/${d.ports.total}`,
       icon: Cable,
       variant: d.ports.down > 0 ? 'warning' : 'success',
-      description: t('AnalyticsPage.overview.stats.portHealthDesc', { count: d.ports.total_errors,
-        down: d.ports.down,
-        errors: d.ports.total_errors,
-      }),
+      description: d.ports.total_errors == null
+        ? t('AnalyticsPage.overview.stats.portHealthDescNoCount', { down: d.ports.down })
+        : t('AnalyticsPage.overview.stats.portHealthDesc', { count: d.ports.total_errors,
+          down: d.ports.down,
+          errors: d.ports.total_errors,
+        }),
     },
   ];
 
@@ -570,7 +575,8 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
                 />
                 <Tooltip contentStyle={tooltipStyle} />
                 <Bar dataKey="online" name={t('AnalyticsPage.overview.online')} stackId="a" fill={COLORS.success} />
-                <Bar dataKey="offline" name={t('AnalyticsPage.overview.offline')} stackId="a" fill={COLORS.danger} radius={[0, 4, 4, 0]} />
+                <Bar dataKey="offline" name={t('AnalyticsPage.overview.offline')} stackId="a" fill={COLORS.danger} />
+                <Bar dataKey="other" name={t('AnalyticsPage.overview.otherStatus')} stackId="a" fill={COLORS.muted} />
                 <Legend
                   wrapperStyle={{ fontSize: 11 }}
                   formatter={(value) => <span className="text-muted-foreground">{value}</span>}
@@ -754,9 +760,12 @@ function InsightsTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
       items.push({ name: t('AnalyticsPage.insights.incidentStatus.open'), value: d.incidents.open, color: COLORS.danger });
     if (d.incidents.investigating)
       items.push({ name: t('AnalyticsPage.insights.incidentStatus.investigating'), value: d.incidents.investigating, color: COLORS.warning });
+    const mitigating = d.incidents.mitigating ?? 0;
+    if (mitigating)
+      items.push({ name: t('AnalyticsPage.insights.incidentStatus.mitigating'), value: mitigating, color: COLORS.info });
     if (d.incidents.resolved)
       items.push({ name: t('AnalyticsPage.insights.incidentStatus.resolved'), value: d.incidents.resolved, color: COLORS.success });
-    const other = d.incidents.total - d.incidents.open - d.incidents.investigating - d.incidents.resolved;
+    const other = d.incidents.total - d.incidents.open - d.incidents.investigating - mitigating - d.incidents.resolved;
     if (other > 0) items.push({ name: t('AnalyticsPage.insights.incidentStatus.other'), value: other, color: COLORS.muted });
     return items;
   }, [d.incidents, t]);
@@ -900,17 +909,17 @@ function InsightsTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
 function WifiTab({ d }: { d: EnterpriseAnalytics }) {
   const { t } = useTranslation('analytics');
   const c = d.clients;
-  const wireless = c.band_2g + c.band_5g + c.band_6g;
+  const { wireless, wired, bandUnknown } = clientsOnlineBy(c);
 
   const bandData = useMemo(() => {
     const items: Array<{ name: string; value: number; color: string }> = [];
     if (c.band_2g) items.push({ name: '2.4 GHz', value: c.band_2g, color: COLORS.warning });
     if (c.band_5g) items.push({ name: '5 GHz', value: c.band_5g, color: COLORS.primary });
     if (c.band_6g) items.push({ name: '6 GHz', value: c.band_6g, color: COLORS.accent });
-    const wired = c.total - wireless;
+    if (bandUnknown) items.push({ name: t('AnalyticsPage.common.bandUnknown'), value: bandUnknown, color: COLORS.secondary });
     if (wired > 0) items.push({ name: t('AnalyticsPage.common.wired'), value: wired, color: COLORS.muted });
     return items;
-  }, [c, wireless, t]);
+  }, [c, wired, bandUnknown, t]);
 
   const signalData = useMemo(() => {
     const order = ['excellent', 'good', 'fair', 'weak', 'poor'];
@@ -948,12 +957,10 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
       (c.signal_distribution['excellent'] || 0) + (c.signal_distribution['good'] || 0);
     const qualityScore = Math.round((excellentGood / wireless) * 100);
     const bandDiversityScore = Math.round(((c.band_5g + c.band_6g) / wireless) * 100);
-    const onlineScore = c.total > 0 ? Math.round((c.online / c.total) * 100) : 0;
     return [
       { subject: t('AnalyticsPage.wifi.radar.signalStrength'), A: Math.round(sigScore) },
       { subject: t('AnalyticsPage.wifi.radar.signalQuality'), A: qualityScore },
       { subject: t('AnalyticsPage.wifi.radar.bandDiversity'), A: bandDiversityScore },
-      { subject: t('AnalyticsPage.wifi.radar.connectivity'), A: onlineScore },
     ];
   }, [c, wireless, t]);
 
@@ -963,7 +970,7 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
       value: wireless,
       icon: Wifi,
       variant: 'primary',
-      description: t('AnalyticsPage.wifi.stats.ofTotal', { total: c.total }),
+      description: t('AnalyticsPage.wifi.stats.ofTotal', { total: c.online }),
     },
     {
       title: t('AnalyticsPage.wifi.stats.avgSignal'),
@@ -993,9 +1000,9 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
         <ChartCard
           title={t('AnalyticsPage.wifi.bandDistribution.title')}
           description={t('AnalyticsPage.wifi.bandDistribution.description')}
-          isEmpty={c.total === 0}
+          isEmpty={c.online === 0}
         >
-          <MiniPie data={bandData} total={c.total} label={t('AnalyticsPage.common.clients')} />
+          <MiniPie data={bandData} total={c.online} label={t('AnalyticsPage.common.clients')} />
         </ChartCard>
 
         <ChartCard
@@ -1079,8 +1086,7 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
 function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
   const { t } = useTranslation('analytics');
   const c = d.clients;
-  const wireless = c.band_2g + c.band_5g + c.band_6g;
-  const wired = Math.max(0, c.total - wireless);
+  const { wireless, wired, bandUnknown } = clientsOnlineBy(c);
 
   const connData = useMemo(
     () => [
@@ -1095,8 +1101,9 @@ function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
     if (c.band_2g) items.push({ name: '2.4 GHz', value: c.band_2g, color: COLORS.warning });
     if (c.band_5g) items.push({ name: '5 GHz', value: c.band_5g, color: COLORS.primary });
     if (c.band_6g) items.push({ name: '6 GHz', value: c.band_6g, color: COLORS.accent });
+    if (bandUnknown) items.push({ name: t('AnalyticsPage.common.bandUnknown'), value: bandUnknown, color: COLORS.muted });
     return items;
-  }, [c]);
+  }, [c, bandUnknown, t]);
 
   const ssidPieData = useMemo(
     () =>
@@ -1130,7 +1137,7 @@ function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
   }, [c.signal_distribution, t]);
 
   const stats: StatItem[] = [
-    { title: t('AnalyticsPage.clients.stats.totalClients'), value: c.total, icon: Users, variant: 'primary' },
+    { title: t('AnalyticsPage.clients.stats.totalClients'), value: c.total, icon: Users, variant: 'primary', description: t('AnalyticsPage.clients.stats.inPeriod') },
     {
       title: t('AnalyticsPage.clients.stats.online'),
       value: c.online,
@@ -1153,7 +1160,7 @@ function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <ChartCard title={t('AnalyticsPage.clients.connectionType.title')} description={t('AnalyticsPage.clients.connectionType.description')}>
-          <MiniPie data={connData} total={c.total} label={t('AnalyticsPage.common.clients')} />
+          <MiniPie data={connData} total={c.online} label={t('AnalyticsPage.common.clients')} />
         </ChartCard>
         <ChartCard
           title={t('AnalyticsPage.clients.bandDistribution.title')}
@@ -1426,10 +1433,13 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
 
         <ChartCard
           title={t('AnalyticsPage.traffic.portErrors.title')}
-          description={p.total_errors > 0 ? t('AnalyticsPage.traffic.portErrors.recentDetected') : t('AnalyticsPage.traffic.portErrors.healthy')}
+          description={p.total_errors == null ? undefined : p.total_errors > 0 ? t('AnalyticsPage.traffic.portErrors.recentDetected') : t('AnalyticsPage.traffic.portErrors.healthy')}
         >
           <div className="flex flex-col items-center py-4">
-            {p.total_errors > 0 ? (
+            {p.total_errors == null ? (
+              // No port counts them, which is not "no errors".
+              <span className="py-10 text-center text-sm text-muted-foreground">{t('AnalyticsPage.traffic.portErrors.noCount')}</span>
+            ) : p.total_errors > 0 ? (
               <>
                 <AlertTriangle className="h-16 w-16 mb-3 text-destructive/70" />
                 <span className="text-4xl font-bold text-destructive tabular-nums">{p.total_errors}</span>
@@ -1504,7 +1514,7 @@ export default function AnalyticsPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const hours = TIME_RANGES.find((r) => r.value === timeRange)?.hours ?? 24;
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error: readFailure, refetch, isFetching } = useQuery({
     queryKey: ['enterprise-analytics', hours, { siteId: selectedSiteId }],
     queryFn: async () => {
       // Pass siteId so the global site filter actually scopes the response
@@ -1582,7 +1592,7 @@ export default function AnalyticsPage() {
       />
 
       {isError && (
-        <ErrorState message={t('AnalyticsPage.errors.loadFailed')} onRetry={() => refetch()} />
+        <ErrorState error={readFailure} message={t('AnalyticsPage.errors.loadFailed')} onRetry={() => refetch()} />
       )}
 
       {!isError && isLoading && !data && <AnalyticsSkeleton />}

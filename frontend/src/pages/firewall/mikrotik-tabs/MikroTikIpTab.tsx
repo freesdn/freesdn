@@ -49,6 +49,8 @@ import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { editToStage, routerosEdit } from './_shared/routerosEdit';
+import { ListCut } from './_shared/ListCut';
+import { RowStepsFoot, useRowSteps } from './_shared/RowSteps';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -401,6 +403,9 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
     else deletePoolMut.mutate(id);
   }
 
+  const addrSteps = useRowSteps(addrRows);
+  const routeSteps = useRowSteps(routeRows);
+
   const allLoading = addresses.isLoading && routes.isLoading && pools.isLoading;
   if (allLoading) {
     return (
@@ -475,6 +480,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
           </div>
         </CardHeader>
         <CardContent>
+          <ListCut list={addresses.data?.data} />
           {addresses.isError ? (
             <ErrorState
               message={getApiErrorMessage(addresses.error, t('MikroTikIpTab.addresses.loadError'))}
@@ -509,7 +515,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                   </tr>
                 </thead>
                 <tbody>
-                  {addrRows.map((row) => {
+                  {addrSteps.rows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
                     const addrLabel =
                       asStr(row.address) !== '-'
@@ -550,6 +556,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={addrSteps} />
               </table>
             </div>
           )}
@@ -574,6 +581,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
           </div>
         </CardHeader>
         <CardContent>
+          <ListCut list={routes.data?.data} />
           {routes.isError ? (
             <ErrorState
               message={getApiErrorMessage(routes.error, t('MikroTikIpTab.routes.loadError'))}
@@ -601,7 +609,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                   </tr>
                 </thead>
                 <tbody>
-                  {routeRows.map((row) => {
+                  {routeSteps.rows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
                     const isStatic = flagOn(row.static);
                     const routeLabel =
@@ -655,6 +663,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={routeSteps} />
               </table>
             </div>
           )}

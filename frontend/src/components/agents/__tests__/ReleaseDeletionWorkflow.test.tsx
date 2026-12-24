@@ -12,6 +12,8 @@ import vectors from '@/lib/api/__tests__/releaseCommitmentVectors.json';
 import { ReleaseDeletionWorkflow } from '../ReleaseDeletionWorkflow';
 
 vi.mock('@/demo/mode', () => ({ isDemoMode: false }));
+// The operation ID of the recorded document.
+vi.mock('@/lib/uuid', () => ({ randomUuid: () => '33333333-3333-4333-8333-333333333333' }));
 vi.mock('@/stores/authStore', async () => {
   const { createStore } = await import('zustand/vanilla');
   return { useAuthStore: createStore(() => ({ user: null, isAuthenticated: false, _isHydrated: true,
@@ -77,7 +79,6 @@ beforeEach(() => {
   saved = undefined; calls = []; journal = false; previousAdapter = api.defaults.adapter;
   vi.stubGlobal('crypto', webcrypto);
   expect(document.operation_id).toBe('33333333-3333-4333-8333-333333333333');
-  vi.spyOn(crypto, 'randomUUID').mockReturnValue('33333333-3333-4333-8333-333333333333');
   const BaseURL = URL; vi.stubGlobal('URL', class extends BaseURL {
     static createObjectURL(blob: Blob) { saved = blob; return 'blob:owned-deletion-workflow'; }
     static revokeObjectURL() { return undefined; }

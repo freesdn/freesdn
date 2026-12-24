@@ -114,6 +114,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
     data: pruneResp,
     isLoading: pruneLoading,
     isError: pruneError,
+    error: pruneFailure,
     refetch: refetchPrune,
   } = useQuery({
     queryKey: ['hypervisor', 'prune-preview', controllerId, selectedNode, effectiveStorage, parsedVmid],
@@ -202,7 +203,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
         <div className="flex items-center gap-2">
           <Label className="text-sm whitespace-nowrap">{t('PBSTab.controls.nodeLabel')}</Label>
           <Select value={selectedNode} onValueChange={setSelectedNode}>
-            <SelectTrigger aria-label={t('PBSTab.controls.nodeLabel')} className="w-[180px]">
+            <SelectTrigger aria-label={t('PBSTab.controls.nodeLabel')} className="w-auto min-w-[180px] max-w-[280px]">
               <SelectValue placeholder={t('PBSTab.controls.nodePlaceholder')} />
             </SelectTrigger>
             <SelectContent>
@@ -218,7 +219,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
         <div className="flex items-center gap-2">
           <Label className="text-sm whitespace-nowrap">{t('PBSTab.controls.storageLabel')}</Label>
           <Select value={effectiveStorage} onValueChange={setSelectedStorage}>
-            <SelectTrigger aria-label={t('PBSTab.controls.storageLabel')} className="w-[180px]">
+            <SelectTrigger aria-label={t('PBSTab.controls.storageLabel')} className="w-auto min-w-[180px] max-w-[280px]">
               <SelectValue placeholder={t('PBSTab.controls.storagePlaceholder')} />
             </SelectTrigger>
             <SelectContent>
@@ -311,7 +312,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
       ) : pruneLoading ? (
         <Skeleton className="h-64" />
       ) : pruneError ? (
-        <ErrorState message={t('PBSTab.pruneError')} onRetry={() => refetchPrune()} />
+        <ErrorState error={pruneFailure} message={t('PBSTab.pruneError')} onRetry={() => refetchPrune()} />
       ) : pruneItems.length === 0 ? (
         <Card>
           <CardContent noOffset className="py-8 text-center">

@@ -200,3 +200,28 @@ describe('PendingChangesPage with a source the caller may not read', () => {
     expect(screen.queryByText(/is not shown|are not shown/)).toBeNull();
   });
 });
+
+describe('PendingChangesPage with a controller and no site', () => {
+  beforeEach(() => {
+    for (const source of sources) source.mockReset();
+  });
+  const openNoSite = () => renderWithProviders(<PendingChangesPage />, { initialPath: '/gateway/pending?controller=c1' });
+  const ownChange = { ...(change('sys-1') as unknown as { data: object[] }).data[0], feature: 'system.smtp', operation: 'update', site_id: null };
+
+  it("lists the controller's own changes, and says that a site's are missing", async () => {
+    vi.mocked(gatewaySystemApi.listPending).mockResolvedValue({ data: [ownChange, { ...ownChange, id: 'x', feature: 'site.x', site_id: 's9' }] } as never);
+    openNoSite();
+    expect(await screen.findByText('system.smtp')).toBeInTheDocument();
+    expect(screen.queryByText('site.x')).not.toBeInTheDocument();
+    expect(screen.getByText(/No site is picked/)).toBeInTheDocument();
+    expect(gatewayVpnApi.listPendingChanges).not.toHaveBeenCalled();
+  });
+
+  it.each([['none waiting', () => Promise.resolve({ data: [] })], ['a list closed to this role', () => Promise.reject(forbidden())]])(
+    'asks for a site, and claims no empty queue: %s', async (_name, answer) => {
+      vi.mocked(gatewaySystemApi.listPending).mockImplementation(answer as never);
+      openNoSite();
+      expect(await screen.findByText(/a site where one is asked for/)).toBeInTheDocument();
+      expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
+    });
+});

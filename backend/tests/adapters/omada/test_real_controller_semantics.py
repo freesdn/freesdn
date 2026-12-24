@@ -501,7 +501,8 @@ async def test_adapter_reads_of_unserved_endpoints_do_not_log_errors(caplog):
     )
     caplog.set_level(logging.DEBUG)
 
-    assert await adapter.get_port_profiles() == []
+    with pytest.raises(NotImplementedError):  # not "none": the sync removes by that (E1182)
+        await adapter.get_port_profiles()
     assert await adapter.get_controller_status() == {}
     assert await adapter.get_system_info() == {}
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []

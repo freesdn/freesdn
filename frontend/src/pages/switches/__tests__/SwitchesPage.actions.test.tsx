@@ -96,6 +96,21 @@ describe('switch page actions', { timeout: 20_000 }, () => {
     expect(within(dialog).getByRole('button', { name: 'Update' })).toBeDisabled();
   });
 
+  it('saves no VLAN that was only the beginning of what was typed', async () => {
+    const { writes, user } = open('profiles');
+    const dialog = await editProfile(user);
+    const native = within(dialog).getByRole('spinbutton', { name: 'Native VLAN (PVID)' });
+    await user.clear(native);
+    await user.type(native, '1.5');
+    await user.click(within(dialog).getByRole('textbox', { name: 'Description' }));
+    expect(native).toHaveValue(5);
+    expect(within(dialog).getByRole('button', { name: 'Update' })).toBeDisabled();
+    await user.type(within(dialog).getByRole('spinbutton', { name: 'Voice VLAN' }), '20');
+    await user.click(within(dialog).getByRole('button', { name: 'Update' }));
+    expect(await screen.findByText('Port profile saved')).toBeInTheDocument();
+    expect(writes.map((w) => w.body)).toEqual([{ voice_vlan: 20 }]);
+  });
+
   it('does not turn a setting the profile leaves alone into "off"', async () => {
     const { writes, user } = open('profiles', {
       'GET /switches/profiles': { data: [{ ...PROFILE, poe_enabled: null, stp_enabled: null }] },

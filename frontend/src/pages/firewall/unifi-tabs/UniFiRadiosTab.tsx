@@ -19,6 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { CheckedInput } from '@/components/ui/checked-input';
 import { netProblem } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
@@ -151,18 +152,12 @@ export function UniFiRadiosTab({
     mutationFn: async (op: RadioOp) => {
       const payload: Record<string, unknown> = { site, radio: op.radio };
       if (op.channel.trim()) {
-        const n = parseInt(op.channel.trim(), 10);
-        payload.channel = Number.isNaN(n) ? op.channel.trim() : n;
+        const channel = op.channel.trim().toLowerCase();
+        payload.channel = channel === 'auto' ? channel : Number(channel);
       }
       if (op.tx_power_mode) payload.tx_power_mode = op.tx_power_mode;
-      if (op.tx_power.trim()) {
-        const n = parseInt(op.tx_power.trim(), 10);
-        if (!Number.isNaN(n)) payload.tx_power = n;
-      }
-      if (op.ht.trim()) {
-        const n = parseInt(op.ht.trim(), 10);
-        if (!Number.isNaN(n)) payload.ht = n;
-      }
+      if (op.tx_power) payload.tx_power = Number(op.tx_power);
+      if (op.ht) payload.ht = Number(op.ht);
       return stageRadioChange(controllerId, op.mac, payload);
     },
     onSuccess: (_data, vars) => {
@@ -183,7 +178,9 @@ export function UniFiRadiosTab({
   });
 
   const devices = query.data?.data?.items ?? [];
-  const canStage = form.mac.trim().length > 0 && !netProblem('mac', form.mac);
+  // The rest of "36abc" was dropped, and channel 36 staged.
+  const badChannel = !/^(auto|\d{1,3})?$/i.test(form.channel.trim());
+  const canStage = form.mac.trim().length > 0 && !netProblem('mac', form.mac) && !badChannel;
 
   return (
     <Card>
@@ -272,7 +269,10 @@ export function UniFiRadiosTab({
                   setForm((f) => ({ ...f, channel: e.target.value }))
                 }
                 className="text-sm"
+                aria-invalid={badChannel}
+                aria-describedby={badChannel ? 'radio-channel-problem' : undefined}
               />
+              {badChannel && <p id="radio-channel-problem" className="text-xs text-destructive">{t('UniFiRadiosTab.fields.channelProblem')}</p>}
             </div>
             <div className="space-y-1">
               <Label className="text-xs">
@@ -332,14 +332,12 @@ export function UniFiRadiosTab({
               <Label htmlFor="radio-txpower" className="text-xs">
                 {t('UniFiRadiosTab.fields.txPower')}
               </Label>
-              <Input
+              <IntegerInput
                 id="radio-txpower"
-                type="number"
                 placeholder={t('UniFiRadiosTab.fields.txPowerPlaceholder')}
-                value={form.tx_power}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, tx_power: e.target.value }))
-                }
+                value={form.tx_power ? Number(form.tx_power) : null}
+                onValueChange={(n) => setForm((f) => ({ ...f, tx_power: String(n) }))}
+                onClear={() => setForm((f) => ({ ...f, tx_power: '' }))}
                 className="text-sm"
               />
             </div>
@@ -428,12 +426,7 @@ export function UniFiRadiosTab({
               {t('UniFiRadiosTab.dialog.title')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiRadiosTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">unifi.radios.update</code>{' '}
-              {t('UniFiRadiosTab.dialog.against')}{' '}
-              <code className="font-mono">{confirm?.mac}</code> (
-              <code className="font-mono">{confirm?.radio}</code>)
-              {t('UniFiRadiosTab.dialog.suffix')}
+              {t('UniFiStage.update', { name: `${confirm?.mac} (${confirm?.radio})` })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

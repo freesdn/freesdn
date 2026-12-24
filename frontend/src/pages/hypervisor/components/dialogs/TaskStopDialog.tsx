@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { taskText } from '../../taskText';
 
 interface Props {
   controllerId: string;
@@ -52,10 +53,11 @@ export function TaskStopDialog({ controllerId, target, onClose, onTracked }: Pro
   return <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
     <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
       <DialogHeader><DialogTitle>{t('TaskStop.title')}</DialogTitle><DialogDescription>{t('TaskStop.warning')}</DialogDescription></DialogHeader>
+      <p className="font-medium">{taskText(t, { type: frozen.upid.split(':')[5] ?? '', upid: frozen.upid })}</p>
       <p className="font-mono text-xs break-all">{frozen.upid}</p>
       <p className="text-sm">{t('TaskStop.requirements')}</p>
       {valid && <>
-        <p>{t('TaskStop.reviewed', { node: frozen.node, type: reviewed.snapshot.task_type })}</p>
+        <p>{t('TaskStop.reviewed', { node: frozen.node, type: taskText(t, { type: reviewed.snapshot.task_type, upid: frozen.upid }) })}</p>
         <Label htmlFor="task-stop-confirm">{t('TaskStop.confirm', { node: frozen.node })}</Label>
         <Input id="task-stop-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={pending} autoComplete="off" />
       </>}

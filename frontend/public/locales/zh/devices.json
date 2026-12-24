@@ -112,6 +112,7 @@
       "managedUnmanaged": "{{managed}} 台已纳管 · {{unmanaged}} 台未纳管"
     },
     "cards": {
+      "otherVendors": "其他厂商",
       "healthOverview": "健康概览",
       "byType": "按类型",
       "byVendor": "按厂商"
@@ -230,7 +231,7 @@
       "camera": "管理摄像头",
       "switch": "管理交换机",
       "accessPoint": "管理 AP",
-      "phone": "管理电话",
+      "phone": "管理话机",
       "pbx": "管理 PBX",
       "firewall": "管理防火墙",
       "gateway": "管理网关",
@@ -247,6 +248,8 @@
       "retry": "重试"
     },
     "toast": {
+      "adoptSent": "已发送纳管命令",
+      "adoptSentDescription": "其控制器在之后的同步中确认后，该设备将上线。",
       "credentialUpdated": "凭据已更新",
       "updateFailed": "更新失败",
       "rebootSent": "已发送重启命令",
@@ -256,6 +259,7 @@
       "unmanaged": "未纳管"
     },
     "actions": {
+      "adopt": "纳管",
       "reboot": "重启",
       "back": "返回设备",
       "more": "更多操作"
@@ -267,6 +271,11 @@
       "removeDevice": "移除设备"
     },
     "banner": {
+      "canBeAdopted": {
+        "waiting": "未纳管",
+        "failed": "纳管失败",
+        "description": "其控制器可以纳管此设备。之后由控制器管理该设备，并应用其站点的设置。"
+      },
       "adoptionInProgress": {
         "title": "纳管进行中",
         "withController": "正在等待控制器验证此设备。下次控制器同步确认后，该设备将上线。",

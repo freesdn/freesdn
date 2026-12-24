@@ -30,6 +30,7 @@ import httpx
 
 from app.adapters.apply_context import (
     FORCE_DOES_NOT_LIFT_READ_ONLY,
+    count_device_read,
     count_device_write,
     read_only_refuses_write,
 )
@@ -82,13 +83,16 @@ def _validate_path(path: str) -> None:
 
 # HTTP methods that mutate state — subject to the dual-gate.
 _WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_FIREWALL_RULE_MENUS: frozenset[str] = frozenset({"filter", "nat", "mangle"})
 
 # RouterOS REST runs these diagnostics as POSTs, but they change nothing on the
 # router. Classified as reads so they work in read-only mode without borrowing
 # ``force`` (which no longer lifts the read-only lock).
 # ``/file/read`` hands over a file's bytes (the backup download) and changes nothing.
-_READ_POST_PATHS: frozenset[str] = frozenset({"/tool/ping", "/tool/traceroute", "/file/read"})
+# The menus whose rows ``count_rows`` counts are read there too.
+_COUNTED_MENUS: frozenset[str] = frozenset({"/ip/route", "/ip/firewall/address-list"})
+_READ_POST_PATHS: frozenset[str] = frozenset(
+    {"/tool/ping", "/tool/traceroute", "/file/read", *(f"{menu}/print" for menu in _COUNTED_MENUS)}
+)
 
 
 def _is_adapter_read_only() -> bool:
@@ -329,13 +333,14 @@ class MikroTikClient:
 
     async def _request(self, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
         """``_request_uncounted``, each write counted for the staged apply that sends
-        it (``count_device_write``)."""
+        it (``count_device_write``), and a read that fails before the apply sent any
+        write marked as such (``count_device_read``, E1148)."""
         send = self._request_uncounted(method, path, *args, **kwargs)
         if not (
             method.upper() in _WRITE_METHODS
             and not (method.upper() == "POST" and path in _READ_POST_PATHS)
         ):
-            return await send
+            return await count_device_read(send)
         return await count_device_write(send)
 
     async def _request_uncounted(
@@ -628,7 +633,8 @@ class MikroTikClient:
     # Write helpers — canonical RouterOS REST pattern
     # ───────────────────────────────────────────────────────────────────
     # RouterOS REST does NOT accept PATCH/DELETE/raw POST-to-menu the way
-    # a REST-ful API does. Verified against CHR 7.21.3:
+    # a REST-ful API does. Verified against CHR 7.21.3 (7.25.3 takes
+    # PATCH /menu/<id>, and answers with the row):
     #   PATCH /menu/<id>      → 400 "missing or invalid resource identifier"
     #   DELETE /menu/<id>     → 400 "missing or invalid resource identifier"
     #   POST   /menu (no /add)→ 400 "no such command"
@@ -694,7 +700,8 @@ class MikroTikClient:
         For item-by-id, the caller embedded ``.id`` in the path
         (``/ip/firewall/filter/*1``) — we split it back out and put it
         in the body, because RouterOS REST won't accept ``.id`` in the
-        URL. Maps to ``POST /<menu>/set`` with ``{".id": ID, ...}``.
+        URL (CHR 7.21.3; 7.25.3 takes it there). Maps to
+        ``POST /<menu>/set`` with ``{".id": ID, ...}``.
         """
         body = dict(data or {})
 
@@ -703,6 +710,13 @@ class MikroTikClient:
         if "/" in path:
             head, _, tail = path.rpartition("/")
             if tail.startswith("*") and len(tail) >= 2:
+                if "numbers" in body:
+                    # RouterOS changes the row named there, not this one (7.25.3, lab CHR).
+                    raise MikroTikAPIError(
+                        "'numbers' names another row than the one this edit is for; nothing "
+                        "was sent",
+                        error_code=400,
+                    )
                 body[".id"] = tail
                 path = head
 
@@ -784,15 +798,19 @@ class MikroTikClient:
         System tab sends; empty clears one). A RouterOS that keeps a ``servers`` list
         (the lab CHR 7.25.2) has no primary/secondary fields and refused them ("unknown
         parameter primary-ntp"), so the pair becomes that list there; ``servers`` wins
-        when both are given. A RouterOS with the pair gets it as given.
+        when both are given. One of the pair alone changes its place in the list, and the
+        other servers stay. A RouterOS with the pair gets it as given.
         """
         body = dict(data)
         pair = [k for k in ("primary-ntp", "secondary-ntp") if k in body]
         if pair:
             current = self._first(await self.get("/system/ntp/client"))
             if "servers" in current:
-                named = [str(body.pop(k) or "").strip() for k in pair]
-                body.setdefault("servers", ",".join(s for s in named if s))
+                named = str(current["servers"] or "").split(",") if len(pair) == 1 else []
+                for place, key in enumerate(("primary-ntp", "secondary-ntp")):
+                    if key in body:
+                        named[place : place + 1] = [str(body.pop(key) or "")]
+                body.setdefault("servers", ",".join(s.strip() for s in named if s.strip()))
         return await self.patch("/system/ntp/client", body, force=force)
 
     async def get_system_routerboard(self) -> dict[str, Any]:
@@ -997,20 +1015,6 @@ class MikroTikClient:
     async def delete_firewall_filter_rule(self, rid: str, *, force: bool = False) -> Any:
         return await self.delete("/ip/firewall/filter", rid, force=force)
 
-    async def unset_firewall_rule_property(
-        self, menu: str, rid: str, name: str, *, force: bool = False
-    ) -> Any:
-        """Clear one property of a filter, NAT or mangle rule (RouterOS ``unset``).
-
-        A PATCH cannot clear a match (see ``rule_clears``); ``unset`` takes one
-        property per call. Checked on RouterOS 7.25.2 (the lab CHR, 2026-12-10).
-        """
-        if menu not in _FIREWALL_RULE_MENUS:
-            raise ValueError(f"not a RouterOS firewall rule menu: {menu!r}")
-        return await self.post(
-            f"/ip/firewall/{menu}/unset", {".id": rid, "value-name": name}, force=force
-        )
-
     async def enable_firewall_filter_rule(self, rid: str, *, force: bool = False) -> Any:
         return await self.patch(f"/ip/firewall/filter/{rid}", {"disabled": "false"}, force=force)
 
@@ -1134,6 +1138,17 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
     # Address Lists (alias-equivalent)
     # ═══════════════════════════════════════════════════════════════════════
+
+    async def count_rows(self, menu: str, *where: str) -> int:
+        """How many rows a menu has, by the router's own count: a full routing table is not
+        read for that (E784). ``where``: what a row has to have (``list=blocked``). Checked
+        on the lab CHR (RouterOS 7.25.3, 2026-12-22): ``{"ret": "3"}``."""
+        if menu not in _COUNTED_MENUS:
+            raise ValueError(f"not a RouterOS menu whose rows are counted: {menu!r}")
+        body: dict[str, Any] = {"count-only": ""}
+        if where:
+            body[".query"] = list(where)
+        return int(self._first(await self.post(f"{menu}/print", body))["ret"])
 
     async def get_firewall_address_lists(
         self, *, list_name: str | None = None

@@ -346,6 +346,31 @@ async def test_a_job_whose_worker_died_ends_as_failed(world: Any) -> None:
     assert (await _stored(world, paused)).status == BulkOperationStatus.RUNNING
 
 
+async def test_a_job_the_queue_was_never_told_about_ends_as_failed(world: Any) -> None:
+    """E1110: the server ended between storing the job and telling the queue, and it read
+    "pending" for good. One that waits behind others is left alone."""
+    lost, waiting = await _job(world, 1), await _job(world, 1)
+    for job, ago in ((lost, timedelta(days=1, hours=1)), (waiting, timedelta(hours=20))):
+        await world.db.execute(
+            update(BulkOperation)
+            .where(BulkOperation.id == job.id)
+            .values(created_at=datetime.now(UTC) - ago)
+        )
+    await world.db.commit()
+
+    assert await maintenance._fail_abandoned_bulk_operations() == 1
+
+    row = await _stored(world, lost)
+    assert row.status == BulkOperationStatus.FAILED
+    assert row.completed_at is not None
+    assert "No device was contacted" in row.error_message
+    assert (await _stored(world, waiting)).status == BulkOperationStatus.PENDING
+
+    # A message that was only very late starts nothing after that.
+    await bulk._execute_bulk_operation(str(lost.id))
+    assert world.touched == []
+
+
 async def test_a_run_that_crashes_fails_its_job(world: Any) -> None:
     """E223: nothing follows a crashed run, so the job ends with it."""
     job = await _job(world, 1)
@@ -361,3 +386,33 @@ async def test_a_run_that_crashes_fails_its_job(world: Any) -> None:
     row = await _stored(world, job)
     assert row.status == BulkOperationStatus.FAILED
     assert "RuntimeError" in row.error_message
+
+
+async def test_a_job_that_ended_in_the_middle_says_a_device_may_have_been_reached(
+    world: Any,
+) -> None:
+    """E1109: the worker died between the command and its result, and the job said that the
+    device "was not reached": whoever started it again rebooted it a second time."""
+    crashed, dead = await _job(world, 2), await _job(world, 2)
+
+    async def _breaks() -> None:
+        raise RuntimeError("the database went away")
+
+    world.during = _breaks
+    for job in (crashed, dead):
+        with pytest.raises(RuntimeError):
+            await bulk._execute_bulk_operation(str(job.id))
+    assert len(world.touched) == 2
+    await bulk._fail_after_crash(str(crashed.id), "RuntimeError")
+    long_ago = datetime.now(UTC) - timedelta(seconds=BROKER_VISIBILITY_TIMEOUT_SECONDS, hours=1)
+    await world.db.execute(
+        update(BulkOperation).where(BulkOperation.id == dead.id).values(updated_at=long_ago)
+    )
+    await world.db.commit()
+    assert await maintenance._fail_abandoned_bulk_operations() == 1
+
+    for job in (crashed, dead):
+        row = await _stored(world, job)
+        assert (row.status, row.device_results) == (BulkOperationStatus.FAILED, [])
+        assert "not reached" not in row.error_message
+        assert "may have received the command" in row.error_message

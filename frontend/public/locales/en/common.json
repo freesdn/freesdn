@@ -94,6 +94,61 @@
     "fullName": "Alex Morgan"
   },
   "statusValues": {
+    "fence": "Fencing",
+    "freeze": "Frozen",
+    "migrate": "Migrating",
+    "relocate": "Relocating",
+    "recovery": "Recovering",
+    "adopted": "Adopted",
+    "adopting": "Adopting",
+    "adoption_failed": "Adoption failed",
+    "auth_error": "Login refused",
+    "bounced": "Bounced",
+    "bound": "Bound",
+    "busy": "Busy",
+    "decommissioned": "Decommissioned",
+    "discovered": "Discovered",
+    "executing": "Executing",
+    "generated": "Generated",
+    "idle": "Idle",
+    "ignored": "Ignored",
+    "in_call": "In call",
+    "in_progress": "In progress",
+    "in_use": "In use",
+    "locked": "Locked",
+    "unlocked": "Unlocked",
+    "managed": "Managed",
+    "monitored": "Monitored",
+    "needs_inspection": "Needs a check",
+    "never": "Never",
+    "no_answer": "No answer",
+    "not_checked": "Not checked",
+    "not_configured": "Not configured",
+    "not_ready": "Not ready",
+    "offered": "Offered",
+    "progress": "In progress",
+    "pushed": "Pushed",
+    "quarantined": "Quarantined",
+    "reconciliation_required": "Needs verification",
+    "registered": "Registered",
+    "unregistered": "Unregistered",
+    "retry": "Retrying",
+    "revoked": "Revoked",
+    "ringing": "Ringing",
+    "rolled_back": "Rolled back",
+    "rolling_back": "Rolling back",
+    "sent": "Sent",
+    "suspended": "Suspended",
+    "trial": "Trial",
+    "unencrypted": "Unencrypted",
+    "upgrading": "Upgrading",
+    "validating": "Validating",
+    "verifying": "Verifying",
+    "waiting": "Waiting",
+    "static": "Static",
+    "dynamic": "Dynamic",
+    "permit": "Allow",
+    "deny": "Deny",
     "online": "Online",
     "offline": "Offline",
     "unknown": "Unknown",
@@ -171,6 +226,7 @@
     "syncing": "Syncing",
     "on": "On",
     "off": "Off",
+    "missing_method": "Method missing",
     "lease_lost": "Interrupted (lease lost)",
     "mitigating": "Mitigating",
     "suppressed": "Suppressed",
@@ -531,9 +587,12 @@
       "addRule": "Add line",
       "editTitle": "Draw line-crossing tripwire",
       "direction": {
+        "any": "Both directions",
         "both": "Both directions",
-        "left-to-right": "Left to right",
-        "right-to-left": "Right to left"
+        "left-right": "Left to right",
+        "right-left": "Right to left",
+        "A-B": "A to B",
+        "B-A": "B to A"
       }
     },
     "intrusion": {
@@ -578,7 +637,7 @@
       "failedToStart": "Scan failed to start"
     },
     "form": {
-      "intro": "Dispatches a scan immediately over the agent's WebSocket. The card updates live as scanners complete.",
+      "intro": "The agent starts the scan right away. This window then shows its progress.",
       "scanTypeLabel": "Scan type",
       "scanTypeFilterNote": "Filtered by this agent's advertised capabilities.",
       "targetsLabel": "Targets (optional, one per line or comma-separated)",
@@ -670,6 +729,7 @@
     "needsManage": "Needs permission to manage cameras"
   },
   "CameraNotOffered": {
+    "recorder": "This recorder does not offer this feature.",
     "text": "This camera does not offer this feature."
   },
   "CameraHealthPanel": {
@@ -792,9 +852,17 @@
     "helpText": "Contact your administrator if you believe this module should be enabled."
   },
   "ProtectedRoute": {
+    "waiting": {
+      "title": "Waiting for the FreeSDN server",
+      "description": "The server did not say who is signed in. This page asks again by itself.",
+      "nextTry": "Next try in {{seconds}} s",
+      "trying": "Asking the server…",
+      "tryNow": "Try now",
+      "signIn": "Sign in again"
+    },
     "loading": "Loading…",
     "unauthorized": {
-      "title": "Access Denied",
+      "title": "Access denied",
       "description": "You don't have permission to access this page. Please contact your administrator if you believe this is an error.",
       "goToDashboard": "Go to Dashboard",
       "goBack": "Go back"
@@ -916,6 +984,7 @@
       "failed": "Connection test failed"
     },
     "probe": {
+      "notSent": "The login was not sent, so the sites were not read.",
       "networkError": "Network error: could not reach the FreeSDN backend. Make sure the backend server is running and accessible.",
       "failed": "Failed to probe remote sites: {{message}}. Check the browser console and backend logs for more details.",
       "unknownError": "Unknown error"
@@ -1012,7 +1081,6 @@
       "updateEmailFailed": "Failed to update email",
       "fillAllFields": "Please fill in all fields",
       "passwordsDoNotMatch": "New passwords do not match",
-      "passwordTooShort": "Password must be at least 8 characters",
       "changePasswordFailed": "Failed to change password"
     },
     "success": {
@@ -1027,6 +1095,14 @@
     }
   },
   "UserProfile": {
+    "passwordRules": {
+      "minLength": "At least 12 characters",
+      "uppercase": "Uppercase letter",
+      "lowercase": "Lowercase letter",
+      "number": "A number",
+      "specialChar": "A special character",
+      "notMet": "The new password does not meet the rules below it"
+    },
     "header": {
       "title": "Account settings",
       "subtitle": "Manage your account and security settings"
@@ -1047,6 +1123,7 @@
       "organizationNotLoaded": "The name could not be loaded"
     },
     "password": {
+      "elsewhere": "This account has no password here. You sign in through your organization's sign-in service, and the password is changed there.",
       "title": "Change password",
       "current": "Current password",
       "new": "New password",
@@ -1055,6 +1132,10 @@
       "signsOut": "Changing the password signs you out on every device, this one included, and revokes all your API keys."
     },
     "mfa": {
+      "codeOrBackup": "Code from your authenticator app, or a backup code",
+      "continue": "Continue",
+      "noPasswordHere": "I sign in through SSO and have no password here",
+      "usePassword": "Use my password",
       "title": "Two-factor authentication",
       "manualEntryKey": "Manual entry key:",
       "backupCodes": "Backup codes (save these!):",
@@ -1071,6 +1152,7 @@
       "manualInstructions": "In your authenticator app (Google Authenticator, Authy or another one), add an account by entering a setup key: type the key below and choose \"time-based\". Save the backup codes now, they are not shown again."
     },
     "messages": {
+      "mfaSetupExpired": "This MFA setup has expired. Start it again to get a new key.",
       "profileUpdated": "Profile updated successfully",
       "profileUpdateFailed": "Failed to update profile",
       "passwordsDoNotMatch": "Passwords do not match",
@@ -1551,6 +1633,9 @@
     "form": {
       "userLabel": "User",
       "userPlaceholder": "Select user…",
+      "person": "{{name}} ({{role}})",
+      "unnamed": "Account without a name, {{id}}",
+      "nobody": "There is nobody to give access to. Organization administrators see every camera, and you cannot give access to yourself.",
       "accessLevelLabel": "Access level",
       "expiresLabel": "Expires in (days)",
       "expiresPlaceholder": "Never",
@@ -1835,8 +1920,8 @@
       "daysAgo": "{{n}}d ago"
     },
     "runStatus": {
-      "completed": "completed",
-      "failed": "failed"
+      "completed": "Completed",
+      "failed": "Failed"
     },
     "errors": {
       "siteRequired": "Site required"
@@ -1990,6 +2075,7 @@
       "requestAccess": "Request access"
     },
     "notices": {
+      "tooManyWrong": "Too many wrong passwords or codes. You were signed out on every device, and your API keys were revoked. Sign in again.",
       "passwordChanged": "Your password was changed and your API keys were revoked. Sign in with the new password.",
       "mfaEnabled": "Two-factor authentication is on. Sign in again; you will be asked for a code.",
       "mfaDisabled": "Two-factor authentication is off. Sign in again."
@@ -2608,6 +2694,60 @@
     }
   },
   "auditActions": {
+    "sessions_ended": "Signed out everywhere after wrong passwords or codes",
+    "download": "Download",
+    "rollback": "Roll back",
+    "site_access": "Change site access",
+    "adapter_read_only": "Change read-only mode",
+    "client_refused": "Client refused",
+    "cycle_poe_port": "Power-cycle port",
+    "kick_client": "Disconnect client",
+    "read": "View",
+    "enable": "Enable",
+    "disable": "Disable",
+    "install": "Install",
+    "uninstall": "Uninstall",
+    "upgrade": "Upgrade",
+    "sync": "Sync",
+    "register": "Register",
+    "migrated": "Move to another device",
+    "provision": "Provision",
+    "factory_reset": "Factory reset",
+    "logout_all": "Sign out everywhere",
+    "session_revoke": "End session",
+    "password_change": "Change password",
+    "password_reset": "Reset password",
+    "mfa_enable": "Turn on MFA",
+    "mfa_disable": "Turn off MFA",
+    "mfa_change": "Change MFA",
+    "mfa_reset": "Reset MFA",
+    "reboot_device": "Reboot",
+    "reboot_phone": "Reboot",
+    "restart_device": "Restart",
+    "disable_device": "Disable device",
+    "start_patrol": "Start patrol",
+    "stop_patrol": "Stop patrol",
+    "call_originate": "Place call",
+    "call_hangup": "Hang up call",
+    "call_transfer": "Transfer call",
+    "create_backup": "Create backup",
+    "restart_service": "Restart service",
+    "block_client": "Block client",
+    "unblock_client": "Unblock client",
+    "forget_client": "Forget client",
+    "set_port_poe": "Set port PoE",
+    "update_port_override": "Change port",
+    "update_switch_port": "Change port",
+    "update_radio": "Change radio",
+    "update_wlan_password": "Change Wi-Fi password",
+    "enable_wlan": "Turn Wi-Fi on or off",
+    "create_firewall_policy": "Create firewall policy",
+    "create_firewall_zone": "Create firewall zone",
+    "configure": "Configure",
+    "deploy": "Deploy",
+    "revoke": "Revoke",
+    "scan": "Scan",
+    "backup": "Back up",
     "create": "Create",
     "update": "Update",
     "delete": "Delete",
@@ -2682,6 +2822,7 @@
       "managedDevices": "Managed devices ({{count}})"
     },
     "poe": {
+      "noTotal": "Not every PoE switch says how much it draws, so there is no total.",
       "title": "PoE power budget",
       "consumedBudget": "Consumed / budget",
       "remaining": "{{watts}} remaining across {{count}} PoE switches",
@@ -2857,9 +2998,9 @@
       "actions": "Actions"
     },
     "status": {
-      "completed": "completed",
-      "failed": "failed",
-      "cancelled": "cancelled"
+      "completed": "Completed",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
     },
     "actions": {
       "cancel": "Cancel"
@@ -2892,6 +3033,7 @@
     }
   },
   "TopologyDiscoveryTab": {
+    "agentPort": "Agent port {{port}}",
     "title": "Agent topology",
     "selectSitePrompt": "Select a site to view its topology.",
     "countBadge": "{{hosts}} / {{subnets}}",
@@ -3082,8 +3224,8 @@
   "filters": "Filters",
   "updated": "Updated",
   "relative": {
-    "never": "Never",
-    "justNow": "Just now",
+    "never": "never",
+    "justNow": "just now",
     "minutesAgo": "{{n}}m ago",
     "hoursAgo": "{{n}}h ago",
     "daysAgo": "{{n}}d ago"
@@ -3104,12 +3246,25 @@
     "stillBusy": "Device still busy",
     "retry": "Try again"
   },
+  "CapabilityReason": {
+    "switchedOff": "It is switched off in FreeSDN's record of this device",
+    "notThroughController": "FreeSDN cannot do this through the controller of this device",
+    "notThisType": "A device of this type does not have it"
+  },
+  "BulkRun": {
+    "failed": "{{failed}} of {{total}} failed"
+  },
   "BulkDelete": {
     "allDeleted_one": "{{count}} deleted.",
     "allDeleted_other": "{{count}} deleted.",
     "noneDeleted_one": "Nothing was deleted: {{reason}}",
     "noneDeleted_other": "Nothing was deleted ({{count}} failed): {{reason}}",
     "someFailed": "{{deleted}} deleted, {{failed}} not deleted: {{reason}}"
+  },
+  "RowSteps": {
+    "more": "Show {{next}} more",
+    "all": "Show all",
+    "left": "{{left}} not shown"
   },
   "ReadOnlyBadge": {
     "label": "Read only",
@@ -3231,6 +3386,30 @@
     "vpn_disconnect": "VPN disconnect"
   },
   "resourceTypes": {
+    "data_export": "Data export",
+    "data_import": "Data import",
+    "staged_change": "Pending change",
+    "firewall_rule": "Firewall rule",
+    "wifi_network": "Wi-Fi network",
+    "alert_rule": "Alert rule",
+    "api_key": "API key",
+    "camera_event": "Camera event",
+    "camera_group": "Camera group",
+    "camera_view": "Camera view",
+    "client": "Client",
+    "integration": "Integration",
+    "nvr": "NVR",
+    "permission": "Permission",
+    "plugin": "Plugin",
+    "recording": "Recording",
+    "session": "Session",
+    "webhook": "Webhook",
+    "phone": "Phone",
+    "pbx": "PBX",
+    "gateway": "Gateway",
+    "sso_provider": "SSO provider",
+    "notification_provider": "Notification provider",
+    "fabric_connection": "Fabric connection",
     "device": "Device",
     "user": "User",
     "site": "Site",

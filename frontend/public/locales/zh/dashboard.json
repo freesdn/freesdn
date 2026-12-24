@@ -139,7 +139,7 @@
         "description": "每个站点的设备数量和可达性"
       },
       "incidents": {
-        "label": "事件概览",
+        "label": "事故概览",
         "description": "未处理 / 调查中 / 已解决分布"
       },
       "network-health": {
@@ -228,9 +228,11 @@
       "empty": "暂无内存遥测数据"
     },
     "manufacturer": {
+      "other": "其他",
       "empty": "暂无厂商数据"
     },
     "wifiBands": {
+      "unknown": "频段未知",
       "empty": "暂无无线客户端"
     },
     "ssids": {
@@ -257,12 +259,13 @@
       "totalEvents": "事件总数"
     },
     "incidents": {
+      "mitigating": "缓解中",
       "allClear": "一切正常",
-      "none": "无事件",
+      "none": "无事故",
       "open": "未处理",
       "investigating": "调查中",
       "resolved": "已解决",
-      "viewAll": "查看所有事件"
+      "viewAll": "查看所有事故"
     },
     "ports": {
       "empty": "暂无端口数据",
@@ -277,5 +280,5 @@
       "deviceCount": "{{count}} 设备"
     }
   },
-  "customize": "自定义仪表盘"
+  "customize": "自定义仪表板"
 }

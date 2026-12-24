@@ -21,7 +21,15 @@
  */
 
 import { useQuery } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 import { deviceControlApi, DeviceCapabilitiesResponse, CapabilityDetail } from '@/lib/api';
+
+/** The reasons the server gives (devices.py, get_device_capabilities), in the language of the page. */
+const REASONS: Record<string, string> = {
+  "It is switched off in FreeSDN's record of this device": 'CapabilityReason.switchedOff',
+  'FreeSDN cannot do this through the controller of this device': 'CapabilityReason.notThroughController',
+  'A device of this type does not have it': 'CapabilityReason.notThisType',
+};
 
 interface UseDeviceCapabilitiesResult {
   /** Full capabilities response */
@@ -66,6 +74,7 @@ interface UseDeviceCapabilitiesResult {
 export function useDeviceCapabilities(
   deviceId: string | undefined | null
 ): UseDeviceCapabilitiesResult {
+  const { t } = useTranslation('common');
   const {
     data: capabilities,
     isLoading,
@@ -99,9 +108,8 @@ export function useDeviceCapabilities(
   const getDisabledReason = (capabilityKey: string): string | undefined => {
     if (!capabilities) return undefined;
     // First check profile restrictions (with guard for undefined)
-    if (capabilities.profile_restrictions?.[capabilityKey]) {
-      return capabilities.profile_restrictions[capabilityKey];
-    }
+    const reason = capabilities.profile_restrictions?.[capabilityKey];
+    if (reason) return REASONS[reason] ? t(REASONS[reason]) : reason;
     // Then check effective caps (with guard for undefined)
     const cap = capabilities.effective_caps?.[capabilityKey];
     return cap?.reason_disabled;

@@ -31,6 +31,7 @@
       "offline": "Sin conexión: los cambios pendientes se cargarán cuando vuelva la conexión"
     },
     "list": {
+      "noSite": "No has elegido un sitio: solo se muestran los cambios del propio controlador. Elige un sitio para ver también los suyos.",
       "countOne": "{{count}} cambio",
       "countOther": "{{count}} cambios",
       "gateNote": "La aplicación se rechaza mientras el modo de solo lectura está activado. Se cambia en Configuración; ADAPTER_READ_ONLY=true en el entorno del servidor siempre prevalece y no se puede quitar desde ahí.",

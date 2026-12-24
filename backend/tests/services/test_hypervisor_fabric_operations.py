@@ -131,6 +131,14 @@ async def test_an_operation_on_a_vm_refuses_a_container(proxmox, op_id):
     assert await rows(proxmox) == []
 
 
+async def test_a_key_the_change_does_not_take_is_named(proxmox):
+    """E915: a saved connection that passes such a key failed with "could not stage change"."""
+    refused = await invoke(proxmox, "hypervisor.vm.clone", newid=201, target_storage="fast")
+    assert (refused.success, refused.error_code) == (False, "STAGE_FAILED")
+    assert "does not take 'target_storage'" in refused.error
+    assert await rows(proxmox) == []
+
+
 async def test_a_migration_without_a_node_is_refused_before_it_is_staged(proxmox):
     refused = await invoke(proxmox, "hypervisor.vm.migrate")
     assert not refused.success and "target_node" in refused.error

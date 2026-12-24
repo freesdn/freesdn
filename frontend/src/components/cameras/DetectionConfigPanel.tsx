@@ -26,7 +26,7 @@ import {
 } from '@/lib/api';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { CameraNotOffered } from './CameraNotOffered';
 import { isNotSupportedError } from '@/lib/api/liveRead';
 import { Switch } from '@/components/ui/switch';
@@ -66,7 +66,7 @@ import {
   LineOverlay,
   PolygonOverlay,
 } from './CameraCanvasOverlay';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, loadFailureText } from '@/lib/api/errors';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -146,7 +146,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['camera', cameraId, 'motion-detection'],
     queryFn: () => camerasApi.getMotionDetection(cameraId).then((r) => r.data),
   });
@@ -179,7 +179,8 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
   if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
-  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
+  // Later, a failed refresh leaves the editor, with what is not saved yet, on screen.
+  if (error && !config) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -189,6 +190,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
 
   return (
     <div className="space-y-6">
+      <StaleReadBanner show={!!error} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       {/* Canvas overlay for motion grid */}
       <CameraCanvasOverlay cameraId={cameraId} width={560} className="mx-auto">
         <GridOverlay
@@ -274,7 +276,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['camera', cameraId, 'line-crossing'],
     queryFn: () => camerasApi.getLineCrossing(cameraId).then((r) => r.data),
   });
@@ -322,7 +324,8 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
   if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
-  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
+  // Later, a failed refresh leaves the editor, with what is not saved yet, on screen.
+  if (error && !config) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -332,6 +335,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
 
   return (
     <div className="space-y-6">
+      <StaleReadBanner show={!!error} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       {/* Canvas overlay for line crossing rules */}
       {config.rules.length > 0 && (
         <CameraCanvasOverlay cameraId={cameraId} width={560} className="mx-auto">
@@ -459,7 +463,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['camera', cameraId, 'intrusion-detection'],
     queryFn: () => camerasApi.getIntrusionDetection(cameraId).then((r) => r.data),
   });
@@ -507,7 +511,8 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
   if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
-  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
+  // Later, a failed refresh leaves the editor, with what is not saved yet, on screen.
+  if (error && !config) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -517,6 +522,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
 
   return (
     <div className="space-y-6">
+      <StaleReadBanner show={!!error} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       {/* Canvas overlay for intrusion zones */}
       {config.rules.length > 0 && (
         <CameraCanvasOverlay cameraId={cameraId} width={560} className="mx-auto">
@@ -652,7 +658,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['camera', cameraId, 'privacy-masks'],
     queryFn: () => camerasApi.getPrivacyMasks(cameraId).then((r) => r.data),
   });
@@ -700,7 +706,8 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
   if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
-  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
+  // Later, a failed refresh leaves the editor, with what is not saved yet, on screen.
+  if (error && !config) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -710,6 +717,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
 
   return (
     <div className="space-y-6">
+      <StaleReadBanner show={!!error} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       {/* Canvas overlay for privacy mask rectangles */}
       {config.regions.length > 0 && (
         <CameraCanvasOverlay cameraId={cameraId} width={560} className="mx-auto">
@@ -782,6 +790,8 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
           title={t('DetectionConfigPanel.privacy.editTitle')}
           mode="polygon"
           points={config.regions[editingIdx].coordinates}
+          // The server refuses a mask with fewer, unless the camera itself holds it with fewer.
+          minPoints={Math.min(4, config.regions[editingIdx].coordinates.length || 4)}
           onSave={(pts) => updateRegion(editingIdx, { coordinates: pts })}
         />
       )}
@@ -816,7 +826,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['camera', cameraId, 'face-detection'],
     queryFn: () => camerasApi.getFaceDetection(cameraId).then((r) => r.data),
   });
@@ -848,7 +858,8 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
   if (error && isNotSupportedError(error)) return <CameraNotOffered error={error} />;
-  if (error) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
+  // Later, a failed refresh leaves the editor, with what is not saved yet, on screen.
+  if (error && !config) return <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />;
   if (isLoading || !config)
     return (
       <div className="flex items-center justify-center py-12 text-muted-foreground">
@@ -858,6 +869,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
 
   return (
     <div className="space-y-6">
+      <StaleReadBanner show={!!error} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       {/* Master toggle */}
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
@@ -1011,7 +1023,7 @@ function DetectionConfigPanel({ cameraId, vendor }: DetectionConfigPanelProps) {
   const {
     data: capabilities,
     isLoading: capsLoading,
-    isError: capsError,
+    error: capsError,
   } = useQuery({
     queryKey: ['camera', cameraId, 'smart-capabilities'],
     queryFn: () => camerasApi.getSmartCapabilities(cameraId).then((r) => r.data),
@@ -1058,13 +1070,14 @@ function DetectionConfigPanel({ cameraId, vendor }: DetectionConfigPanelProps) {
       </Card>
     );
 
-  if (capsError || !capabilities)
+  // A failed refresh leaves the editor, with the zones drawn in it, as it is.
+  if (!capabilities)
     return (
       <Card>
         <EmptyState
           icon={XCircle}
           title={t('DetectionConfigPanel.capabilitiesError.title')}
-          description={t('DetectionConfigPanel.capabilitiesError.description')}
+          description={loadFailureText(capsError, t('DetectionConfigPanel.capabilitiesError.description'))}
         />
       </Card>
     );

@@ -205,7 +205,7 @@ async def test_discovery_credential_test_uses_tls_verification_by_default(
 
     result = await run_discovery_credential_test(
         DiscoveryCredentialRequest(
-            ip_address="8.8.8.8",
+            ip_address="192.168.1.10",
             username="admin",
             password="secret",
         ),
@@ -228,7 +228,7 @@ async def test_discovery_credential_test_allows_explicit_tls_opt_out(
 
     result = await run_discovery_credential_test(
         DiscoveryCredentialRequest(
-            ip_address="8.8.8.8",
+            ip_address="192.168.1.10",
             username="admin",
             password="secret",
             verify_ssl=False,

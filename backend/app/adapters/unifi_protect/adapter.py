@@ -41,6 +41,7 @@ host exposes no camera endpoints.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, ClassVar
 
 import httpx
@@ -275,7 +276,9 @@ class UniFiProtectAdapter(BaseAdapter):
         by the UniFi Network adapter.
         """
         try:
-            if self._connected:
+            # The token too: a login whose bootstrap read then failed (a console without
+            # Protect) never counted as connected, and its session stayed open (E717).
+            if self._connected or self._csrf_token:
                 headers = {"X-CSRF-Token": self._csrf_token} if self._csrf_token else {}
                 await self._client.post(
                     "/api/auth/logout",
@@ -289,6 +292,7 @@ class UniFiProtectAdapter(BaseAdapter):
             except Exception:
                 logger.debug("Protect aclose failed", exc_info=True)
             self._connected = False
+            self._csrf_token = None
 
     # ── Discovery ────────────────────────────────────────────────────
 
@@ -505,12 +509,19 @@ class UniFiProtectAdapter(BaseAdapter):
             await self.connect()
         for cam in self._bootstrap.get("cameras") or []:
             if cam.get("id") == device_id or cam.get("mac") == device_id:
+                connected = bool(cam.get("isConnected"))
+                since = cam.get("upSince")
                 return {
                     "id": cam.get("id"),
                     "name": cam.get("name"),
-                    "isConnected": bool(cam.get("isConnected")),
+                    "status": "online" if connected else "offline",
+                    "isConnected": connected,
                     "state": cam.get("state"),
-                    "uptime": cam.get("upSince"),
+                    # ``upSince`` is the moment it started, in milliseconds. Stored as the
+                    # seconds it has been up, it did not fit the column (E892).
+                    "uptime": (
+                        max(0, int(time.time() - since / 1000)) if connected and since else None
+                    ),
                     "lastSeen": cam.get("lastSeen"),
                 }
         return {}

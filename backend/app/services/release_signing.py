@@ -435,6 +435,12 @@ RELEASE_MANIFEST_VERSION = 1
 _MANIFEST_FIELDS = ("agent_type", "channel", "digest", "platform", "v", "version")
 
 
+# Where the words of a pre-release stand: 1.0.6-alpha, -beta, -rc.1, 1.0.6. Any other word is
+# below them. The first number of a pre-release is above every real one.
+_PRE_RELEASE_WORDS = {"alpha": 1, "beta": 2, "rc": 3}
+_PRE_RELEASE = 10**9
+
+
 def parse_agent_version(raw: str) -> tuple[int, ...]:
     """Parse a dotted agent version into a comparable tuple.
 
@@ -447,16 +453,18 @@ def parse_agent_version(raw: str) -> tuple[int, ...]:
     Grammar, deliberately forgiving in the same way the agent is:
       * an optional leading ``v``/``V`` is ignored;
       * each dot-separated chunk contributes its leading digits, and parsing
-        stops at the first chunk with no leading digit (so ``2.0.0-beta``
-        reads as ``(2,)`` after trailing-zero normalisation, not an error);
+        stops at the first chunk with no leading digit;
+      * a pre-release (``2.0.0-beta``) is lower than its version and higher than
+        every older one, and what follows a ``+`` says nothing;
       * INSIGNIFICANT TRAILING ZEROS are stripped, so ``1.0.0.0`` == ``1.0``;
       * at least one component is kept, so ``1.0.0`` does not normalise to ().
 
     An unparseable value yields ``()``, which compares lower than any real
     version -- it can never look newer.
     """
+    text = str(raw or "").strip().lstrip("vV")
     parts: list[int] = []
-    for chunk in str(raw or "").strip().lstrip("vV").split("."):
+    for chunk in text.split("+")[0].split("-")[0].split("."):
         # Not isdigit(): a superscript two is a digit there, and int() refuses it.
         piece = re.match("[0-9]+", chunk)
         if piece is None:
@@ -464,6 +472,15 @@ def parse_agent_version(raw: str) -> tuple[int, ...]:
         parts.append(int(piece[0]))
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
+    # A pre-release comes before its version and after everything older: 1.0.6-beta.2 read
+    # as 1.0.6.2, so an agent on it never took 1.0.6 itself (E1139).
+    pre = re.match(r"[0-9.]+-([0-9A-Za-z.-]+)", text)
+    if pre and parts:
+        parts[-1] -= 1
+        parts.append(_PRE_RELEASE)
+        for word in re.findall("[0-9]+|[a-z]+", pre[1].lower()):
+            number = word[0] in "0123456789"
+            parts.append(int(word) if number else _PRE_RELEASE_WORDS.get(word, 0))
     return tuple(parts)
 
 

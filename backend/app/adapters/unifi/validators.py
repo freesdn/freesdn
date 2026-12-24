@@ -181,11 +181,9 @@ def validate_controller_host(
     try:
         addr = ipaddress.ip_address(clean)
     except ValueError:
-        # Hostname — return as-is here (static/literal SSRF only). The IP-layer
-        # check that MATTERS for a hostname is the connection-time PIN: UniFiClient
-        # resolves it once via resolve_and_pin_host and connects to the validated IP
-        # literal (carrying the hostname as Host header + SNI), so httpx cannot be
-        # DNS-rebound to loopback/metadata between here and request time.
+        # Hostname: returned as it is (static/literal SSRF only). The check that
+        # MATTERS for a hostname is made at each connection: the shared client
+        # (``app.core.http_client``) looks it up and connects to a checked address only.
         return host
 
     # F5-sibling: central SSRF blocklist also covers the cloud-metadata literals

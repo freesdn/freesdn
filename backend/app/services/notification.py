@@ -21,6 +21,7 @@ import base64
 import contextvars
 import hashlib
 import hmac
+import html
 import io
 import json
 import logging
@@ -410,6 +411,8 @@ class TemplateRenderer:
         # Add custom filters
         self.env.filters["datetime"] = self._format_datetime
         self.env.filters["truncate"] = self._truncate
+        #: For text that is not HTML: ``env`` escapes every value it is given.
+        self.text_env = self.env.overlay(autoescape=False)
 
     @staticmethod
     def _format_datetime(value: Any, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
@@ -423,10 +426,10 @@ class TemplateRenderer:
             return value[: length - 3] + "..."
         return value
 
-    def render(self, template_str: str, variables: dict[str, Any]) -> str:
-        """Render a template string with variables."""
+    def render(self, template_str: str, variables: dict[str, Any], *, is_html: bool = True) -> str:
+        """Render a template string with variables, their values escaped when it is HTML."""
         try:
-            template = self.env.from_string(template_str)
+            template = (self.env if is_html else self.text_env).from_string(template_str)
             return template.render(**variables)
         except Exception as e:
             logger.error("Template rendering error: %s", e)
@@ -439,9 +442,11 @@ class TemplateRenderer:
         body_html_template: str | None,
         variables: dict[str, Any],
     ) -> NotificationPayload:
-        """Render a full notification from templates."""
-        title = self.render(title_template, variables)
-        body = self.render(body_template, variables)
+        """Render a full notification from templates. The title and the body are plain
+        text (a mail's subject and its text part, a chat message, which its provider
+        escapes its own way): escaped here, a device "R&D" read "R&amp;D" there."""
+        title = self.render(title_template, variables, is_html=False)
+        body = self.render(body_template, variables, is_html=False)
         body_html = None
         if body_html_template:
             body_html = self.render(body_html_template, variables)
@@ -1293,11 +1298,52 @@ class GmailOAuthProvider(NotificationProvider):
             return False, f"Gmail OAuth2 error: {_safe_provider_error(e)}"
 
 
+def _fitted(text: str | None, limit: int) -> str:
+    """``text`` cut to ``limit`` characters, with an ellipsis where it was cut."""
+    text = text or ""
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
+def _slack_text(text: str | None, limit: int) -> str:
+    """``text`` as Slack's mrkdwn shows it, cut to ``limit`` characters. Slack reads
+    ``<!channel>`` as a call to everyone in the channel and ``<https://...|text>`` as a
+    link, and the text holds names of devices and rules: its three control characters
+    are escaped, and an escape is never cut in half."""
+    escaped = html.escape(text or "", quote=False)
+    if len(escaped) <= limit:
+        return escaped
+    cut = escaped[: limit - 1]
+    if cut.rfind("&") > cut.rfind(";"):
+        cut = cut[: cut.rfind("&")]
+    return cut + "\u2026"
+
+
+#: What makes a link, an image, a heading, a table or a style of plain text in the
+#: markdown of a Teams card; or a character reference, which is left as it is.
+_TEAMS_MARKDOWN = re.compile(r"&#?\w+;|[\\`*_~\[\]#|]")
+
+
+def _teams_text(text: str | None, *, is_html: bool = False) -> str:
+    """``text`` as a Teams card shows it: a card reads markdown and HTML, and the text
+    holds names of devices and rules (``[text](https://...)`` is a link). Written as
+    character references, which both read as the character itself. A text that is HTML
+    already keeps its tags (its values were escaped when it was made)."""
+    text = text or ""
+    return _TEAMS_MARKDOWN.sub(
+        lambda found: found[0] if found[0].startswith("&") else f"&#{ord(found[0])};",
+        text if is_html else html.escape(text, quote=False),
+    )
+
+
 class SlackProvider(NotificationProvider):
     """Slack webhook provider."""
 
     channel = NotificationChannel.SLACK
     provider_type = "slack_webhook"
+
+    #: The most characters Slack takes in a header block and in a section's text.
+    MAX_TITLE = 150
+    MAX_TEXT = 3000
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
@@ -1311,9 +1357,13 @@ class SlackProvider(NotificationProvider):
     ) -> DeliveryResult:
         """Send notification via Slack webhook."""
         try:
+            # Slack refuses the whole message (invalid_blocks) for a section without a
+            # text (E964) or a text past its limit (E967).
+            title = _fitted(payload.title, self.MAX_TITLE)
+            body = _slack_text(payload.body or payload.title, self.MAX_TEXT)
             blocks = [
-                {"type": "header", "text": {"type": "plain_text", "text": payload.title}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": payload.body}},
+                {"type": "header", "text": {"type": "plain_text", "text": title}},
+                {"type": "section", "text": {"type": "mrkdwn", "text": body}},
             ]
 
             if payload.action_url:
@@ -1567,8 +1617,7 @@ class _PushProvider(NotificationProvider):
         return {"high": "error", "medium": "warning", "low": "info"}.get(named, named)
 
     def _trim(self, text: str) -> str:
-        text = text or ""
-        return text if len(text) <= self.MAX_BODY else text[: self.MAX_BODY - 1] + "\u2026"
+        return _fitted(text, self.MAX_BODY)
 
     async def _post(
         self,
@@ -1810,8 +1859,9 @@ class TeamsProvider(NotificationProvider):
                 "summary": payload.title,
                 "sections": [
                     {
-                        "activityTitle": payload.title,
-                        "text": payload.body_html or payload.body,
+                        "activityTitle": _teams_text(payload.title),
+                        "text": _teams_text(payload.body_html, is_html=True)
+                        or _teams_text(payload.body),
                         "markdown": True,
                     }
                 ],

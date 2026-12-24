@@ -35,6 +35,14 @@ from app.models.ztp import (
     MACPreRegistration,
     ProvisioningProfile,
 )
+from app.services.discovered_hosts import unwanted_macs
+from app.services.ztp import (
+    ADOPTS_INTO,
+    ZTPEngine,
+    adoption_stands,
+    end_open_jobs,
+    why_not_to_adopt,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -428,7 +436,8 @@ async def create_pre_registration(
             MACPreRegistration.organization_id == org_id,
         )
     )
-    if existing.scalar_one_or_none():
+    spent = existing.scalar_one_or_none()
+    if spent and not await _spent(session, org_id, [spent]):
         raise HTTPException(409, detail="MAC address already registered")
 
     # Validate FK references belong to this organization
@@ -443,10 +452,22 @@ async def create_pre_registration(
         target_site_id=data.target_site_id,
         provisioning_profile_id=data.provisioning_profile_id,
     )
+    if spent:
+        await session.delete(spent)
+        await session.flush()  # one MAC address is registered once
     session.add(prereg)
     await session.commit()
     await session.refresh(prereg)
     return _prereg_to_dict(prereg)
+
+
+async def _spent(
+    session: AsyncSession, org_id: UUID, registered: list[MACPreRegistration]
+) -> list[MACPreRegistration]:
+    """Those of ``registered`` that adopt nothing any more: a user forgot or deleted the
+    device after them. They are replaced; they blocked a new one of their MAC (E694)."""
+    since = await unwanted_macs(session, org_id, [r.mac_address for r in registered])
+    return [r for r in registered if (at := since.get(r.mac_address)) and r.created_at <= at]
 
 
 @router.post("/pre-registrations/bulk", status_code=201)
@@ -472,12 +493,17 @@ async def bulk_pre_register(
     # Batch query: fetch all existing MACs for this org in one query
     all_macs = [reg.mac_address.upper() for reg in data.registrations]
     existing_result = await session.execute(
-        select(MACPreRegistration.mac_address).where(
+        select(MACPreRegistration).where(
             MACPreRegistration.mac_address.in_(all_macs),
             MACPreRegistration.organization_id == org_id,
         )
     )
-    existing_macs = set(existing_result.scalars().all())
+    registered = list(existing_result.scalars().all())
+    existing_macs = {r.mac_address for r in registered}
+    for old in await _spent(session, org_id, registered) if registered else []:
+        await session.delete(old)
+        existing_macs.discard(old.mac_address)
+    await session.flush()
 
     created = 0
     skipped = 0
@@ -629,11 +655,18 @@ async def retry_job(
         raise HTTPException(404, detail="Job not found")
     if job.status != AdoptionJobStatus.FAILED:
         raise HTTPException(400, detail="Can only retry failed jobs")
+    # Locked, as where a job is made: of two requests at once, the second sees what the first
+    # one started. An older failed job ran beside a newer one, and sent a second adoption
+    # during the first (E1197).
+    await session.refresh(job.device, ["status"], with_for_update=True)
+    if await ZTPEngine.is_being_adopted(job.device, session):
+        raise HTTPException(409, detail="Adoption already in progress for this device")
+    # Another one that failed, and that the next pass would run again beside this one.
+    await end_open_jobs(session, [job.device_id], "A user retried another adoption of the device")
 
-    if "adopt" in job.steps_completed:
-        # Accepted, then failed: the run starts at the adoption again when the controller
-        # says that the adoption failed (AdoptionOrchestrator), else at the check.
-        job.current_step = "adopt"
+    # It says that a person asks for the adoption. One that was accepted, and failed then, is
+    # sent again when the controller says that it failed (AdoptionOrchestrator).
+    job.current_step = "adopt"
     job.status = AdoptionJobStatus.PENDING
     # The passes every ten minutes count anew: at their end, where a failed job is, the
     # device had one minute to come online. Not 0, which says that no run was made yet and
@@ -673,18 +706,20 @@ async def manual_adopt(
 
     result = await session.execute(
         select(Device)
+        .options(selectinload(Device.controller))
         .join(Site, Device.site_id == Site.id)
         .where(
             Device.id == device_id,
             Site.organization_id == org_id,
             Device.deleted_at.is_(None),
         )
+        .with_for_update(of=Device)  # its site is noted with the job
     )
     device = result.scalar_one_or_none()
     if not device:
         raise HTTPException(404, detail="Device not found")
     _validate_site_grant(user, device.site_id, detail="Device not found")
-    if device.is_adopted:
+    if adoption_stands(device):
         raise HTTPException(400, detail="Device is already adopted")
 
     existing_job = await session.execute(
@@ -696,6 +731,8 @@ async def manual_adopt(
     )
     if existing_job.scalar_one_or_none():
         raise HTTPException(409, detail="Adoption already in progress for this device")
+    if why := why_not_to_adopt(device, device.controller):
+        raise HTTPException(400, detail=why)
 
     # Fix 7: Validate profile_id belongs to this org
     if profile_id is not None:
@@ -719,7 +756,13 @@ async def manual_adopt(
         profile_id=profile_id,
         started_at=datetime.now(UTC),
     )
+    # A rule's job that failed would be run again beside this one.
+    await end_open_jobs(session, [device.id], "A user started another adoption of the device")
     session.add(job)
+    await session.flush()
+    # A retry does not follow the device to another site (E719).
+    into = {"job": str(job.id), "site": str(device.site_id)}
+    device.discovery_data = {**(device.discovery_data or {}), ADOPTS_INTO: into}
     await session.commit()
     await session.refresh(job)
 

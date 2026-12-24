@@ -236,6 +236,7 @@ async def test_the_other_sides_endpoint(endpoint: Any, host: str, port: str) -> 
         {"listen_port": 0},
         {"listen_port": "x"},
         {"persistent_keepalive": "often"},
+        {"peer_endpoint": "198.51.100.7:99999"},  # E870
     ],
 )
 async def test_a_side_that_cannot_work_is_refused_before_any_write(changes: dict[str, Any]) -> None:
@@ -262,22 +263,22 @@ async def test_a_refused_peer_takes_its_instance_away_again() -> None:
     assert config["private_key"] not in result.error
 
 
-async def test_a_push_replaces_the_side_pushed_before() -> None:
-    """generate-keys makes new keys (or a push is retried): the side an earlier push
-    made goes first, peer then instance, or a second instance would hold the same
-    port. Other instances and peers stay, even one whose name ends in the mark."""
+async def test_a_push_replaces_a_peer_left_without_its_instance() -> None:
+    """What an earlier push left goes first, or a second peer would sit beside it. Other
+    instances and peers stay, even one whose name ends in the mark. A side that is there
+    whole is changed in place (test_firewall_tunnel_in_place.py)."""
     adapter, api = _adapter(
-        servers=[{"uuid": "s-0", "name": f"s2s-{TAG}"}, {"uuid": "s-9", "name": "office"}],
+        servers=[{"uuid": "s-9", "name": "office"}],
         peers=[{"uuid": "p-0", "name": f"s2s-{TAG}"}, {"uuid": "p-9", "name": f"x-s2s-{TAG}"}],
     )
     result = await adapter.push_vpn_config("aa:bb", _link())
     assert result.success, result.error
     api.delete_wireguard_peer.assert_awaited_once_with("p-0", force=False)
-    api.delete_wireguard_server.assert_awaited_once_with("s-0", force=False)
+    api.delete_wireguard_server.assert_not_awaited()
     calls = [c[0] for c in api.mock_calls]
     assert calls.index("refuse_wireguard_off") < calls.index("delete_wireguard_peer")
-    assert calls.index("delete_wireguard_server") < calls.index("add_wireguard_server")
-    assert result.data["replaced"] == ["wg_peer:p-0", "wg_server:s-0"]
+    assert calls.index("delete_wireguard_peer") < calls.index("add_wireguard_server")
+    assert result.data["replaced"] == ["wg_peer:p-0"]
     assert "replacing the side pushed before" in result.message
     api.apply_wireguard_changes.assert_awaited_once()
 
@@ -302,10 +303,7 @@ async def test_wireguard_off_keeps_the_side_pushed_before() -> None:
 async def test_a_refused_replacement_says_the_side_before_is_gone() -> None:
     from app.adapters.opnsense.client import OPNsenseAPIError
 
-    adapter, api = _adapter(
-        servers=[{"uuid": "s-0", "name": f"s2s-{TAG}"}],
-        peers=[{"uuid": "p-0", "name": f"s2s-{TAG}"}],
-    )
+    adapter, api = _adapter(peers=[{"uuid": "p-0", "name": f"s2s-{TAG}"}])
     api.add_wireguard_peer.side_effect = OPNsenseAPIError(
         "OPNsense rejected the request (result=failed)", status_code=200
     )
@@ -313,7 +311,7 @@ async def test_a_refused_replacement_says_the_side_before_is_gone() -> None:
     result = await adapter.push_vpn_config("aa:bb", config)
     assert not result.success and result.error_code == "WIREGUARD_PUSH_FAILED"
     assert result.error.endswith("was removed, so this OPNsense has none now")
-    assert [c.args[0] for c in api.delete_wireguard_server.await_args_list] == ["s-0", "s-1"]
+    assert [c.args[0] for c in api.delete_wireguard_server.await_args_list] == ["s-1"]
     api.apply_wireguard_changes.assert_awaited_once()  # the box drops the removed side
     assert config["private_key"] not in result.error
 

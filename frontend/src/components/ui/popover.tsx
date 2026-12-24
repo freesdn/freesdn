@@ -8,6 +8,7 @@
  */
 import * as React from 'react';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
+import { dropClicksWhileClosing } from '@/lib/closingClicks';
 import { cn } from '@/lib/utils';
 
 const Popover = PopoverPrimitive.Root;
@@ -20,6 +21,7 @@ const PopoverContent = React.forwardRef<
   <PopoverPrimitive.Portal>
     <PopoverPrimitive.Content
       ref={ref}
+      onClickCapture={dropClicksWhileClosing}
       sideOffset={sideOffset}
       className={cn(
         'z-50 overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-lg focus:outline-none',

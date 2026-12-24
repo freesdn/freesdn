@@ -277,7 +277,7 @@
       "sources": {
         "title": "De dónde viene el modo",
         "env": "Entorno del servidor (ADAPTER_READ_ONLY)",
-        "setting": "Interruptor de Ajustes",
+        "setting": "Interruptor de Configuración",
         "readOnly": "Solo lectura",
         "envOff": "No impuesto",
         "settingOff": "Desactivado",
@@ -286,9 +286,9 @@
       },
       "enforcedBy": {
         "environment": "Solo lectura, definido por el entorno del servidor",
-        "setting": "Solo lectura, definido por el interruptor de Ajustes",
-        "environment_and_setting": "Solo lectura, definido por el entorno del servidor y el interruptor de Ajustes",
-        "unverified": "Solo lectura, porque no se pudo leer el interruptor de Ajustes",
+        "setting": "Solo lectura, definido por el interruptor de Configuración",
+        "environment_and_setting": "Solo lectura, definido por el entorno del servidor y el interruptor de Configuración",
+        "unverified": "Solo lectura, porque no se pudo leer el interruptor de Configuración",
         "none": "Lectura y escritura: ninguna fuente impone solo lectura"
       }
     }
@@ -336,11 +336,10 @@
       "openProviderDocs": "Abrir la página de claves de {{name}} en una pestaña nueva"
     },
     "errors": {
+      "loadProviders": "Error al cargar la configuración de los proveedores de IA",
       "saveFailed": "Error al guardar la configuración",
       "governanceUpdateFailed": "Error al actualizar la configuración de gobernanza",
-      "governanceLoadFailed": "Error al cargar los datos de gobernanza",
-      "loadProvidersPrefix": "Error al cargar la configuración del proveedor de IA. Es posible que necesites el permiso",
-      "loadProvidersSuffix": "."
+      "governanceLoadFailed": "Error al cargar los datos de gobernanza"
     },
     "policy": {
       "disabled": {
@@ -357,6 +356,7 @@
       }
     },
     "governance": {
+      "noBudget": "El presupuesto es 0, así que no se hace ninguna llamada de IA.",
       "title": "Gobernanza de LLM",
       "description": "Controla qué proveedores de LLM están permitidos y establece presupuestos de tokens",
       "noProviderHint": "Configura al menos un proveedor de IA arriba antes de establecer la política de gobernanza.",
@@ -366,6 +366,7 @@
       "usageSummary": "{{percent}}% usado · {{remaining}} tokens restantes"
     },
     "callLog": {
+      "loadError": "No se pudo cargar el registro de llamadas.",
       "title": "Llamadas recientes a LLM",
       "description": "Registro de auditoría que preserva la privacidad · solo nombres de campos, sin contenido",
       "columns": {
@@ -852,6 +853,8 @@
       "dependencies_other": "{{count}} dependencias"
     },
     "row": {
+      "reinstall": "Volver a instalar v{{version}}",
+      "enableToUpdate": "Activa antes el complemento y después actualízalo.",
       "selectAria": "Seleccionar {{name}}",
       "by": "Por",
       "homepage": "Página principal",
@@ -859,9 +862,10 @@
       "updateTo": "Actualizar {{from}} a {{to}}"
     },
     "status": {
-      "installed": "instalado",
-      "disabled": "desactivado",
-      "error": "error"
+      "upgrading": "Actualizando",
+      "installed": "Instalado",
+      "disabled": "Desactivado",
+      "error": "Error"
     },
     "stats": {
       "total": {
@@ -907,6 +911,9 @@
       "updateFailed": "No se pudo actualizar el complemento"
     },
     "schedules": {
+      "pausedCoordination": "En pausa: Valkey no responde, así que FreeSDN no puede asegurar que solo un proceso la ejecute.",
+      "pausedSettings": "En pausa: FreeSDN no pudo leer si esta programación está activada.",
+      "paused": "En pausa: {{reason}}",
       "title": "Programaciones",
       "everyHours": "cada {{count}} h",
       "everyMinutes": "cada {{count}} min",
@@ -920,6 +927,7 @@
       "toggleAria": "Activar o desactivar la programación {{name}}"
     },
     "supervision": {
+      "lastError": "Último error:",
       "title": "Supervisión",
       "reset": "Levantar cuarentena",
       "calls_one": "{{count}} llamada",
@@ -1040,14 +1048,16 @@
       "userFilterInvalid": "El filtro necesita {username}, con llaves simples, en el lugar del nombre de inicio de sesión."
     },
     "provisioning": {
+      "siteAdminHint": "Administra los dispositivos y controladores de los sitios concedidos, o de todos los sitios si no se concede ninguno.",
       "legend": "Aprovisionamiento de usuarios",
       "autoCreate": "Crear usuarios automáticamente en el primer inicio de sesión por SSO (aprovisionamiento JIT)",
       "defaultRole": "Rol predeterminado"
     },
     "roles": {
+      "org_admin": "Administrador de organización",
+      "site_admin": "Administrador de sitio",
       "viewer": "Visualizador",
-      "operator": "Operador",
-      "admin": "Administrador"
+      "operator": "Operador"
     },
     "test": {
       "ok": "Correcto",

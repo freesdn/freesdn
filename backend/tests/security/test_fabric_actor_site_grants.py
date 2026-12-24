@@ -118,6 +118,42 @@ async def test_an_actor_with_no_grants_is_unrestricted_not_denied() -> None:
     assert await resolve_actor_site_grants(session, uuid4()) is None
 
 
+@pytest.mark.parametrize(
+    ("level", "reads", "writes"),
+    [
+        ("read", True, False),
+        ("write", True, True),
+        ("admin", True, True),
+        ("full", True, True),
+        (None, True, True),
+    ],
+)
+async def test_the_level_of_a_grant_decides_what_it_is_good_for(
+    level: str | None, reads: bool, writes: bool
+) -> None:
+    """E956: the resolver did not look at the level, so a rule or connection of somebody
+    who may only read a site wrote to it."""
+    user = _user("operator")
+    user.site_access = [SimpleNamespace(site_id=SITE_A, access_level=level)]
+    granted = {
+        need: await resolve_actor_site_grants(_Session(user), user.id, need=need)
+        for need in ("read", "write")
+    }
+    assert granted == {"read": {SITE_A} if reads else set(), "write": {SITE_A} if writes else set()}
+
+
+async def test_nothing_to_write_to_is_an_empty_set_and_never_every_site() -> None:
+    """E956: ``None`` means unrestricted. An author with read grants alone would get the
+    whole organization for a write if the empty set ever became that."""
+    user = _user("operator")
+    user.site_access = [
+        SimpleNamespace(site_id=site, access_level="read") for site in (SITE_A, SITE_B)
+    ]
+    granted = await resolve_actor_site_grants(_Session(user), user.id, need="write")
+    assert granted is not None
+    assert granted == set()
+
+
 async def test_a_missing_actor_refuses_the_automation() -> None:
     """A prior permission check cannot authorize a later unresolved scope."""
     with pytest.raises(PermissionError, match="Site authorization"):
@@ -165,7 +201,8 @@ def test_the_negotiator_threads_the_authors_grant() -> None:
     import importlib
 
     code = _code(importlib.import_module("app.core.fabric.negotiator"))
-    assert "resolve_actor_site_grants(db, conn.actor_id)" in code, (
+    flat = " ".join(code.split())
+    assert "resolve_actor_site_grants( db, conn.actor_id, need=site_need(op) )" in flat, (
         "a Connection still runs unrestricted regardless of its author's grants"
     )
 
@@ -174,7 +211,8 @@ def test_the_automation_engine_threads_the_authors_grant() -> None:
     from app.services import automation
 
     code = _code(automation)
-    assert "resolve_actor_site_grants(db, rule_actor)" in code, (
+    flat = " ".join(code.split())
+    assert "resolve_actor_site_grants( db, rule_actor, need=site_need(op) )" in flat, (
         "an automation rule still runs unrestricted regardless of its author's grants"
     )
 
@@ -510,6 +548,60 @@ async def test_an_unrestricted_author_is_not_narrowed(monkeypatch) -> None:
     assert res.success is True, res.error
     assert staged["controller_id"] == fleet.ctrl_b.id
     assert staged["site_id"] is None
+
+
+@pytest.mark.parametrize("level", ["read", "write"])
+async def test_a_connection_writes_where_its_author_may_write(monkeypatch, level: str) -> None:
+    """E956, from the event to the staging table: the author has one site and may read it
+    or change it. The invoke route refused the first; the connection staged the change."""
+    from app.core.fabric.negotiator import Connection, ConnectionStep
+    from tests.core.fabric_fakes import coordinated_negotiator
+
+    fleet = _Fleet()
+    staged = _staging_recorder(monkeypatch)
+    author = _user("operator")
+    author.site_access = [SimpleNamespace(site_id=fleet.site_a.id, access_level=level)]
+
+    class _Db:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def commit(self):
+            return None
+
+        async def execute(self, statement):
+            if statement.column_descriptions[0]["entity"].__name__ == "User":
+                return _Result(author)
+            return await fleet.session.execute(statement)
+
+    engine = coordinated_negotiator(
+        registry=SimpleNamespace(get_operation=lambda _id: _write_op()),
+        permission_checker=AsyncMock(return_value=True),
+        session_factory=_Db,
+    )
+    params = {"controller_id": str(fleet.ctrl_a.id), "source_net": "203.0.113.7/32"}
+    run = await engine.run_once(
+        Connection(
+            id="c1",
+            organization_id=ORG,
+            name="Block",
+            source_event="ids.#",
+            steps=[ConnectionStep("firewall.block_ip", params)],
+            actor_id=author.id,
+        ),
+        {},
+    )
+
+    [step] = run["steps"]
+    if level == "write":
+        assert step["success"] is True, step
+        assert staged["controller_id"] == fleet.ctrl_a.id
+    else:
+        assert (step["success"], step["error_code"]) == (False, "SITE_NOT_GRANTED")
+        assert staged == {}
 
 
 async def test_a_cross_org_controller_is_still_refused(monkeypatch) -> None:

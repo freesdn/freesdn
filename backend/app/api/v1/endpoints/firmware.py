@@ -515,6 +515,13 @@ async def create_job(
     user: Any = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     require_admin(user)
+    if data.scheduled_at is not None:
+        # Nothing starts a job at its time: it was stored, and the job ran at once (E821).
+        raise HTTPException(
+            status_code=422,
+            detail="FreeSDN cannot start a firmware job at a planned time. Nothing was "
+            "started. Leave the time out to run the job now",
+        )
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)

@@ -35,6 +35,7 @@ import { useTranslation } from 'react-i18next';
 import { humanizeValue } from '@/lib/statusText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -55,6 +56,7 @@ import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -201,6 +203,27 @@ function ChannelIcon({ channel, className }: { channel: string; className?: stri
 }
 
 /** A channel id ("in_app") as its name, through NotificationProvidersPage.channels. */
+/**
+ * The server names the fields of a provider in English. The common ones are translated by that name; what a vendor
+ * calls its own keys ("Account SID") and any name not known here stay as sent.
+ */
+function fieldLabel(label: string, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  const key = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  return t(`NotificationProvidersPage.fields.${key}`, { defaultValue: label });
+}
+
+// The server's own bounds (notifications.py).
+const MAX_PER_HOUR = 100_000;
+const MAX_PER_DAY = 1_000_000;
+
+/** The limits a provider has, "500/h · 10,000/d"; empty without any. 0 is no limit, so "0/h" said the opposite. */
+function sendLimits(p: Pick<NotificationProvider, 'rate_limit_per_hour' | 'rate_limit_per_day'>): string {
+  return ([[p.rate_limit_per_hour, 'h'], [p.rate_limit_per_day, 'd']] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, unit]) => `${n.toLocaleString(formatLocale())}/${unit}`)
+    .join(' · ');
+}
+
 function channelLabel(channel: string | undefined, t: TFunction): string {
   if (!channel) return '-';
   return t(`NotificationProvidersPage.channels.${channel}`, { defaultValue: humanizeValue(channel) });
@@ -417,7 +440,7 @@ function ProviderRow({
 
       {/* Rate Limits */}
       <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
-        {(provider.rate_limit_per_hour ?? 0).toLocaleString(formatLocale())}/h · {(provider.rate_limit_per_day ?? 0).toLocaleString(formatLocale())}/d
+        {sendLimits(provider) || t('NotificationProvidersPage.common.noLimit')}
       </td>
 
       {/* Created */}
@@ -507,7 +530,7 @@ function buildProviderSchema(
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['config', key],
-          message: t('NotificationProvidersPage.form.validation.fieldRequired', { field: field.label }),
+          message: t('NotificationProvidersPage.form.validation.fieldRequired', { field: fieldLabel(field.label, t) }),
         });
       }
     }
@@ -826,6 +849,14 @@ function ProviderFormDialog({
                   </div>
                 </div>
 
+                {/* The one channel no rule can name: every rule goes through the server's list of channels with
+                    recipients, and WhatsApp is not in it. Said here, not found out when an alert does not arrive. */}
+                {pt?.channel === 'whatsapp' && (
+                  <p role="note" className="text-sm text-muted-foreground">
+                    {t('NotificationProvidersPage.form.notInAlertRules', { channel: channelLabel(pt.channel, t) })}
+                  </p>
+                )}
+
                 {/* Dynamic config fields · driven by the selected provider type's
                     config_schema. Required-field validation is enforced via the
                     schema's superRefine and surfaces in <FormMessage>. */}
@@ -846,7 +877,7 @@ function ProviderFormDialog({
                               className={cn((fieldDef.type === 'password' || fieldDef.type === 'json') && 'sm:col-span-2')}
                             >
                               <FormLabel className="text-xs">
-                                {fieldDef.label}
+                                {fieldLabel(fieldDef.label, t)}
                                 {fieldDef.required && (
                                   <span className="text-destructive ml-0.5">*</span>
                                 )}
@@ -864,7 +895,7 @@ function ProviderFormDialog({
                                 ) : fieldDef.type === 'boolean' ? (
                                   <div className="flex items-center gap-2 h-9">
                                     <Switch
-                                      aria-label={fieldDef.label}
+                                      aria-label={fieldLabel(fieldDef.label, t)}
                                       checked={!!field.value}
                                       onCheckedChange={(v) => field.onChange(v)}
                                     />
@@ -877,7 +908,7 @@ function ProviderFormDialog({
                                     value={String(field.value ?? fieldDef.default ?? '')}
                                     onValueChange={(v) => field.onChange(v)}
                                   >
-                                    <SelectTrigger aria-label={fieldDef.label}>
+                                    <SelectTrigger aria-label={fieldLabel(fieldDef.label, t)}>
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -976,16 +1007,12 @@ function ProviderFormDialog({
                             {t('NotificationProvidersPage.form.ratePerHour')}
                           </FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
+                            <IntegerInput
                               min={0}
+                              max={MAX_PER_HOUR}
                               className="h-8"
-                              value={field.value ?? ''}
-                              onChange={(e) =>
-                                field.onChange(
-                                  e.target.value === '' ? 0 : Number(e.target.value),
-                                )
-                              }
+                              value={field.value}
+                              onValueChange={field.onChange}
                               onBlur={field.onBlur}
                               name={field.name}
                               ref={field.ref}
@@ -1004,16 +1031,12 @@ function ProviderFormDialog({
                             {t('NotificationProvidersPage.form.ratePerDay')}
                           </FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
+                            <IntegerInput
                               min={0}
+                              max={MAX_PER_DAY}
                               className="h-8"
-                              value={field.value ?? ''}
-                              onChange={(e) =>
-                                field.onChange(
-                                  e.target.value === '' ? 0 : Number(e.target.value),
-                                )
-                              }
+                              value={field.value}
+                              onValueChange={field.onChange}
                               onBlur={field.onBlur}
                               name={field.name}
                               ref={field.ref}
@@ -1024,6 +1047,7 @@ function ProviderFormDialog({
                       )}
                     />
                   </div>
+                  <p className="text-xs text-muted-foreground">{t('NotificationProvidersPage.form.rateHint')}</p>
                   {alsoEnabled.length > 0 && (
                     <p role="note" className="rounded-md border border-info/30 bg-info/5 p-3 text-xs">
                       {t('providerSendRole.alsoEnabled', {
@@ -1103,6 +1127,7 @@ function ProvidersTab() {
     onError: errToast(t('NotificationProvidersPage.toast.updateFailed')),
   });
 
+  const bulkRun = useBulkRun();
   const deleteMut = useMutation({
     mutationFn: (id: string) => notificationApi.deleteProvider(id),
     onSuccess: () => { invalidate(); setDeleteTarget(null); },
@@ -1310,7 +1335,7 @@ function ProvidersTab() {
           className="w-full sm:w-auto"
         />
         <Select value={channelFilter} onValueChange={setChannelFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.channel')} className="w-full sm:w-[200px]">
+          <SelectTrigger aria-label={t('common:filterLabels.channel')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]">
             <Filter className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
             <SelectValue placeholder={t('NotificationProvidersPage.toolbar.channel')} />
           </SelectTrigger>
@@ -1322,7 +1347,7 @@ function ProvidersTab() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={(v: typeof statusFilter) => setStatusFilter(v)}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]">
             <SelectValue placeholder={t('NotificationProvidersPage.toolbar.status')} />
           </SelectTrigger>
           <SelectContent>
@@ -1410,7 +1435,7 @@ function ProvidersTab() {
                     </button>
                   </th>
                   <th className="text-left px-4 py-3 font-medium text-muted-foreground w-20">{t('NotificationProvidersPage.table.enabled')}</th>
-                  <th className="px-4 py-3 w-12" />
+                  <th className="px-4 py-3 w-12" aria-label={t('common:actions')} />
                 </tr>
               </thead>
               {groups.map(({ channel, rows }, index) => (
@@ -1473,9 +1498,7 @@ function ProvidersTab() {
             label: t('NotificationProvidersPage.bulk.disable'),
             icon: Power,
             onClick: () => {
-              selectedProviders.forEach((p) => {
-                if (p.is_enabled) toggleMut.mutate({ id: p.id, enabled: false });
-              });
+              void bulkRun(selectedProviders.filter((p) => p.is_enabled), (p) => p.name, (p) => notificationApi.updateProvider(p.id, { is_enabled: false }), invalidate);
               setSelectedProviders([]);
             },
           },
@@ -1493,7 +1516,7 @@ function ProvidersTab() {
                 destructive: true,
               });
               if (ok) {
-                selectedProviders.forEach((p) => deleteMut.mutate(p.id));
+                void bulkRun(selectedProviders, (p) => p.name, (p) => notificationApi.deleteProvider(p.id), invalidate);
                 setSelectedProviders([]);
               }
             },
@@ -2068,7 +2091,7 @@ function HealthTab() {
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.lastVerifiedLabel')}</div>
                       <div className="font-medium">{lastVerifiedAt}</div>
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.rateLimitsLabel')}</div>
-                      <div className="font-medium">{(p.rate_limit_per_hour ?? 0).toLocaleString(formatLocale())}/h · {(p.rate_limit_per_day ?? 0).toLocaleString(formatLocale())}/d</div>
+                      <div className="font-medium">{sendLimits(p) || t('NotificationProvidersPage.common.noLimit')}</div>
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.createdLabel')}</div>
                       <div className="font-medium">{createdAt}</div>
                       <div className="text-muted-foreground">{t('NotificationProvidersPage.health.updatedLabel')}</div>

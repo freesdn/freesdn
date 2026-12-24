@@ -108,7 +108,9 @@ async def review_state(adapter: Any, target: TaskStopTarget) -> dict[str, Any]:
 async def apply_task_stop(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise confirmation_required("Task termination requires explicit confirmation")
+        raise confirmation_required(
+            "Task termination requires explicit confirmation", confirm_with="confirmed"
+        )
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -197,7 +199,9 @@ class HypervisorTaskControlService:
                 403, detail="Task termination requires ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise confirmation_required("Task termination requires explicit confirmation")
+            raise confirmation_required(
+                "Task termination requires explicit confirmation", confirm_with="confirmed"
+            )
         change = await self.ops._record(
             controller_id,
             body.request_id,

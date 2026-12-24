@@ -215,7 +215,7 @@ export function UniFiTrafficTab({
             value={resource}
             onValueChange={(v) => setResource(v as TrafficKind)}
           >
-            <SelectTrigger aria-label={t('UniFiTrafficTab.fields.resource')} className="w-40 text-sm">
+            <SelectTrigger aria-label={t('UniFiTrafficTab.fields.resource')} className="w-auto min-w-[160px] max-w-[280px] text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -351,17 +351,9 @@ export function UniFiTrafficTab({
                 : t('UniFiTrafficTab.dialog.createTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiTrafficTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.traffic.
-                {confirm?.kind === 'delete' ? 'delete' : 'create'}_
-                {confirm ? FEATURE_NOUN[confirm.resource] : ''}
-              </code>{' '}
-              {t('UniFiTrafficTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.kind === 'delete' ? confirm.label : confirm?.name}
-              </code>
-              {t('UniFiTrafficTab.dialog.suffix')}
+              {confirm?.kind === 'delete'
+                ? t('UniFiStage.delete', { name: confirm.label })
+                : t('UniFiStage.create', { name: confirm?.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

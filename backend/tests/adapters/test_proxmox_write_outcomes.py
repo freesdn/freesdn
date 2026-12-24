@@ -137,19 +137,29 @@ async def test_explicit_rejection_remains_failure_without_replay(status):
         await client._http.aclose()
 
 
-# What Proxmox answers a write whose digest is stale (lab PVE 9.3.1, 2026-12-08).
+# What Proxmox answers a write whose digest is stale: a firewall rule (lab PVE 9.3.1,
+# 2026-12-08) and, by its public source, a container's configuration and disk resize.
 DIGEST_REFUSAL = "detected modified configuration - file changed by other user? Try again.\n"
+# A VM's configuration, by the public source; the second is Proxmox VE 7's, which answers a
+# disk resize with it too (from VE 8 on the resize's task checks the digest, and fails).
+VM_DIGEST_REFUSALS = [
+    "checksum mismatch (file change by other user?)\n",
+    "checksum missmatch (file change by other user?)\n",
+]
 
 
 @pytest.mark.asyncio
-async def test_a_stale_digest_is_a_definite_refusal_without_replay():
+@pytest.mark.parametrize("vm_text", VM_DIGEST_REFUSALS, ids=["ve-8-and-9", "ve-7"])
+async def test_a_stale_digest_is_a_definite_refusal_without_replay(vm_text):
     """Proxmox checks a write's digest under the configuration lock and refuses before
     writing, with HTTP 500: FreeSDN reports it as refused, not as an unknown outcome."""
     calls = []
 
     def dispatch(request):
         calls.append(request.method)
-        return httpx.Response(500, json={"data": None, "message": DIGEST_REFUSAL})
+        of_a_vm = request.url.path.endswith(("/qemu/101/config", "/qemu/101/resize"))
+        text = vm_text if of_a_vm else DIGEST_REFUSAL
+        return httpx.Response(500, json={"data": None, "message": text})
 
     adapter, client = connected(dispatch)
     guest = {"scope": "guest", "node": "pve1", "vm_type": "qemu", "vmid": 101}
@@ -165,7 +175,15 @@ async def test_a_stale_digest_is_a_definite_refusal_without_replay():
         with pytest.raises(ProxmoxApiError) as caught:
             await client.put("/nodes/pve1/qemu/101/config", data={"digest": "a" * 40}, force=True)
         assert caught.value.digest_mismatch and caught.value.status_code == 500
-        assert calls == ["DELETE", "PUT", "PUT"]
+        result = await adapter.resize_container_disk(
+            "pve1", 102, "rootfs", "+1G", digest="a" * 40, force=True
+        )
+        assert not result.success and result.error == CHANGED_SINCE_READ
+        result = await adapter.update_container_config(
+            "pve1", 102, {"cores": 2, "digest": "a" * 40}, force=True
+        )
+        assert not result.success and result.error == CHANGED_SINCE_READ
+        assert calls == ["DELETE", "PUT", "PUT", "PUT", "PUT"]
         assert client._circuit._failure_count == 0  # Proxmox answered: not a server fault
     finally:
         await client._http.aclose()
@@ -180,10 +198,13 @@ async def test_a_stale_digest_is_a_definite_refusal_without_replay():
         (500, "proxy: " + DIGEST_REFUSAL),
         (502, DIGEST_REFUSAL),
         (503, DIGEST_REFUSAL),
+        (500, "checksum mismatch\n"),
+        (500, "proxy: " + VM_DIGEST_REFUSALS[0]),
+        (502, VM_DIGEST_REFUSALS[0]),
     ],
 )
 async def test_other_server_errors_after_a_write_stay_unknown(status, message):
-    """Only Proxmox's own digest sentence on a 500 is a refusal; anything else after a
+    """Only Proxmox's own digest sentences on a 500 are a refusal; anything else after a
     write may have been applied."""
     calls = []
 

@@ -140,7 +140,7 @@ async def test_saved_test_retains_transport_settings_and_explicit_trust_override
 ):
     gateway = await saved_gateway(db_session, owner, vendor, dict(OPTIONS))
     result = await GatewayService(db_session).test_existing_gateway(
-        gateway.id, owner.id, verify_ssl=override
+        gateway.id, owner.id, verify_ssl=override, may_skip_check=True
     )
     calls, adapter = factory
     assert result["success"] and len(calls) == 1
@@ -376,7 +376,9 @@ async def test_a_test_with_another_certificate_setting_stores_no_state(
         return gateway.is_online, gateway.last_seen_at, gateway.detected_hostname
 
     service = GatewayService(db_session)
-    result = await service.test_existing_gateway(gateway.id, owner.id, verify_ssl=not saved)
+    result = await service.test_existing_gateway(
+        gateway.id, owner.id, verify_ssl=not saved, may_skip_check=True
+    )
     assert result["success"] is saved  # the page still gets the answer
     assert await stored() == (not saved, None, None)
 

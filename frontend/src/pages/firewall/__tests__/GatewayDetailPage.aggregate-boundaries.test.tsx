@@ -85,15 +85,19 @@ it('retries an unavailable device summary without showing provider diagnostics',
   expect(state.summary).toHaveBeenCalledTimes(2);
 });
 
-it('hides prior summary values throughout a pending and failed refresh', async () => {
+it.each([
+  ['keeps the last summary while a timed refresh runs', 'timed'],
+  ['hides the last summary after a change until the new one is there', 'changed'],
+])('%s, and takes it away when the read fails', async (_name, why) => {
   const view = await showSummary();
   let fail!: (reason: Error) => void;
   state.summary.mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
   let request!: Promise<void>;
-  await act(async () => { request = view.queryClient.refetchQueries({ queryKey: ['gateways', ID, 'device-summary'], exact: true }); });
-  expect(await screen.findByText(/Loading gateway status/)).toBeInTheDocument();
-  expect(screen.queryByText('owned-summary-uptime')).not.toBeInTheDocument();
-  expect(screen.queryByText('owned-summary-version')).not.toBeInTheDocument();
+  const filter = { queryKey: ['gateways', ID, 'device-summary'], exact: true };
+  await act(async () => { request = why === 'timed' ? view.queryClient.refetchQueries(filter) : view.queryClient.invalidateQueries(filter); });
+  await waitFor(() => expect(state.summary).toHaveBeenCalledTimes(2));
+  expect(screen.queryAllByText('owned-summary-uptime')).toHaveLength(why === 'timed' ? 1 : 0);
+  expect(screen.queryAllByText(/Loading gateway status/)).toHaveLength(why === 'timed' ? 0 : 1);
   await act(async () => { fail(new Error('owned-summary-private-diagnostic')); await request; });
   expect(await screen.findByText(/Gateway status is unavailable/)).toBeInTheDocument();
   expect(screen.queryByText('owned-summary-uptime')).not.toBeInTheDocument();

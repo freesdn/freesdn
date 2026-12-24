@@ -21,7 +21,7 @@ const summary = (p: (typeof catalog)[number]) => ({
 export const demoPluginManifest = {
   id: 'new-device-watch',
   name: 'New Device Watch',
-  version: '2.2.1',
+  version: '2.2.2',
   description: 'Raises an alert when a device appears that is not on your allowlist. Matches by MAC, by OUI vendor prefix, or by device type, and can hold new devices for review during a learning period so an existing network does not alert on everything at once.',
   author: 'FreeSDN',
   license: 'MIT',
@@ -62,7 +62,7 @@ const installed = {
   status: 'installed',
   plugin_dir: 'new-device-watch',
   manifest_cache: demoPluginManifest,
-  installed_from: 'https://registry.freesdn.org/dl/new-device-watch-2.2.1.zip',
+  installed_from: 'https://registry.freesdn.org/dl/new-device-watch-2.2.2.zip',
 };
 
 /** What the server says about each permission (app/plugins/capabilities.py), for the ones the installed plugin asks. */

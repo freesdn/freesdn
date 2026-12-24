@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getDeviceTypeLabel } from '@/components/ui/device-type-icon';
 import { statusText, humanizeValue } from '@/lib/statusText';
@@ -44,6 +44,8 @@ import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { useFirstPageOf, useStepBack } from '@/hooks/useStepBack';
+import { useWhenFinished } from '@/hooks/useWhenFinished';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -246,6 +248,8 @@ export default function FirmwarePage() {
   const deviceStatus = deviceStatusResp?.items ?? [];
   const devicesTotal = deviceStatusResp?.total ?? 0;
   const devicesTotalPages = Math.max(1, Math.ceil(devicesTotal / DEVICES_PAGE_SIZE));
+  useFirstPageOf(selectedSiteId ?? '', () => setDevicesPage(1));
+  useStepBack(devicesPage, deviceStatusResp && devicesTotalPages, setDevicesPage);
 
   const { data: firmwares, isLoading: firmwaresLoading, isError: firmwaresError, refetch: refetchFirmwares } = useQuery({
     queryKey: ['firmware', 'repository'],
@@ -270,6 +274,9 @@ export default function FirmwarePage() {
     },
   });
   const jobs = jobsPage?.items;
+  useWhenFinished(jobs?.filter((j) => j.status === 'pending' || j.status === 'running').length, useCallback(() => {
+    for (const part of ['summary', 'devices']) void queryClient.invalidateQueries({ queryKey: ['firmware', part] });
+  }, [queryClient]));
   const jobsTotal = jobsPage?.total ?? 0;
   const runningJob = jobs?.find((j) => j.status === 'running');
 
@@ -282,7 +289,6 @@ export default function FirmwarePage() {
   // Upgrade form
   const [upgradeForm, setUpgradeForm] = useState({
     firmware_id: '',
-    scheduled_at: '',
     backup_before: true,
     rollback_on_failure: false,
   });
@@ -562,14 +568,13 @@ export default function FirmwarePage() {
     });
     setBatchDevices(batchItems);
     setUpgradeDialogOpen(false);
-    setUpgradeForm({ firmware_id: '', scheduled_at: '', backup_before: true, rollback_on_failure: false });
+    setUpgradeForm({ firmware_id: '', backup_before: true, rollback_on_failure: false });
     setBatchProgressOpen(true);
 
     try {
       const result = await firmwareApi.createJob({
         device_ids: selectedDevices,
         firmware_id: upgradeForm.firmware_id,
-        scheduled_at: upgradeForm.scheduled_at || undefined,
         backup_before: upgradeForm.backup_before,
         rollback_on_failure: upgradeForm.rollback_on_failure,
       });
@@ -587,12 +592,12 @@ export default function FirmwarePage() {
   };
 
   const handleCheckSelected = () => {
-    checkUpdatesMut.mutate(selectedDevices);
+    checkUpdatesMut.mutate(shownSelection.map((d) => d.device_id));
   };
 
-  const updatableSelected = selectedDevices.filter(id =>
-    (deviceStatus || []).find(d => d.device_id === id && d.update_available)
-  );
+  // Only ticked devices the filters leave showing.
+  const shownSelection = filteredDevices.filter((d) => selectedDevices.includes(d.device_id));
+  const updatableSelected = shownSelection.filter((d) => d.update_available).map((d) => d.device_id);
 
   return (
     <div className="space-y-6">
@@ -682,7 +687,7 @@ export default function FirmwarePage() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-4">
-                <Progress value={runningJob.progress} className="w-32 h-3" />
+                <Progress value={runningJob.progress} className="w-32 h-3" aria-label={t('FirmwarePage.banner.upgradeInProgress')} />
                 <span className="text-sm font-medium">{formatPercent(runningJob.progress)}</span>
                 <Button
                   variant="outline"
@@ -736,7 +741,7 @@ export default function FirmwarePage() {
                 value={filterVendor || 'all'}
                 onValueChange={(v) => { setFilterVendor(v === 'all' ? null : v); setDevicesPage(1); }}
               >
-                <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-40">
+                <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-auto min-w-[160px] max-w-[280px]">
                   <SelectValue placeholder={t('FirmwarePage.filters.vendor')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -750,7 +755,7 @@ export default function FirmwarePage() {
                 value={filterType || 'all'}
                 onValueChange={(v) => { setFilterType(v === 'all' ? null : v); setDevicesPage(1); }}
               >
-                <SelectTrigger aria-label={t('common:filterLabels.deviceType')} className="w-40">
+                <SelectTrigger aria-label={t('common:filterLabels.deviceType')} className="w-auto min-w-[160px] max-w-[280px]">
                   <SelectValue placeholder={t('FirmwarePage.filters.type')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -807,11 +812,11 @@ export default function FirmwarePage() {
           </div>
 
           {/* Bulk Action Bar */}
-          {selectedDevices.length > 0 && (
+          {shownSelection.length > 0 && (
             <div className="flex items-center justify-between rounded-lg border bg-muted/50 px-4 py-3">
               <div className="flex items-center gap-2">
                 <Badge variant="secondary" className="text-sm">
-                  {t('FirmwarePage.bulk.selected', { count: selectedDevices.length })}
+                  {t('FirmwarePage.bulk.selected', { count: shownSelection.length })}
                 </Badge>
                 <Button
                   size="sm"
@@ -859,7 +864,7 @@ export default function FirmwarePage() {
                     <Checkbox aria-label={t('common:DataTable.selectAllRows')}
                       checked={
                         filteredDevices.length > 0 &&
-                        selectedDevices.length === filteredDevices.length
+                        shownSelection.length === filteredDevices.length
                       }
                       onCheckedChange={(checked) => {
                         if (checked) {
@@ -1261,7 +1266,7 @@ export default function FirmwarePage() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2">
-                          <Progress value={job.progress} className="w-24 h-2" />
+                          <Progress value={job.progress} className="w-24 h-2" aria-label={t('FirmwarePage.jobs.progress')} />
                           <span className="text-sm">{formatPercent(job.progress)}</span>
                         </div>
                       </TableCell>
@@ -1561,18 +1566,6 @@ export default function FirmwarePage() {
               </Select>
             </div>
 
-            <div className="space-y-2">
-              <Label>{t('FirmwarePage.upgradeDialog.scheduleOptional')}</Label>
-              <Input aria-label={t('FirmwarePage.upgradeDialog.scheduleOptional')}
-                type="datetime-local"
-                value={upgradeForm.scheduled_at}
-                onChange={(e) => setUpgradeForm({ ...upgradeForm, scheduled_at: e.target.value })}
-              />
-              <p className="text-xs text-muted-foreground">
-                {t('FirmwarePage.upgradeDialog.leaveEmptyHint')}
-              </p>
-            </div>
-
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -1608,7 +1601,7 @@ export default function FirmwarePage() {
               {t('FirmwarePage.actions.cancel')}
             </Button>
             <Button disabled onClick={handleStartUpgrade}>
-              {upgradeForm.scheduled_at ? t('FirmwarePage.upgradeDialog.scheduleUpgrade') : t('FirmwarePage.upgradeDialog.startUpgrade')}
+              {t('FirmwarePage.upgradeDialog.startUpgrade')}
             </Button>
           </DialogFooter>
         </DialogContent>

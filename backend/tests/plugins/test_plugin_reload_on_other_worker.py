@@ -59,6 +59,9 @@ class _Result:
     def scalar_one_or_none(self) -> Any:
         return self._rows[0][0] if self._rows else None
 
+    def scalars(self) -> _Result:
+        return _Result([row[0] for row in self._rows])
+
 
 class _Session:
     """The plugin's row as the last change left it (None: no row), one active
@@ -194,12 +197,16 @@ async def test_the_old_runtimes_on_stop_runs_after_the_plugins_lock(
     assert held == [False]
 
 
-async def test_an_upgrade_under_way_on_another_worker_is_left_to_it(worker) -> None:
+async def test_an_upgrade_under_way_on_another_worker_is_left_to_it(worker, monkeypatch) -> None:
+    monkeypatch.setattr(loader_module, "PLUGIN_DIR", worker.root)
     _install(worker.root, "2.0.0", "v2")
     worker.row.version = "2.0.0"
     worker.row.status = "upgrading"
 
-    assert await _pass(worker) == {"stopped": 0, "started": 0, "failed": 0}
+    # The lock on the folder that the other worker holds while its update runs.
+    async with loader_module._update_under_way():
+        assert await _pass(worker) == {"stopped": 0, "started": 0, "failed": 0}
+    assert worker.row.status == "upgrading"
     assert _running(worker) is worker.first
 
 

@@ -25,7 +25,7 @@ vi.mock('@/lib/api', async () => {
 });
 vi.mock('@/lib/api/controllers', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api/controllers')>('@/lib/api/controllers');
-  return { ...actual, controllersApi: { ...actual.controllersApi, getRadioSettings: vi.fn() } };
+  return { ...actual, controllersApi: { ...actual.controllersApi, getRadioSettings: vi.fn(), getRemoteSites: vi.fn(), getRogueAps: vi.fn() } };
 });
 
 configure({ asyncUtilTimeout: 5000 });
@@ -60,6 +60,19 @@ describe('access point: what could not be read', { timeout: 20_000 }, () => {
     expect(screen.getByRole('switch', { name: 'LED' })).toBeDisabled();
     expect(screen.getByRole('switch', { name: 'Mesh' })).toBeDisabled();
     expect(screen.queryByText('Disabled')).toBeNull();
+  });
+
+  it('tells overrides that were not read from an access point without any, and stored values from live ones', async () => {
+    aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, ssid_overrides: null, is_live: false } } as never);
+    const { unmount } = open();
+    expect(await screen.findByText('The overrides were not read from the controller.')).toBeInTheDocument();
+    expect(screen.getByText(/This is what FreeSDN has on record/)).toBeInTheDocument();
+    expect(screen.queryByText('No SSID overrides reported')).toBeNull();
+    unmount();
+    aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, is_live: true } } as never);
+    open();
+    expect(await screen.findByText('No SSID overrides reported')).toBeInTheDocument();
+    expect(screen.queryByText(/on record/)).toBeNull();
   });
 
   it('shows the reason and a retry when the clients could not be read', async () => {
@@ -190,6 +203,33 @@ describe('access point: radios', { timeout: 20_000 }, () => {
     expect(await screen.findByText('77')).toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: /802\.11/ })).toBeNull();
   });
+
+  it.each([
+    [2, 'Omada'], [1, null],
+  ])('names the site of the controller the settings are from when it has several (%s)', async (count, shown) => {
+    vi.mocked(controllersApi.getRadioSettings).mockResolvedValue({ data: { '2g': { beaconInterval: 77 } }, headers: { 'x-controller-site': 'site-1' } } as never);
+    const sites = [{ id: 'site-1', name: 'Omada' }, { id: 'site-2', name: 'Branch' }].slice(0, count);
+    vi.mocked(controllersApi.getRemoteSites).mockResolvedValue({ data: { remote_sites: sites } } as never);
+    open('radio-settings');
+    expect(await screen.findByText('77')).toBeInTheDocument();
+    await waitFor(() => expect(controllersApi.getRemoteSites).toHaveBeenCalled());
+    if (shown) expect(await screen.findByText(/settings of “Omada”/)).toBeInTheDocument();
+    else expect(screen.queryByText(/several sites/)).toBeNull();
+  });
+
+  it('says that there are no radio settings when the server sends none', async () => {
+    vi.mocked(controllersApi.getRadioSettings).mockResolvedValue({ data: {} } as never);
+    open('radio-settings');
+    expect(await screen.findByText('No radio settings')).toBeInTheDocument();
+  });
+
+  it('gives the server’s reason when it refuses the site-wide settings, and asks for no site', async () => {
+    const detail = "This controller's live data cannot be confined to your granted site; an operator must map the controller's sites";
+    vi.mocked(controllersApi.getRadioSettings).mockRejectedValue(Object.assign(new Error('403'), { isAxiosError: true, response: { status: 403, data: { detail } } }));
+    open('radio-settings');
+    expect(await screen.findByText(detail)).toBeInTheDocument();
+    expect(controllersApi.getRemoteSites).not.toHaveBeenCalled();
+  });
 });
 
 describe('access point list', { timeout: 20_000 }, () => {
@@ -213,7 +253,7 @@ it('offers an account only what the server takes from it', { timeout: 30_000 }, 
     const page = open('config');
     expect(await screen.findByText(note)).toBeInTheDocument();
     await waitFor(() => expect(aps.getAccessPoint).toHaveBeenCalled());
-    for (const name of ['Locate', 'Reboot', 'Re-Adopt']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    for (const name of ['Locate', 'Reboot']) expect(screen.getByRole('button', { name })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
     page.unmount();
     // A site admin changes an access point, but its firmware has a permission of its own.
@@ -227,4 +267,30 @@ it('offers an account only what the server takes from it', { timeout: 30_000 }, 
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }
+});
+
+describe('adoption of an access point', () => {
+  const button = () => screen.queryByRole('button', { name: 'Adopt' });
+
+  it('is offered only where the server takes it: one in use has no such button', async () => {
+    aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, can_be_adopted: false } } as never);
+    open('config');
+    expect(await screen.findByRole('button', { name: 'Reboot' })).toBeInTheDocument();
+    await waitFor(() => expect(aps.getAccessPoint).toHaveBeenCalled());
+    expect(button()).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /re-adopt/i })).not.toBeInTheDocument();
+  });
+
+  it('is sent, and the access point is read again', async () => {
+    const user = userEvent.setup();
+    aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, can_be_adopted: true } } as never);
+    aps.adopt.mockImplementation(async () => {
+      aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, can_be_adopted: false } } as never);
+      return { data: { success: true } } as never;
+    });
+    open('config');
+    await user.click(await screen.findByRole('button', { name: 'Adopt' }));
+    await waitFor(() => expect(button()).not.toBeInTheDocument());
+    expect(aps.adopt.mock.calls).toEqual([['1']]);
+  });
 });

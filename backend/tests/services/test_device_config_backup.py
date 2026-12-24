@@ -25,9 +25,10 @@ from sqlalchemy import select, update
 
 from app.adapters.base import AdapterResult
 from app.core.crypto import encrypt_dict
-from app.core.dependencies import CurrentUser, get_current_active_user
+from app.core.dependencies import CurrentUser, get_current_user_optional
+from app.core.site_access import READ_ONLY_SITE
 from app.db import get_session
-from app.models.core import Organization, User
+from app.models.core import Organization, Site, User
 from app.modules.backup.models import DeviceConfigBackupTarget, DeviceConfigSnapshot
 from app.modules.firewall.gateway_service import adapter_registry
 from app.modules.firewall.models import GatewayConnection
@@ -388,14 +389,22 @@ async def api(fleet, monkeypatch):
     f.permissions = ["firewall.view", "firewall.manage_rules", "controller:write"]
     f.role = "super_admin"
     f.scoped = False
+    f.levels = {}  # the level of each site grant; none: not limited to sites
     f.queued = []
     monkeypatch.setattr(config_backup.capture, "delay", lambda *a: f.queued.append(a))
 
     def principal():
         f.user.role = f.role
-        return CurrentUser(f.user, f.permissions, scoped=f.scoped)
+        return CurrentUser(
+            f.user,
+            f.permissions,
+            scoped=f.scoped,
+            accessible_site_ids=set(f.levels),
+            site_access_levels=f.levels,
+        )
 
-    app.dependency_overrides[get_current_active_user] = principal
+    # The dependencies above it stay: they note the grant level that a request needs.
+    app.dependency_overrides[get_current_user_optional] = principal
 
     async def session():
         yield f.db
@@ -572,6 +581,97 @@ async def test_api_capture_is_gentle_and_settings_are_bounded(api):
     )
     assert ok.status_code == 200 and ok.json()["interval_hours"] == 168
     assert ok.json()["enabled"] is False
+
+
+@pytest.mark.parametrize("level", ["read", "write", None])
+async def test_a_grant_that_only_reads_changes_no_export(api, level):
+    """E1171: somebody who may only look at a site switched the export of its firewall
+    off, or had one version kept, and the next export deleted the older ones. ``None``:
+    a grant to another site."""
+    f = api
+    site = Site(name="Branch", slug="cfgbak-" + uuid4().hex, organization_id=f.org.id)
+    f.db.add(site)
+    await f.db.flush()
+    f.gws.opnsense.site_id = site.id
+    await f.db.flush()
+    service, target, claim = await _claim(f, f.gws.opnsense)
+    assert await service.capture(claim) == "changed"
+    await f.db.refresh(target)
+    target.last_attempt_at = None  # a manual export is not too soon
+    await f.db.flush()
+
+    async def stored():
+        await f.db.refresh(target)
+        return {c.key: getattr(target, c.key) for c in target.__table__.columns}
+
+    before = await stored()
+    f.role = "site_admin"
+    f.levels = {site.id: level} if level else {uuid4(): "write"}
+    base = f"/config-backups/{target.id}"
+
+    listed = await f.client.get("/config-backups/")
+    pages = ("/versions/", "/versions/1", "/versions/1/diff")
+    reads = [(await f.client.get(base + page)).status_code for page in pages]
+    keep_one = {"enabled": False, "retention_versions": 1}
+    patched = await f.client.patch(base, json=keep_one)
+    capture = await f.client.post(base + "/capture")
+
+    assert [t["id"] for t in listed.json()] == ([str(target.id)] if level else [])
+    assert reads == [200 if level else 404] * 3
+    if level == "write":
+        assert (patched.status_code, capture.status_code) == (200, 202)
+        assert keep_one.items() <= (await stored()).items() and len(f.queued) == 1
+        return
+    refusal = (403, READ_ONLY_SITE) if level else (404, "Config backup target not found")
+    for answer in (patched, capture):
+        assert (answer.status_code, answer.json()["detail"]) == refusal
+    assert await stored() == before and f.queued == []
+
+
+async def test_a_shorter_interval_counts_from_the_last_export(api):
+    """E895: a weekly export set to every 6 hours still waited for its old date."""
+    f = api
+    await DeviceConfigBackupService(f.db).sync_targets()
+    target = (await _targets(f))[f.gws.opnsense.id]
+    now = datetime.now(UTC)
+    weekly = now + timedelta(days=6)
+
+    async def next_due(hours, last_success, due=weekly):
+        target.interval_hours, target.next_due_at = 168, due
+        target.last_success_at = last_success
+        await f.db.flush()
+        sent = {"interval_hours": hours}
+        assert (await f.client.patch(f"/config-backups/{target.id}", json=sent)).status_code == 200
+        await f.db.refresh(target)
+        return target.next_due_at
+
+    assert await next_due(6, now - timedelta(hours=1)) == now + timedelta(hours=5)
+    overdue = await next_due(6, now - timedelta(days=1))
+    assert timedelta(minutes=9) < overdue - now < timedelta(minutes=12)
+    # A longer one does not put off an export that is due, nor does a repeat of a failed one.
+    soon = now + timedelta(minutes=30)
+    assert await next_due(168, now - timedelta(hours=1), soon) == soon
+    assert await next_due(6, None) == weekly
+
+
+async def test_a_manual_export_needs_the_firewall_module(api):
+    """E896: "Back up now" signed in to the firewall with the module switched off."""
+    from app.modules.models import OrganizationModule
+
+    f = api
+    await DeviceConfigBackupService(f.db).sync_targets()
+    target = (await _targets(f))[f.gws.opnsense.id]
+    switch = OrganizationModule(organization_id=f.org.id, module_id="firewall", is_enabled=False)
+    f.db.add(switch)
+    await f.db.flush()
+
+    refused = await f.client.post(f"/config-backups/{target.id}/capture")
+
+    assert (refused.status_code, f.queued) == (409, [])
+    assert "Firewall module is switched off" in refused.json()["detail"]
+    switch.is_enabled = True
+    await f.db.flush()
+    assert (await f.client.post(f"/config-backups/{target.id}/capture")).status_code == 202
 
 
 async def test_a_deactivated_organization_is_never_exported(fleet):

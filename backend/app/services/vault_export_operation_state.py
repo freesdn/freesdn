@@ -29,6 +29,7 @@ from app.core.vault_export_bindings import (
     StorageDescriptor,
     bind_create_operation,
     bind_download_operation,
+    controller_destination_config,
     describe_storage,
 )
 from app.core.vault_export_proof import InvalidVaultProof
@@ -398,7 +399,9 @@ def _resolve(
             if controller_values[name] is not None:
                 controller_values[name] = str(controller_values[name])
         controller_values.update(
-            organization_id=str(row["controller_site_org"]), site_deleted_at=None
+            organization_id=str(row["controller_site_org"]),
+            site_deleted_at=None,
+            config=controller_destination_config(controller.config),
         )
     return ResolvedExportOperation(
         authority,

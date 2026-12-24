@@ -338,3 +338,35 @@ def test_application_outcome_remains_distinct_from_celery_completion(store, task
     progress = store.get_progress("run-a")
     assert progress.status == base.TaskStatus.SUCCESS
     assert progress.result == {"success": False}
+
+
+@pytest.mark.parametrize(
+    ("status", "terminate", "ended"),
+    [
+        (base.TaskStatus.PENDING, False, True),
+        (base.TaskStatus.RETRY, False, True),
+        (base.TaskStatus.STARTED, False, False),
+        (base.TaskStatus.PROGRESS, False, False),
+        (base.TaskStatus.PROGRESS, True, True),
+        (base.TaskStatus.SUCCESS, True, False),
+        (base.TaskStatus.FAILURE, False, False),
+    ],
+)
+async def test_a_cancel_says_whether_the_task_ends(store, monkeypatch, status, terminate, ended):
+    """E1216: cancelling a running task without ``terminate`` answered ``revoked: true`` and
+    showed it as revoked, while the worker went on and it read "success" later. One that was
+    over already was shown as revoked too."""
+    sent = MagicMock()
+    monkeypatch.setattr(base.celery_app.control, "revoke", sent)
+    store.set_progress("run-a", row(status=status))
+
+    answer = await api.revoke_task_endpoint(
+        "run-a",
+        api.TaskRevokeRequest(terminate=terminate),
+        current_user=SimpleNamespace(organization_id="org-a", role=UserRole.ORG_ADMIN),
+    )
+
+    assert answer == {"task_id": "run-a", "revoked": ended, "terminated": terminate}
+    assert sent.called is ended
+    shown = store.get_progress("run-a").status
+    assert shown == (base.TaskStatus.REVOKED if ended else status)

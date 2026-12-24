@@ -96,7 +96,9 @@ def _state_from(
 
 @router.get("/settings/adapter-read-only", response_model=AdapterReadOnlyState)
 async def get_adapter_read_only_state(
-    _user: _Any = Depends(require_permissions("settings:read")),
+    # Whoever is signed in: every page shows it, and an operator whose change is refused
+    # was the one who did not see why (E872).
+    _user: _Any = Depends(get_current_active_user),
     session: AsyncSession = Depends(get_session),
 ) -> _Any:
     """Current write-safety mode, with the environment and the Settings switch."""

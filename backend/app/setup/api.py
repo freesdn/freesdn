@@ -10,9 +10,19 @@ All endpoints are public (no JWT required) but guarded by a
 """
 
 import logging
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 
 from app.core.url_secrets import reply_text
 
@@ -384,6 +394,14 @@ async def enable_modules(
 # Step 6: Controllers
 # ===========================================================================
 
+ConfirmPublicHost = Annotated[
+    bool,
+    Query(
+        description="The answer to the 409 of type confirmation_required: this controller's "
+        "host is a PUBLIC address and its credentials may be sent there."
+    ),
+]
+
 
 @router.get(
     "/controllers/types",
@@ -405,8 +423,11 @@ async def get_controller_types(
 async def test_controller(
     request: ControllerAddRequest,
     service: SetupService = Depends(require_setup_authorized),
+    confirm_public_host: ConfirmPublicHost = False,
 ) -> ControllerTestResult:
-    return await service.test_controller_connection(request)
+    return await service.test_controller_connection(
+        request, confirm_public_host=confirm_public_host
+    )
 
 
 @router.post(
@@ -417,8 +438,9 @@ async def test_controller(
 async def add_controller(
     request: ControllerAddRequest,
     service: SetupService = Depends(require_setup_authorized),
+    confirm_public_host: ConfirmPublicHost = False,
 ) -> ControllerAddResponse:
-    resp = await service.add_controller(request)
+    resp = await service.add_controller(request, confirm_public_host=confirm_public_host)
     if not resp.success:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(resp.error))
     return resp

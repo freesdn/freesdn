@@ -152,11 +152,15 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
         ctrl = await self._resolve_controller_or_gateway(
             change.controller_id, change.organization_id
         )
-        held = await held_back(self.db, change.controller_id, await self._get_client(ctrl))
+        client = await self._get_client(ctrl)
+        held = await held_back(self.db, change.controller_id, client)
         ids = [str(write.id) for write in held]
         if _just_told(change).issuperset(ids):
             return
-        why = why_no_restart(
+        why = await why_no_restart(
+            self.db,
+            change.controller_id,
+            client,
             held,
             "or apply this change again to go on all the same",
             change.feature.rsplit(".", 1)[1],

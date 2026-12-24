@@ -108,7 +108,9 @@
 			# (client.ts getWebSocketUrl falls back to window.location.host, and no
 			# VITE_* build arg is passed in the prod build). If you BUILD with
 			# VITE_WS_URL pointing elsewhere, add that origin here explicitly.
-			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self';"
+			# media-src blob: is for live and recorded camera video: a MediaSource plays
+			# from a blob: address, which default-src 'self' refuses.
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self';"
 		}
 		root * /srv
 		# Everything this handler serves is UNfingerprinted: index.html itself,

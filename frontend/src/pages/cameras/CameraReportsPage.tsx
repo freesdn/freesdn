@@ -32,7 +32,7 @@ function uptimeColor(v?: number | null): string {
 export default function CameraReportsPage() {
   const { t } = useTranslation('cameras');
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['camera-reports'],
     queryFn: () => cameraReportsApi.list({ limit: 60 }).then((r) => r.data.items),
   });
@@ -51,6 +51,7 @@ export default function CameraReportsPage() {
         </div>
       ) : isError ? (
         <ErrorState
+          error={failure}
           message={t('CameraReportsPage.error.description')}
           onRetry={() => refetch()}
         />

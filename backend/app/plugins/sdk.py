@@ -26,7 +26,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -211,6 +211,17 @@ async def plugin_session_scope() -> AsyncIterator[AsyncSession]:
             _plugin_session.reset(token)
 
 
+@contextlib.contextmanager
+def bind_plugin_session(session: AsyncSession) -> Iterator[None]:
+    """The same with a session that its caller opened: a stop's, which the caller commits, and
+    drops when the hook goes on though it was cancelled."""
+    token = _plugin_session.set(session)
+    try:
+        yield
+    finally:
+        _plugin_session.reset(token)
+
+
 class _SessionBound:
     """Gives an SDK object the session of the call it is serving.
 
@@ -256,6 +267,44 @@ async def _persist(db: AsyncSession) -> None:
         raise
 
 
+class RequestRefused(Exception):
+    """What a person asked for through the plugin is refused. Unlike a permission that the
+    plugin did not declare, no fault of the plugin's: its route answers ``http_status``, and
+    it does not count as a failure (E1040)."""
+
+    http_status = 403
+
+
+class CallerNotAllowed(RequestRefused, PermissionError):
+    """The person may not do this."""
+
+
+class NotInOrganization(RequestRefused, PermissionError):
+    """The site or the device is not the organization's. Whether it exists is not said."""
+
+    http_status = 404
+
+
+class RegistrationConflict(RequestRefused, PermissionError):
+    """Another device has that external id, or the plugin has all the devices it may have."""
+
+    http_status = 409
+
+
+class InvalidInput(RequestRefused, ValueError):
+    """A value that cannot be taken."""
+
+    http_status = 422
+
+
+def _refused(kind: type[RequestRefused], text: str) -> Exception:
+    """``kind`` when a person's request drives the plugin. In a background run the plugin
+    supplied the value itself: the plain error, which counts as its failure."""
+    if get_request_caller() is not None:
+        return kind(text)
+    return ValueError(text) if issubclass(kind, ValueError) else PermissionError(text)
+
+
 class _PermissionMixin:
     """Shared permission checking for SDK classes.
 
@@ -292,14 +341,14 @@ class _PermissionMixin:
             return
         has_perm = getattr(caller, "has_permission", None)
         if not callable(has_perm):
-            raise PermissionError(
+            raise CallerNotAllowed(
                 f"Caller cannot be evaluated for plugin '{self._plugin_id}' capability '{needed}'."
             )
         # ANY of them satisfies: FreeSDN splits writes by verb (alert:create /
         # alert:update) where the plugin surface is one write capability.
         if not any(has_perm(perm) for perm in accepted):
             wanted = " or ".join(sorted(accepted))
-            raise PermissionError(
+            raise CallerNotAllowed(
                 f"Caller lacks the {wanted} permission required to "
                 f"invoke plugin '{self._plugin_id}' capability '{needed}'."
             )
@@ -544,7 +593,7 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
             from app.services.device_sync import _is_safe_ip
 
             if not _is_safe_ip(str(ip_address)):
-                raise ValueError(f"IP address {ip_address} is in a blocked range")
+                raise _refused(InvalidInput, f"IP address {ip_address} is in a blocked range")
 
         # Metadata size check
         metadata = device_data.get("metadata")
@@ -552,7 +601,7 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
             from app.services.device_sync import _validate_metadata
 
             if _validate_metadata(metadata) is None:
-                raise ValueError("Metadata exceeds size or depth limits")
+                raise _refused(InvalidInput, "Metadata exceeds size or depth limits")
 
         # Device count cap
         from sqlalchemy import func as sa_func
@@ -585,11 +634,16 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
             )
         )
         if (count_result.scalar() or 0) >= 1_000:
-            raise PermissionError("Plugin device limit (1,000) reached")
+            raise _refused(RegistrationConflict, "Plugin device limit (1,000) reached")
 
         # Org-scoped site_id validation
         if not site_id:
-            raise ValueError("site_id is required")
+            raise _refused(InvalidInput, "site_id is required")
+        try:
+            site_id = site_id if isinstance(site_id, UUID) else UUID(str(site_id))
+        except ValueError:
+            # The query below ended in a database error, a 500 of the plugin (E1094).
+            raise _refused(InvalidInput, "site_id is not a UUID") from None
 
         valid = (
             await self._db.execute(
@@ -606,7 +660,7 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
             )
         ).scalar()
         if not valid:
-            raise PermissionError("site_id does not belong to plugin's organization")
+            raise _refused(NotInOrganization, "site_id does not belong to plugin's organization")
 
         # a site-limited bound caller may only register devices into a
         # site they are granted. No-op for admins / non-user contexts (the
@@ -614,8 +668,7 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
         from app.core.site_access import assert_site_access_for_request, site_ids_for_request
 
         assert_site_access_for_request(
-            site_id if isinstance(site_id, UUID) else UUID(str(site_id)),
-            detail="site_id does not belong to plugin's organization",
+            site_id, detail="site_id does not belong to plugin's organization"
         )
 
         # A device this caller may change, wherever it is now: at any site of the
@@ -646,9 +699,10 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
         )
         if device_id is None:
             # Says no more: whose device it is is not this caller's to know.
-            raise PermissionError(
+            raise _refused(
+                RegistrationConflict,
                 f"external_id '{ext_id}' is already in use by another device: register this "
-                "one with an external_id of its own"
+                "one with an external_id of its own",
             )
         if metadata:
             # Checked above and then dropped until 27.01 (E400).
@@ -674,6 +728,9 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
                 resource_type=ResourceType.DEVICE,
                 resource_id=device_id,
                 resource_name=name,
+                # Without them the record is on no page of the organization or the site.
+                organization_id=self._org_id,
+                site_id=site_id,
                 actor_type="plugin",
                 actor_name=self._plugin_id,
                 tags=["device_sync", "plugin", self._plugin_id],
@@ -1074,9 +1131,10 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         """Create a new alert."""
         self._require_permission("alerts.write")
         if severity not in self._VALID_SEVERITIES:
-            raise ValueError(
+            raise _refused(
+                InvalidInput,
                 f"Invalid severity '{severity}'. "
-                f"Must be one of: {', '.join(sorted(self._VALID_SEVERITIES))}"
+                f"Must be one of: {', '.join(sorted(self._VALID_SEVERITIES))}",
             )
         from sqlalchemy import select
 
@@ -1116,17 +1174,19 @@ class AlertSDK(_SessionBound, _PermissionMixin):
                         )
                     )
                 ).scalar_one_or_none()
+                # Unknown, another organization's, or at a site the caller may not reach: one
+                # answer for all (no existence oracle).
+                not_theirs = "device_id does not belong to plugin's organization"
                 if dev_site is None:
-                    # Unknown / cross-tenant device → reject (no existence oracle).
-                    raise PermissionError("device_id does not belong to plugin's organization")
-                assert_site_access_for_request(dev_site, detail="Not found")
+                    raise _refused(NotInOrganization, not_theirs)
+                assert_site_access_for_request(dev_site, detail=not_theirs)
                 site_id = dev_site
         else:
             # an org-level (no device, no site) alert
             # aggregates across the whole org. A site-limited bound caller must
             # not create one — require a granted scope.
             if site_ids_for_request() is not None:
-                raise PermissionError(
+                raise CallerNotAllowed(
                     "Site-limited callers must target a device when creating an alert."
                 )
 
@@ -2061,6 +2121,8 @@ class PluginHTTPClient:
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
         """Execute an HTTP request with DNS-rebinding-safe SSRF protection."""
+        import httpx
+
         from app.core.security_utils import safe_http_request
 
         # Filter kwargs to prevent transport/auth/proxy injection
@@ -2101,14 +2163,24 @@ class PluginHTTPClient:
             h.strip() for h in (_settings.PLUGIN_HTTP_ALLOWED_HOSTS or "").split(",") if h.strip()
         )
 
-        response = await safe_http_request(
-            method,
-            url,
-            timeout=self._timeout,
-            follow_redirects=False,
-            allow_hosts=allow_hosts,
-            **filtered,
-        )
+        try:
+            response = await safe_http_request(
+                method,
+                url,
+                timeout=self._timeout,
+                follow_redirects=False,
+                allow_hosts=allow_hosts,
+                **filtered,
+            )
+        except httpx.LocalProtocolError as exc:
+            if not str(exc).startswith("Illegal header value"):
+                raise
+            # The library quotes the value, which is the plugin's token as a rule, and a
+            # plugin's error is kept and shown in many places.
+            raise httpx.LocalProtocolError(
+                "a header value holds a character that HTTP does not allow, such as a line "
+                "break in a pasted token; the request was not sent"
+            ) from None
         if 300 <= response.status_code < 400:
             # The SDK follows no redirect, so a 3xx is no answer from the vendor. A
             # plugin that took any answer under 400 as done counted an empty 302 to a
@@ -2457,6 +2529,14 @@ class FreeSDNPlugin(BaseModule):
 
         ``self.ctx`` is None here too, for the same reason as ``on_install``.
 
+        It has at most 30 seconds, and runs before the new version starts. If it raises or does
+        not finish, the upgrade is undone: what it wrote through ``db`` is rolled back
+        and the previous version stays installed. The next upgrade then calls it again
+        with the same ``from_version``, as it does when the upgrade fails after it. So
+        write only through ``db``, and do not end its transaction: ``db.commit()`` only
+        flushes here, and ``db.rollback()`` raises. Anything changed elsewhere is not
+        undone and has to be safe to do again.
+
         Args:
             from_version: The version string of the previously installed version.
         """
@@ -2474,7 +2554,13 @@ class FreeSDNPlugin(BaseModule):
     # ── SDK Context Initialization ───────────────────────────────────────────
 
     async def on_start(self, organization_id: UUID, db: Any = None) -> None:
-        """Start plugin for an organization. Initializes the SDK context."""
+        """Start plugin for an organization. Initializes the SDK context.
+
+        The start that follows an install or an update has at most 30 seconds, for all
+        organizations together. One that takes longer is cut off, gets its ``on_stop``, and
+        is done again in the background: put long work in a task of your own. What it
+        writes through ``db`` is committed when it returns, as what ``on_stop`` writes is.
+        """
         if db is not None:
             self._init_context(organization_id, db)
         await super().on_start(organization_id, db)
@@ -2646,9 +2732,18 @@ class FreeSDNPlugin(BaseModule):
                 self._event_subscription_ids.append(subscription_id)
 
     async def _run_event(self, event: Any, plugin_id: str, late_trip: bool) -> None:
-        """Hand one claimed event to the plugin, supervised."""
+        """Hand one claimed event to the plugin, supervised.
+
+        With the plugin's own authority, as on another worker or in a scheduled run. In the
+        worker whose request published the event, the plugin saw only the sites of that
+        request's user, and what it kept of such a run was shown to everybody (E927).
+        """
+        from app.core.site_access import current_user_var, request_need_var
         from app.plugins.supervision import PluginQuarantined, supervisor
 
+        user_token = current_user_var.set(None)
+        need_token = request_need_var.set("read")
+        caller_token = bind_request_caller(None)
         try:
             # Its own session: an event can land while a route call is
             # mid-query, and asyncpg allows one operation per connection.
@@ -2662,6 +2757,10 @@ class FreeSDNPlugin(BaseModule):
             # logging every suppressed event would be the noise the
             # quarantine exists to stop.
             return
+        finally:
+            reset_request_caller(caller_token)
+            request_need_var.reset(need_token)
+            current_user_var.reset(user_token)
 
     def _in_alert_order(self, key: str, event: Any, plugin_id: str, late_trip: bool) -> None:
         """Handle an event of an alert's life after the alert's earlier events: on this

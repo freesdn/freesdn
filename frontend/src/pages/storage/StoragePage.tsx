@@ -119,6 +119,26 @@ function fillTone(pct: number): Tone {
 const zfsStatusText = (t: TFunction, status: string): string =>
   t(`zfsStatus.${status.toLowerCase()}`, { defaultValue: statusText(t, status) });
 
+/** How a pool's weakest part is protected. A stripe had the same shield with a check mark as a RAIDZ2. */
+function PoolRedundancy({ redundancy: { type, width } }: { redundancy: StoragePool['redundancy'] }) {
+  const { t } = useTranslation('storage');
+  if (type === 'STRIPE' || type === 'UNKNOWN') {
+    return (
+      <span className={cn('inline-flex items-center gap-1', type === 'STRIPE' && 'text-warning')}>
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+        {t(type === 'STRIPE' ? 'pool.noRedundancy' : 'pool.redundancyUnknown')}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1">
+      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+      {type === 'MIRROR' ? t('pool.mirror') : type}
+      {width > 1 ? ` · ${t('pool.width', { width })}` : ''}
+    </span>
+  );
+}
+
 /** The last scan of a pool in words. A resilver (a disk being rebuilt) is no scrub: only part of the pool was read. */
 function scanText(t: TFunction, scan: NonNullable<StoragePool['scrub']>): string {
   const state = scrubStateLabel(t, scan.state ?? '');
@@ -181,9 +201,10 @@ export default function StoragePage() {
     data: devicesResp,
     isLoading: devicesLoading,
     isError: devicesError,
+    error: devicesFailure,
     refetch: refetchDevices,
   } = useQuery({
-    queryKey: ['storage-devices', selectedSiteId],
+    queryKey: ['controllers', 'storage', selectedSiteId],
     queryFn: () => everyController<ControllerListItem>(selectedSiteId ?? undefined, 'truenas'),
   });
 
@@ -243,7 +264,7 @@ export default function StoragePage() {
           {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-28 rounded-xl" />)}
         </div>
       ) : devicesError ? (
-        <ErrorState message={t('errors.loadAppliances')} onRetry={() => refetchDevices()} />
+        <ErrorState error={devicesFailure} message={t('errors.loadAppliances')} onRetry={() => refetchDevices()} />
       ) : devices.length === 0 ? (
         <EmptyState
           icon={HardDrive}
@@ -284,7 +305,7 @@ export default function StoragePage() {
               <Skeleton className="h-48 rounded-xl" />
             </div>
           ) : invIsError ? (
-            <ErrorState message={invErrorDetail} onRetry={() => refetchInv()} />
+            <ErrorState error={invError} message={invErrorDetail} onRetry={() => refetchInv()} />
           ) : inv ? (
             <StorageDashboard inv={inv} controllerId={activeId!} onStaged={() => setPendingOpen(true)} />
           ) : null}
@@ -701,7 +722,11 @@ const diskColumns = (t: TFunction): DataTableColumn<StorageDisk>[] => [
     header: t('disks.status'),
     accessorFn: (d) => d.zfs_status ?? '',
     cell: (d) => {
-      if (!d.zfs_status) return <span className="text-xs text-muted-foreground">{t('disks.unassigned')}</span>;
+      // The boot disks are in use, though no pool of the list names them. null: the appliance could not say.
+      if (!d.zfs_status) {
+        const use = d.unused === false ? t('disks.inUse') : d.unused === null ? '-' : t('disks.unassigned');
+        return <span className="text-xs text-muted-foreground">{use}</span>;
+      }
       // A spare is AVAIL while it waits and INUSE while it stands in for a failed disk.
       const tone = { ONLINE: 'text-success', AVAIL: 'text-muted-foreground', INUSE: 'text-warning' }[d.zfs_status.toUpperCase()] ?? 'text-destructive';
       return <span className={cn('text-xs font-medium', tone)}>{zfsStatusText(t, d.zfs_status)}</span>;
@@ -957,11 +982,7 @@ function PoolCard({
               <div className="text-muted-foreground">{t('pool.ofTotal', { total: formatBytes(p.size) })}</div>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {p.redundancy.type}
-                {p.redundancy.width > 1 ? ` · ${t('pool.width', { width: p.redundancy.width })}` : ''}
-              </span>
+              <PoolRedundancy redundancy={p.redundancy} />
               {p.fragmentation && <span>{t('pool.fragmentation', { value: p.fragmentation })}</span>}
             </div>
           </div>

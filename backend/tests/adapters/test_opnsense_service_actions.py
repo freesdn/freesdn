@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 import pytest
 
-from app.adapters.exceptions import AdapterReadOnlyError
+from app.adapters.exceptions import AdapterReadOnlyError, AdapterUnreadableWriteError
 from app.adapters.opnsense import client as client_module
 from app.adapters.opnsense.adapter import OPNsenseAdapter
 from app.adapters.opnsense.client import (
@@ -122,6 +122,27 @@ async def test_a_locked_service_is_not_stopped(writable: None, name: str) -> Non
     assert caught.value.status_code == 409
     assert f"({name})" in str(caught.value) and "Nothing was done" in str(caught.value)
     assert calls == [("GET", SEARCH)]
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+async def test_a_service_named_like_a_read_is_acted_on_once(writable: None, action: str) -> None:
+    """The name is the last part of the path, and "statsd" was taken for a read: when the
+    box closed the connection it was sent again, and then counted as never sent."""
+    calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"rows": [_row("statsd", 0, "StatsD")]})
+        calls.append(request.url.path)
+        raise httpx.RemoteProtocolError("Server disconnected", request=request)
+
+    client = _client([])
+    client._client = httpx.AsyncClient(
+        base_url="https://192.0.2.1", transport=httpx.MockTransport(respond)
+    )
+    with pytest.raises(AdapterUnreadableWriteError):
+        await getattr(client, f"{action}_service")("statsd", force=True)
+    assert calls == [f"/api/core/service/{action}/statsd"]
 
 
 async def test_a_locked_service_can_still_be_restarted(writable: None) -> None:

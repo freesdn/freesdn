@@ -75,3 +75,22 @@ it('asks before a removal that may cut FreeSDN off, and says removed only then',
   expect(await screen.findByText('Tunnel removed')).toBeInTheDocument();
   expect(sent.map((s) => s.params)).toEqual([undefined, { confirmed: true }]);
 }, 30_000);
+
+// "Enable" pushes a tunnel that is not on its gateways. A push that worked can leave something to do by hand; the page
+// showed that as a plain success for five seconds.
+it.each([
+  ['Tunnel pushed to its gateways and enabled. Side A: its peer was made new, so a preshared key set on it by hand has to be entered again', 'alert'],
+  ['Tunnel pushed to its gateways and enabled', 'status'],
+])('an answer "%s" is shown as %s', async (message, role) => {
+  answer = () => ({ status: 200, data: { success: true, message, tunnel_id: 't', new_status: 'active', error_message: null } });
+  const list = api.defaults.adapter as (c: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config) => {
+    const res = await list(config);
+    if (!/^\/vpn\/tunnels\/?$/.test(String(config.url))) return res;
+    return { ...res, data: { ...res.data, tunnels: res.data.tunnels.map((row: object) => ({ ...row, status: 'disabled' })) } };
+  };
+  const user = userEvent.setup();
+  page();
+  await user.click((await screen.findAllByRole('button', { name: 'Enable' }, { timeout: 10_000 }))[0]);
+  expect((await screen.findByText(message)).closest('[role]')).toHaveAttribute('role', role);
+}, 30_000);

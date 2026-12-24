@@ -72,7 +72,7 @@
       "stepParamsJson": "步骤 {{n}}：参数必须是有效的 JSON 对象",
       "conditionsJson": "条件必须是有效的 JSON 对象",
       "conditionsShape": "这些条件不完整",
-      "conditionsShapeHint": "服务器会放行所有事件。每个条件都需要 field、operator 和 value，并放在 \"conditions\" 列表中。",
+      "conditionsShapeHint": "每个条件都需要 field、operator 和 value，并放在 \"conditions\" 列表中。留空则匹配所有事件。",
       "savedDisabled": "它已被禁用：启用后事件才能触发它。",
       "testStaged_one": "{{count}} 项更改正在“待处理更改”中等待审批。",
       "testStaged_other": "{{count}} 项更改正在“待处理更改”中等待审批。"
@@ -131,7 +131,8 @@
       "failed": "失败",
       "trigger": "触发器",
       "step": "步骤 {{n}}",
-      "staged": "已暂存：{{id}}"
+      "staged": "已暂存：{{id}}",
+      "detailsHidden": "只有组织管理员或创建此连接的人能看到运行的步骤和错误。"
     },
     "flow": {
       "trigger": "触发器",

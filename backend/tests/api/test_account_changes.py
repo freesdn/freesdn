@@ -4,7 +4,8 @@
 
 E287 (email without case), E288 (saving the edit dialog), E289 and E294 (site access),
 E298 (the session list after a password or MFA change), E301 (the log's advice on a reset
-link) and E302 (self-registration).
+link), E302 (self-registration), E959 (a username that is somebody's email), E960 (an
+account without an organization) and E962 (null for the role or the state).
 """
 
 from __future__ import annotations
@@ -21,16 +22,19 @@ from uuid import uuid4
 
 import pyotp
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import Engine, delete, event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.endpoints import auth as auth_routes
+from app.api.v1.endpoints import users as user_routes
 from app.core.config import settings
+from app.core.dependencies import CurrentUser
 from app.core.security import get_password_hash
 from app.db.session import create_test_engine
 from app.models.core import Organization, Site, User, UserSession, UserSiteAccess
 from app.models.notification import InAppNotification
-from app.models.security_audit import FailedLoginRecord, SecurityEventRecord
+from app.models.security_audit import AuditLogRecord, FailedLoginRecord, SecurityEventRecord
 from app.services.security_audit import PersistentSecurityAuditService as Svc
 from tests.account_helpers import (
     PASSWORD,
@@ -542,6 +546,22 @@ async def test_a_registered_account_joins_the_only_organization(
     )
 
 
+async def test_an_organization_that_is_switched_off_is_no_choice(
+    db_session, org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E960: it counted as a second one, so every account registered without any."""
+    await organization(db_session)
+    await db_session.execute(
+        update(Organization).where(Organization.id != org.id).values(is_active=False)
+    )
+    email = f"new-{uuid4().hex[:10]}@example.com"
+
+    assert await _register(monkeypatch, email) == 201
+
+    user = await db_session.scalar(select(User).where(User.email == email))
+    assert user.organization_id == org.id
+
+
 async def test_an_administrator_activates_a_registered_account(
     db_session, org, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -871,3 +891,294 @@ async def test_registration_does_not_tell_which_accounts_exist(
         select(func.count(User.id)).where(func.lower(User.email) == user.email.lower())
     )
     assert count == 1
+
+
+# --- E959 -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("spelling", [str, str.upper])
+async def test_nobody_takes_somebody_elses_email_as_their_username(
+    db_session, org, spelling: Any
+) -> None:
+    """E959: an administrator could not give that name, but its owner could take it. A
+    sign-in accepts both in one field."""
+    victim = await account(db_session, org)
+    user = await account(db_session, org)
+    before = user.username
+    async with signed_in(user) as client:
+        refused = await client.patch("/api/v1/auth/me", json={"username": spelling(victim.email)})
+        taken = await client.patch("/api/v1/auth/me", json={"username": victim.username})
+        await db_session.refresh(user)
+        kept = user.username
+        own = await client.patch("/api/v1/auth/me", json={"username": user.email})
+        same = await client.patch("/api/v1/auth/me", json={"username": user.email})
+    assert (refused.status_code, taken.status_code, kept) == (409, 409, before)
+    assert (own.status_code, same.status_code) == (200, 200), own.text
+
+
+async def test_nobody_keeps_an_address_for_themselves_that_is_not_theirs(db_session, org) -> None:
+    """E959, the other half: the address had no account yet, so it could be taken. The
+    administrator then heard "already registered" for the colleague it belongs to."""
+    user = await account(db_session, org)
+    known = await account(db_session, org)
+    admin = await account(db_session, org, "org_admin")
+    before = user.username
+    address = f"new.colleague-{uuid4().hex[:8]}@example.com"
+    async with signed_in(user) as client:
+        refused = await client.patch("/api/v1/auth/me", json={"username": address})
+        somebodys = await client.patch("/api/v1/auth/me", json={"username": known.email})
+    assert (refused.status_code, user.username) == (409, before), refused.text
+    # One answer for both, or it tells which addresses have an account.
+    assert refused.json()["error"]["message"] == somebodys.json()["error"]["message"]
+
+    async with signed_in(admin) as client:
+        made = await client.post("/api/v1/users/", json=_new_user(org, address, "colleague"))
+    assert made.status_code == 201, made.text
+
+
+@pytest.mark.parametrize("spelling", [str, str.upper])
+async def test_the_own_address_is_a_username_in_any_case(db_session, org, spelling: Any) -> None:
+    """E959: and one from before the rule stays when something else is changed."""
+    user = await account(db_session, org)
+    old = await account(db_session, org, username=f"old-{uuid4().hex[:8]}@example.com")
+    async with signed_in(user) as client:
+        own = await client.patch("/api/v1/auth/me", json={"username": spelling(user.email)})
+    async with signed_in(old) as client:
+        kept = await client.patch(
+            "/api/v1/auth/me", json={"username": old.username, "full_name": "New"}
+        )
+    assert (own.status_code, user.username) == (200, spelling(user.email)), own.text
+    assert (kept.status_code, old.full_name) == (200, "New"), kept.text
+
+
+def _new_user(org: Organization, email: str, username: str) -> dict[str, str]:
+    return {
+        "email": email,
+        "username": f"{username}-{uuid4().hex[:8]}" if "@" not in username else username,
+        "password": PASSWORD,
+        "role": "viewer",
+        "organization_id": str(org.id),
+    }
+
+
+async def test_an_administrator_gives_nobody_another_address_as_a_username(db_session, org) -> None:
+    """E959: neither to a new account nor to one that exists."""
+    tag = uuid4().hex[:8]
+    theirs, other = f"jane-{tag}@example.com", f"new.colleague-{tag}@example.com"
+    admin = await account(db_session, org, "org_admin")
+    user = await account(db_session, org)
+    old = await account(db_session, org, username=f"old-{tag}@example.com")
+    before = user.username
+    async with signed_in(admin) as client:
+        made = [
+            await client.post("/api/v1/users/", json=_new_user(org, theirs, username))
+            for username in (other, theirs.upper())
+        ]
+        path = f"/api/v1/users/{user.id}"
+        refused = await client.patch(path, json={"username": other})
+        assert user.username == before
+        # The dialog sends every field, and the address may change with the name.
+        both = await client.patch(path, json={"username": other, "email": other})
+        kept = await client.patch(
+            f"/api/v1/users/{old.id}", json={"username": old.username, "full_name": "New"}
+        )
+    assert [a.status_code for a in made] == [409, 201], made[1].text
+    assert (refused.status_code, both.status_code) == (409, 200), both.text
+    for answer in (made[0], refused):
+        assert "only be the account's own" in answer.text
+    assert (user.username, user.email) == (other, other)
+    assert (kept.status_code, old.full_name) == (200, "New"), kept.text
+
+
+@pytest.mark.parametrize("sent", [["email"], ["email", "username"]], ids=["alone", "dialog"])
+async def test_an_old_address_does_not_stay_behind_as_the_username(
+    db_session, org, sent: list[str]
+) -> None:
+    """E1015: with a new email only, the old address stayed the username, and whoever got
+    that address next was "already registered". The dialog sends the username it showed."""
+    tag = uuid4().hex[:8]
+    old, new = f"jane-{tag}@example.com", f"jane.doe-{tag}@example.com"
+    admin = await account(db_session, org, "org_admin")
+    user = await account(db_session, org, email=old, username=old.capitalize())
+    path = f"/api/v1/users/{user.id}"
+    shown = {"email": new, "username": user.username}
+    async with signed_in(admin) as client:
+        refused = await client.patch(path, json={field: shown[field] for field in sent})
+        assert refused.status_code == 409, refused.text
+        assert "username together with the email" in refused.text
+        assert (user.email, user.username) == (old, old.capitalize())
+
+        both = await client.patch(path, json={"email": new, "username": new})
+        next_owner = await client.post("/api/v1/users/", json=_new_user(org, old, "jane"))
+    assert (both.status_code, user.email, user.username) == (200, new, new), both.text
+    assert next_owner.status_code == 201, next_owner.text
+
+
+async def test_an_email_changes_alone_when_the_username_is_not_it(db_session, org) -> None:
+    """E1015: an ordinary name stays, and so does an address from before the rule that is
+    not the one given up. The same address in small letters is no new one."""
+    tag = uuid4().hex[:8]
+    admin = await account(db_session, org, "org_admin")
+    names = [f"jane-{tag}", f"jane-{tag}@corp.example.net", f"Jane-{tag}@Example.com"]
+    users = [
+        await account(db_session, org, email=f"{number}-{tag}@example.com", username=name)
+        for number, name in enumerate(names[:2])
+    ]
+    users.append(await account(db_session, org, email=names[2], username=names[2]))
+    new = [f"new0-{tag}@example.com", f"new1-{tag}@example.com", names[2].lower()]
+    async with signed_in(admin) as client:
+        answers = [
+            await client.patch(f"/api/v1/users/{user.id}", json={"email": email})
+            for user, email in zip(users, new, strict=True)
+        ]
+    assert [a.status_code for a in answers] == [200, 200, 200], [a.text for a in answers]
+    assert [(user.email, user.username) for user in users] == list(zip(new, names, strict=True))
+
+
+# --- E960 -------------------------------------------------------------------------
+
+
+async def test_a_super_administrator_gives_an_account_its_organization(db_session, org) -> None:
+    """E960: with several organizations a registered account has none, and nothing could
+    give it one: it saw nothing, for good."""
+    platform = await account(db_session, None, "super_admin")
+    waiting = await account(db_session, None, "viewer", is_active=False)
+    path = f"/api/v1/users/{waiting.id}"
+    async with signed_in(platform) as client:
+        joined = await client.patch(path, json={"organization_id": str(org.id), "is_active": True})
+        again = await client.patch(path, json={"organization_id": str(org.id)})
+    assert (joined.status_code, again.status_code) == (200, 200), joined.text
+    assert joined.json()["organization_id"] == str(org.id)
+    assert (waiting.organization_id, waiting.is_active) == (org.id, True)
+
+    row = await db_session.scalar(
+        select(AuditLogRecord).where(
+            AuditLogRecord.action == "user.update",
+            AuditLogRecord.resource_id == str(waiting.id),
+            AuditLogRecord.organization_id == org.id,
+            AuditLogRecord.changes["organization_id"].astext == str(org.id),
+        )
+    )
+    assert row is not None and row.actor_id == str(platform.id)
+    async with signed_in(waiting) as client:
+        assert (await client.get("/api/v1/auth/me")).json()["organization_id"] == str(org.id)
+
+
+async def test_a_session_from_before_the_organization_ends(db_session, org) -> None:
+    """E960: its tokens say that the account has none."""
+    platform = await account(db_session, None, "super_admin")
+    user = await account(db_session, None, "viewer")
+    async with signed_in(platform) as client, signed_in(user) as own:
+        joined = await client.patch(
+            f"/api/v1/users/{user.id}", json={"organization_id": str(org.id)}
+        )
+        assert joined.status_code == 200, joined.text
+        assert (await own.get("/api/v1/auth/me")).status_code == 401
+
+
+async def test_an_account_is_not_moved_or_taken(db_session, org) -> None:
+    """E960: it is for an account that has none, and an organization's own administrator
+    does not reach one."""
+    other = await organization(db_session)
+    platform = await account(db_session, None, "super_admin")
+    admin = await account(db_session, org, "org_admin")
+    member = await account(db_session, org, "viewer")
+    nobodys = await account(db_session, None, "viewer")
+    async with signed_in(platform) as client:
+        moved = await client.patch(
+            f"/api/v1/users/{member.id}", json={"organization_id": str(other.id)}
+        )
+        removed = await client.patch(f"/api/v1/users/{member.id}", json={"organization_id": None})
+        unknown = await client.patch(
+            f"/api/v1/users/{nobodys.id}", json={"organization_id": str(uuid4())}
+        )
+        other.is_active = False
+        await db_session.flush()
+        switched_off = await client.patch(
+            f"/api/v1/users/{nobodys.id}", json={"organization_id": str(other.id)}
+        )
+    async with signed_in(admin) as client:
+        given_away = await client.patch(
+            f"/api/v1/users/{member.id}", json={"organization_id": str(other.id)}
+        )
+        taken = await client.patch(
+            f"/api/v1/users/{nobodys.id}", json={"organization_id": str(org.id)}
+        )
+        # The page may send back what it was given.
+        same = await client.patch(
+            f"/api/v1/users/{member.id}",
+            json={"full_name": "Corrected", "organization_id": str(org.id)},
+        )
+    answers = (moved, removed, unknown, switched_off, given_away, taken, same)
+    assert [a.status_code for a in answers] == [409, 409, 404, 404, 403, 403, 200]
+    assert (member.organization_id, nobodys.organization_id) == (org.id, None)
+
+
+@pytest.mark.parametrize("who", ["another", "themselves"])
+async def test_a_super_administrator_joins_no_organization(db_session, org, who: str) -> None:
+    """E960: it took away what they may do for the whole installation (its plugins, for
+    one), and nothing gives an account its place without an organization back."""
+    platform = await account(db_session, None, "super_admin")
+    target = platform if who == "themselves" else await account(db_session, None, "super_admin")
+    version = target.token_version
+    async with signed_in(platform) as client:
+        answer = await client.patch(
+            f"/api/v1/users/{target.id}", json={"organization_id": str(org.id)}
+        )
+    assert answer.status_code == 409, answer.text
+    assert (target.organization_id, target.token_version) == (None, version)
+
+
+async def test_nobody_joins_as_a_super_administrator(db_session, org) -> None:
+    """E960: the role of the same request counts too. No caller may give that role today;
+    this does not lean on it."""
+    platform = await account(db_session, None, "super_admin")
+    user = await account(db_session, None, "viewer")
+    with pytest.raises(HTTPException) as refused:
+        await user_routes._assert_may_join(
+            db_session, CurrentUser(platform, ["*"]), user, org.id, "super_admin"
+        )
+    assert refused.value.status_code == 409
+
+
+async def test_an_organization_without_a_seat_takes_no_account(
+    db_session, org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E960: the same limits as for an account an administrator makes: one administrator
+    and three accounts here."""
+    monkeypatch.setattr(settings, "ENFORCE_ORG_QUOTAS", True)
+    platform = await account(db_session, None, "super_admin")
+    first, second = [await account(db_session, None, "viewer") for _ in range(2)]
+    for role in ("org_admin", "viewer"):
+        await account(db_session, org, role)
+    async with signed_in(platform) as client:
+        answers = [
+            await client.patch(
+                f"/api/v1/users/{user.id}", json={"organization_id": str(org.id), **fields}
+            )
+            for user, fields in ((first, {"role": "org_admin"}), (first, {}), (second, {}))
+        ]
+    assert [a.status_code for a in answers] == [403, 200, 403], answers[1].text
+    assert "admins limit" in answers[0].text and "users limit" in answers[2].text
+    assert (first.organization_id, str(first.role)) == (org.id, "viewer")
+    assert second.organization_id is None
+
+
+# --- E962 -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["role", "is_active", "email", "username", "language"])
+async def test_null_is_no_role_and_no_state(db_session, org, field: str) -> None:
+    """E962, E1008: it was written to the account, which the database refused: a 500 or, as
+    if the email were taken, a 409."""
+    admin = await account(db_session, org, "org_admin")
+    user = await account(db_session, org, "viewer")
+    before = (user.email, user.username, user.language)
+    async with signed_in(admin) as client:
+        null = await client.patch(f"/api/v1/users/{user.id}", json={field: None})
+        assert null.status_code == 422, null.text
+        left_out = await client.patch(f"/api/v1/users/{user.id}", json={"full_name": "New"})
+    assert left_out.status_code == 200, left_out.text
+    assert field in null.text
+    assert (str(user.role), user.is_active, user.full_name) == ("viewer", True, "New")
+    assert (user.email, user.username, user.language) == before

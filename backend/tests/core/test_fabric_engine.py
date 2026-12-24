@@ -970,3 +970,120 @@ class TestNegotiatorConcurrentEdits:
         ran = {r["connection_id"] for r in runs}
         assert "c3" not in ran, "a Connection deleted mid-fanout must not still fire"
         assert ran == {"c1", "c2"}
+
+
+async def _chain(*steps: ConnectionStep) -> tuple[dict, list[OperationContext]]:
+    """One run of ``steps``: "cam.snap" takes a picture unless its camera is "off",
+    "store.put" takes a picture, "note.put" none and "net.list" answers in JSON. The run,
+    and the contexts the last three got."""
+    broker = ArtifactBroker()
+    seen: list[OperationContext] = []
+
+    async def snap(ctx):
+        if ctx.params.get("camera") == "off":
+            return OperationResult.fail("the camera did not answer")
+        ref = await ctx.artifacts.put(b"frame", "image/jpeg", ctx.organization_id)
+        return OperationResult.ok(output={"camera": ctx.params.get("camera")}, artifact=ref)
+
+    async def take(ctx):
+        seen.append(ctx)
+        return OperationResult.ok(output={"n": len(seen)})
+
+    def op(op_id, handler, **kinds):
+        return Operation(
+            id=op_id,
+            title=op_id,
+            handler=handler,
+            tier=OperationTier.NATIVE,
+            provider_id=op_id.split(".")[0],
+            **kinds,
+        )
+
+    neg = coordinated_negotiator(
+        registry=_FakeRegistry(
+            [
+                op("cam.snap", snap, produces=("image/jpeg",)),
+                op("store.put", take, accepts=("image/jpeg",)),
+                op("note.put", take),
+                op("net.list", take, produces=("application/json",)),
+            ]
+        ),
+        executor=OperationExecutor(artifact_broker=broker),
+        permission_checker=None,
+        session_factory=lambda: None,
+    )
+    neg.add_connection(
+        Connection(
+            id="c1", organization_id=ORG, name="chain", source_event="a.evt", steps=list(steps)
+        )
+    )
+    (run,) = await neg.handle_event(_Event("a.evt", {}, ORG))
+    return run, seen
+
+
+async def test_a_step_that_never_ran_keeps_its_place() -> None:
+    """E968: a step whose operation is gone recorded no output, and the next steps'
+    {{steps.N...}} read the output of another step."""
+    run, seen = await _chain(
+        ConnectionStep("gone.op", continue_on_error=True),
+        ConnectionStep("cam.snap", params={"camera": "front"}),
+        ConnectionStep(
+            "note.put",
+            params={"camera": "{{steps.1.output.camera}}", "gone": "{{steps.0.output.camera}}"},
+        ),
+    )
+
+    assert [step["success"] for step in run["steps"]] == [False, True, True]
+    assert seen[0].params == {"camera": "front", "gone": None}
+
+
+async def test_a_failed_picture_is_not_replaced_by_an_earlier_one() -> None:
+    """E969: the second camera's picture failed, and the step after it stored the first
+    camera's again as if it were the second's."""
+    run, seen = await _chain(
+        ConnectionStep("cam.snap", params={"camera": "front"}),
+        ConnectionStep("store.put"),
+        ConnectionStep("cam.snap", params={"camera": "off"}, continue_on_error=True),
+        ConnectionStep("store.put"),
+    )
+
+    assert [step["success"] for step in run["steps"]][:3] == [True, True, False]
+    assert [ctx.input_artifact is not None for ctx in seen] == [True, False]
+
+
+async def test_a_read_between_a_picture_and_its_storing_hands_it_on() -> None:
+    """E969: every read declares that it answers in JSON; the picture was dropped after
+    one, and a stored flow (snapshot, clients, store) had nothing to store."""
+    run, seen = await _chain(
+        ConnectionStep("cam.snap", params={"camera": "front"}),
+        ConnectionStep("net.list"),
+        ConnectionStep("store.put"),
+    )
+
+    assert run["success"] is True
+    assert [ctx.input_artifact is not None for ctx in seen] == [True, True]
+
+
+async def test_a_picture_step_that_is_gone_hands_no_earlier_one_on() -> None:
+    """E969: the operation of the second snapshot is gone (its plugin was removed), and
+    the first camera's picture was stored as if it were the second's."""
+    run, seen = await _chain(
+        ConnectionStep("cam.snap", params={"camera": "front"}),
+        ConnectionStep("gone.snap", continue_on_error=True),
+        ConnectionStep("store.put"),
+    )
+
+    assert [step["success"] for step in run["steps"]][:2] == [True, False]
+    assert [ctx.input_artifact is not None for ctx in seen] == [False]
+
+
+async def test_a_step_that_makes_no_picture_hands_the_last_one_on() -> None:
+    """E969: only a step that makes one replaces it."""
+    run, seen = await _chain(
+        ConnectionStep("cam.snap", params={"camera": "front"}),
+        ConnectionStep("note.put"),
+        ConnectionStep("store.put"),
+    )
+
+    assert run["success"] is True
+    assert seen[1].input_artifact is not None

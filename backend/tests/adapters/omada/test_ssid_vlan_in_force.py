@@ -121,3 +121,110 @@ def test_the_reader_gives_the_vlan_in_force(setting, vlan_id):
     row = {"id": "s", "name": "n", "vlanEnable": setting["mode"] != 0, "vlanSetting": setting}
 
     assert OmadaAdapter._normalize_ssid(row).vlan_id == vlan_id
+
+
+@pytest.mark.parametrize(
+    ("setting", "text"),
+    [
+        (ONE, None),
+        (HALF, None),
+        (HALF_POOL, "10,20"),
+        ({**POOL, "currentVlanIds": ""}, "10,20"),
+        (RANGE, "10-12"),
+        (BY_NETWORK, "10"),
+        ({**BY_NETWORK, "currentVlanIds": None, "customConfig": {"vlanPoolIds": "30"}}, None),
+        ({"mode": 0, "currentVlanIds": "10,20"}, None),
+    ],
+    ids=[
+        "one",
+        "left-by-an-older-version",
+        "several-beside-a-number",
+        "several-in-the-pool-alone",
+        "range",
+        "by-network",
+        "by-network-with-an-older-pool",
+        "off",
+    ],
+)
+async def test_vlans_that_are_not_one_number_are_named_in_the_controllers_text(
+    fake,  # noqa: F811
+    setting,
+    text,
+):
+    """E1072: such a network was shown as one without a VLAN."""
+    adapter = await _adapter()
+    await adapter._client.create_ssid(SITE, _freesdn_create())
+    fake.ssids[SID] |= {"vlanEnable": setting["mode"] != 0, "vlanSetting": setting}
+
+    (row,) = await adapter.get_ssids()
+
+    assert row["vlan_in_force"] == text
+
+
+async def _advanced(ctrl: FakeSsidController, stored: dict[str, Any], named: Any) -> Any:
+    """What a staged ``wifi.ssid.advanced`` change of ``vlanSetting`` sends."""
+    client = (await _adapter())._client
+    await client.create_ssid(SITE, _freesdn_create())
+    ctrl.ssids[SID] |= {"vlanEnable": True, "vlanSetting": stored}
+    await client.update_ssid_advanced(SITE, GROUP, SID, {"vlanSetting": named})
+    return ctrl.sent[-1][2]["vlanSetting"]
+
+
+async def test_a_staged_change_of_the_vlan_number_is_in_force(fake):  # noqa: F811
+    """E1059 in the staged ``wifi.ssid.advanced``: the number alone was sent beside the old
+    text, which stayed in force, and the change was shown as applied."""
+    sent = await _advanced(fake, ONE, {"customConfig": {"vlanId": 200}})
+
+    assert sent == {
+        "mode": 1,
+        "customConfig": {"vlanId": 200, "vlanPoolIds": "200"},
+        "currentVlanIds": "200",
+    }
+    assert OmadaAdapter._normalize_ssid(fake.ssids[SID]).vlan_id == 200
+
+
+async def test_a_staged_change_to_several_vlans_keeps_its_own_text(fake):  # noqa: F811
+    """E1059: the text the change names is the one that goes out, in both places."""
+    sent = await _advanced(fake, ONE, {"customConfig": {"vlanPoolIds": "10,20"}})
+
+    assert (sent["customConfig"]["vlanPoolIds"], sent["currentVlanIds"]) == ("10,20", "10,20")
+
+
+@pytest.mark.parametrize("stored", [ONE, POOL], ids=["one", "several"])
+async def test_a_new_number_in_the_object_as_it_was_read_is_in_force(fake, stored):  # noqa: F811
+    """E1059, review: a script reads the object, sets ``vlanId`` and sends it all back. The
+    old texts beside it stayed in force, and the change was shown as applied."""
+    read = {**stored, "customConfig": {**stored["customConfig"], "vlanId": 200}}
+
+    sent = await _advanced(fake, stored, read)
+
+    assert (sent["customConfig"]["vlanPoolIds"], sent["currentVlanIds"]) == ("200", "200")
+    assert OmadaAdapter._normalize_ssid(fake.ssids[SID]).vlan_id == 200
+
+
+async def test_new_texts_beside_the_old_ones_are_in_force(fake):  # noqa: F811
+    """E1059, review: the same with a new ``vlanPoolIds`` beside the old ``currentVlanIds``."""
+    read = {**ONE, "customConfig": {**ONE["customConfig"], "vlanPoolIds": "10,20"}}
+
+    sent = await _advanced(fake, ONE, read)
+
+    assert (sent["customConfig"]["vlanPoolIds"], sent["currentVlanIds"]) == ("10,20", "10,20")
+
+
+@pytest.mark.parametrize("stored", [ONE, POOL, HALF], ids=["one", "several", "half"])
+async def test_the_object_sent_back_as_it_was_read_changes_nothing(fake, stored):  # noqa: F811
+    assert await _advanced(fake, stored, stored) == stored
+
+
+async def test_the_old_text_is_in_force_again_after_a_vlan_by_network(fake):  # noqa: F811
+    stored = {**BY_NETWORK, "customConfig": {"vlanId": 30, "vlanPoolIds": "30"}}
+
+    sent = await _advanced(fake, stored, {"mode": 1, "customConfig": stored["customConfig"]})
+
+    assert (sent["mode"], sent["currentVlanIds"]) == (1, "30")
+
+
+async def test_a_vlan_by_network_is_not_renamed_by_a_custom_number(fake):  # noqa: F811
+    sent = await _advanced(fake, BY_NETWORK, {"customConfig": {"vlanId": 200}})
+
+    assert (sent["mode"], sent["currentVlanIds"]) == (2, "10")

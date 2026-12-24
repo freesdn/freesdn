@@ -44,11 +44,16 @@ def _redact_sensitive(obj: Any) -> Any:
 
     Applied to every dict/list extras value before serialization so that a
     nested secret (``extra={"device": {"password": "..."}}``) is redacted
-    even though the top-level key is innocuous.
+    even though the top-level key is innocuous. A text, a key included, loses a
+    header value that the HTTP library quotes in it.
     """
+    if isinstance(obj, str):
+        return _without_refused_header(obj)
     if isinstance(obj, dict):
         return {
-            k: (_REDACTED if _SENSITIVE_KEY_PATTERN.search(str(k)) else _redact_sensitive(v))
+            _without_refused_header(k) if isinstance(k, str) else k: (
+                _REDACTED if _SENSITIVE_KEY_PATTERN.search(str(k)) else _redact_sensitive(v)
+            )
             for k, v in obj.items()
         }
     if isinstance(obj, (list, tuple)):
@@ -62,6 +67,14 @@ def _redact_sensitive(obj: Any) -> Any:
 # positives — so a future call site that interpolates a token/JWT/key into a
 # message string is scrubbed, while ordinary log text is left untouched.
 _BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-]{12,}")
+# The HTTP library (h11) quotes a header value that it refuses, such as a token that was
+# pasted with a line break: "Illegal header value b'Token ...\n'". In a text that was cut
+# off the value ends with the text. In a dict in the message the error is quoted once more,
+# with a backslash before the quotes.
+_REFUSED_HEADER_RE = re.compile(
+    r"""(Illegal header value )b?\\*(?P<quote>['"])(?:\\.|(?!(?P=quote)).)*(?:(?P=quote)|\Z)""",
+    re.DOTALL,
+)
 _SECRET_VALUE_PATTERNS = (
     re.compile(r"\bgh[opusr]_[A-Za-z0-9]{20,}\b"),  # GitHub OAuth/PAT (classic)
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),  # GitHub fine-grained PAT
@@ -72,6 +85,15 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),  # JWT
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
 )
+
+
+def _without_refused_header(text: str) -> str:
+    """``text`` without a header value that the HTTP library quotes in it.
+
+    For one text at a time, before it is part of a JSON line: there its quotes are escaped,
+    and the next one that looks like its end is in another field.
+    """
+    return _REFUSED_HEADER_RE.sub(rf"\1{_REDACTED}", text)
 
 
 def _redact_message(msg: str) -> str:
@@ -105,7 +127,7 @@ class JSONLogFormatter(logging.Formatter):
             .replace("+00:00", "Z"),
             "level": record.levelname,
             "logger": record.name,
-            "message": _redact_message(record.getMessage()),
+            "message": _redact_message(_without_refused_header(record.getMessage())),
             "service": settings.APP_NAME,
             "version": settings.APP_VERSION,
             "environment": settings.ENVIRONMENT,
@@ -162,19 +184,18 @@ class JSONLogFormatter(logging.Formatter):
         for key, value in record.__dict__.items():
             if key in excluded or key.startswith("_"):
                 continue
-            if _SENSITIVE_KEY_PATTERN.search(key):
-                log_entry[key] = _REDACTED
-            else:
-                log_entry[key] = _redact_sensitive(value)
+            log_entry.update(_redact_sensitive({key: value}))
 
         # Add exception info if present
         if record.exc_info:
-            log_entry["exception"] = self.formatException(record.exc_info)
+            log_entry["exception"] = _without_refused_header(self.formatException(record.exc_info))
 
         # Render first so distinctive secrets are also removed from values,
         # exception text and custom objects under otherwise ordinary keys.
         # The fixed replacement strings contain no JSON quoting characters.
-        return _redact_message(json.dumps(log_entry, default=str))
+        return _redact_message(
+            json.dumps(log_entry, default=lambda value: _without_refused_header(str(value)))
+        )
 
 
 class ColoredFormatter(logging.Formatter):
@@ -205,7 +226,7 @@ class ColoredFormatter(logging.Formatter):
         logger_name = f"\033[34m{record.name:30}\033[0m"
 
         # Build message
-        message = _redact_message(record.getMessage())
+        message = _redact_message(_without_refused_header(record.getMessage()))
 
         # Add request ID if available
         prefix = f"[{request_id[:8]}] " if request_id else ""
@@ -214,7 +235,8 @@ class ColoredFormatter(logging.Formatter):
 
         # Add exception if present
         if record.exc_info:
-            formatted += f"\n{_redact_message(self.formatException(record.exc_info))}"
+            exception = _without_refused_header(self.formatException(record.exc_info))
+            formatted += f"\n{_redact_message(exception)}"
 
         return formatted
 

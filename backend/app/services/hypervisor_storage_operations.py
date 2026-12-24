@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from typing import Any
 from uuid import UUID, uuid5
@@ -42,6 +43,8 @@ from app.services.adapter_preflight_common import confirmation_required, payload
 from app.services.adapter_proxmox_backup import _validate_archive
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.hypervisor_operations import _REQUEST_NAMESPACE, HypervisorOperationService
+
+logger = logging.getLogger(__name__)
 
 ACTIONS = {
     "delete": ("proxmox.storage.delete_volume", "delete"),
@@ -311,7 +314,9 @@ def matches_task(upid: Any, plan: dict[str, Any]) -> bool:
 async def apply_storage(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise confirmation_required("Storage changes require explicit confirmation")
+        raise confirmation_required(
+            "Storage changes require explicit confirmation", confirm_with="confirmed"
+        )
     row = (
         await domain.db.execute(
             select(Controller, Site)
@@ -446,6 +451,24 @@ class HypervisorStorageOperationService:
             if adapter is not None:
                 await close_proxmox_adapter(adapter)
 
+    async def _drop_refused_source(self, change_id: UUID, checksum: str) -> None:
+        """Remove the file of an upload that was refused after its file was stored.
+
+        Too many pending changes, or a ``request_id`` used for something else: no row named
+        the file, so nothing ever removed it from the upload volume (E918). A file the saved
+        change with this id does name is that change's; it is removed only once that change
+        has ended. Where this cannot be read the file stays, as after a crash. The refusal
+        itself is what the caller has to see, so no error here replaces it.
+        """
+        try:
+            saved = await self.ops._existing(change_id)
+            if saved is not None and (saved.payload or {}).get("checksum") == checksum:
+                await blobs.cleanup_committed(saved)
+            else:
+                await asyncio.to_thread(blobs.remove, change_id, checksum)
+        except Exception:
+            logger.warning("The file of a refused storage upload requires cleanup")
+
     async def submit(
         self,
         controller_id: UUID,
@@ -464,7 +487,9 @@ class HypervisorStorageOperationService:
                 403, detail="Storage changes require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise confirmation_required("Storage changes require explicit confirmation")
+            raise confirmation_required(
+                "Storage changes require explicit confirmation", confirm_with="confirmed"
+            )
         _, site = await self.ops._target(controller_id)
         change_id = uuid5(
             _REQUEST_NAMESPACE, f"{site.organization_id}:{self.ops.user.id}:{body.request_id}"
@@ -496,14 +521,19 @@ class HypervisorStorageOperationService:
             "checksum": checksum,
         }
         feature, operation = ACTIONS[body.action]
-        change = await self.ops._record(
-            controller_id,
-            body.request_id,
-            feature,
-            operation,
-            _digest({"node": node, "storage": storage, "volume": volume}),
-            plan,
-        )
+        try:
+            change = await self.ops._record(
+                controller_id,
+                body.request_id,
+                feature,
+                operation,
+                _digest({"node": node, "storage": storage, "volume": volume}),
+                plan,
+            )
+        except HTTPException:
+            if checksum:
+                await self._drop_refused_source(change_id, checksum)
+            raise
         if change.status == "pending":
             domain = GatewayProxmoxStorageService(self.ops.db)
             try:

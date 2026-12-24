@@ -21,7 +21,10 @@ import asyncio
 import contextlib
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any
+
+import aiohttp
 
 from app.adapters.base import (
     AdapterManifest,
@@ -40,10 +43,6 @@ from .ami_client import AMIClient
 from .ari_client import ARIClient
 from .constants import AMI_DEFAULT_PORT, ARI_DEFAULT_PORT, FREEPBX_WEB_PORT
 from .exceptions import (
-    AMIAuthError,
-    AMIConnectionError,
-    ARIAuthError,
-    ARIConnectionError,
     FreePBXApiError,
     FreePBXAuthError,
     FreePBXConnectionError,
@@ -187,6 +186,15 @@ READ_ONLY_REFUSED = "read_only"
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
+def _not_reached(exc: BaseException) -> bool:
+    """Whether AMI or ARI was not reached at an address, so that a saved PBX goes on to the
+    next one of its name. AMI does not after a timeout: it has one for all of them."""
+    why = exc.__cause__
+    if isinstance(why, aiohttp.ConnectionTimeoutError):
+        return True
+    return isinstance(why, OSError) and not isinstance(why, TimeoutError)
+
+
 def _ami_refused(resp: Any) -> AdapterResult:
     """A refused AMI action: Asterisk's reason ("Unable to add interface: Already
     there", "Interface not found", "No such channel"), bounded, as an
@@ -322,6 +330,9 @@ class FreePBXAdapter(BaseAdapter):
         # An Asterisk without FreePBX: its files are the configuration, so an AMI reload
         # applies them.
         plain_asterisk: bool = False,
+        # The checked addresses for AMI and ARI, where the web API keeps the name for its
+        # certificate; both channels are plain. ``test_connection`` tries each.
+        ami_ari_hosts: Sequence[str] = (),
         **kwargs: Any,
     ):
         super().__init__(host, username, password, **kwargs)
@@ -334,9 +345,11 @@ class FreePBXAdapter(BaseAdapter):
             p.strip() for p in (allowed_outbound_prefixes or ()) if p and p.strip()
         )
 
+        self._ami_ari_hosts = tuple(ami_ari_hosts) or (host,)
+
         # AMI client
         self._ami = AMIClient(
-            host=host,
+            host=self._ami_ari_hosts[0],
             username=ami_username or username,
             secret=ami_secret or password,
             port=ami_port,
@@ -345,7 +358,7 @@ class FreePBXAdapter(BaseAdapter):
 
         # ARI client
         self._ari = ARIClient(
-            host=host,
+            host=self._ami_ari_hosts[0],
             username=ari_username or username,
             password=ari_password or password,
             port=ari_port,
@@ -608,45 +621,50 @@ class FreePBXAdapter(BaseAdapter):
         """
         results: dict[str, Any] = {}
 
-        # Test AMI
-        ami = AMIClient(
-            host=self.host,
-            username=self._ami.username,
-            secret=self._ami.secret,
-            port=self._ami.port,
-            auto_reconnect=False,
-        )
-        try:
-            await ami.connect()
-            ok = await ami.ping()
-            version = await ami.get_version()
-            results["ami"] = {"connected": True, "ping": ok, "version": version}
-        except (AMIConnectionError, AMIAuthError) as exc:
-            results["ami"] = {"connected": False, "error": exception_text(exc)}
-        except Exception as exc:
-            results["ami"] = {"connected": False, "error": exception_text(exc)}
-        finally:
-            with contextlib.suppress(Exception):
-                await ami.disconnect()
+        # Test AMI, at the addresses the adapter was made for: with the host's name here, it
+        # was looked up once more, and the login went to what that said (E1149).
+        for address in self._ami_ari_hosts:
+            ami = AMIClient(
+                host=address,
+                username=self._ami.username,
+                secret=self._ami.secret,
+                port=self._ami.port,
+                auto_reconnect=False,
+            )
+            try:
+                await ami.connect()
+                ok = await ami.ping()
+                version = await ami.get_version()
+                results["ami"] = {"connected": True, "ping": ok, "version": version}
+                break
+            except Exception as exc:
+                results["ami"] = {"connected": False, "error": exception_text(exc)}
+                if not _not_reached(exc):
+                    break
+            finally:
+                with contextlib.suppress(Exception):
+                    await ami.disconnect()
 
         # Test ARI
-        ari = ARIClient(
-            host=self.host,
-            username=self._ari.username,
-            password=self._ari.password,
-            port=self._ari.port,
-        )
-        try:
-            await ari.connect()
-            info = await ari.get_asterisk_info(only="build")
-            results["ari"] = {"connected": True, "info": info}
-        except (ARIConnectionError, ARIAuthError) as exc:
-            results["ari"] = {"connected": False, "error": exception_text(exc)}
-        except Exception as exc:
-            results["ari"] = {"connected": False, "error": exception_text(exc)}
-        finally:
-            with contextlib.suppress(Exception):
-                await ari.disconnect()
+        for address in self._ami_ari_hosts:
+            ari = ARIClient(
+                host=address,
+                username=self._ari.username,
+                password=self._ari.password,
+                port=self._ari.port,
+            )
+            try:
+                await ari.connect()
+                info = await ari.get_asterisk_info(only="build")
+                results["ari"] = {"connected": True, "info": info}
+                break
+            except Exception as exc:
+                results["ari"] = {"connected": False, "error": exception_text(exc)}
+                if not _not_reached(exc):
+                    break
+            finally:
+                with contextlib.suppress(Exception):
+                    await ari.disconnect()
 
         # Test REST with the same auth the adapter's own client uses. The OAuth2
         # client credentials used to be left out here, so a PBX configured for

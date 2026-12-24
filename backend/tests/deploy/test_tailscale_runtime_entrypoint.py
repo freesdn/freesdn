@@ -279,6 +279,9 @@ def test_a_state_file_it_cannot_read_is_reported_not_crash_looped(box):
         assert box.proc is not None and box.proc.poll() is None, "it exited instead of waiting"
         assert box.health() == 1
         assert "chown" in box.output() and "1001:1001" in box.output()
+        # The service drops every capability, and CHOWN alone may not open the folder of
+        # uid 1001 (mode 0700): the printed command ended in "Permission denied".
+        assert "--cap-add CHOWN --cap-add DAC_READ_SEARCH" in box.output()
 
         state.chmod(0o600)  # the operator ran the printed command
         _assert_started_on_the_volumes(box)

@@ -50,7 +50,7 @@ import {
   Shield,
   Wrench,
 } from 'lucide-react';
-import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayRead, useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -80,7 +80,7 @@ import DetectionConfigPanel from '@/components/cameras/DetectionConfigPanel';
 import RecordingSchedulePanel from '@/components/cameras/RecordingSchedulePanel';
 import HolidaySchedulePanel from '@/components/cameras/HolidaySchedulePanel';
 import PTZToursPanel from '@/components/cameras/PTZToursPanel';
-import { useCameraControlPermissions } from '@/components/cameras/cameraPermissions';
+import { useCameraControlPermissions, useMayKeepEvidence } from '@/components/cameras/cameraPermissions';
 import { PtzPresetNotice } from '@/components/cameras/PtzPresetNotice';
 import { usePtzPad } from '@/components/cameras/usePtzPad';
 import CameraHealthPanel from '@/components/cameras/CameraHealthPanel';
@@ -171,8 +171,10 @@ export default function CameraDetailPage() {
   // Granting and revoking camera permissions is cameras.access (site admins
   // and above); the tab is not offered to anyone the API would refuse.
   const canManageAccess = useAuthStore((s) => s.hasPermission('cameras.access'));
+  // The same for the picture settings: reading them is cameras.manage.
+  const mayReadImage = useMayRead('cameras.manage');
   const activeTab =
-    tab && VALID_TABS.has(tab) && (tab !== 'access' || canManageAccess) ? tab : DEFAULT_TAB;
+    tab && VALID_TABS.has(tab) && (tab !== 'access' || canManageAccess) && (tab !== 'image' || mayReadImage) ? tab : DEFAULT_TAB;
 
   // This route is the '/cameras/:id' CATCH-ALL (see modules/cameras/manifest),
   // so anything that does not match an earlier literal path arrives here --
@@ -273,7 +275,8 @@ export default function CameraDetailPage() {
     return <ErrorState error={error} onRetry={() => void refetch()} />;
   }
 
-  if (isError || !camera) {
+  // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
+  if (!camera || isNotFoundError(error)) {
     return (
       <EmptyState
         icon={VideoOff}
@@ -336,7 +339,7 @@ export default function CameraDetailPage() {
               {t('CameraDetailPage.tabs.ptz')}
             </TabsTrigger>
           )}
-          {isHikvision && (
+          {isHikvision && mayReadImage && (
             <TabsTrigger value="image" className="gap-1.5">
               <Sliders className="h-3.5 w-3.5" />
               {t('CameraDetailPage.tabs.image')}
@@ -1192,8 +1195,8 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
           </CardContent>
         </Card>}
 
-        {/* PTZ Tours */}
-        <PTZToursPanel cameraId={camera.id} isOnline={isOnline} />
+        {/* PTZ Tours: read with cameras.ptz, like the presets */}
+        {canPtz && <PTZToursPanel cameraId={camera.id} isOnline={isOnline} />}
       </div>
     </div>
   );
@@ -1494,7 +1497,7 @@ function ImageSlider({
 function RecordingsTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
   // The server also asks the role for a clip or an evidence hold: site admin or above (modules/cameras/api.py).
-  const mayExport = useAuthStore((s) => !s.user || ((s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin') && s.hasPermission('cameras.manage')));
+  const mayExport = useMayKeepEvidence();
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
@@ -1884,7 +1887,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                     )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {h.status === 'ready' && (
+                    {mayExport && h.status === 'ready' && (
                       <Button asChild variant="ghost" size="icon" className="h-8 w-8">
                         <a
                           href={evidenceApi.downloadUrl(h.id)}

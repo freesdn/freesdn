@@ -113,6 +113,23 @@ async def test_an_onvif_device_can_be_discovered(monkeypatch: pytest.MonkeyPatch
     NVRDiscoveryResponse.model_validate(found)
 
 
+async def test_a_camera_without_storage_is_discovered_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1089: its reason is for the storage read's own answer, not for this reply."""
+    refused = httpx.Response(
+        403,
+        text='<ResponseStatus xmlns="http://www.hikvision.com/ver20/XMLSchema">'
+        "<statusCode>4</statusCode><subStatusCode>notSupport</subStatusCode></ResponseStatus>",
+    )
+    service = NVRDiscoveryService(_db())
+    _finds(service, _hikvision({"/ISAPI/ContentMgmt/Storage": refused}), monkeypatch)
+
+    found = await service.discover_channels(**LOGIN)
+
+    assert found["storage"] == {"error": "HTTP 403"}
+
+
 async def test_an_onvif_camera_is_imported_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _db()
     service = NVRDiscoveryService(db)

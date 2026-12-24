@@ -18,6 +18,7 @@
       "api_key": "Clave de API"
     },
     "status": {
+      "noOrganization": "Sin organización, no ve nada",
       "active": "Activo",
       "inactive": "Inactivo",
       "pending": "Pendiente"
@@ -140,6 +141,7 @@
       }
     },
     "addUser": {
+      "noOrganizationHint": "Esta cuenta aún no pertenece a ninguna organización y no ve nada. Cuando tenga una, no se podrá cambiar.",
       "title": "Agregar nuevo usuario",
       "description": "Crea una cuenta de usuario. No se envía ningún correo: entrega tú la contraseña al usuario.",
       "submit": "Crear usuario",

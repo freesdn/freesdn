@@ -158,6 +158,113 @@ describe('UserProfile save', () => {
   });
 });
 
+describe('UserProfile MFA disable without a password here (SSO)', () => {
+  it('sends a code instead of a password, once the user says so', async () => {
+    setUser(true);
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await user.click(screen.getByRole('button', { name: /disable mfa/i }));
+    await user.click(screen.getByRole('button', { name: 'I sign in through SSO and have no password here' }));
+    await user.type(screen.getByLabelText('Code from your authenticator app, or a backup code'), 'ab12-cd34 ef');
+    await user.click(screen.getAllByRole('button', { name: /disable mfa/i }).slice(-1)[0]);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/auth/mfa/disable', { code: 'AB12CD34EF' }));
+  });
+
+  it('asks for the code at once when the server says that there is no password', async () => {
+    setUser(true);
+    useAuthStore.setState((s) => ({ user: s.user && { ...s.user, has_local_password: false } }));
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await user.click(screen.getByRole('button', { name: /disable mfa/i }));
+    expect(screen.getByLabelText('Code from your authenticator app, or a backup code')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /through SSO/ })).toBeNull();
+  });
+});
+
+describe('UserProfile MFA setup', () => {
+  const field = () => screen.getByLabelText('Current password', { selector: '#enable_mfa_password' });
+
+  it('sends the password with the first setup, and keeps the form when it is wrong (E1083)', async () => {
+    setUser(false);
+    post.mockRejectedValueOnce({ response: { status: 403, data: { error: { code: 403, message: 'Password confirmation is required to set up MFA. 2 attempts left.' } } } });
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await user.click(screen.getByRole('button', { name: /enable mfa/i }));
+    expect(post).not.toHaveBeenCalled();
+    await user.type(field(), 'made-up{Enter}');
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/auth/mfa/setup', { password: 'made-up' }));
+    expect(await screen.findByText(/2 attempts left/)).toBeInTheDocument();
+    expect(field()).toHaveValue('made-up');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing of an account without a password here, and shows what the server wants instead', async () => {
+    setUser(false);
+    useAuthStore.setState((s) => ({ user: s.user && { ...s.user, has_local_password: false } }));
+    post.mockRejectedValueOnce({ response: { status: 403, data: { error: { code: 403, message: 'To set up MFA, sign out, sign in again and start the setup within 10 minutes.' } } } });
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await user.click(screen.getByRole('button', { name: /enable mfa/i }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/auth/mfa/setup', undefined));
+    expect(await screen.findByText(/start the setup within 10 minutes/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+  });
+});
+
+describe('UserProfile password', () => {
+  async function change(user: ReturnType<typeof userEvent.setup>, next: string) {
+    await user.type(screen.getByLabelText('Current password'), 'made-up-old');
+    await user.type(screen.getByLabelText('New password'), next);
+    await user.type(screen.getByLabelText('Confirm new password'), next);
+    await user.click(screen.getByRole('button', { name: 'Change password' }));
+  }
+
+  it('offers no form to an account that has no password here', () => {
+    useAuthStore.setState((s) => ({ user: s.user && { ...s.user, has_local_password: false } }));
+    renderWithProviders(<UserProfile />);
+    expect(screen.getByText(/this account has no password here/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText('New password')).toBeNull();
+  });
+
+  it('names the rules that a new password does not meet, and sends nothing', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await change(user, 'short');
+    expect(screen.getByText('At least 12 characters')).toBeInTheDocument();
+    expect(screen.getByText('A special character')).toBeInTheDocument();
+    expect(screen.queryByText('Lowercase letter')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  const tooMany = {
+    response: { status: 429, data: { error: { code: 429, message: 'Too many wrong passwords. Sign in again.' } } },
+  };
+
+  it('leads to sign-in, with the reason, when too many wrong ones have ended the session', async () => {
+    post.mockRejectedValueOnce(tooMany);
+    get.mockImplementation(async (url: string) => {
+      if (url === '/auth/me') throw { response: { status: 401, data: {} } };
+      return { data: { id: 'org-1', name: 'Acme networks' } };
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await change(user, 'Made-up-text-123');
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith('/login', { replace: true, state: { notice: 'tooManyWrong' } }));
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('only shows the answer when the session still works: a limit on requests ends nothing', async () => {
+    post.mockRejectedValueOnce(tooMany);
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await change(user, 'Made-up-text-123');
+    expect(await screen.findByText(/too many wrong passwords/i)).toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
+  });
+});
+
 describe('UserProfile MFA disable', () => {
   it('sends the password the operator typed', async () => {
     const user = userEvent.setup();
@@ -254,8 +361,8 @@ describe('UserProfile changes that sign you out', () => {
     expect(screen.getByText(/signs you out on every device, this one included, and revokes all your API keys/i)).toBeInTheDocument();
 
     await user.type(screen.getByLabelText(/current password/i), 'old-made-up');
-    await user.type(screen.getByLabelText(/^new password/i), 'new-made-up');
-    await user.type(screen.getByLabelText(/confirm new password/i), 'new-made-up');
+    await user.type(screen.getByLabelText(/^new password/i), 'New-made-up-1');
+    await user.type(screen.getByLabelText(/confirm new password/i), 'New-made-up-1');
     await user.click(screen.getByRole('button', { name: /change password/i }));
 
     await toLogin('passwordChanged');
@@ -267,8 +374,8 @@ describe('UserProfile changes that sign you out', () => {
     const user = userEvent.setup();
     renderWithProviders(<UserProfile />);
     await user.type(screen.getByLabelText(/current password/i), 'wrong');
-    await user.type(screen.getByLabelText(/^new password/i), 'new-made-up');
-    await user.type(screen.getByLabelText(/confirm new password/i), 'new-made-up');
+    await user.type(screen.getByLabelText(/^new password/i), 'New-made-up-1');
+    await user.type(screen.getByLabelText(/confirm new password/i), 'New-made-up-1');
     await user.click(screen.getByRole('button', { name: /change password/i }));
     expect(await screen.findByText('Current password is incorrect')).toBeInTheDocument();
     expect(logout).not.toHaveBeenCalled();
@@ -290,6 +397,7 @@ describe('UserProfile changes that sign you out', () => {
     const user = userEvent.setup();
     renderWithProviders(<UserProfile />);
     await user.click(screen.getByRole('button', { name: /enable mfa/i }));
+    await user.type(screen.getByLabelText('Current password', { selector: '#enable_mfa_password' }), 'made-up{Enter}');
 
     // The server sends no QR picture, so none is promised or drawn.
     expect(await screen.findByText('MADEUPKEY')).toBeInTheDocument();
@@ -299,5 +407,42 @@ describe('UserProfile changes that sign you out', () => {
 
     await user.type(screen.getByLabelText(/enter code/i), '123456{Enter}');
     await toLogin('mfaEnabled');
+  });
+
+  /** Up to the wrong code of a first setup; the server answers it with `status` and `message`. */
+  async function wrongCode(status: number, message: string) {
+    setUser(false);
+    post
+      .mockResolvedValueOnce({ data: { secret: 'MADEUPKEY', uri: 'otpauth://totp/x', backup_codes: ['A1B2C3D4E5'] } })
+      .mockRejectedValueOnce({ response: { status, data: { error: { code: status, message } } } });
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await user.click(screen.getByRole('button', { name: /enable mfa/i }));
+    await user.type(screen.getByLabelText('Current password', { selector: '#enable_mfa_password' }), 'made-up{Enter}');
+    await user.type(await screen.findByLabelText(/enter code/i), '123456{Enter}');
+  }
+
+  it('keeps the key after a wrong code, and shows the attempts that are left', async () => {
+    await wrongCode(400, 'Invalid MFA code. 2 attempts left. After that your account is signed out on every device.');
+    expect(await screen.findByText(/2 attempts left/)).toBeInTheDocument();
+    expect(screen.getByText('MADEUPKEY')).toBeInTheDocument();
+    expect(screen.getByLabelText(/enter code/i)).toHaveValue('');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('takes the key away when the setup has expired, and offers to start again', async () => {
+    await wrongCode(400, 'This MFA setup has expired. Start it again.');
+    expect(await screen.findByText(/this MFA setup has expired/i)).toBeInTheDocument();
+    expect(screen.queryByText('MADEUPKEY')).toBeNull();
+    expect(screen.getByRole('button', { name: /enable mfa/i })).toBeInTheDocument();
+  });
+
+  it('goes to sign-in with the reason when the last wrong code has ended the session', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/auth/me') throw { response: { status: 401, data: {} } };
+      return { data: { id: 'org-1', name: 'Acme networks' } };
+    });
+    await wrongCode(429, 'Too many wrong codes. Your account is signed out on every device now. Sign in again.');
+    await toLogin('tooManyWrong');
   });
 });

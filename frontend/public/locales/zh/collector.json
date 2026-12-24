@@ -79,6 +79,14 @@
   },
   "CollectorPage": {
     "status": {
+      "droppedUnknown": "已丢弃 {{n}} 个数据包：没有设备使用发送方的地址",
+      "droppedUnknown_one": "已丢弃 {{n}} 个数据包：没有设备使用发送方的地址",
+      "droppedAmbiguous": "已丢弃 {{n}} 个数据包：多个站点的设备使用发送方的地址",
+      "droppedAmbiguous_one": "已丢弃 {{n}} 个数据包：多个站点的设备使用发送方的地址",
+      "droppedOverload": "已丢弃 {{n}} 个数据包：同时到达的数据包过多",
+      "droppedOverload_one": "已丢弃 {{n}} 个数据包：同时到达的数据包过多",
+      "refusedCommunity": "已拒绝 {{n}} 个 Trap：团体名不正确",
+      "refusedCommunity_one": "已拒绝 {{n}} 个 Trap：团体名不正确",
       "running": "运行中",
       "stopped": "已停止",
       "unknown": "未知",

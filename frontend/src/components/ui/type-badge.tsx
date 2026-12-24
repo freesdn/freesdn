@@ -219,6 +219,9 @@ const LABEL_ALIASES: Record<string, string> = {
   'tp-link': 'TP-Link',
   tplink: 'TP-Link',
   ubiquiti: 'Ubiquiti',
+  hp: 'HP',
+  hpe: 'HPE',
+  ixsystems: 'iXsystems',
   // Overlay VPN providers (VPN discovery reports them by id).
   netbird: 'NetBird',
   tailscale: 'Tailscale',
@@ -239,6 +242,8 @@ function genericTypeLabel(type: string): string {
 /** Display name for a vendor, adapter or device type id (`opnsense` -> `OPNsense`, `voip_phone` -> "VoIP Phone"). */
 export function typeLabel(type: string): string {
   const key = type.toLowerCase();
+  // Its registry label is English in every language.
+  if (key === 'unknown') return genericTypeLabel(key);
   return (TYPE_REGISTRY as Record<string, TypeMeta>)[key]?.label ?? LABEL_ALIASES[key] ?? genericTypeLabel(type);
 }
 
@@ -252,6 +257,7 @@ export function vendorLabel(vendor: string | null | undefined): string | undefin
 export function vendorLabel(vendor: string | null | undefined): string | undefined {
   if (!vendor) return vendor ?? undefined;
   const key = vendor.toLowerCase();
+  if (key === 'unknown') return genericTypeLabel(key);
   const known = (TYPE_REGISTRY as Record<string, TypeMeta>)[key]?.label ?? LABEL_ALIASES[key];
   if (known) return known;
   return /^[a-z0-9_-]+$/.test(vendor) ? titlecase(vendor) : vendor;

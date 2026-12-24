@@ -136,6 +136,34 @@ def reply(message_id, operation, code=0):
     return message
 
 
+def wide(raw, *, width=4, outer=0, inner=0):
+    """The answer as Active Directory writes it: the length of the message and of its
+    operation in ``width`` bytes. ``outer`` and ``inner`` make that length lie."""
+    assert raw[1] < 128 and raw[6] == len(raw) - 7
+    mark = bytes([0x80 | width])
+    body = raw[2:6] + mark + (raw[6] + inner).to_bytes(width) + raw[7:]
+    return b"\x30" + mark + (len(body) + outer).to_bytes(width) + body
+
+
+# E953. What each does to the directory's answer to the bind.
+WIDE = {
+    "ad": {},
+    "ad-three-bytes": {"width": 3},
+    "ad-five-bytes": {"width": 5},
+    "ad-message-too-long": {"outer": 1},
+    "ad-message-too-short": {"outer": -1},
+    "ad-result-too-long": {"inner": 1},
+    "ad-result-too-short": {"inner": -1},
+    "ad-result-huge": {"inner": 0x7FFFFF00},
+}
+WIDE_RAW = {
+    "ad-over-the-limit": b"\x30\x84\x00\x00\x40\x01",
+    "ad-four-gigabytes": b"\x30\x84\xff\xff\xff\xff",
+    "ad-indefinite-result": b"\x30\x84\x00\x00\x00\x07\x02\x01\x02\x61\x80\x00\x00",
+    "ad-reserved-width": b"\x30\xff",
+}
+
+
 @pytest_asyncio.fixture
 async def owned(monkeypatch, certificates):
     pem, contexts = certificates
@@ -211,9 +239,21 @@ async def owned(monkeypatch, certificates):
                     )
                     if f.mode == "wrong-starttls-oid":
                         response["protocolOp"]["extendedResp"]["responseName"] = "1.2.3"
-                    writer.write(encode(response))
+                    if f.mode in {"ad-starttls-five-bytes", *WIDE, *WIDE_RAW}:
+                        # Active Directory names the operation, too.
+                        response["protocolOp"]["extendedResp"]["responseName"] = (
+                            module._START_TLS
+                        )
+                        five = f.mode == "ad-starttls-five-bytes"
+                        writer.write(wide(encode(response), width=5 if five else 4))
+                    else:
+                        writer.write(encode(response))
                     await writer.drain()
-                    if f.mode in {"refuse-starttls", "wrong-starttls-oid"}:
+                    if f.mode in {
+                        "refuse-starttls",
+                        "wrong-starttls-oid",
+                        "ad-starttls-five-bytes",
+                    }:
                         assert await reader.read() == b""
                         return
                     await writer.start_tls(
@@ -247,10 +287,13 @@ async def owned(monkeypatch, certificates):
                         b"unexpected"
                     )
                 raw = encode(response)
+                if f.mode in WIDE:
+                    raw = wide(raw, **WIDE[f.mode])
                 raw = {
+                    **WIDE_RAW,
                     "oversized": b"\x30\x82\xff\xff",
                     "indefinite": b"\x30\x80",
-                    "length-width": b"\x30\x84",
+                    "length-width": b"\x30\x85",
                     "wrong-tag": b"\x31\x00",
                     "truncated": b"\x30\x05\x02",
                     "nested-request": b"\x30\x07\x02\x01\x02\x63\x02\x00\x00",
@@ -264,7 +307,8 @@ async def owned(monkeypatch, certificates):
                     for offset in range(0, len(raw), 3):
                         writer.write(raw[offset : offset + 3])
                         await writer.drain()
-                    if f.mode != "truncated":
+                    # What promises more than it sends is waited for until it closes.
+                    if f.mode not in {"truncated", "ad-message-too-long"}:
                         assert (
                             await reader.read() == b""
                         )  # no search, referral, second bind or unbind needed
@@ -342,6 +386,35 @@ async def test_real_verified_bind_exact_identity_and_no_extra_operation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["ldaps", "ldap"])
+@pytest.mark.parametrize("mode", ["ad", "ad-three-bytes"])
+async def test_the_answers_of_active_directory_are_read(owned, protocol, mode):
+    """E953: its lengths are four bytes long, and at most two were taken. Nobody whose
+    account is in such a directory could confirm, with the right password either."""
+    owned.mode = mode
+    async with owned.server(protocol) as flow:
+        result = await flow.confirm("synthetic secret only")
+        assert result.provider_id == flow.binding.provider_id
+        assert owned.operations[-1] == "bind" and owned.checks == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["ldaps", "ldap"])
+@pytest.mark.parametrize(
+    "mode", sorted({*WIDE, *WIDE_RAW} - {"ad", "ad-three-bytes"})
+)
+async def test_a_wide_length_that_lies_is_refused(owned, protocol, mode):
+    """E953: wider lengths are read, and nothing else is: not a length that does not fit
+    what came, five bytes of it, one over the limit, or none at all."""
+    owned.mode = mode
+    async with owned.server(protocol) as flow:
+        with pytest.raises(module.LDAPConfirmationError) as error:
+            await flow.confirm("synthetic secret only")
+        assert str(error.value) == module._ERROR
+        assert len(owned.passwords) == 1 and len(owned.client_writers) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["ldaps", "ldap"])
 @pytest.mark.parametrize(
     "certificate,trusted", [("wrong-host", True), ("expired", True), ("valid", False)]
 )
@@ -397,7 +470,9 @@ async def test_wire_refusals_own_and_close_connection(owned, protocol, mode):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["refuse-starttls", "wrong-starttls-oid"])
+@pytest.mark.parametrize(
+    "mode", ["refuse-starttls", "wrong-starttls-oid", "ad-starttls-five-bytes"]
+)
 async def test_starttls_refusal_sends_no_password(owned, mode):
     owned.mode = mode
     async with owned.server("ldap") as flow:

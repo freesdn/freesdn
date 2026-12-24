@@ -9,6 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClient } from '@tanstack/react-query';
 
 import FirewallPage from '../FirewallPage';
 import { gatewayApi } from '@/lib/api';
@@ -105,5 +106,16 @@ describe('FirewallPage gateway delete confirmation', () => {
 
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     expect(remove).toHaveBeenCalledWith('gw-edge');
+  });
+
+  it('lets go of the site role, the drift and the controller that went with the gateway', async () => {
+    const user = userEvent.setup();
+    remove.mockResolvedValue({ data: undefined } as never);
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    const dialog = await openDeleteConfirm(user);
+    await user.click(within(dialog).getByRole('button', { name: 'Delete gateway' }));
+    await waitFor(() => expect(invalidate.mock.calls.map(([filter]) => filter?.queryKey?.[0]))
+      .toEqual(expect.arrayContaining(['fw-gateways', 'fw-gateways-summary', 'gateway', 'controllers', 'devices'])));
+    invalidate.mockRestore();
   });
 });

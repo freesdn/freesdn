@@ -179,6 +179,7 @@ async def test_the_stored_record_says_who_and_from_where(
         )
     ).one()
     assert row.action == f"call_{action}"
+    assert (row.organization_id, row.site_id) == (org.id, site.id)  # E1210
     assert (row.actor_id, row.actor_email) == (str(user.id), user.email)
     assert row.ip_address == address
     assert row.request_path == f"/pbx/{pbx.id}/call/{action}"
@@ -254,3 +255,30 @@ def test_the_request_schemas_take_the_same_channels(channel: str, ok: bool) -> N
         else:
             with pytest.raises(ValidationError):
                 build()
+
+
+@pytest.mark.parametrize(
+    "change", ["delete_pbx_extension", "delete_ring_group", "reboot_phone", "factory_reset_phone"]
+)
+async def test_a_record_of_a_change_names_its_site(monkeypatch, service, change) -> None:
+    """E1210: with a site chosen, the Logs page left these out: the record had no site."""
+    site_id = uuid4()
+    here = SimpleNamespace(id=uuid4(), site_id=site_id, ip_address="192.0.2.31", name="here")
+    row = SimpleNamespace(id=uuid4(), pbx_id=PBX_ID, group_number="600", deleted_at=None)
+    found = SimpleNamespace(scalar_one_or_none=lambda: row)
+    service.db.execute = AsyncMock(return_value=found)
+    done = SimpleNamespace(success=True, message=None)
+    monkeypatch.setattr(service, "_pbx_write", AsyncMock(return_value=(here, done)))
+    monkeypatch.setattr(service, "get_phone_for_write", AsyncMock(return_value=here))
+    monkeypatch.setattr(service, "_grandstream_client_for_phone", AsyncMock())
+    # The phone refuses it: one it accepts is recorded by ``audited_device_action``.
+    monkeypatch.setattr(service, "_phone_action", AsyncMock(return_value={"success": False}))
+    monkeypatch.setattr(
+        "app.modules.voip.service._voip_live_writes_blocked_now", AsyncMock(return_value=False)
+    )
+
+    args = (PBX_ID, "1001") if change == "delete_pbx_extension" else (uuid4(),)
+    await getattr(service, change)(*args)
+
+    (call,) = _Recorder.calls
+    assert (call["organization_id"], call.get("site_id")) == (ORG_ID, site_id)

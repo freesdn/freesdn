@@ -65,6 +65,7 @@
       "loadError": "No se pudo leer el estado del controlador."
     },
     "breakdown": {
+      "unknown": "Sin estado conocido",
       "title": "Desglose de dispositivos",
       "total": "Total",
       "online": "En línea",
@@ -181,6 +182,7 @@
     "copyValue": "Copiar {{label}}"
   },
   "ControllersPage": {
+    "unknownDevices": "{{count}} sin estado conocido",
     "header": {
       "title": "Controladores",
       "description": "Administra controladores SDN y puertas de enlace (Omada, UniFi, OPNsense, pfSense, MikroTik, OpenWrt). Para cámaras, PBX o hipervisores, usa sus páginas dedicadas."

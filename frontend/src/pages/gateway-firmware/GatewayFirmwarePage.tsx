@@ -69,7 +69,7 @@ export default function GatewayFirmwarePage() {
 
   // Fetch controllers (for picker)
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-firmware', selectedSiteId],
+    queryKey: ['controllers', 'for-firmware', selectedSiteId],
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
@@ -179,6 +179,7 @@ export default function GatewayFirmwarePage() {
                   <Skeleton className="h-32 w-full" />
                 ) : availableQuery.isError ? (
                   <ErrorState
+                    error={availableQuery.error}
                     message={
                     isControllerUnreachable(availableQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')
@@ -221,6 +222,7 @@ export default function GatewayFirmwarePage() {
                   <Skeleton className="h-32 w-full" />
                 ) : schedulesQuery.isError ? (
                   <ErrorState
+                    error={schedulesQuery.error}
                     message={
                     isControllerUnreachable(schedulesQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')
@@ -254,6 +256,7 @@ export default function GatewayFirmwarePage() {
                   <Skeleton className="h-32 w-full" />
                 ) : historyQuery.isError ? (
                   <ErrorState
+                    error={historyQuery.error}
                     message={
                     isControllerUnreachable(historyQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')

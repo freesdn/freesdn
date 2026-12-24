@@ -38,9 +38,11 @@ export interface VlansTabSwitchVlan {
   name: string;
   description?: string;
   cidr?: string;
+  /** What UniFi sends in place of `cidr`. */
+  subnet?: string;
   dhcp_enabled?: boolean;
-  untagged_ports: number;
-  tagged_ports: number;
+  untagged_ports: number | null;
+  tagged_ports: number | null;
 }
 
 export interface VlansTabProps {
@@ -61,6 +63,11 @@ export function VlansTab({ ports, switchVlans, vlanAssignPending, onApply }: Vla
   const clearsTagged = ports.some((p) => p.vlan_parts);
   const portNames = (list: VlansTabPort[]) =>
     t('VlansTab.matrix.ports', { count: list.length, ports: list.map((p) => p.port_index).join(', ') });
+  // Null is "not said", which is not 0 ports.
+  const portCounts = (untagged: number | null, tagged: number | null) => [
+    untagged != null && t('VlansTab.list.untagged', { count: untagged }),
+    tagged != null && t('VlansTab.list.tagged', { count: tagged }),
+  ].filter(Boolean).join(', ') || t('VlansTab.list.portsUnknown');
   const taggedAll = ports.filter((p) => p.tagged_known === 'all');
   const taggedUnknown = ports.filter((p) => p.tagged_known === null);
 
@@ -130,11 +137,8 @@ export function VlansTab({ ports, switchVlans, vlanAssignPending, onApply }: Vla
                       <div>
                         <div className="font-medium">{vlan.name}</div>
                         <div className="text-sm text-muted-foreground">
-                          {t('VlansTab.list.portCounts', {
-                            untagged: vlan.untagged_ports,
-                            tagged: vlan.tagged_ports,
-                          })}
-                          {vlan.cidr && <span className="ml-2">{'•'} {vlan.cidr}</span>}
+                          {portCounts(vlan.untagged_ports, vlan.tagged_ports)}
+                          {(vlan.cidr || vlan.subnet) && <span className="ml-2">{'•'} {vlan.cidr || vlan.subnet}</span>}
                         </div>
                         {vlan.description && (
                           <div className="text-xs text-muted-foreground">{vlan.description}</div>
@@ -170,10 +174,7 @@ export function VlansTab({ ports, switchVlans, vlanAssignPending, onApply }: Vla
                         <div>
                           <div className="font-medium">{vid === 1 ? t('VlansTab.list.default') : t('VlansTab.list.vlanName', { vid })}</div>
                           <div className="text-sm text-muted-foreground">
-                            {t('VlansTab.list.portCounts', {
-                              untagged: counts.untagged,
-                              tagged: counts.tagged,
-                            })}
+                            {portCounts(counts.untagged, counts.tagged)}
                           </div>
                         </div>
                       </div>

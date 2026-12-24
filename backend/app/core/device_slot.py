@@ -735,6 +735,7 @@ class DeviceWriteBusyError(HTTPException):
     """503: the device stayed busy, so the write was not sent."""
 
     def __init__(self, reason: str) -> None:
+        self.reason = reason
         super().__init__(
             status_code=503,
             detail=f"{reason}. The change was not sent to it; try again in a few seconds.",

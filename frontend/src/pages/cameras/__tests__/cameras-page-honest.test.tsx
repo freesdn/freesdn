@@ -100,7 +100,7 @@ it('Escape in the new site field leaves only that field', async () => {
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
-it.each([['both', 'Both directions'], ['left-to-right', 'Left to right'], ['A-B', 'A-B']])('a line rule with direction %s reads "%s"', async (direction, words) => {
+it.each([['any', 'Both directions'], ['both', 'Both directions'], ['left-right', 'Left to right'], ['B-A', 'B to A'], ['strange', 'strange']])('a line rule with direction %s reads "%s"', async (direction, words) => {
   stub.answers['/cameras/c1/line-crossing'] = { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 50, direction, coordinates: [{ x: 0, y: 0 }, { x: 5000, y: 5000 }] }] };
   stub.answers['/cameras/c1/smart-capabilities'] = { line_crossing: true };
   renderWithProviders(<DetectionConfigPanel cameraId="c1" vendor="hikvision" />);

@@ -9,6 +9,7 @@ E239: a topology read that failed cleared the map.
 E463: Omada's clients were stored as links from a switch to itself.
 E469: a LAG's timeout read "long" though no controller had told it.
 E470: a client's "first seen" was always empty.
+E1181, E1182: a LAG or a port profile deleted on the controller stayed in FreeSDN.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from app.models.devices import Device, DeviceClient
 from app.modules.network.models import (
     LinkAggregationGroup,
     Network,
+    PortProfile,
     TopologyLink,
     WifiNetwork,
 )
@@ -149,6 +151,103 @@ async def test_a_client_list_that_was_not_read_leaves_the_clients(
     assert (await world.clients())[mac].is_online is True
 
 
+_UPLINK, _NAS = {"lagId": 1, "name": "uplink"}, {"lagId": 2, "name": "nas"}
+
+
+async def _lags(world: _World) -> set[int]:
+    rows = await world.db.scalars(
+        select(LinkAggregationGroup.lag_id).where(LinkAggregationGroup.device_id == world.switch.id)
+    )
+    return set(rows.all())
+
+
+async def test_a_lag_the_switch_has_no_more_is_removed(world: _World) -> None:
+    """E1181: a LAG deleted on the controller stayed on the switch page for good."""
+    await world.sync(get_switch_lag_groups=[_UPLINK, _NAS])
+    assert await _lags(world) == {1, 2}
+
+    await world.sync(get_switch_lag_groups=[_NAS])
+    assert await _lags(world) == {2}
+
+    await world.sync(get_switch_lag_groups=[])  # the switch answered that it has none
+    assert await _lags(world) == set()
+
+
+_NO_LIST = [
+    AdapterResult.fail("busy"),
+    TimeoutError("no answer"),
+    NotImplementedError("not served"),
+    None,
+    [{"name": "a row without its id"}],
+]
+
+
+@pytest.mark.parametrize("answer", _NO_LIST, ids=str)
+async def test_lags_that_were_not_read_stay(world: _World, answer: Any) -> None:
+    """E1181, the other half: one bad poll does not empty the page."""
+    await world.sync(get_switch_lag_groups=[_UPLINK, _NAS])
+
+    await world.sync(get_switch_lag_groups=answer)
+
+    assert await _lags(world) == {1, 2}
+
+
+_CAMS, _DESK = {"id": "p1", "name": "cams"}, {"id": "p2", "name": "desk"}
+
+
+async def _profiles(world: _World) -> set[str]:
+    rows = await world.db.scalars(
+        select(PortProfile.name).where(
+            PortProfile.controller_id == world.ctrl.id, PortProfile.deleted_at.is_(None)
+        )
+    )
+    return set(rows.all())
+
+
+async def test_a_port_profile_the_controller_has_no_more_is_removed(world: _World) -> None:
+    """E1182: one deleted on the controller stayed in the list and could be applied. A
+    profile made in FreeSDN is not the controller's to remove."""
+    world.db.add(PortProfile(name="own", site_id=world.ctrl.site_id, controller_id=world.ctrl.id))
+    await world.db.commit()
+    await world.sync(get_port_profiles=AdapterResult.ok([_CAMS, _DESK]))
+    assert await _profiles(world) == {"own", "cams", "desk"}
+
+    await world.sync(get_port_profiles=AdapterResult.ok([_DESK]))
+    assert await _profiles(world) == {"own", "desk"}
+
+    await world.sync(get_port_profiles=AdapterResult.ok([]))
+    assert await _profiles(world) == {"own"}
+
+
+@pytest.mark.parametrize("answer", _NO_LIST, ids=str)
+async def test_port_profiles_that_were_not_read_stay(world: _World, answer: Any) -> None:
+    """E1182, the other half."""
+    await world.sync(get_port_profiles=[_CAMS, _DESK])
+
+    await world.sync(get_port_profiles=answer)
+
+    assert await _profiles(world) == {"cams", "desk"}
+
+
+async def test_the_port_profiles_of_a_site_that_was_not_read_stay(both: _World) -> None:
+    """E1182: two of the controller's sites are one site here. What is missing from one
+    list alone is not gone; with both read, it is."""
+    sites = ["o1", "o2"]
+    await both.sync(sites, get_port_profiles=_PerSite(o1=[_CAMS], o2=[_DESK]))
+
+    await both.sync(sites, get_port_profiles=_PerSite(o1=[_CAMS], o2=RuntimeError("no answer")))
+    assert await _profiles(both) == {"cams", "desk"}
+
+    # Its sites are mapped, and this sync does not say which one it read.
+    both.ctrl.site_mappings = {"o1": str(both.ctrl.site_id)}
+    await both.db.commit()
+    await both.sync(get_port_profiles=[_CAMS])
+    assert await _profiles(both) == {"cams", "desk"}
+
+    await both.sync(sites, get_port_profiles=_PerSite(o1=[_CAMS], o2=[]))
+    assert await _profiles(both) == {"cams"}
+
+
 async def test_unifi_clients_are_read_by_unifis_names(world: _World) -> None:
     """E230: the rows as a UniFi controller sends them."""
     wired, wireless = _mac().lower(), _mac().lower()
@@ -257,6 +356,24 @@ async def test_links_that_are_gone_go(world: _World) -> None:
 
     await world.sync(get_topology_data={**_topology(world), "links": []})
 
+    assert await world.links() == []
+
+
+@pytest.mark.parametrize("told_by_the_switch", [False, True])
+async def test_the_links_of_a_device_whose_detail_was_not_read_stay(
+    world: _World, told_by_the_switch: bool
+) -> None:
+    """E894: Omada answered with the device list, one detail read failed, and its link went."""
+    await world.sync(get_topology_data=_topology(world))
+    ap, switch = world.ap.mac_address, world.switch.mac_address
+    links = [{"source_mac": switch, "target_mac": ap}] if told_by_the_switch else []
+
+    await world.sync(get_topology_data={**_topology(world), "links": links, "not_read": [ap]})
+
+    assert await world.links() == [(world.ap.id, world.switch.id)]
+
+    # Read again, without the link: now it is gone.
+    await world.sync(get_topology_data={**_topology(world), "links": [], "not_read": []})
     assert await world.links() == []
 
 

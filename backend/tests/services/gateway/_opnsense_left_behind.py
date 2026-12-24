@@ -26,6 +26,7 @@ def left_behind(
     restore_point: str | None = "config-1796474000.0001.xml",
     item: str | None = None,
     minutes_ago: int = 0,
+    outcome: str = LOAD_RUNS_PREVIOUS,
 ) -> AdapterPendingChange:
     """Such a record; ``resolved``: a person resolved its alert."""
     record: dict[str, Any] = {
@@ -35,7 +36,7 @@ def left_behind(
         "saved_at": (datetime.now(UTC) - timedelta(minutes=minutes_ago)).isoformat(),
         "restore_point": restore_point,
         "uuid": item or str(uuid4()),
-        "outcome": LOAD_RUNS_PREVIOUS,
+        "outcome": outcome,
     }
     if resolved:
         record["settled"] = "resolved"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
+import type { ComponentProps } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
@@ -41,6 +42,7 @@ export function ScopeTargetSelect({
   onChange,
   label,
   exclude,
+  ...field
 }: {
   kind: ScopeTargetKind;
   value: string;
@@ -49,7 +51,8 @@ export function ScopeTargetSelect({
   label: string;
   /** Ids not to offer (they are chosen already). */
   exclude?: string[];
-}) {
+  // What a FormControl around it hands down, so the form's label and error message belong to the field.
+} & Pick<ComponentProps<typeof SelectTrigger>, 'id' | 'aria-describedby' | 'aria-invalid'>) {
   const { t } = useTranslation('enterprise');
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['enterprise', 'scope-targets', kind],
@@ -80,7 +83,7 @@ export function ScopeTargetSelect({
       onValueChange={(id) => onChange(id, targets.find((target) => target.id === id)?.name ?? '')}
       disabled={isLoading || (targets.length === 0 && !missing)}
     >
-      <SelectTrigger aria-label={label}>
+      <SelectTrigger aria-label={label} {...field}>
         <SelectValue
           placeholder={
             isLoading

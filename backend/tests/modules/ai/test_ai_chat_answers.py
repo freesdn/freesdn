@@ -18,17 +18,25 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import select, text
 
-from app.core.dependencies import CurrentUser
+from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, CurrentUser
 from app.core.events import event_bus
+from app.core.fabric import ai_bridge
+from app.core.fabric.execution import OperationResult
+from app.core.fabric.executor import operation_executor
+from app.core.fabric.operations import Operation
+from app.core.fabric.registry import fabric_registry
+from app.core.site_access import level_for_method, request_need_var
 from app.db import session as db_module
 from app.models.alert_rules import Alert, AlertRule, AlertSeverity
+from app.models.automation import AutomationExecutionRecord, AutomationRuleRecord
 from app.models.core import Organization, Site, User
 from app.models.devices import Device
 from app.modules.ai import api
@@ -47,6 +55,7 @@ from app.modules.ai.providers import openai as openai_module
 from app.modules.ai.service import MAX_TOOL_ITERATIONS, AIChatService, _encrypt
 from app.modules.ai.tools import TOOL_REGISTRY, AITool, load_tools
 from app.modules.models import OrganizationModule
+from app.services.analytics import DEVICE_RX_BYTES
 
 
 class _Counter:
@@ -964,3 +973,181 @@ async def test_a_tool_of_a_module_turned_off_is_refused(world, name, module, ena
     call = service_module.ToolCall(id="c", name=name, arguments={})
     answer = await service_module._execute_tool(call, w.user, w.db)
     assert ("disabled" in str(answer.get("error"))) is (enabled is False)
+
+
+# ── E1211, E1212: a tool asks for the rights its page asks for ───────────────
+
+
+async def _asked(w: SimpleNamespace, user: CurrentUser, name: str, **arguments: Any) -> Any:
+    """The tool as a chat runs it: the chat is a POST, which needs a write grant."""
+    level = request_need_var.set(level_for_method("POST"))
+    try:
+        call = service_module.ToolCall(id="c", name=name, arguments=arguments)
+        return await service_module._execute_tool(call, user, w.db)
+    finally:
+        assert request_need_var.get() == "write"  # the chat's own level is back
+        request_need_var.reset(level)
+
+
+def _reader(w: SimpleNamespace, site: Site) -> CurrentUser:
+    person = User(id=uuid4(), email="r@example.com", organization_id=w.org.id, role="operator")
+    return CurrentUser(
+        user=person,
+        permissions=DEFAULT_ROLE_PERMISSIONS["operator"],
+        accessible_site_ids={site.id},
+        site_access_levels={site.id: "read"},
+    )
+
+
+async def test_a_read_only_grant_reads_a_device_through_the_assistant(estate, monkeypatch) -> None:
+    """E1211: the page showed the device to a person whose grant on its site only reads,
+    and the assistant answered that the access is read-only."""
+    w = estate
+    logdb = MagicMock()  # the test database has no table of metrics
+    points = SimpleNamespace(all=lambda: [(DEVICE_RX_BYTES, 8.0)])
+    logdb.__aenter__.return_value.execute = AsyncMock(return_value=points)
+    monkeypatch.setattr(db_module, "get_logdb_factory", lambda: lambda: logdb)
+    device = await w.db.scalar(select(Device).where(Device.site_id == w.b.id))
+    device.cpu_usage_percent = 12.0
+    await w.db.commit()
+    device_id = str(device.id)
+
+    health = await _asked(w, _reader(w, w.b), "get_device_health", device_id=device_id)
+    traffic = await _asked(w, _reader(w, w.b), "get_bandwidth_usage", device_id=device_id)
+    assert [a.get("error") for a in (health, traffic)] == [None, None]
+    assert (health["cpu_percent"], traffic["avg_rx_bps"]) == (12.0, 8.0)
+
+    elsewhere = await _asked(w, _reader(w, w.a), "get_device_health", device_id=device_id)
+    assert "not found" in elsewhere["error"]
+
+
+@pytest.mark.parametrize(("writes", "level"), [(False, "read"), (True, "write")])
+async def test_a_fabric_tool_reaches_what_its_kind_of_operation_may(
+    estate, monkeypatch, writes, level
+) -> None:
+    """E1211: every Fabric tool ran at the level of the chat's POST, so a read of a site
+    with a read-only grant was refused. A write still reaches no such site."""
+    w = estate
+    ran: list[tuple[str, Any]] = []
+
+    async def _execute(_op: Any, ctx: Any) -> OperationResult:
+        ran.append((request_need_var.get(), ctx.accessible_site_ids))
+        return OperationResult.ok()
+
+    async def _handler(_ctx: Any) -> OperationResult:
+        return OperationResult.ok()
+
+    kind = {"write": True, "feature": "x"} if writes else {"handler": _handler}
+    op = Operation(id="probe.op", title="P", permission="device:read", provider_id="probe", **kind)
+    monkeypatch.setattr(fabric_registry, "list_operations", lambda: [op])
+    monkeypatch.setattr(ai_bridge, "_WRAPPED", set())
+    monkeypatch.setattr(operation_executor, "execute", _execute)
+    monkeypatch.setitem(TOOL_REGISTRY, "probe_op", None)  # taken out again at the end
+    del TOOL_REGISTRY["probe_op"]
+    assert ai_bridge.register_fabric_ops_as_ai_tools() == 1
+
+    assert (await _asked(w, _reader(w, w.b), "probe_op"))["success"]
+    assert ran == [(level, set() if writes else {w.b.id})]
+
+
+@pytest.mark.parametrize("name", ["list_automation_rules", "get_execution_history"])
+@pytest.mark.parametrize(
+    ("role", "scoped", "allowed"),
+    [
+        ("operator", False, False),
+        ("site_admin", False, False),
+        ("org_admin", False, True),
+        ("org_admin", True, False),
+    ],
+)
+async def test_automation_is_shown_to_whom_its_page_shows_it(
+    world, name, role, scoped, allowed
+) -> None:
+    """E1212: the page is for organization admins, and an operator read every rule and run
+    of the organization through the assistant."""
+    w = world
+    rule = AutomationRuleRecord(organization_id=w.org.id, name="night", trigger_type="event")
+    w.db.add(rule)
+    await w.db.flush()
+    run = AutomationExecutionRecord(
+        organization_id=w.org.id, rule_id=rule.id, triggered_at=datetime.now(UTC)
+    )
+    w.db.add(run)
+    await w.db.commit()
+    there = {"list_automation_rules": [str(rule.id)], "get_execution_history": [str(run.id)]}
+    person = User(id=uuid4(), email="p@example.com", organization_id=w.org.id, role=role)
+    user = CurrentUser(user=person, permissions=DEFAULT_ROLE_PERMISSIONS[role], scoped=scoped)
+    assert user.has_permission("automation.rules.read")
+    answer = await _asked(w, user, name)
+    if allowed:
+        rows = answer["rules" if name == "list_automation_rules" else "executions"]
+        assert [r["id"] for r in rows] == there[name]
+    else:
+        assert answer == {"error": "Permission denied: requires an organization admin"}
+
+
+# ── E1213: one bad tool call does not end the chat ───────────────────────────
+
+
+@pytest.mark.parametrize("ends", ["raises", "answers for itself", "a refused flush"])
+async def test_a_statement_the_database_refuses_does_not_end_the_chat(
+    world, monkeypatch, ends
+) -> None:
+    """E1213: the refused statement ended the transaction the chat's own rows were in. The
+    question could not be answered or stored any more, and the page got a 503."""
+    w = world
+
+    async def _handler(user: Any, db: Any, **_kwargs: Any) -> dict[str, Any]:
+        try:
+            if ends == "a refused flush":
+                db.add(Site(name="s", slug="s", organization_id=uuid4()))  # no such one
+                await db.flush()
+            await db.execute(text("SELECT 1 LIMIT -1"))
+        except Exception:
+            if ends == "raises":
+                raise
+        return {"error": "it could not be read"}
+
+    tool = AITool(name="probe", description="d", parameters={"type": "object"}, handler=_handler)
+    monkeypatch.setitem(TOOL_REGISTRY, "probe", tool)
+    await _set_up(w, "openai")
+    w.server.answers = [_openai(call="probe"), _openai("that did not work")]
+
+    answer = await AIChatService().chat(w.user, w.db, "how many?")
+
+    assert answer["message"] == "that did not work"
+    told = w.server.bodies[-1]["messages"][-1]["content"]
+    assert "error" in told
+    if ends != "raises":
+        assert "it could not be read" in told  # its own words, not those of the check
+    await w.db.rollback()  # what the chat committed is there
+    stored = (await w.db.scalars(select(AIMessage).order_by(AIMessage.created_at))).all()
+    assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
+
+
+@pytest.mark.parametrize(
+    ("name", "rows"),
+    [
+        ("get_devices", "devices"),
+        ("get_alerts", "alerts"),
+        ("get_sites", "sites"),
+        ("list_automation_rules", "rules"),
+        ("get_execution_history", "executions"),
+        ("get_top_talkers", "top_talkers"),
+        ("search_collector_logs", "logs"),
+    ],
+)
+async def test_a_limit_below_one_is_one(estate, name, rows) -> None:
+    """E1213: the model's "-1" for "all" went to the database, which refuses it."""
+    answer = await _asked(estate, estate.user, name, limit=-1)
+    assert "error" not in answer
+    assert len(answer[rows]) <= 1
+
+
+@pytest.mark.parametrize("name", ["get_top_talkers", "search_collector_logs"])
+@pytest.mark.parametrize(("asked", "searched"), [(-5, 1), (5000, 720)])
+async def test_the_hours_said_are_the_hours_searched(estate, name, asked, searched) -> None:
+    """E1213: hours below one looked for rows of the future, and more than a month was cut
+    without a word: the answer named the hours the model had asked for."""
+    answer = await _asked(estate, estate.user, name, hours=asked)
+    assert answer["hours_searched"] == searched

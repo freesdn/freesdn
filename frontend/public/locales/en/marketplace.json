@@ -46,6 +46,7 @@
       "description": "Try adjusting your search or category filter"
     },
     "card": {
+      "reinstall": "Install v{{version}} again",
       "disabled": "Installed, disabled",
       "notRunning": "Installed, not running",
       "enableToUpdate": "Version {{version}} is available. Enable the plugin first, on the Plugins page of the settings.",
@@ -62,6 +63,10 @@
       "body": "This version changed its HTTP endpoints. Everything else is already on the new version, but those endpoints keep serving the previous one until the API restarts."
     },
     "updateDialog": {
+      "repairWarning": "It is third-party code and runs with full backend privileges. Its settings and schedules are kept.",
+      "repairTitle": "Install this plugin again?",
+      "repairBody": "{{name}} does not run, because its last update or start failed. FreeSDN downloads v{{to}} and installs it over the version you have (v{{from}}).",
+      "repairConfirm": "Install again",
       "title": "Update this plugin?",
       "body": "{{name}} will be updated from v{{from}} to v{{to}}.",
       "warning": "The new version is third-party code and runs with full backend privileges, exactly like the version you have. It is stopped, replaced and restarted; its settings and schedules are kept.",
@@ -69,6 +74,7 @@
     }
   },
   "PluginDetailPage": {
+    "reviewsLoadError": "The reviews could not be loaded.",
     "disabledWithVersion": "Installed ({{version}}), disabled",
     "notRunningWithVersion": "Installed ({{version}}), not running",
     "loading": "Loading plugin…",

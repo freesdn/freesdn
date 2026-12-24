@@ -216,7 +216,9 @@ async def test_confirmed_save_keeps_normal_locator_and_complete_bytes(request, m
     value, error = await capture(f.backend.save("owned", PAYLOAD, "archive.fsdn"))
     request.node.user_properties.extend({"authentications": f.auths(), "error_type": type(error).__name__,
                                         "actual_rename_requests": len(f.state.events), "dropped": f.state.dropped}.items())
-    assert error is None and value == f.backend._url(destination)
+    # E919: the stored locator names the host; the journal keeps the address written to.
+    assert error is None and value == f.backend._stored_url(destination)
+    assert "//backup.test:" in value and "//127.0.0.1:" in f.backend._url(destination)
     assert f.files() == {destination: PAYLOAD} and f.auths() == 1 and not f.state.dropped
 
 

@@ -198,6 +198,7 @@
       "sendWelcomeEmail": "Send welcome email with login instructions"
     },
     "actions": {
+      "goToDashboard": "Go to the dashboard",
       "goToLogin": "Go to login",
       "completing": "Completing setup…",
       "complete": "Complete setup"

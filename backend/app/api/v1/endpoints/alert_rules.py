@@ -764,11 +764,11 @@ async def resolve_alert(
         user.id,
         note=body.resolution_note if body else None,
     )
-    from app.services.opnsense_waiting_loads import resolved_by_a_person, still_to_settle
+    from app.services.opnsense_waiting_loads import resolved_by_a_person
 
     # One that a rule or a plugin resolved first, and that only a person can settle, takes
-    # this as the answer (E876).
-    if not result and not still_to_settle(alert):
+    # this as the answer (E876). The reply says which one does (``still_to_settle``).
+    if not result and not alert.still_to_settle:
         raise HTTPException(status_code=400, detail="Alert cannot be resolved in current state")
     await resolved_by_a_person(db, result or alert, user)
     await db.commit()

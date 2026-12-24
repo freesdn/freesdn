@@ -349,6 +349,58 @@ async def test_replay_different_bytes_conflicts(system):
     assert error.value.status_code == 409 and len(c.state.writes) == 1
 
 
+async def test_an_upload_over_the_pending_limit_leaves_no_file(system, monkeypatch):
+    """E918: refused after its file was stored, with no change to name it: it stayed for good."""
+    c = system
+    body = await reviewed(c, "upload")
+    monkeypatch.setattr("app.services.adapter_staging._MAX_PENDING_PER_ORG", 0)
+    with pytest.raises(HTTPException) as refused:
+        await submit(c, body)
+    assert refused.value.status_code == 429
+    assert await rows(c) == [] and not c.state.writes
+    assert list(blobs._root().iterdir()) == []
+
+
+async def _waiting_upload(c, body):
+    """The file of an upload whose change is saved and waits, as after a stop before the send."""
+    from app.models.staging import AdapterPendingChange
+
+    c.state.mode = "timeout"
+    await submit(c, body)
+    (row,) = await rows(c)
+    async with c.sessions() as db:
+        saved = await db.get(AdapterPendingChange, row.id)
+        saved.status = "pending"
+        await db.commit()
+    source = UploadFile(filename=body.filename, file=io.BytesIO(PAYLOAD))
+    return blobs._path(row.id, await blobs.spool(source, row.id, body.size))
+
+
+async def test_a_refused_upload_leaves_the_file_of_the_saved_change(system):
+    """E918: a ``request_id`` used again for another file. Only that file goes."""
+    c = system
+    body = await reviewed(c, "upload")
+    kept = await _waiting_upload(c, body)
+
+    with pytest.raises(HTTPException) as refused:
+        await submit(c, body, b"x" * len(PAYLOAD))
+    assert refused.value.status_code == 409
+    assert list(blobs._root().iterdir()) == [kept]
+    assert kept.read_bytes() == PAYLOAD
+
+
+async def test_a_refused_repeat_with_the_same_file_keeps_it(system):
+    """E918: the waiting change names this very file."""
+    c = system
+    body = await reviewed(c, "upload")
+    kept = await _waiting_upload(c, body)
+
+    with pytest.raises(HTTPException) as refused:
+        await submit(c, body.model_copy(update={"filename": "another.iso"}))
+    assert refused.value.status_code == 409
+    assert list(blobs._root().iterdir()) == [kept]
+
+
 @pytest.mark.parametrize("attack", ["symlink", "hardlink", "changed", "mode", "missing"])
 async def test_changed_source_never_uploads(system, attack, tmp_path):
     c = system

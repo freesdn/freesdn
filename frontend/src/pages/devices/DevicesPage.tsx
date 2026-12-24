@@ -12,7 +12,7 @@ import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   HardDrive,
@@ -43,6 +43,8 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
+import { useConfirm } from '@/hooks';
+import { failureText, useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
@@ -79,10 +81,11 @@ import {
 import { HealthRing } from '@/components/ui/health-ring';
 import { MetricBar, MetricBreakdown } from '@/components/ui/metric-bar';
 import { LastUpdated } from '@/components/ui/last-updated';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { TypeBadge, typeLabel, vendorLabel } from '@/components/ui/type-badge';
-import { devicesApi, deviceControlApi, getApiErrorMessage } from '@/lib/api';
+import { devicesApi, deviceControlApi } from '@/lib/api';
+import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatSpan } from '@/lib/duration';
@@ -258,12 +261,6 @@ export default function DevicesPage() {
   const { toast } = useToast();
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [selectedDevices, setSelectedDevices] = useState<Device[]>([]);
-  // Reboot is destructive and was firing straight from the menu with no
-  // confirmation at all. The backend's confirm=true gate was the only thing
-  // between a mis-click and a rebooted device -- and because the client never
-  // sent it, the button simply 400'd, which hid the missing dialog. Fixing the
-  // payload without adding this would turn a broken button into a dangerous one.
-  const [rebootTargets, setRebootTargets] = useState<string[]>([]);
   // The server's own rules (devices.py).
   const mayReboot = useMayWrite('device:reboot');
   const mayDelete = useMayWrite('device:delete');
@@ -294,7 +291,7 @@ export default function DevicesPage() {
   };
 
   // ---- Data ----
-  const { data: devices = [], isLoading, isError, refetch, dataUpdatedAt } = useQuery<Device[]>({
+  const { data: devices = [], isLoading, error: readFailure, isLoadingError, isRefetchError, refetch, dataUpdatedAt } = useQuery<Device[]>({
     queryKey: ['devices', { siteId: selectedSiteId }],
     queryFn: () => readAllPages<Device>(500, (page) =>
       devicesApi.getAll({ page, per_page: 500, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) })),
@@ -306,26 +303,34 @@ export default function DevicesPage() {
   // Aggregate, org/site-wide device stats: the headline counts and the by-type breakdown come from the server. (The
   // aggregate has no vendor / managed / CPU-mem data, those stay list-derived.)
   const { data: aggStats, refetch: refetchStats } = useQuery<DeviceAggStats>({
-    queryKey: ['device-stats', { siteId: selectedSiteId }],
+    queryKey: ['devices', 'stats', { siteId: selectedSiteId }],
     queryFn: async () => {
       const r = await devicesApi.getStats(selectedSiteId ?? undefined);
       return r.data;
     },
     // No poll: the same device_* and discovery_complete WS events
-    // invalidate ['device-stats'] (useWebSocket.ts).
+    // invalidate ['devices'] (useWebSocket.ts).
   });
 
-  const rebootMutation = useMutation({
-    mutationFn: (id: string) => deviceControlApi.reboot(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['devices'] }),
-    onError: (err: unknown) => {
-      toast({
-        title: t('common:error'),
-        description: getApiErrorMessage(err),
-        variant: 'destructive',
-      });
-    },
-  });
+  const confirm = useConfirm();
+  const bulkRun = useBulkRun();
+  // Asked first, by name. "Initiated" was said before any answer, also when every one was refused.
+  const reboot = useCallback(async (devices: Device[]) => {
+    const ok = await confirm({
+      title: t('DevicesPage.actions.reboot'),
+      description: t('DevicesPage.bulkReboot.confirm', { count: devices.length, n: devices.length }),
+      items: devices.map((d) => d.name || d.ip_address || d.id),
+      confirmLabel: t('DevicesPage.actions.reboot'),
+      destructive: true,
+    });
+    if (!ok) return;
+    setSelectedDevices([]);
+    await bulkRun(
+      devices, (d) => d.name || d.ip_address || d.id, (d) => deviceControlApi.reboot(d.id),
+      () => queryClient.invalidateQueries({ queryKey: ['devices'] }),
+      { title: t('DevicesPage.toasts.rebootInitiated.title'), description: t('DevicesPage.toasts.rebootInitiated.description', { count: devices.length }) },
+    );
+  }, [bulkRun, confirm, queryClient, t]);
 
   // ── Bulk action handlers ──
   const handleBulkReboot = useCallback(() => {
@@ -338,23 +343,8 @@ export default function DevicesPage() {
       });
       return;
     }
-    // Confirm first -- see the rebootTargets comment above.
-    setRebootTargets(onlineSelected.map((d) => d.id));
-  }, [selectedDevices, toast, t]);
-
-  const confirmReboot = useCallback(() => {
-    const ids = rebootTargets;
-    setRebootTargets([]);
-    if (ids.length === 0) return;
-    // Per-device dispatch; each mutation surfaces its own failure toast via
-    // the mutation's onError. We only announce dispatch, not success.
-    ids.forEach((id) => rebootMutation.mutate(id));
-    toast({
-      title: t('DevicesPage.toasts.rebootInitiated.title'),
-      description: t('DevicesPage.toasts.rebootInitiated.description', { count: ids.length }),
-    });
-    setSelectedDevices([]);
-  }, [rebootTargets, rebootMutation, toast, t]);
+    void reboot(onlineSelected);
+  }, [selectedDevices, reboot, toast, t]);
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedDevices.length === 0) return;
@@ -366,13 +356,13 @@ export default function DevicesPage() {
     const failed = results.length - ok;
     setIsBulkDeleting(false);
     setBulkDeleteOpen(false);
-    queryClient.invalidateQueries({ queryKey: ['devices'] });
+    forgetDeviceLists(queryClient);
     // The result used to reuse the filter bar's "Showing X of Y" string.
     toast({
       title: failed > 0
         ? t('DevicesPage.bulkDelete.partialTitle', { count: results.length, failed, total: results.length })
         : t('DevicesPage.bulkDelete.doneTitle', { count: ok, n: ok }),
-      description: t('DevicesPage.bulkDelete.resyncNote'),
+      description: [failureText(selectedDevices, results, (d) => d.name || d.ip_address || d.id), t('DevicesPage.bulkDelete.resyncNote')].filter(Boolean).join('\n'),
       variant: failed > 0 ? 'destructive' : undefined,
     });
     setSelectedDevices([]);
@@ -464,10 +454,10 @@ export default function DevicesPage() {
         value,
         total: typeTotal,
       }));
-    const vendors = Object.entries(vendorCounts)
-      .sort(([, a], [, b]) => b - a)
-      .slice(0, 8)
-      .map(([key, value]) => ({ label: vendorLabels[key], value, total: devices.length }));
+    const byVendor = Object.entries(vendorCounts).sort(([, a], [, b]) => b - a);
+    const vendors = byVendor.slice(0, 8).map(([key, value]) => ({ label: vendorLabels[key], value, total: devices.length }));
+    const others = byVendor.slice(8).reduce((sum, [, value]) => sum + value, 0);
+    if (others > 0) vendors.push({ label: t('DevicesPage.cards.otherVendors'), value: others, total: devices.length });
     return { types, vendors };
   }, [devices, aggStats, t]);
 
@@ -552,6 +542,7 @@ export default function DevicesPage() {
     {
       id: 'status_dot',
       header: '',
+      menuLabel: t('DeviceDetailPage.location.status'),
       sortable: false,
       className: 'w-[44px]',
       cell: (d) => (
@@ -573,7 +564,7 @@ export default function DevicesPage() {
       id: 'name',
       header: t('DevicesPage.columns.device'),
       accessorFn: (d) =>
-        `${d.name} ${d.mac_address} ${d.ip_address ?? ''} ${d.model ?? ''} ${d.manufacturer ?? ''}`,
+        `${d.name} ${d.mac_address ?? ''} ${d.ip_address ?? ''} ${d.model ?? ''} ${d.manufacturer ?? ''}`,
       cell: (d) => (
         <div className="flex items-center gap-3 min-w-[220px]">
           <DeviceTypeIcon
@@ -722,8 +713,8 @@ export default function DevicesPage() {
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
-                onClick={() => setRebootTargets([d.id])}
-                disabled={!mayWriteAt('device:reboot', d.site_id) || d.status !== 'online' || rebootMutation.isPending}
+                onClick={() => void reboot([d])}
+                disabled={!mayWriteAt('device:reboot', d.site_id) || d.status !== 'online'}
               >
                 <Power className="mr-2 h-4 w-4" /> {t('DevicesPage.actions.reboot')}
               </DropdownMenuItem>
@@ -732,11 +723,11 @@ export default function DevicesPage() {
         </div>
       ),
     },
-  ], [navigate, rebootMutation, mayWriteAt, t]);
+  ], [navigate, reboot, mayWriteAt, t]);
 
 
   // ---- Error ----
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -745,6 +736,7 @@ export default function DevicesPage() {
           description={t('DevicesPage.descriptionShort')}
         />
         <ErrorState
+          error={readFailure}
           message={t('DevicesPage.error.message')}
           onRetry={() => refetch()}
         />
@@ -776,6 +768,7 @@ export default function DevicesPage() {
           </div>
         }
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayReboot && !mayDelete} />
 
@@ -956,7 +949,7 @@ export default function DevicesPage() {
           value={filters.type}
           onValueChange={(v) => setFilters({ ...filters, type: v })}
         >
-          <SelectTrigger className="w-full sm:w-[160px]" aria-label={t('DevicesPage.filters.byTypeAria')}>
+          <SelectTrigger className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byTypeAria')}>
             <SelectValue placeholder={t('DevicesPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -972,7 +965,7 @@ export default function DevicesPage() {
           value={filters.status}
           onValueChange={(v) => setFilters({ ...filters, status: v })}
         >
-          <SelectTrigger className="w-full sm:w-[160px]" aria-label={t('DevicesPage.filters.byStatusAria')}>
+          <SelectTrigger className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byStatusAria')}>
             <SelectValue placeholder={t('DevicesPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -989,7 +982,7 @@ export default function DevicesPage() {
             value={filters.manufacturer}
             onValueChange={(v) => setFilters({ ...filters, manufacturer: v })}
           >
-            <SelectTrigger className="w-full sm:w-[160px]" aria-label={t('DevicesPage.filters.byVendorAria')}>
+            <SelectTrigger className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byVendorAria')}>
               <SelectValue placeholder={t('DevicesPage.filters.allVendors')} />
             </SelectTrigger>
             <SelectContent>
@@ -1006,7 +999,7 @@ export default function DevicesPage() {
           value={filters.managed}
           onValueChange={(v) => setFilters({ ...filters, managed: v })}
         >
-          <SelectTrigger className="w-full sm:w-[140px]" aria-label={t('DevicesPage.filters.byManagementAria')}>
+          <SelectTrigger className="w-full sm:w-auto sm:min-w-[140px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byManagementAria')}>
             <SelectValue placeholder={t('DevicesPage.filters.all')} />
           </SelectTrigger>
           <SelectContent>
@@ -1074,29 +1067,7 @@ export default function DevicesPage() {
       />
 
       {/* Bulk delete confirmation */}
-      <AlertDialog
-        open={rebootTargets.length > 0}
-        onOpenChange={(open) => !open && setRebootTargets([])}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('DevicesPage.actions.reboot')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {/* The multi-device case used to show the post-action toast
-                  ("Rebooting N device(s).") as if it were the question. */}
-              {rebootTargets.length > 1
-                ? t('DevicesPage.bulkReboot.confirm', { count: rebootTargets.length, n: rebootTargets.length })
-                : t('actions.rebootConfirm')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmReboot}>{t('common:confirm')}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
+      <AlertDialog open={bulkDeleteOpen} pending={isBulkDeleting} onOpenChange={setBulkDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -1107,9 +1078,7 @@ export default function DevicesPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={isBulkDeleting}>
-              {t('common:cancel')}
-            </AlertDialogCancel>
+            <AlertDialogCancel>{t('common:cancel')}</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive hover:bg-destructive/90 text-destructive-foreground"
               disabled={isBulkDeleting}

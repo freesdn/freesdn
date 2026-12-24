@@ -6,6 +6,7 @@ import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import { api, getCookie, getApiErrorMessage } from '../lib/api';
+import { isSessionUnknown, parseApiError } from '../lib/api/errors';
 import type { AxiosError } from 'axios';
 import { demoUser } from '@/demo/identity';
 import { isDemoMode } from '@/demo/mode';
@@ -43,6 +44,8 @@ export interface User {
   is_superuser: boolean;
   is_org_admin: boolean;
   mfa_enabled: boolean;
+  /** False for an account that signs in only through SSO. Not told by every server. */
+  has_local_password?: boolean;
   permissions: string[];
   roles: string[];
   /** The level at each of the sites the account is limited to; null when it is not limited. From 27.01.0-beta.3 on. */
@@ -112,6 +115,8 @@ export interface AuthState {
   isLoading: boolean;
   _isHydrated: boolean;
   _isAuthInitialized: boolean;
+  /** Set while the server does not say who is signed in (busy, restarting); the page asks again at `retryAt`. */
+  sessionWait: { message: string; retryAt: number } | null;
   error: string | null;
   mfaPending: boolean;
   mfaToken: string | null;
@@ -121,6 +126,7 @@ export interface AuthState {
   verifyMfa: (data: MfaVerifyData) => Promise<boolean>;
   register: (data: RegisterData) => Promise<boolean>;
   logout: () => Promise<void>;
+  /** False only when the session is over, not when the server gave no answer. */
   refreshSession: () => Promise<boolean>;
   fetchCurrentUser: () => Promise<void>;
   clearError: () => void;
@@ -147,6 +153,7 @@ export const useAuthStore = create<AuthState>()(
         isLoading: false,
         _isHydrated: false,
         _isAuthInitialized: false,
+        sessionWait: null,
         error: null,
         mfaPending: false,
         mfaToken: null,
@@ -205,8 +212,9 @@ export const useAuthStore = create<AuthState>()(
                 set((state) => {
                   state.user = normalizeUser(user);
                 });
-              } catch {
-                // User fetch failed but login succeeded
+              } catch (error: unknown) {
+                // Signed in, but without the account every page would say "Access denied".
+                if (isSessionUnknown(error)) askAgainWhoIsSignedIn();
               }
             } else {
               set((state) => {
@@ -260,8 +268,8 @@ export const useAuthStore = create<AuthState>()(
               set((state) => {
                 state.user = normalizeUser(userResponse.data);
               });
-            } catch {
-              // Non-critical
+            } catch (error: unknown) {
+              if (isSessionUnknown(error)) askAgainWhoIsSignedIn();
             }
 
             return true;
@@ -385,7 +393,8 @@ export const useAuthStore = create<AuthState>()(
             });
 
             return true;
-          } catch {
+          } catch (error: unknown) {
+            if (isSessionUnknown(error)) return true;
             // Refresh failed, clear auth state
             await get().logout();
             return false;
@@ -471,8 +480,8 @@ export const useAuthStore = create<AuthState>()(
             try {
               const meResponse = await api.get('/auth/me');
               set((state) => { state.user = normalizeUser(meResponse.data); });
-            } catch {
-              // User profile fetch failed but SSO login succeeded
+            } catch (error: unknown) {
+              if (isSessionUnknown(error)) askAgainWhoIsSignedIn();
             }
           }
         },
@@ -497,6 +506,68 @@ export const useAuthStore = create<AuthState>()(
     { name: 'auth-store', enabled: import.meta.env.DEV }
   )
 );
+
+/** Waiting times after the first, second, ... try without an answer, in seconds. A `Retry-After` goes first. */
+const SESSION_RETRY_SECONDS = [2, 5, 10, 20, 30];
+
+let sessionCheck: Promise<void> | null = null;
+let askNow: (() => void) | null = null;
+
+/**
+ * Ask the server who is signed in until it says so. An expired access token is renewed by the API client on the way.
+ * Only a "no" ends the session: a 429 or a server that restarts used to show the sign-in page (E1220).
+ */
+export function checkSession(): Promise<void> {
+  sessionCheck ??= (async () => {
+    for (let tries = 0; ; tries++) {
+      try {
+        const response = await api.get('/auth/me');
+        if (useAuthStore.getState()._isAuthInitialized) return;
+        useAuthStore.setState({
+          user: normalizeUser(response.data),
+          isAuthenticated: true,
+          _isAuthInitialized: true,
+          sessionWait: null,
+        });
+        return;
+      } catch (error: unknown) {
+        // Settled in the meantime: the person chose to sign in again.
+        if (useAuthStore.getState()._isAuthInitialized) return;
+        if (!isSessionUnknown(error)) {
+          endSessionCheck();
+          return;
+        }
+        const { message, retryAfter } = parseApiError(error);
+        const seconds = Math.min(60, Math.max(1, retryAfter ?? SESSION_RETRY_SECONDS[Math.min(tries, SESSION_RETRY_SECONDS.length - 1)]));
+        useAuthStore.setState({ sessionWait: { message, retryAt: Date.now() + seconds * 1000 } });
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, seconds * 1000);
+          askNow = () => { clearTimeout(timer); resolve(); };
+        });
+        askNow = null;
+        if (useAuthStore.getState()._isAuthInitialized) return;
+      }
+    }
+  })().finally(() => { sessionCheck = null; });
+  return sessionCheck;
+}
+
+/** Do not wait for the next try. */
+export function retrySessionCheck(): void {
+  askNow?.();
+}
+
+/** Stop asking and show the sign-in page. */
+export function endSessionCheck(): void {
+  useAuthStore.setState({ user: null, isAuthenticated: false, _isAuthInitialized: true, sessionWait: null });
+  askNow?.();
+}
+
+/** Right after a sign-in: the pages wait until the server has told the account. */
+function askAgainWhoIsSignedIn(): void {
+  useAuthStore.setState({ _isAuthInitialized: false });
+  void checkSession();
+}
 
 // Export a hook to initialize auth on app load.
 // Validates persisted tokens against the backend and sets _isAuthInitialized
@@ -528,38 +599,7 @@ export const useInitAuth = () => {
     }
 
     // We have cookies. Verify them against the backend.
-    try {
-      const response = await api.get('/auth/me');
-      // Token is valid
-      useAuthStore.setState({
-        user: normalizeUser(response.data),
-        isAuthenticated: true,
-        _isAuthInitialized: true,
-      });
-    } catch {
-      // Token invalid · try refresh
-      try {
-        // httpOnly refresh cookie is sent automatically
-        await api.post('/auth/refresh', {});
-        // Refresh succeeded · new cookies are set. Fetch user.
-        const meResponse = await api.get('/auth/me');
-        useAuthStore.setState({
-          user: normalizeUser(meResponse.data),
-          isAuthenticated: true,
-          _isAuthInitialized: true,
-        });
-        return;
-      } catch {
-        // Refresh also failed · fall through to clear
-      }
-
-      // All attempts failed · clear stale auth state
-      useAuthStore.setState({
-        user: null,
-        isAuthenticated: false,
-        _isAuthInitialized: true,
-      });
-    }
+    await checkSession();
   }, []);
 
   return { initAuth };

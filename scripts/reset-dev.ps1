@@ -1,5 +1,6 @@
 # FreeSDN Development Reset Script (Windows PowerShell)
-# Resets database to fresh state with demo data
+# Resets the development stack (.env.dev, made by ./install.sh --dev) to a fresh state:
+# its containers and ALL its volumes are removed. No other stack is touched.
 #
 # Usage (from anywhere):
 #   .\scripts\reset-dev.ps1
@@ -11,10 +12,18 @@ Set-Location $FreeSDNRoot
 
 # The files of the installer, each named with -f: without one, Docker Compose takes those of
 # a COMPOSE_FILE set in the environment, and this stopped and started another stack.
+if (-not (Test-Path .env.dev)) {
+    Write-Host "ERROR: There is no .env.dev. ./install.sh --dev makes the development stack." -ForegroundColor Red
+    exit 1
+}
+# The shell's value would win over the file's, and name another stack.
+$env:COMPOSE_PROJECT_NAME = $null
 $ComposeArgs = @()
+$Project = ""
 foreach ($cmd in @("python3", "python", "py")) {
     if (Get-Command $cmd -ErrorAction SilentlyContinue) {
-        $ComposeArgs = @(& $cmd scripts/install_config.py --compose-files | ForEach-Object { "-f"; $_ })
+        $ComposeArgs = @(& $cmd scripts/install_config.py --dev --compose-files | ForEach-Object { "-f"; $_ })
+        $Project = & $cmd scripts/env_value.py .env.dev COMPOSE_PROJECT_NAME
         if ($ComposeArgs) { break }
     }
 }
@@ -23,34 +32,40 @@ if (-not $ComposeArgs) {
     exit 1
 }
 
+# Without a name Compose takes the folder's, which can be another stack: its volumes, with
+# its database backups, would go.
+if (-not $Project) {
+    Write-Host "ERROR: .env.dev has no COMPOSE_PROJECT_NAME. Nothing was removed." -ForegroundColor Red
+    Write-Host "       Set the one of the development stack (COMPOSE_PROJECT_NAME=freesdn-dev)."
+    exit 1
+}
+
+$ComposeArgs = @("--env-file", ".env.dev") + $ComposeArgs
+
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "FreeSDN Development Environment Reset" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 
-# Stop any running services
-Write-Host "`n[1/5] Stopping services..." -ForegroundColor Yellow
-docker compose @ComposeArgs down 2>$null
-
-# Remove volumes for fresh start
-Write-Host "`n[2/5] Removing database volumes..." -ForegroundColor Yellow
-docker volume rm freesdn_postgres_data 2>$null
-docker volume rm freesdn_redis_data 2>$null
+# Stop any running services, and remove their volumes for a fresh start
+Write-Host "`n[1/4] Stopping services and removing their volumes..." -ForegroundColor Yellow
+docker compose @ComposeArgs down --volumes
+if ($LASTEXITCODE -ne 0) { exit 1 }
 
 # Pull latest images
-Write-Host "`n[3/5] Pulling latest images..." -ForegroundColor Yellow
+Write-Host "`n[2/4] Pulling latest images..." -ForegroundColor Yellow
 docker pull postgres:18.6-trixie
 docker pull valkey/valkey:8.1.3-bookworm
 
 # Start fresh containers
-Write-Host "`n[4/5] Starting fresh containers..." -ForegroundColor Yellow
+Write-Host "`n[3/4] Starting fresh containers..." -ForegroundColor Yellow
 docker compose @ComposeArgs up -d
 
 # Wait for postgres to be ready
-Write-Host "`n[5/5] Waiting for PostgreSQL to be ready..." -ForegroundColor Yellow
+Write-Host "`n[4/4] Waiting for PostgreSQL to be ready..." -ForegroundColor Yellow
 $ready = $false
 $attempts = 0
 while (-not $ready -and $attempts -lt 30) {
-    $result = docker exec freesdn-postgres pg_isready -U freesdn 2>$null
+    $result = docker compose @ComposeArgs exec -T postgres pg_isready -U freesdn 2>$null
     if ($LASTEXITCODE -eq 0) {
         $ready = $true
     } else {

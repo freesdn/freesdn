@@ -12,6 +12,7 @@ max; an installation with a plain .env file leaves the --env-file option out:
 Commands:
     unlock-user --email user@example.com
     reset-password --email user@example.com
+    remove-mfa --email user@example.com
     create-user --email user@example.com --username user
     list-users
     disable-user --email user@example.com
@@ -113,11 +114,14 @@ async def _change_user_async(email: str, action: str, decide) -> None:
         if decision is None:
             return
         values, details, message = decision
-        if "hashed_password" in values or "is_active" in values:
+        if values.keys() & {"hashed_password", "is_active", "mfa_enabled"}:
             # As the page does: whoever had the old password, or was signed in when the
-            # account was switched, is signed out. A new password ends the API keys too.
-            # Read again, for the prompt may have taken minutes.
-            await db.refresh(user, with_for_update=True)
+            # account was switched or lost its MFA, is signed out. A new password ends the
+            # API keys too.
+            # Read again, for the prompt may have taken minutes. Not locked against rows that
+            # only refer to the account: the record below waits for the audit chain, which a
+            # sign-in of this account holds while its security event waits here.
+            await db.refresh(user, with_for_update={"key_share": True})
             values["token_version"] = user.token_version + 1
             if "hashed_password" in values:
                 await revoke_user_api_keys(db, user.id)
@@ -183,6 +187,8 @@ def cmd_reset_password(args):
                 "hashed_password": get_password_hash(password),
                 "failed_login_attempts": 0,
                 "locked_until": None,
+                "mfa_pending_secret": None,
+                "mfa_pending_backup_codes": None,
             },
             "Password reset by CLI",
             "Password reset successfully. Account also unlocked. Its sessions and API keys "
@@ -190,6 +196,35 @@ def cmd_reset_password(args):
         )
 
     _change_user(args.email, "manage.reset_password", decide)
+
+
+def cmd_remove_mfa(args):
+    """Remove MFA from an account, as an administrator does on the Users page.
+
+    For the one nobody else can help: an administrator whose phone is lost, or an account
+    that somebody else set up MFA for. A new password does not remove it.
+    """
+
+    def decide(user):
+        print(f"User: {user.username} ({user.email})")
+        if not user.mfa_enabled and not user.mfa_pending_secret:
+            print("MFA is not set up for this account. Nothing to do.")
+            return None
+        return (
+            {
+                "mfa_enabled": False,
+                "mfa_secret": None,
+                "mfa_backup_codes": None,
+                "mfa_pending_secret": None,
+                "mfa_pending_backup_codes": None,
+                "mfa_last_totp_step": None,
+            },
+            "MFA removed by CLI",
+            "MFA removed successfully. The account's sessions have ended. If somebody else set "
+            "it up, use reset-password too: that also ends the API keys.",
+        )
+
+    _change_user(args.email, "manage.remove_mfa", decide)
 
 
 def cmd_create_user(args):
@@ -220,6 +255,10 @@ async def _create_user_async(args) -> None:
     except ValueError:
         valid = ", ".join(r.value for r in UserRole)
         print(f"Error: invalid --role {args.role!r}; choose one of: {valid}")
+        sys.exit(1)
+    # As the Users page asks for: such an account could not be saved there (E1049).
+    if not 3 <= len(args.username) <= 100:
+        print("Error: --username must have 3 to 100 characters")
         sys.exit(1)
 
     if args.password:
@@ -388,6 +427,11 @@ def main():
         "--password", default=None, help="New password; better left out and typed at the prompt"
     )
     p_reset.set_defaults(func=cmd_reset_password)
+
+    # remove-mfa
+    p_mfa = subparsers.add_parser("remove-mfa", help="Remove MFA from an account")
+    p_mfa.add_argument("--email", required=True, help="User email address")
+    p_mfa.set_defaults(func=cmd_remove_mfa)
 
     # create-user
     p_create = subparsers.add_parser("create-user", help="Create a new user account")

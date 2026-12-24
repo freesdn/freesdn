@@ -37,7 +37,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState, FailedRead, type ReadState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, type ReadState, StaleReadBanner } from '@/components/ui/empty-state';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import {
@@ -199,7 +199,7 @@ function SiteAccessDialog({
   const targetOrgId = user.organization_id || orgId;
 
   const sitesQuery = useQuery<SiteOption[]>({
-    queryKey: ['sites-for-access', targetOrgId],
+    queryKey: ['sites', 'for-access', targetOrgId],
     queryFn: () => readAllSites(targetOrgId as string),
     enabled: open && !!targetOrgId,
   });
@@ -639,8 +639,15 @@ const buildEditUserSchema = (t: TFn) =>
     full_name: z.string(),
     role: z.enum(['super_admin', 'admin', 'org_admin', 'site_admin', 'operator', 'viewer']),
     is_active: z.boolean(),
+    organization_id: z.string(),
   });
 type EditUserFormValues = z.infer<ReturnType<typeof buildEditUserSchema>>;
+
+/**
+ * An account that registered itself where there are several organizations. It sees nothing until it has one; a super
+ * admin works for all of them and has none.
+ */
+const withoutOrganization = (u: UserAccount) => u.organization_id === null && u.role !== 'super_admin';
 
 function EditUserDialog({
   user,
@@ -649,6 +656,8 @@ function EditUserDialog({
   onSave,
   assignableRoles,
   isSelf,
+  organizations,
+  organizationsRead,
 }: {
   user: UserAccount;
   open: boolean;
@@ -656,6 +665,9 @@ function EditUserDialog({
   onSave: (id: string, values: UserUpdatePayload) => Promise<unknown>;
   assignableRoles: readonly string[];
   isSelf: boolean;
+  /** Given for an account without an organization, when the caller may give it one. */
+  organizations?: { id: string; name: string }[];
+  organizationsRead: ReadState;
 }) {
   const { t } = useTranslation('users');
   const editUserSchema = buildEditUserSchema(t);
@@ -670,6 +682,7 @@ function EditUserDialog({
     full_name: user.full_name ?? '',
     role: user.role as EditUserFormValues['role'],
     is_active: user.is_active,
+    organization_id: '',
   };
   return (
     <FormDialog<EditUserFormValues>
@@ -774,6 +787,34 @@ function EditUserDialog({
               </FormItem>
             )}
           />
+          {organizations && (
+            <FormField
+              control={form.control}
+              name="organization_id"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('UsersPage.addUser.fields.organization')}</FormLabel>
+                  <Select value={field.value} onValueChange={field.onChange}>
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue placeholder={t('UsersPage.addUser.validation.organization')} />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      {organizations.map((o) => (
+                        <SelectItem key={o.id} value={o.id}>
+                          {o.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormDescription>{t('UsersPage.addUser.noOrganizationHint')}</FormDescription>
+                  <FailedRead read={organizationsRead} />
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
         </>
       )}
     </FormDialog>
@@ -813,20 +854,21 @@ export function UsersPage() {
   const assignableRoles = assignableRolesFor(currentUser?.role);
 
   // Fetch users
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['users'],
     queryFn: readAllUsers,
   });
 
-  // Org list (super_admin only, needed to pick the target org when creating).
-  const organizationsQuery = useQuery<{ id: string; name: string }[]>({
-    queryKey: ['organizations-for-user-create'],
+  // Org list (super_admin only, needed to pick the target org when creating, or for an account that has none).
+  const joins = isSuperAdmin && !!editUser && withoutOrganization(editUser);
+  const organizationsQuery = useQuery<{ id: string; name: string; is_active?: boolean }[]>({
+    queryKey: ['organizations', 'for-user-create'],
     queryFn: async () => {
       const r = await api.get('/organizations', { params: { per_page: 200 } });
       const items = Array.isArray(r.data) ? r.data : (r.data.items ?? []);
-      return items.map((o: any) => ({ id: o.id, name: o.name }));
+      return items.map((o: any) => ({ id: o.id, name: o.name, is_active: o.is_active }));
     },
-    enabled: isSuperAdmin && addOpen,
+    enabled: isSuperAdmin && (addOpen || joins),
   });
 
   const users: UserAccount[] = data?.items ?? [];
@@ -999,6 +1041,7 @@ export function UsersPage() {
           <div className="min-w-0">
             <div title={u.full_name || u.username} className="font-medium truncate">{u.full_name || u.username}</div>
             <div title={u.email} className="text-sm text-muted-foreground truncate">{u.email}</div>
+            {withoutOrganization(u) && <div className="text-xs text-warning">{t('UsersPage.status.noOrganization')}</div>}
           </div>
         </div>
       ),
@@ -1104,7 +1147,7 @@ export function UsersPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -1139,6 +1182,7 @@ export function UsersPage() {
           hidden: assignableRoles.length === 0,
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       {/* Stats */}
       <StatsGrid
@@ -1286,6 +1330,9 @@ export function UsersPage() {
           onOpenChange={(v) => !v && setEditUser(null)}
           assignableRoles={assignableRoles}
           isSelf={editUser.id === currentUser?.id}
+          // One that is switched off is refused.
+          organizations={joins ? (organizationsQuery.data ?? []).filter((o) => o.is_active !== false) : undefined}
+          organizationsRead={organizationsQuery}
           onSave={(id, values) => updateMutation.mutateAsync({ id, values })}
         />
       )}

@@ -330,9 +330,10 @@ class TestExpandedWritesForceCallsClient:
         adapter = _make_adapter()
         _stub_owned_site(adapter)
         mock = _stub_client_method(adapter, "update_qos_rule")
-        payload = {"dscp": 46}
-        await adapter.update_qos_rule("default", _FAKE_OID, payload, force=True)
-        mock.assert_awaited_once_with(_FAKE_OID, payload)
+        stored = {"_id": _FAKE_OID, "name": "q", "dscp": 0}
+        _stub_client_method(adapter, "get_qos_rules", [stored])
+        await adapter.update_qos_rule("default", _FAKE_OID, {"dscp": 46}, force=True)
+        mock.assert_awaited_once_with(_FAKE_OID, {**stored, "dscp": 46})
 
     @pytest.mark.asyncio
     @patch(_GATE, lambda: False)

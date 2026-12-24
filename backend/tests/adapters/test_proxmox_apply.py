@@ -73,7 +73,7 @@ def _make_vm_service() -> tuple[GatewayProxmoxVmService, MagicMock]:
     mock_adapter = MagicMock()
     for name in (
         "create_vm",
-        "update_vm_config",
+        "update_vm_settings",
         "delete_vm",
         "clone_vm",
         "convert_to_template",
@@ -86,7 +86,7 @@ def _make_vm_service() -> tuple[GatewayProxmoxVmService, MagicMock]:
         "migrate_vm",
         "remote_migrate_vm",
         "resize_vm_disk",
-        "update_guest_cloudinit",
+        "update_cloudinit_settings",
         "regenerate_cloudinit",
         "agent_exec",
         "agent_file_write",

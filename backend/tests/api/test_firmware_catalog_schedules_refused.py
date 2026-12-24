@@ -12,6 +12,7 @@ leaves one off (turning it off among them) and deleting one still work.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -24,7 +25,7 @@ import app.services.firmware as firmware_service
 from app.api.v1.endpoints import firmware as routes
 from app.core.dependencies import CurrentUser
 from app.models.core import UserRole
-from app.schemas.firmware import ScheduleCreate, ScheduleUpdate
+from app.schemas.firmware import ScheduleCreate, ScheduleUpdate, UpgradeJobCreate
 from app.services.firmware import PersistentFirmwareService as Service
 
 
@@ -179,3 +180,27 @@ async def test_one_is_still_deleted(world: SimpleNamespace) -> None:
     await routes.delete_schedule(world.stored.id, session=world.session, user=world.user)
 
     Service.delete_schedule.assert_awaited_once()  # type: ignore[attr-defined]
+
+
+async def test_a_job_for_a_planned_time_is_not_run_at_once(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E821: nothing starts a job at its time. It was stored with the time and run now."""
+    created = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    ran = AsyncMock()
+    monkeypatch.setattr(Service, "create_job", created)
+    monkeypatch.setattr(Service, "run_upgrade_job", ran)
+
+    with pytest.raises(HTTPException) as caught:
+        await routes.create_job(
+            UpgradeJobCreate(
+                device_ids=[uuid4()], scheduled_at=datetime.now(UTC) + timedelta(days=1)
+            ),
+            session=world.session,
+            user=world.user,
+        )
+
+    assert caught.value.status_code == 422
+    assert "planned time" in caught.value.detail
+    created.assert_not_awaited()
+    ran.assert_not_awaited()

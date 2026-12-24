@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test-utils/render';
@@ -45,7 +45,7 @@ describe('AdHocScansPanel', () => {
   });
 
   it('renders empty-state when no interactive tasks exist', async () => {
-    (agentsApi.listAdHocScans as any).mockResolvedValue({ data: [] });
+    (agentsApi.listAdHocScans as Mock).mockResolvedValue({ data: [] });
     renderWithProviders(<AdHocScansPanel agentId={AGENT_ID} />);
     expect(
       await screen.findByText(/No ad-hoc scans yet/i),
@@ -53,7 +53,7 @@ describe('AdHocScansPanel', () => {
   });
 
   it('filters out scheduled tasks (interactive=false / unset)', async () => {
-    (agentsApi.listAdHocScans as any).mockResolvedValue({
+    (agentsApi.listAdHocScans as Mock).mockResolvedValue({
       data: [
         makeTask({
           id: 'scheduled-1',
@@ -68,7 +68,7 @@ describe('AdHocScansPanel', () => {
   });
 
   it('renders running task with progress bar and Cancel button', async () => {
-    (agentsApi.listAdHocScans as any).mockResolvedValue({
+    (agentsApi.listAdHocScans as Mock).mockResolvedValue({
       data: [
         makeTask({
           id: 'task-running',
@@ -84,7 +84,7 @@ describe('AdHocScansPanel', () => {
     });
     renderWithProviders(<AdHocScansPanel agentId={AGENT_ID} />);
 
-    expect(await screen.findByText('quick')).toBeInTheDocument();
+    expect(await screen.findByText('Quick (ARP + ICMP)')).toBeInTheDocument();
     expect(screen.getByText('10.0.0.0/24')).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Cancel/i }),
@@ -92,7 +92,7 @@ describe('AdHocScansPanel', () => {
   });
 
   it('completed tasks show total devices, no cancel button', async () => {
-    (agentsApi.listAdHocScans as any).mockResolvedValue({
+    (agentsApi.listAdHocScans as Mock).mockResolvedValue({
       data: [
         makeTask({
           id: 'task-done',
@@ -106,7 +106,7 @@ describe('AdHocScansPanel', () => {
     });
     renderWithProviders(<AdHocScansPanel agentId={AGENT_ID} />);
 
-    expect(await screen.findByText('full')).toBeInTheDocument();
+    expect(await screen.findByText('Full (all protocols)')).toBeInTheDocument();
     expect(screen.getByText('12')).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /Cancel/i }),
@@ -115,7 +115,7 @@ describe('AdHocScansPanel', () => {
 
   it('Cancel button calls cancelTask API', async () => {
     const user = userEvent.setup();
-    (agentsApi.listAdHocScans as any).mockResolvedValue({
+    (agentsApi.listAdHocScans as Mock).mockResolvedValue({
       data: [
         makeTask({
           id: 'task-cancel-me',
@@ -125,7 +125,7 @@ describe('AdHocScansPanel', () => {
         }),
       ],
     });
-    (agentsApi.cancelTask as any).mockResolvedValue({ data: {} });
+    (agentsApi.cancelTask as Mock).mockResolvedValue({ data: {} });
 
     renderWithProviders(<AdHocScansPanel agentId={AGENT_ID} />);
 

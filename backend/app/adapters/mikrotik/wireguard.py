@@ -11,11 +11,12 @@ edits WireGuard on OPNsense and OpenWrt only, so it shows no delete button here.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from datetime import UTC, datetime
 from typing import Any
 
-from app.adapters.wireguard_link import TunnelSide
+from app.adapters.wireguard_link import TunnelSide, wireguard_public_key
 
 #: WireGuard drops a session this long after its last handshake (REJECT_AFTER_TIME).
 WG_SESSION_SECONDS = 180
@@ -167,6 +168,87 @@ def handshakes(rows: Any, now: float) -> dict[str, Any]:
             }
         )
     return {"handshakes": out, "count": len(out)}
+
+
+#: How RouterOS takes a peer without these: an empty port is refused (RouterOS 7.25.3, lab
+#: CHR, 2026-12-22).
+_NO_VALUE = {"endpoint-address": "", "endpoint-port": "0", "persistent-keepalive": "0s"}
+
+
+class OwnPeerError(ValueError):
+    """Which peer of a tunnel side's interface FreeSDN made cannot be told; the message says
+    what to do."""
+
+
+def own_peer(peers: list[dict[str, Any]], side: TunnelSide) -> dict[str, Any] | None:
+    """The peer an earlier push made, among ``peers`` on the side's interface: the one with
+    its comment, else the one with the other side's key. None: the interface has no peer."""
+    marked = [row for row in peers if _text(row.get("comment")) == side.name]
+    mine = marked or [r for r in peers if _text(r.get("public-key")) == side.peer_public_key]
+    if len(mine) == 1 or not peers:
+        return mine[0] if mine else None
+    raise OwnPeerError(
+        f"FreeSDN cannot tell which peer on the WireGuard interface {side.name} of the router "
+        "is its own, so nothing was pushed. Remove the peers there that are not used, or give "
+        f"the peer that is the other gateway the comment {side.name}; FreeSDN overwrites the "
+        "key and the addresses of the peer with that comment, so give it to no other"
+    )
+
+
+def _networks(value: Any) -> set[str]:
+    found = set()
+    for part in filter(None, (p.strip() for p in _text(value).split(","))):
+        try:
+            found.add(str(ipaddress.ip_network(part, strict=False)))
+        except ValueError:
+            found.add(part)
+    return found
+
+
+def _same(key: str, held: Any, wanted: str) -> bool:
+    """Whether the router's value for ``key`` is the one a push sends."""
+    if key in ("allowed-address", "endpoint-address"):
+        return _networks(held) == _networks(wanted)
+    if key == "persistent-keepalive":
+        return (duration_seconds(held) or 0) == (duration_seconds(wanted) or 0)
+    if key == "endpoint-port":
+        return (_int(held) or 0) == (_int(wanted) or 0)
+    return _text(held) == wanted
+
+
+def _change(row: dict[str, Any], wanted: dict[str, str]) -> dict[str, str]:
+    change = {key: value for key, value in wanted.items() if not _same(key, row.get(key), value)}
+    return change if _enabled(row) else {**change, "disabled": "false"}
+
+
+def interface_change(row: dict[str, Any], side: TunnelSide) -> dict[str, str]:
+    """What a push changes of the side's interface ``row``. The private key is in it only
+    when the interface has another one, told by its public key."""
+    body = interface_body(side)
+    change = _change(row, {key: body[key] for key in ("listen-port", "mtu")})
+    if _text(row.get("public-key")) != side.public_key:
+        change["private-key"] = side.private_key
+    return change
+
+
+def peer_change(row: dict[str, Any], side: TunnelSide) -> dict[str, str]:
+    """What a push changes of FreeSDN's peer ``row`` on that interface."""
+    return _change(row, {**_NO_VALUE, **peer_body(side)})
+
+
+def values_before(row: dict[str, Any], change: dict[str, str]) -> dict[str, str]:
+    """What ``change`` replaces in ``row``, as RouterOS takes it back. A private key the
+    router did not tell, or not the one the interface has, is ""."""
+    held = {**row, "disabled": "false" if _enabled(row) else "true"}
+    before = {key: _text(held.get(key)) or _NO_VALUE.get(key, "") for key in change}
+    if "private-key" in before:
+        try:
+            told = wireguard_public_key(before["private-key"]) == _text(row.get("public-key"))
+        except ValueError:
+            told = False
+        if not told:
+            before["private-key"] = ""
+    return before
 
 
 def interface_body(side: TunnelSide) -> dict[str, str]:

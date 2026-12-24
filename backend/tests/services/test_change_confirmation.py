@@ -17,8 +17,10 @@ and sends the same request again.
 import ast
 import importlib
 import pkgutil
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -38,7 +40,7 @@ from app.models.core import Controller
 from app.models.staging import AdapterPendingChange
 from app.schemas.gateway_vpn import PendingChangeResponse
 from app.services import adapter_proxmox_backup as proxmox_backup
-from app.services import adapter_staging
+from app.services import adapter_proxmox_payload, adapter_staging
 from app.services import hypervisor_cluster_operations as cluster_operations
 from app.services.adapter_staging import AdapterStagingService
 from tests.services.test_hypervisor_power import power as power
@@ -75,6 +77,8 @@ async def test_the_answer_is_what_the_apply_gate_does(power, monkeypatch):
     monkeypatch.setattr(
         cluster_operations, "guard_cluster_conflicts", AsyncMock(side_effect=_Through)
     )
+    # One payload for every pair: which keys a Proxmox change takes is not asked here.
+    monkeypatch.setattr(adapter_proxmox_payload, "refuse_unknown_keys", MagicMock())
     cases = [(name, feature, operation, "corosync") for name, feature, operation in PAIRS]
     cases.append(("adapter_proxmox_node", *SERVICE_ACTION, "pveproxy"))
     wrong = []
@@ -287,7 +291,13 @@ async def test_the_question_has_a_code_and_leaves_the_change_pending(power, page
     assert refused.status_code == 409
     error = refused.json()["error"]
     assert "confirmed=true" in error.pop("message")
-    assert error == {"code": 409, "type": "confirmation_required", "request_id": None}
+    # E1001: and it names the parameter that answers, which the page went by the text for.
+    assert error == {
+        "code": 409,
+        "type": "confirmation_required",
+        "confirm_with": "confirmed",
+        "request_id": None,
+    }
 
     # Not a failure: nothing was sent, no failure is recorded or told to anyone.
     adapter.prune_backups.assert_not_awaited()
@@ -296,7 +306,7 @@ async def test_the_question_has_a_code_and_leaves_the_change_pending(power, page
     told = adapter_staging._publish_change_event.await_args_list
     assert "controller.change.failed" not in [call.kwargs.get("event_type") for call in told]
 
-    again = await page.post(apply, json={"force": True, "confirmed": True})
+    again = await page.post(apply, json={"force": True, error["confirm_with"]: True})
     assert (again.status_code, again.json()["status"]) == (200, "applied"), again.text
 
 
@@ -325,3 +335,88 @@ def test_every_question_is_asked_the_same_way():
     # Refuses the direct path whatever is confirmed, and names the staged one.
     other = {"modules/hypervisor/service.py": "ValueError"}
     assert not [q for q in asked if q[2] not in coded and other.get(q[0]) != q[2]]
+
+
+#: Questions that no parameter of the request answers, so none is named: (file, function).
+NO_PARAMETER = {
+    # The answer is ``confirmed`` inside the task's own data.
+    ("api/v1/endpoints/agents.py", "create_task"),
+    # Only the staging applier's ``force`` passes these; no request reaches them.
+    ("adapters/proxmox/adapter.py", "delete_storage_volume"),
+    ("adapters/proxmox/adapter.py", "delete_custom_certificate"),
+}
+#: Questions still to name theirs, per file. A count only goes down; no file is added.
+UNNAMED = {
+    "api/v1/endpoints/network.py": 1,
+    "modules/firewall/gateway_service.py": 1,
+    "services/adapter_omada_preflight.py": 2,
+    "services/adapter_opnsense_firewall.py": 6,
+    "services/adapter_opnsense_preflight.py": 2,
+    "services/adapter_opnsense_system.py": 1,
+    "services/adapter_pfsense_preflight.py": 1,
+    "services/adapter_staging.py": 1,
+    "services/adapter_unifi_preflight.py": 1,
+}
+
+
+def _asking():
+    """Every place in the app that makes the question: (file, function, line, parameter)."""
+    makers = {
+        "confirmation_required",
+        "ConfirmationRequiredError",
+        "AdapterConfirmationRequiredError",
+    }
+    app = Path(services_pkg.__file__).parents[1]
+
+    def walk(node, function):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.Call):
+            made = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            if made in makers and function != "confirmation_required":
+                given = [k.value for k in node.keywords if k.arg == "confirm_with"]
+                yield function, node.lineno, ast.unparse(given[0]) if given else None
+        for child in ast.iter_child_nodes(node):
+            yield from walk(child, function)
+
+    for path in sorted(app.rglob("*.py")):
+        file = path.relative_to(app).as_posix()
+        for found in walk(ast.parse(path.read_text(encoding="utf-8")), ""):
+            yield file, *found
+
+
+def test_every_question_names_the_parameter_that_answers_it():
+    """E1001: the page read the parameter out of the text. A route can take two of them
+    (``confirmed`` and ``confirm_cut_off``), and another wording sent the wrong one.
+
+    A new question names its parameter: ``confirmation_required(text, confirm_with=...)``.
+    """
+    from app.adapters.exceptions import ConfirmWith
+
+    asking = list(_asking())
+    assert len(asking) > 50
+    known = {repr(name) for name in get_args(ConfirmWith)}
+    assert not [q for q in asking if q[3] is not None and q[3] not in known]
+
+    unnamed = [q for q in asking if q[3] is None and q[:2] not in NO_PARAMETER]
+    new = [q for q in unnamed if q[0] not in UNNAMED]
+    assert not new, f"name the parameter that answers with confirm_with=: {new}"
+    assert Counter(q[0] for q in unnamed) == UNNAMED, "lower the count of what is named now"
+    assert {q[:2] for q in asking if q[3] is None} >= NO_PARAMETER
+
+
+def test_the_coded_reply_is_built_in_one_place():
+    """E1001: a reply of this type made by hand would leave the parameter out."""
+    app = Path(services_pkg.__file__).parents[1]
+    by_hand = [
+        path.relative_to(app).as_posix()
+        for path in sorted(app.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant)
+        and key.value == "type"
+        and isinstance(value, ast.Constant)
+        and value.value == "confirmation_required"
+    ]
+    assert by_hand == ["core/middleware.py"]

@@ -47,7 +47,7 @@ def _make_change(*, feature, operation, payload=None, target_id=None) -> Adapter
 
 
 def _fw_service(client: MagicMock) -> GatewayOpnsenseFirewallService:
-    fw = GatewayOpnsenseFirewallService(MagicMock())
+    fw = GatewayOpnsenseFirewallService(_make_session())
 
     async def _resolve(*_a, **_k):
         return MagicMock()

@@ -12,8 +12,8 @@
  */
 import type { ComponentType } from 'react';
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
-import { screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { demoIds } from '@/demo/identity';
 import { api } from '@/lib/api/client';
@@ -167,10 +167,60 @@ describe('values the controller sends', () => {
     expect(screen.getByText('11 ms')).toBeInTheDocument();
   });
 
+  it('VPN: a failed settings read does not hide the list, and an interface without peers is not "nothing"', async () => {
+    reply(/\/ipsec\/policies$/, { items: [{ id: 'p1', name: 'to-branch', enabled: true }] });
+    refuse(/\/ipsec\/config$/);
+    const { unmount } = open(GatewayVPNPage, 'ipsec');
+    expect(await screen.findByText('to-branch')).toBeInTheDocument();
+    expect(await screen.findByText('Could not load the IPsec settings')).toBeInTheDocument();
+    unmount();
+    reply(/\/wireguard\/peers$/, { items: [] });
+    reply(/\/wireguard\/config$/, { item: { name: 'wg-hq', listenPort: 51820 } });
+    open(GatewayVPNPage, 'wireguard');
+    expect(await screen.findByText('wg-hq')).toBeInTheDocument();
+    expect(screen.getByText('No WireGuard entries yet on this site.')).toBeInTheDocument();
+    expect(screen.queryByText('Nothing configured')).not.toBeInTheDocument();
+  });
+
+  it('insights: asks for a period the server lists', async () => {
+    const seen: unknown[] = [];
+    const inner = api.defaults.adapter as (c: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+    api.defaults.adapter = (config: InternalAxiosRequestConfig) => {
+      if (/top-talkers/.test(String(config.url))) seen.push(config.params?.period);
+      return inner(config);
+    };
+    open(GatewayInsightsPage, 'top-talkers');
+    await waitFor(() => expect(seen).toEqual(['24h']));
+  });
+
   it('hotspot: a policy without a state has none', async () => {
     reply(/free-auth/, { items: [{ id: 'p-1', name: 'Printers', enable: true }, { id: 'p-2', name: 'Lobby' }] });
     open(GatewayHotspotPage, 'free-auth');
     expect(within((await screen.findByText('Printers')).closest('tr')!).getByText('Enabled')).toBeInTheDocument();
     expect(within(screen.getByText('Lobby').closest('tr')!).queryByText(/disabled/i)).not.toBeInTheDocument();
   });
+});
+
+it.each([
+  ['VPN', GatewayVPNPage], ['firewall', GatewayFirewallPage], ['firmware', GatewayFirmwarePage], ['bulk', GatewayBulkPage],
+  ['diagnostics', GatewayDiagnosticsPage], ['hotspot', GatewayHotspotPage], ['insights', GatewayInsightsPage],
+  ['profiles', GatewayProfilesPage], ['routing', GatewayRoutingPage], ['advanced switching', GatewaySwitchAdvancedPage],
+  ['system', GatewaySystemPage],
+])('gateway %s offers a controller that was added a moment ago', async (_name, Page) => {
+  let added = false;
+  const asked = vi.fn();
+  const demo = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config) => {
+    if (!/\/controllers\/?$/.test(String(config.url))) return demo(config);
+    asked();
+    const reply = await demo(config);
+    return added ? reply : { ...reply, data: { ...reply.data, items: [], total: 0 } };
+  };
+  const { queryClient } = renderWithProviders(<Page />, { initialPath: '/gateway/x', routePath: '/gateway/x' });
+  await waitFor(() => expect(asked).toHaveBeenCalled());
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  added = true;
+  const before = asked.mock.calls.length;
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['controllers'] }); }); // what adding one does
+  expect(asked.mock.calls.length).toBeGreaterThan(before);
 });

@@ -142,7 +142,7 @@ async def saved_test(monkeypatch):
         role="org_admin",
         is_active=True,
     )
-    current = CurrentUser(user, ["firewall.view", "firewall.manage_rules"])
+    f.current = current = CurrentUser(user, ["firewall.view", "firewall.manage_rules"])
     app.dependency_overrides[get_current_active_user] = lambda: current
 
     async def request_session():
@@ -239,6 +239,28 @@ async def change(f, name):
             model, identity, fields = updates[name]
             await writer.execute(update(model).where(model.id == identity).values(**fields))
         await writer.commit()
+
+
+@pytest.mark.parametrize("saved", [True, False], ids=["check-on", "check-off"])
+@pytest.mark.parametrize("override", [None, True, False])
+async def test_a_reader_does_not_send_the_login_without_its_check(saved_test, saved, override):
+    """E882: with firewall.view alone the stored login went out with the certificate check off,
+    to whoever answered at that address."""
+    f = saved_test
+    if not saved:
+        await change(f, "verify")
+    before = await state(f)
+    f.current.permissions = ["firewall.view"]
+    body = {} if override is None else {"verify_ssl": override}
+    reply = await f.client.post(f"/gateways/{f.gateway}/test", json=body)
+    if saved and override is False:
+        assert reply.status_code == 403, reply.text
+        assert "firewall.manage_rules" in reply.text
+        assert f.created == [] and f.calls == 0
+        assert await state(f) == before
+    else:
+        assert reply.status_code == 200, reply.text
+        assert f.created[0]["verify_ssl"] is (saved if override is None else override)
 
 
 @pytest.mark.asyncio

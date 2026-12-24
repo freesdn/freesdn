@@ -23,13 +23,13 @@
     "stats": {
       "totalEvents": "Total de eventos",
       "critical": "Crítico",
-      "highSeverity": "Severidad alta",
+      "highSeverity": "Gravedad alta",
       "failed": "Fallidos",
       "amongShown_one": "En el {{count}} evento mostrado",
       "amongShown_other": "Entre los {{count}} eventos mostrados"
     },
     "severity": {
-      "all": "Toda la severidad",
+      "all": "Toda la gravedad",
       "critical": "Crítico",
       "high": "Alto",
       "medium": "Medio",
@@ -45,7 +45,7 @@
     },
     "events": {
       "searchPlaceholder": "Buscar eventos…",
-      "severityPlaceholder": "Severidad",
+      "severityPlaceholder": "Gravedad",
       "emptyTitle": "Sin eventos de seguridad",
       "emptyDescription": "Aún no se ha registrado ningún evento de seguridad.",
       "eventFrom": "Evento de {{source}}",
@@ -61,7 +61,7 @@
     },
     "fields": {
       "riskScore": "Puntuación de riesgo",
-      "severity": "Severidad",
+      "severity": "Gravedad",
       "status": "Estado",
       "user": "Usuario",
       "ipAddress": "Dirección IP",

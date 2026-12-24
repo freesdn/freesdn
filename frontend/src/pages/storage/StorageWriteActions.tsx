@@ -24,6 +24,7 @@ import {
   FormControl,
   FormDescription,
   FormField,
+  FormGroup,
   FormItem,
   FormLabel,
   FormMessage,
@@ -408,7 +409,7 @@ export function CreatePoolDialog({
                 {candidates.length === 0 && exported.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{t('poolDialog.noDisks')}</p>
                 ) : (
-                  <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border p-2">
+                  <FormGroup aria-label={t('poolDialog.disksLabel')} className="max-h-56 space-y-1 overflow-y-auto rounded-lg border p-2">
                     {candidates.map((d) => {
                       const checked = field.value.includes(d.name);
                       return (
@@ -437,7 +438,7 @@ export function CreatePoolDialog({
                         </div>
                       </div>
                     ))}
-                  </div>
+                  </FormGroup>
                 )}
                 <FormDescription>{t('poolDialog.disksHelp')}</FormDescription>
                 <FormMessage />

@@ -198,6 +198,7 @@
       "sendWelcomeEmail": "Enviar correo de bienvenida con instrucciones de inicio de sesión"
     },
     "actions": {
+      "goToDashboard": "Ir al panel",
       "goToLogin": "Ir a inicio de sesión",
       "completing": "Completando la configuración…",
       "complete": "Completar configuración"

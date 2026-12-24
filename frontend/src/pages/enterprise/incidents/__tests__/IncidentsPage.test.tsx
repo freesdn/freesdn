@@ -12,7 +12,7 @@ import IncidentsPage from '../IncidentsPage';
 import { correlationApi, usersApi } from '@/lib/api';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { useSiteStore } from '@/stores/siteStore';
-import { renderWithProviders } from '@/test-utils';
+import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
@@ -57,6 +57,14 @@ it('sorts by severity, not by its word', async () => {
   expect(names).toEqual(['Low one', 'Medium one', 'Critical one']);
 });
 
+it('filters by every severity the server has, info too', async () => {
+  const user = renderPage();
+  await screen.findByText('Medium one');
+  await user.click(screen.getByRole('combobox', { name: /severity/i }));
+  await user.click(await screen.findByRole('option', { name: 'Info' }));
+  await waitFor(() => expect(correlationApi.listIncidents).toHaveBeenLastCalledWith(expect.objectContaining({ severity: 'info' })));
+});
+
 it('says that the list is not all of them', async () => {
   vi.mocked(correlationApi.listIncidents).mockResolvedValue({ data: { incidents: [incident('i-1', 'Medium one', 'medium')], total: 240 } } as never);
   renderPage();
@@ -80,6 +88,24 @@ it('says who an incident is assigned to, by name', async () => {
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByText('Rae Kim')).toBeInTheDocument();
   expect(within(dialog).queryByText('user-uuid-9')).not.toBeInTheDocument();
+});
+
+it('counts again after a change, on this page and in the sidebar badge', async () => {
+  // Only the list was read again: the cards above it and the badge kept the old count for up to a minute.
+  useAuthStore.setState({ user: { id: 'u-1', is_org_admin: true, permissions: ['event:*'] } as User, isAuthenticated: true });
+  vi.mocked(correlationApi.updateIncident).mockResolvedValue({ data: {} } as never);
+  const user = userEvent.setup();
+  const { queryClient } = renderWithProviders(<IncidentsPage />, { initialPath: '/incidents', routePath: '/incidents/:tab?' });
+  for (const key of ['sidebar-incidents', 'incidents-all']) queryClient.setQueryDefaults([key], { gcTime: Infinity });
+  queryClient.setQueryData(['sidebar-incidents'], { incidents: [] });
+  queryClient.setQueryData(['incidents-all', { siteId: null }], { incidents: [] });
+  await user.click(await screen.findByRole('button', { name: 'View Medium one' }));
+  const reads = vi.mocked(correlationApi.getStats).mock.calls.length;
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Resolve/ }));
+  await waitFor(() => expect(vi.mocked(correlationApi.getStats).mock.calls.length).toBe(reads + 1));
+  expect(correlationApi.updateIncident).toHaveBeenCalledWith('i-1', { status: 'resolved' });
+  expect(queryClient.getQueryState(['sidebar-incidents'])?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(['incidents-all', { siteId: null }])?.isInvalidated).toBe(true);
 });
 
 describe('a failed read', () => {
@@ -167,3 +193,18 @@ it('offers no change to an account that may only look', async () => {
     useAuthStore.setState({ user: before });
   }
 });
+
+it('reads the alerts of an incident again each time it is opened', async () => {
+  const user = userEvent.setup();
+  const queryClient = makeTestQueryClient();
+  // As in the app: what was read counts as fresh for 5 minutes.
+  queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 300_000, gcTime: Infinity } });
+  renderWithProviders(<IncidentsPage />, { initialPath: '/incidents', routePath: '/incidents/:tab?', queryClient });
+  for (const reads of [1, 2]) {
+    await user.click(await screen.findByRole('button', { name: 'View Critical one' }));
+    await screen.findByRole('dialog');
+    await waitFor(() => expect(correlationApi.getIncidentEvents).toHaveBeenCalledTimes(reads));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  }
+}, 20_000);

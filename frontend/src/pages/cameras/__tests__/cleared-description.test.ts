@@ -11,8 +11,7 @@ import camerasPage from '../CamerasPage.tsx?raw';
 import nvrDetail from '../NVRDetailPage.tsx?raw';
 
 it('the camera group dialog sends an emptied description on an edit', () => {
-  expect(camerasPage).toContain('description: existingGroup ? description.trim() : description.trim() || undefined');
-  expect(camerasPage).not.toContain('{ name, description: description || undefined, color');
+  expect(camerasPage).toMatch(/camerasApi\.updateGroup\(existingGroup\.id, \{\s+name, description: description\.trim\(\), color,/);
 });
 
 it('the NVR edit dialog sends an emptied description', () => {

@@ -39,6 +39,9 @@
       "noBackups": "No backups found for the selected criteria."
     },
     "errors": {
+      "notRead": "Could not be read: {{places}}",
+      "storageOnNode": "{{storage}} on {{node}}",
+      "nodeList": "the list of nodes",
       "loadBanner": "Failed to load the backup-age report. The data below may be stale or empty.",
       "loadReport": "Failed to load backup age report",
       "selectNodeStorage": "Select node and storage",
@@ -242,9 +245,9 @@
       "message": "Message"
     },
     "severity": {
-      "error": "error",
-      "warning": "warning",
-      "info": "info"
+      "error": "Error",
+      "warning": "Warning",
+      "info": "Info"
     }
   },
   "AddHypervisorDialog": {
@@ -455,11 +458,12 @@
       "guestAgent": "Guest agent"
     },
     "fields": {
+      "coresNotSet": "Not set: the container may use all cores of the node.",
       "cpuCores": "CPU cores",
       "memory": "Memory (MB)",
       "memoryGb": "{{gb}} GB",
       "balloon": "Balloon memory (MB)",
-      "balloonHelp": "0 = disabled. KSM/ballooning allows dynamic memory allocation.",
+      "balloonHelp": "The least memory the VM keeps when the node runs short. 0 turns the balloon device off. Empty: not set, the VM keeps all its memory.",
       "tags": "Tags",
       "tagsHelp": "Semicolon-separated tags",
       "description": "Description",
@@ -477,6 +481,7 @@
       "configuration": "Configuration"
     },
     "agent": {
+      "notEnabled": "The guest agent is switched off in this VM's options. Turn it on in Proxmox, then shut the VM down and start it again.",
       "unavailable": "Guest agent not available. Install qemu-guest-agent inside the VM.",
       "hostname": "Hostname",
       "os": "OS",
@@ -590,6 +595,7 @@
       "pending": "pending"
     },
     "cloudInit": {
+      "ipConfigHint": "The parts you leave out stay as they are, for example the gateway. Write gw= without a value to remove it.",
       "heading": "Cloud-init configuration",
       "loadError": "Failed to load Cloud-Init config.",
       "user": "User",
@@ -1107,6 +1113,44 @@
       "active": "Active",
       "inactive": "Inactive",
       "unknown": "Unknown"
+    },
+    "taskTypes": {
+      "start": "Start",
+      "stop": "Stop",
+      "shutdown": "Shut down",
+      "reboot": "Reboot",
+      "reset": "Reset",
+      "suspend": "Suspend",
+      "resume": "Resume",
+      "create": "Create",
+      "clone": "Clone",
+      "migrate": "Migrate",
+      "destroy": "Delete",
+      "restore": "Restore from backup",
+      "snapshot": "Take snapshot",
+      "deleteSnapshot": "Delete snapshot",
+      "rollback": "Roll back to snapshot",
+      "config": "Change settings",
+      "template": "Convert to template",
+      "moveDisk": "Move disk",
+      "resizeDisk": "Resize disk",
+      "backup": "Backup",
+      "copyImage": "Copy file to storage",
+      "deleteImage": "Delete file from storage",
+      "download": "Download to storage",
+      "updatePackages": "Update package list",
+      "console": "Console",
+      "shell": "Shell",
+      "startAll": "Start all guests",
+      "stopAll": "Stop all guests",
+      "migrateAll": "Migrate all guests",
+      "suspendAll": "Suspend all guests",
+      "serviceStart": "Start service",
+      "serviceStop": "Stop service",
+      "serviceRestart": "Restart service",
+      "serviceReload": "Reload service",
+      "orderCertificate": "Order certificate",
+      "renewCertificate": "Renew certificate"
     },
     "taskStatus": {
       "completed": "Completed",

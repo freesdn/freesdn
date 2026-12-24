@@ -13,7 +13,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
-import { canonicalVlans, driftEvents } from '@/demo/gatewayOrchFixtures';
+import { canonicalVlans, distributions, driftEvents } from '@/demo/gatewayOrchFixtures';
 import { demoIds } from '@/demo/identity';
 import { api } from '@/lib/api/client';
 import { useSiteStore } from '@/stores/siteStore';
@@ -68,6 +68,39 @@ const vlan = {
   ...canonicalVlans[0], id: 'v-1', site_id: demoIds.hq, vlan_id: 30, name: 'Guest', subnet: '10.30.0.0/24', gateway_ip: '10.30.0.1',
   purpose: 'guest', dhcp_enabled: true, dhcp_range_start: '10.30.0.50', dhcp_range_end: '10.30.0.99',
 };
+
+describe('Distribution log', () => {
+  const LIST = /^\/firewall\/distribution$/;
+  const DETAIL = /^\/firewall\/distribution\/[^/]+$/;
+  const run = { ...distributions.find((d) => d.site_id === demoIds.hq && d.action === 'create')!, id: 'run-1' };
+
+  it('asks again while a run is under way, and stops when it has ended', async () => {
+    reply('get', LIST, page([{ ...run, status: 'executing', completed_at: null }]));
+    open('distribution');
+    expect(await screen.findByText('Executing')).toBeInTheDocument();
+    reply('get', LIST, page([{ ...run, status: 'completed' }]));
+    expect(await screen.findByText('Completed', { selector: 'td *' }, { timeout: 8_000 })).toBeInTheDocument();
+    const asked = calls('get', LIST).length;
+    await new Promise((done) => { setTimeout(done, 5_500); });
+    expect(calls('get', LIST)).toHaveLength(asked);
+  }, 30_000);
+
+  it('reads the list and the open run again when a rollback is refused', async () => {
+    const user = userEvent.setup();
+    reply('get', LIST, page([{ ...run, status: 'completed' }]));
+    reply('get', DETAIL, { ...run, status: 'completed', plan: {}, step_results: [] });
+    reply('post', /\/rollback$/, new Refusal(409, 'Another distribution is running at this site'));
+    open('distribution');
+    await user.click(await screen.findByRole('button', { name: 'Expand row' }));
+    await waitFor(() => expect(calls('get', DETAIL)).toHaveLength(1));
+    const asked = calls('get', LIST).length;
+    await user.click(screen.getByRole('button', { name: 'Rollback' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Rollback' }));
+    expect(await screen.findByText('Another distribution is running at this site')).toBeInTheDocument();
+    await waitFor(() => expect(calls('get', DETAIL)).toHaveLength(2));
+    expect(calls('get', LIST).length).toBeGreaterThan(asked);
+  }, 30_000);
+});
 
 describe('Edit a VLAN', () => {
   async function openEdit(user: ReturnType<typeof userEvent.setup>, row: Record<string, unknown> = vlan) {

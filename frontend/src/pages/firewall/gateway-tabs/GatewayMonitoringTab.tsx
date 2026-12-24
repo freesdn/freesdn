@@ -23,7 +23,7 @@ import { liveReadQueryOptions, pollUntilFinal } from '@/lib/api/liveRead';
 import { formatLocale } from '@/lib/formatLocale';
 import { formatDecimal, formatMeasure, formatPercent } from '@/lib/number';
 import { flagOn } from '@/lib/vendorFlag';
-import { humanizeValue, keyLabel } from '@/lib/statusText';
+import { humanizeValue, keyLabel, statusText } from '@/lib/statusText';
 
 export interface GatewayMonitoringTabProps {
   gatewayId: string;
@@ -174,7 +174,7 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                   <div key={iface} className="border rounded-lg overflow-hidden">
                     <div className="bg-muted/50 px-4 py-2 flex items-center justify-between">
                       <p className="font-medium text-sm uppercase">{iface}</p>
-                      {stats?.status && <Badge variant="outline" className="text-xs">{stats.status}</Badge>}
+                      {stats?.status && <Badge variant="outline" className="text-xs">{statusText(t, stats.status)}</Badge>}
                     </div>
                     {records.length > 0 ? (
                       <div className="overflow-x-auto">

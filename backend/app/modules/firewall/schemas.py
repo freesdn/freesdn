@@ -9,11 +9,12 @@ Pydantic v2 schemas for the gateway integration API.
 
 import ipaddress
 import re
-import socket
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
 
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.modules.firewall.adapter_settings import refuse_unusable_parent
@@ -58,14 +59,12 @@ def _validate_host_ssrf(host: str) -> str:
     """Validate a host string is safe — blocks SSRF targets.
 
     For IP literals the address is checked directly against ``_BLOCKED_NETWORKS``.
-    For hostnames we ALSO resolve the name and re-check every resolved address,
-    so an attacker cannot smuggle a blocked target (e.g. a name pointing at the
-    cloud-metadata IP ``169.254.169.254`` or this host's own loopback) past the
-    literal-only check. Resolution failure is treated as non-fatal here (the name
-    may legitimately resolve only via internal DNS that the API host can't reach
-    at validation time); the live connection is additionally pinned to the
-    resolved IP at connect time (``adapter_base._pin_controller_host``) to close
-    the DNS-rebinding window.
+    A name is not looked up here: a validator runs in the event loop, where a dead
+    name server held every other request up (E830). Its addresses are looked up in a
+    thread and judged by :func:`refuse_blocked_addresses`, so a name pointing at the
+    cloud-metadata IP ``169.254.169.254`` or this host's own loopback is refused too;
+    the live connection is additionally pinned to the resolved IP at connect time
+    (``adapter_base._pin_controller_host``) to close the DNS-rebinding window.
     """
     host = host.strip()
     if not host:
@@ -90,29 +89,19 @@ def _validate_host_ssrf(host: str) -> str:
     if not _HOST_RE.match(host):
         raise ValueError(f"host '{host}' is not a valid hostname or IP address")
 
-    # Resolve the hostname and reject if ANY resolved address is in a blocked
-    # range. This closes the gap where a hostname pointing at a blocked IP
-    # (cloud metadata / loopback / link-local) bypassed the IP-literal check.
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except (socket.gaierror, OSError, UnicodeError):
-        # Unresolvable at validation time — do not reject; connect-time pinning
-        # is the authoritative second check.
-        return host
-    for info in infos:
-        sockaddr = info[4]
-        ip_raw = sockaddr[0]
-        if not isinstance(ip_raw, str):
-            continue
-        ip_str = ip_raw.split("%", 1)[0]  # strip IPv6 scope id
-        try:
-            resolved = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if _addr_in_blocked_network(resolved):
-            raise ValueError(f"host '{host}' resolves to a blocked network range ({ip_str})")
-
     return host
+
+
+def refuse_blocked_addresses(host: str, addresses: Iterable[str], field: str = "host") -> None:
+    """422, as from the request's own check, when one of the ``addresses`` of the name in
+    ``field`` is blocked. A name without an address passes: it may resolve only later, and
+    the check at connect time is the authoritative one."""
+    for address in addresses:
+        if _addr_in_blocked_network(ipaddress.ip_address(address)):
+            said = f"host '{host}' resolves to a blocked network range ({address})"
+            raise RequestValidationError(
+                [{"type": "value_error", "loc": ("body", field), "msg": f"Value error, {said}"}]
+            )
 
 
 # Characters that are never legitimate in an IP/CIDR/network address field and

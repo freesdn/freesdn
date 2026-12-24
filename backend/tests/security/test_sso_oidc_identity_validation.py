@@ -39,6 +39,9 @@ def owned_signing_keys():
     "userinfo_mismatched_subject", "userinfo_missing_subject",
     "id_token_missing_subject", "id_token_empty_subject", "id_token_missing",
     "wrong_signature", "wrong_nonce",
+    # E957: a provider whose clock is a little ahead was refused as if somebody else had
+    # signed. Expiry gets the same seconds and no more.
+    "clock_ahead", "clock_far_ahead", "expired_within_the_leeway", "expired",
 ])
 async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
     vault_db, tmp_path, monkeypatch, request, owned_signing_keys, scenario,
@@ -78,6 +81,11 @@ async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
         claims["sub"] = ""
     elif scenario == "wrong_nonce":
         claims["nonce"] = uuid4().hex
+    elif scenario in {"clock_ahead", "clock_far_ahead"}:
+        claims["iat"] = now + timedelta(seconds=20 if scenario == "clock_ahead" else 90)
+    elif scenario in {"expired_within_the_leeway", "expired"}:
+        claims["iat"] = now - timedelta(minutes=5)
+        claims["exp"] = now - timedelta(seconds=5 if scenario != "expired" else 31)
     token_data = {"access_token": "owned-disposable-external-access", "token_type": "Bearer"}
     if scenario != "id_token_missing":
         token_data["id_token"] = jwt.encode(
@@ -158,7 +166,9 @@ async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
         ("flow_completion_committed", completion is not None),
         ("upstream_calls", len(observed_calls)),
     ])
-    if scenario in {"id_token_missing", "id_token_missing_subject", "id_token_empty_subject", "wrong_signature", "wrong_nonce"}:
+    if scenario in {"id_token_missing", "id_token_missing_subject", "id_token_empty_subject",
+                    "wrong_signature", "wrong_nonce",
+                    "clock_far_ahead", "expired"}:
         assert (refused, account is None, access_accepted) == (True, True, False)
     elif scenario in {"userinfo_mismatched_subject", "userinfo_missing_subject"}:
         # OIDC permits discarding unusable enrichment. Rejecting the callback
@@ -172,6 +182,7 @@ async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
             assert account.sso_provider_id == provider_id and account.full_name == claims["name"]
     else:
         assert not refused and account is not None and access_accepted
-        assert account.role == ("org_admin" if scenario == "userinfo_matching" else "viewer")
+        enriched = {"userinfo_matching", "clock_ahead", "expired_within_the_leeway"}
+        assert account.role == ("org_admin" if scenario in enriched else "viewer")
         assert account.external_id == "owned-subject" and account.sso_provider_id == provider_id
         assert completion is not None

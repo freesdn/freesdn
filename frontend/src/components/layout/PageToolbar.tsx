@@ -30,6 +30,9 @@ export function PageToolbar({ children, className }: PageToolbarProps) {
         // Children that contain SearchBar (`flex-1`) tend to push siblings off
         // screen at 360px · `min-w-0` lets them shrink instead of overflowing.
         '[&>*]:min-w-0',
+        // A filter grows with its text (Spanish "Todas las conexiones"), but does not get narrower with every
+        // shorter value: without a minimum the bar moves at each choice.
+        'sm:[&>[role=combobox]]:min-w-[160px]',
         className,
       )}
     >

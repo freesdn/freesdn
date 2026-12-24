@@ -295,8 +295,8 @@ export function GatewayServicesTab({
                 const svcName = String(svc.name || svc.id || `service-${i}`);
                 const locked = serviceIsLocked(svc);
                 return (
-                  <div key={i} className="flex items-center justify-between py-2 px-3 rounded-lg border">
-                    <div className="flex items-center gap-3">
+                  <div key={i} className="flex flex-wrap items-center justify-between gap-y-1 py-2 px-3 rounded-lg border">
+                    <div className="flex min-w-0 items-center gap-3">
                       <Badge variant={running ? 'default' : 'secondary'} className="text-xs min-w-16 shrink-0 justify-center whitespace-nowrap">
                         {!known ? t('GatewayServicesTab.services.unknown') : running ? t('GatewayServicesTab.services.running') : t('GatewayServicesTab.services.stopped')}
                       </Badge>
@@ -305,7 +305,7 @@ export function GatewayServicesTab({
                         {svc.description && <p className="text-xs text-muted-foreground">{svc.description}</p>}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="ml-auto flex items-center gap-1">
                       {!running && (
                         <Button variant="ghost" size="sm" onClick={() => onServiceAction(svcName, 'start')} disabled={!mayWrite || serviceActionPending}>
                           <Play className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.start')}

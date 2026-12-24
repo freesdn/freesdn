@@ -166,6 +166,8 @@
       "removeSubnetAction": "移除子网"
     },
     "vpn": {
+      "testConfig": "测试 {{name}}",
+      "neverChecked": "尚未检查",
       "provider": "提供商",
       "lastCheck": "上次检查",
       "configurations": "VPN 配置",
@@ -295,6 +297,7 @@
       "removeConfigAction": "移除配置"
     },
     "reachability": {
+      "notTested": "未测试：没有 IP 地址",
       "title": "设备可达性",
       "reachableCount": "{{reachable}}/{{total}} 可达",
       "description": "检查此站点的哪些设备可通过 VPN 隧道访问。",

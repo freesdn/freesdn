@@ -13,6 +13,7 @@ The adapter system provides:
 - Vendor-specific implementations (Omada, Hikvision, etc.)
 """
 
+import contextlib
 from typing import Any
 
 from app.adapters.base import (
@@ -136,5 +137,11 @@ async def get_adapter(
         password=password or "",
         **kwargs,
     )
-    await adapter.connect()
+    try:
+        await adapter.connect()
+    except BaseException:
+        # The caller gets no adapter to close (E717).
+        with contextlib.suppress(Exception):
+            await adapter.disconnect()
+        raise
     return adapter

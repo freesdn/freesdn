@@ -958,14 +958,35 @@ class SLAMonitoringService:
         )
         worst_policy = worst_result.scalar_one_or_none()
 
-        # Recent compliance trend (last 24h snapshots for scoped policies)
-        trend_stmt = (
-            select(SLASnapshot)
+        # Compliance trend: the last 24 hours in at most 24 parts, no more than 100 snapshots
+        # in all, and of each policy the newest one in each part. A policy gets a snapshot
+        # every five minutes, so the newest 100 were eight hours of one policy and fifty
+        # minutes of ten (E1165).
+        parts = max(1, min(24, 100 // max(total, 1)))
+        part = func.floor(
+            func.extract("epoch", now - SLASnapshot.recorded_at) / (24 * 3600 / parts)
+        )
+        ranked = (
+            select(
+                SLASnapshot.id,
+                func.row_number()
+                .over(
+                    partition_by=[SLASnapshot.policy_id, part],
+                    order_by=SLASnapshot.recorded_at.desc(),
+                )
+                .label("nth"),
+            )
             .join(SLAPolicy, SLASnapshot.policy_id == SLAPolicy.id)
             .where(
                 *policy_base,
                 SLASnapshot.recorded_at >= day_ago,
             )
+            .subquery()
+        )
+        trend_stmt = (
+            select(SLASnapshot)
+            .join(ranked, ranked.c.id == SLASnapshot.id)
+            .where(ranked.c.nth == 1)
             .order_by(SLASnapshot.recorded_at.desc())
             .limit(100)
         )

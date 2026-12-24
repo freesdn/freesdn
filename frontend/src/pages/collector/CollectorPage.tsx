@@ -67,6 +67,12 @@ interface ServiceStatus {
   port: number | null;
   /** Packets from an address that is not on the allowed list, since the receiver started. */
   rejected?: number;
+  /** SNMP traps from an allowed address whose community is not the stored one. */
+  rejected_community?: number;
+  /** From an allowed address, but not stored: no device has it, devices of several sites do, or too many came at once. */
+  dropped_unknown_source?: number;
+  dropped_ambiguous_source?: number;
+  dropped_overload?: number;
 }
 
 interface CollectorStatus {
@@ -141,6 +147,12 @@ function ServiceCard({
   const { t } = useTranslation('collector');
   const isRunning = status?.running ?? false;
   const rejected = status?.rejected ?? 0;
+  const wrongCommunity = status?.rejected_community ?? 0;
+  const dropped = ([
+    ['droppedUnknown', status?.dropped_unknown_source],
+    ['droppedAmbiguous', status?.dropped_ambiguous_source],
+    ['droppedOverload', status?.dropped_overload],
+  ] as const).filter(([, count]) => (count ?? 0) > 0);
   const isEnabled = config ? Boolean(config[enabledField]) : false;
   const port = status?.port ?? (config ? Number(config[portField]) : null);
 
@@ -188,6 +200,16 @@ function ServiceCard({
             {t('CollectorPage.status.refused', { count: rejected, n: rejected.toLocaleString(formatLocale()) })}
           </p>
         )}
+        {wrongCommunity > 0 && (
+          <p className="text-xs text-warning">
+            {t('CollectorPage.status.refusedCommunity', { count: wrongCommunity, n: wrongCommunity.toLocaleString(formatLocale()) })}
+          </p>
+        )}
+        {dropped.map(([key, count]) => (
+          <p key={key} className="text-xs text-warning">
+            {t(`CollectorPage.status.${key}`, { count, n: count?.toLocaleString(formatLocale()) })}
+          </p>
+        ))}
       </CardContent>
     </Card>
   );
@@ -461,7 +483,7 @@ export default function CollectorPage() {
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <div className="space-y-1">
                 <Label className="text-xs">{t('CollectorPage.config.logRetention')}</Label>
-                <IntegerInput aria-label={t('CollectorPage.config.logRetention')} min={1}
+                <IntegerInput aria-label={t('CollectorPage.config.logRetention')} min={1} max={3650}
                   value={configDraft.log_retention_days ?? config.log_retention_days}
                   onValueChange={(n) =>
                     setConfigDraft((d) => ({ ...d, log_retention_days: n }))
@@ -470,7 +492,7 @@ export default function CollectorPage() {
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">{t('CollectorPage.config.flowRetention')}</Label>
-                <IntegerInput aria-label={t('CollectorPage.config.flowRetention')} min={1}
+                <IntegerInput aria-label={t('CollectorPage.config.flowRetention')} min={1} max={3650}
                   value={configDraft.flow_retention_days ?? config.flow_retention_days}
                   onValueChange={(n) =>
                     setConfigDraft((d) => ({ ...d, flow_retention_days: n }))
@@ -548,7 +570,8 @@ export default function CollectorPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-1">
-              {(statsData.by_severity ?? []).slice(0, 6).map((s) => (
+              {/* Syslog has eight: cut at six, the rarest were missing, often the emergencies. */}
+              {(statsData.by_severity ?? []).map((s) => (
                 <div key={s.severity} className="flex items-center justify-between">
                   <SeverityBadge severity={s.severity} />
                   <span className="text-sm">{s.count.toLocaleString(formatLocale())}</span>

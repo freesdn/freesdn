@@ -38,27 +38,54 @@ export function integerProblem(
  *
  * The fields it replaces wrote `parseInt(text) || default` on every key: clearing the field to type a new number
  * snapped it back to the default, and the dialogs' `noValidate` forms sent 70000 as a port. Here the text is the
- * user's while they type; only a whole number in min..max reaches the form, a value outside says so under the
- * field, Enter does not submit it, and leaving the field puts back the last good value. With `decimal` it takes a
- * decimal: the confidence field that wrote `parseFloat(text) || 0.7` turned "0" (the start of "0.5") into 0.7.
+ * user's while they type; only a whole number in min..max reaches the form, and a value outside says so under the
+ * field. The form then gets back what it had before the typing began: 70000 typed as a port passes 7000 on its way,
+ * and that was what a click on Save sent. Leaving the field shows that value again; the form's own submit is stopped
+ * instead, with the text and its message kept. With `decimal` it takes a decimal: the confidence field that wrote
+ * `parseFloat(text) || 0.7` turned "0" (the start of "0.5") into 0.7.
  */
 export const IntegerInput = React.forwardRef<HTMLInputElement, IntegerInputProps>(
-  ({ value, onValueChange, onClear, min, max, decimal = false, onBlur, onKeyDown, ...props }, ref) => {
+  ({ value, onValueChange, onClear, min, max, decimal = false, onFocus, onBlur, onKeyDown, ...props }, ref) => {
     const { t } = useTranslation('common');
     const id = React.useId();
     const shown = value == null || Number.isNaN(value) ? '' : String(value);
     const [text, setText] = React.useState(shown);
+    const input = React.useRef<HTMLInputElement | null>(null);
+    React.useImperativeHandle(ref, () => input.current as HTMLInputElement);
+    /** What the form had when the field got the focus. */
+    const start = React.useRef(value);
+    /** What this field gave the form last: its return as `value` is no change from outside. */
+    const given = React.useRef<{ value: number | null } | null>(null);
+    const give = (n: number | null) => {
+      given.current = { value: n };
+      if (n === null) onClear?.();
+      else onValueChange(n);
+    };
     // A value set from outside (a reset, a loaded record) replaces the text unless it is what the text already says.
     React.useEffect(() => {
+      const own = given.current !== null && given.current.value === (value ?? null);
+      given.current = null;
+      if (own) return;
       setText((cur) => (cur.trim() !== '' && Number(cur) === value ? cur : shown));
     }, [shown, value]);
     const check = (v: string) => (onClear && v.trim() === '' ? null : integerProblem(v, min, max, decimal));
     const problem = text === shown ? null : check(text);
+    React.useEffect(() => {
+      const form = problem ? input.current?.form : null;
+      if (!form) return;
+      const stop = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        input.current?.focus();
+      };
+      form.addEventListener('submit', stop, true);
+      return () => form.removeEventListener('submit', stop, true);
+    }, [problem]);
     return (
       <>
         <Input
           {...props}
-          ref={ref}
+          ref={input}
           type="number"
           inputMode={decimal ? 'decimal' : 'numeric'}
           min={min}
@@ -68,15 +95,25 @@ export const IntegerInput = React.forwardRef<HTMLInputElement, IntegerInputProps
           aria-describedby={problem ? id : props['aria-describedby']}
           onChange={(e) => {
             setText(e.target.value);
-            if (onClear && e.target.value.trim() === '') onClear();
-            else if (!integerProblem(e.target.value, min, max, decimal)) onValueChange(Number(e.target.value));
+            if (onClear && e.target.value.trim() === '') give(null);
+            else if (!integerProblem(e.target.value, min, max, decimal)) give(Number(e.target.value));
+            else if (value === start.current) return;
+            else give(start.current == null || Number.isNaN(start.current) ? null : start.current);
+          }}
+          onFocus={(e) => {
+            // Back from a stopped submit, the text is still the one that was wrong.
+            if (!problem) start.current = value;
+            onFocus?.(e);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && problem) e.preventDefault();
             onKeyDown?.(e);
           }}
           onBlur={(e) => {
-            if (problem) setText(shown);
+            // Not when the focus goes to the form's own button, which is stopped; nor when there was no value to put back.
+            const to = e.relatedTarget;
+            const submits = to instanceof HTMLButtonElement && to.type === 'submit' && !!to.form && to.form === e.target.form;
+            if (problem && !submits && value === start.current) setText(shown);
             onBlur?.(e);
           }}
         />

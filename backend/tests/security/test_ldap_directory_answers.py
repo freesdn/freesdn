@@ -538,10 +538,15 @@ PAGE_FILTER = "(uid={{username}})"
 async def test_the_connection_test_of_the_right_server_still_succeeds(
     wire: Any, search_filter: str | None
 ) -> None:
+    """And it says that the passwords go to an ldap:// server in the clear: it said only that
+    all was well."""
     provider = _reader()
     provider.ldap_user_search_filter = search_filter
     answer = await SSOService(SimpleNamespace())._test_ldap(provider)  # type: ignore[arg-type]
-    assert (answer.success, answer.message) == (True, "LDAP bind successful")
+    assert answer.success is True
+    assert answer.message.startswith("LDAP bind successful. The connection to this server is not")
+    assert "the password of the search account and of everybody who signs in" in answer.message
+    assert 'Turn on "Use SSL/TLS"' in answer.message
 
 
 @pytest.mark.parametrize("name", ["jane", "john"])
@@ -568,6 +573,7 @@ async def test_the_connection_test_names_a_filter_without_the_name(wire: Any) ->
     assert answer.success is False
     assert "the user search filter has no {username} in it" in answer.message
     assert "the same entry whatever name somebody types" in answer.message
+    assert "is not encrypted" in answer.message
 
 
 async def test_a_filter_without_the_name_lets_nobody_in_without_that_entrys_password(

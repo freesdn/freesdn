@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -98,11 +98,13 @@ import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cronText } from './cronText';
+import { timezoneChoices } from '@/lib/timezones';
 import { defaultStorageChoice, resolveStorageChoice, StorageChoiceItems, type StorageChoice } from './StorageChoices';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useStepBack } from '@/hooks/useStepBack';
+import { useWhenFinished } from '@/hooks/useWhenFinished';
 import { NewTabHint } from '@/components/ui/new-tab-hint';
 import { humanizeValue, keyLabel } from '@/lib/statusText';
 
@@ -306,6 +308,10 @@ const defaultFormData: BackupFormData = {
   retention_days: 30,
 };
 
+// The server's own limits. The page stopped at 365 days and 100 backups.
+const MAX_RETENTION_DAYS = 3650;
+const MAX_KEPT_BACKUPS = 1000;
+
 // zod schema backing the Create Backup FormDialog. Matches BackupFormData
 // shape one-to-one. `device_ids` and `storage_location_id` are managed
 // outside the form (the inline UI only sets storage_type, which may carry a
@@ -327,7 +333,15 @@ const buildBackupFormSchema = (t: (key: string) => string) =>
     is_encrypted: z.boolean(),
     include_secrets: z.boolean(),
     passphrase: z.string(),
-    retention_days: z.coerce.number().int().min(1).max(365),
+    retention_days: z.coerce.number().int().min(1).max(MAX_RETENTION_DAYS),
+  }).superRefine((values, ctx) => {
+    // A full backup is sealed with it, 12 to 512 characters. Without this the dialog closed and the request was
+    // refused with "start fresh confirmation in the current account", which says nothing about the passphrase.
+    if (!values.include_secrets) return;
+    const at = { origin: 'string', inclusive: true, path: ['passphrase'], input: values.passphrase };
+    const length = [...values.passphrase].length;
+    if (length < 12) ctx.addIssue({ code: 'too_small', minimum: 12, ...at });
+    else if (length > 512) ctx.addIssue({ code: 'too_big', maximum: 512, ...at });
   });
 type BackupFormSchemaValues = z.infer<ReturnType<typeof buildBackupFormSchema>>;
 
@@ -441,6 +455,11 @@ function formatRelativeTime(t: TFn, date: string | null): string {
 
 /** The backups list, one page at a time (the server sends 20 unless asked, 200 at most). */
 const BACKUPS_PER_PAGE = 50;
+interface BackupList { items?: Backup[]; total?: number; pages?: number }
+
+/** How many of the listed backups are still being made. */
+const underWay = (list?: BackupList) => list?.items?.filter((b) => b.status === 'pending' || b.status === 'in_progress').length;
+
 const backupListQuery = (search: string, status: string, siteId: string | null, page: number) => ({
   queryKey: ['backups', search, status, { siteId, page }],
   queryFn: async () => {
@@ -448,9 +467,11 @@ const backupListQuery = (search: string, status: string, siteId: string | null, 
     if (search) params.append('search', search);
     if (status !== 'all') params.append('status', status);
     if (siteId) params.append('site_id', siteId);
-    const response = await api.get(`/backups?${params.toString()}`);
+    const response = await api.get<BackupList>(`/backups?${params.toString()}`);
     return response.data;
   },
+  // A backup made by a schedule ends without a word to this page.
+  refetchInterval: (query: { state: { data?: BackupList } }): number | false => (underWay(query.state.data) ? 5_000 : false),
 });
 
 function ListPager({ page, pages, onPage }: { page: number; pages: number | undefined; onPage: (page: number) => void }) {
@@ -597,6 +618,9 @@ export default function BackupsPage() {
   const { data: historyData, isLoading: historyLoading, isError: historyError, refetch: refetchHistory } =
     useQuery(backupListQuery('', 'all', selectedSiteId, historyPage));
   const { data: recentData } = useQuery(backupListQuery('', 'all', selectedSiteId, 1));
+  useWhenFinished(underWay(recentData), useCallback(() => {
+    for (const key of ['backups', 'backup-stats', 'backup-schedules']) void queryClient.invalidateQueries({ queryKey: [key] });
+  }, [queryClient]));
   useStepBack(listPage, backupsData?.pages, setListPage);
   useStepBack(historyPage, historyData?.pages, setHistoryPage);
 
@@ -671,6 +695,8 @@ export default function BackupsPage() {
       }
     },
     onError: (error: any) => {
+      // A request that was cut off leaves a backup that is still being made.
+      queryClient.invalidateQueries({ queryKey: ['backups'] });
       toast({
         title: t('BackupsPage.toasts.error'),
         description: getApiErrorMessage(error, t('BackupsPage.toasts.createBackupFailed')),
@@ -1543,7 +1569,7 @@ export default function BackupsPage() {
                 resultsPending={backupsLoading}
               />
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[180px]">
+                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-auto min-w-[180px] max-w-[280px]">
                   <Filter className="h-4 w-4 mr-2" />
                   <SelectValue placeholder={t('BackupsPage.filters.statusPlaceholder')} />
                 </SelectTrigger>
@@ -1632,7 +1658,7 @@ export default function BackupsPage() {
                       <div className="flex shrink-0 items-center gap-2 sm:gap-4">
                         {backup.status === 'in_progress' && (
                           <div className="hidden w-32 sm:block">
-                            <Progress value={backup.progress} className="h-2" />
+                            <Progress value={backup.progress} className="h-2" aria-label={backup.name} />
                             <span className="text-xs text-muted-foreground">
                               {formatPercent(backup.progress)}
                             </span>
@@ -2183,7 +2209,7 @@ export default function BackupsPage() {
                   <FormItem>
                     <FormLabel>{t('BackupsPage.createDialog.retentionLabel')}</FormLabel>
                     <FormControl>
-                      <Input type="number" min={1} max={365} {...field} />
+                      <Input type="number" min={1} max={MAX_RETENTION_DAYS} {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -2269,7 +2295,7 @@ export default function BackupsPage() {
                     name="include_devices"
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
-                        <span className="text-sm">{t('BackupsPage.include.devices')}</span>
+                        <Label className="font-normal leading-normal">{t('BackupsPage.include.devices')}</Label>
                         <Switch aria-label={t('BackupsPage.include.devices')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
@@ -2279,7 +2305,7 @@ export default function BackupsPage() {
                     name="include_users"
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
-                        <span className="text-sm">{t('BackupsPage.include.users')}</span>
+                        <Label className="font-normal leading-normal">{t('BackupsPage.include.users')}</Label>
                         <Switch aria-label={t('BackupsPage.include.users')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
@@ -2289,7 +2315,7 @@ export default function BackupsPage() {
                     name="include_automation"
                     render={({ field }) => (
                       <div className="flex items-center justify-between">
-                        <span className="text-sm">{t('BackupsPage.include.automation')}</span>
+                        <Label className="font-normal leading-normal">{t('BackupsPage.include.automation')}</Label>
                         <Switch aria-label={t('BackupsPage.include.automation')} checked={field.value} onCheckedChange={field.onChange} />
                       </div>
                     )}
@@ -2514,7 +2540,7 @@ export default function BackupsPage() {
                 <div className="flex items-center justify-between p-3 bg-muted/30 rounded-lg">
                   <div className="flex items-center gap-2">
                     <Server className="h-4 w-4 text-muted-foreground" />
-                    <span className="text-sm">{t('BackupsPage.include.devices')}</span>
+                    <Label className="font-normal leading-normal">{t('BackupsPage.include.devices')}</Label>
                   </div>
                   <Switch aria-label={t('BackupsPage.include.devices')}
                     checked={restoreOptions.restore_devices}
@@ -2527,7 +2553,7 @@ export default function BackupsPage() {
                   <div className="flex items-start gap-2">
                     <Zap className="h-4 w-4 mt-0.5 shrink-0 text-muted-foreground" />
                     <div>
-                      <span className="text-sm">{t('BackupsPage.include.automation')}</span>
+                      <Label className="font-normal leading-normal">{t('BackupsPage.include.automation')}</Label>
                       <p className="text-xs text-muted-foreground">
                         {t(restoreOptions.restore_automation
                           ? 'BackupsPage.restoreDialog.automationNote'
@@ -2553,7 +2579,7 @@ export default function BackupsPage() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between p-3 bg-muted/30 rounded-lg">
                     <div>
-                      <span className="text-sm font-medium">{t('BackupsPage.restoreDialog.overwriteTitle')}</span>
+                      <Label className="leading-normal">{t('BackupsPage.restoreDialog.overwriteTitle')}</Label>
                       <p className="text-xs text-muted-foreground">{t('BackupsPage.restoreDialog.overwriteHelp')}</p>
                     </div>
                     <Switch aria-label={t('BackupsPage.restoreDialog.overwriteTitle')}
@@ -2936,15 +2962,9 @@ export default function BackupsPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="UTC">UTC</SelectItem>
-                      <SelectItem value="America/New_York">{t('BackupsPage.timezones.easternUs')}</SelectItem>
-                      <SelectItem value="America/Chicago">{t('BackupsPage.timezones.centralUs')}</SelectItem>
-                      <SelectItem value="America/Denver">{t('BackupsPage.timezones.mountainUs')}</SelectItem>
-                      <SelectItem value="America/Los_Angeles">{t('BackupsPage.timezones.pacificUs')}</SelectItem>
-                      <SelectItem value="Europe/London">{t('BackupsPage.timezones.londonUk')}</SelectItem>
-                      <SelectItem value="Europe/Paris">{t('BackupsPage.timezones.parisEu')}</SelectItem>
-                      <SelectItem value="Asia/Tokyo">{t('BackupsPage.timezones.tokyoJapan')}</SelectItem>
-                      <SelectItem value="Australia/Sydney">{t('BackupsPage.timezones.sydneyAustralia')}</SelectItem>
+                      {timezoneChoices(scheduleFormData.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone).map((zone) => (
+                        <SelectItem key={zone} value={zone}>{zone}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -2963,7 +2983,7 @@ export default function BackupsPage() {
                       <IntegerInput
                         id="max-backups"
                         min={1}
-                        max={100}
+                        max={MAX_KEPT_BACKUPS}
                         value={scheduleFormData.max_backups}
                         onValueChange={(n) => setScheduleFormData({
                           ...scheduleFormData,
@@ -2982,7 +3002,7 @@ export default function BackupsPage() {
                       <IntegerInput
                         id="retention-days"
                         min={1}
-                        max={365}
+                        max={MAX_RETENTION_DAYS}
                         value={scheduleFormData.retention_days}
                         onValueChange={(n) => setScheduleFormData({
                           ...scheduleFormData,
@@ -3017,7 +3037,7 @@ export default function BackupsPage() {
                   <div className="flex items-center gap-2">
                     <Shield className="h-4 w-4 text-success" />
                     <div>
-                      <span className="text-sm font-medium">{t('BackupsPage.createDialog.encryptionLabel')}</span>
+                      <Label className="leading-normal">{t('BackupsPage.createDialog.encryptionLabel')}</Label>
                       <p className="text-xs text-muted-foreground">{t('BackupsPage.scheduleDialog.encryptFilesHelp')}</p>
                     </div>
                   </div>
@@ -3060,7 +3080,7 @@ export default function BackupsPage() {
                     <div key={key} className="flex items-center justify-between p-3 bg-muted/30 rounded-lg">
                       <div className="flex items-center gap-2">
                         <Icon className="h-4 w-4 text-muted-foreground" />
-                        <span className="text-sm">{t(`BackupsPage.include.${labelKey}`)}</span>
+                        <Label className="font-normal leading-normal">{t(`BackupsPage.include.${labelKey}`)}</Label>
                       </div>
                       <Switch
                         aria-label={t(`BackupsPage.include.${labelKey}`)}

@@ -18,6 +18,13 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { formatDateTime } from '@/lib/formatLocale';
 
+/** The words of the buttons that open this dialog; it showed the server's own, "renew", in every language. */
+const ACTION = {
+  upload: 'CertificatesTab.actions.uploadCertificate',
+  renew: 'CertificatesTab.actions.renew',
+  delete: 'CertificateOperationDialog.remove',
+} as const;
+
 export function CertificateOperationDialog({ controllerId, node, action, onClose, onTracked }: {
   controllerId: string; node: string; action: 'upload' | 'delete' | 'renew'; onClose: () => void; onTracked: () => void;
 }) {
@@ -68,6 +75,7 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
     },
   });
   const pending = review.isPending || mutation.isPending;
+  const yesNo = (value: unknown) => t(value ? 'common:yes' : 'common:no');
   const close = () => { if (!pending) { draft.current = null; setCert(''); setKey(''); onClose(); } };
   const startReview = () => {
     if (!draft.current) {
@@ -79,7 +87,7 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
     <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
       <DialogHeader><DialogTitle>{t('CertificateOperationDialog.title')}</DialogTitle><DialogDescription>{t('CertificateOperationDialog.warning')}</DialogDescription></DialogHeader>
-      <p className="font-semibold">{target.action} · {target.node}</p>
+      <p className="font-semibold">{t(ACTION[target.action])} · {target.node}</p>
       <p className="text-sm">{t('CertificateOperationDialog.limits')}</p>
       <p className="text-sm">{t(target.action === 'renew' ? 'CertificateOperationDialog.acmeWarning' : 'CertificateOperationDialog.restartWarning')}</p>
       {!reviewed && <fieldset disabled={frozen || pending || changed} className="space-y-3">
@@ -96,7 +104,7 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       {valid && reviewed && <div className="space-y-3 text-sm">
         <p>{t('CertificateOperationDialog.endpoint')}: {reviewed.snapshot.endpoint_node}</p>
         {offEndpoint && <p className="text-warning">{t('CertificateOperationDialog.offEndpoint', { node: target.node, endpoint: reviewed.snapshot.endpoint_node })}</p>}
-        <p>{t('CertificateOperationDialog.options', { overwrite: String(reviewed.snapshot.overwrite), restart: String(reviewed.snapshot.restart), acmeForce: String(reviewed.snapshot.acme_force) })}</p>
+        <p>{t('CertificateOperationDialog.options', { overwrite: yesNo(reviewed.snapshot.overwrite), restart: yesNo(reviewed.snapshot.restart), acmeForce: yesNo(reviewed.snapshot.acme_force) })}</p>
         {reviewed.snapshot.candidate && <div><h3 className="font-semibold">{t('CertificateOperationDialog.candidate')}</h3><p>{reviewed.snapshot.candidate.subject}</p><p>{reviewed.snapshot.candidate.san.join(', ')}</p><p>{formatDateTime(new Date(reviewed.snapshot.candidate.notafter * 1000))}</p><p className="font-mono break-all">{reviewed.snapshot.candidate.fingerprint}</p></div>}
         <details><summary>{t('CertificateOperationDialog.current')}</summary>{Object.entries(reviewed.snapshot.inventory).map(([name, info]) => <p className="break-all font-mono text-xs" key={name}>{name} · {info.fingerprint}</p>)}</details>
         {target.action === 'renew' && <p>{t('CertificateOperationDialog.domains')}: {reviewed.snapshot.expected_domains.join(', ')}</p>}

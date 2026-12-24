@@ -42,6 +42,7 @@ from app.schemas.sso import (
     SSOProviderUpdate,
     SSOTestConnectionResponse,
 )
+from app.services.audit import log_request_change
 from app.services.sso import (
     PRESENTATION_COLUMNS,
     SSOAccountRefusedError,
@@ -788,6 +789,28 @@ async def get_provider(
     return SSOProviderResponse.model_validate(provider)
 
 
+async def _record_provider_change(
+    db: AsyncSession,
+    request: Request | None,
+    actor: Any,
+    provider: SSOProvider,
+    action: str,
+    changes: dict[str, Any] | None = None,
+) -> None:
+    """Record who made, changed or deleted a provider, which decides who may sign in:
+    nothing did (E955). The fields that changed by name only, a secret among them."""
+    await log_request_change(
+        db,
+        request,
+        actor=actor,
+        action=f"sso_provider.{action}",
+        resource_type="sso_provider",
+        resource=provider,
+        organization_id=provider.organization_id,
+        changes=changes,
+    )
+
+
 @router.post(
     "/providers",
     response_model=SSOProviderResponse,
@@ -798,6 +821,7 @@ async def create_provider(
     body: SSOProviderCreate,
     db: AsyncSession = Depends(get_session),
     current_user: User = Depends(require_roles([UserRole.SUPER_ADMIN, UserRole.ORG_ADMIN])),
+    request: Request = None,  # type: ignore[assignment]
 ) -> SSOProviderResponse:
     """Create a new SSO provider configuration."""
     org_id = _org_id(current_user)
@@ -813,6 +837,9 @@ async def create_provider(
         provider = await svc.create_provider(body, created_by=current_user.id)
     except SSOSlugTakenError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, reply_text(e)) from None
+    await _record_provider_change(
+        db, request, current_user, provider, "create", {"protocol": str(provider.protocol)}
+    )
     await db.commit()
     return SSOProviderResponse.model_validate(provider)
 
@@ -948,6 +975,12 @@ async def update_provider(
     # tier (None = unchanged, skipped inside the helper).
     _validate_default_role(getattr(body, "default_role", None), current_user)
     _validate_role_mapping(getattr(body, "role_mapping", None), current_user)
+    # A secret that is sent differs from the stored one, which is encrypted.
+    changed = sorted(
+        field
+        for field, value in body.model_dump(exclude_unset=True).items()
+        if getattr(existing, field, None) != value
+    )
     provider = await svc.update_provider(provider_id, body, updated_by=current_user.id)
     if not provider:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SSO provider not found")
@@ -955,6 +988,9 @@ async def update_provider(
     # and validate the response before committing any provider changes.
     await db.refresh(provider)
     response = SSOProviderResponse.model_validate(provider)
+    await _record_provider_change(
+        db, request, current_user, provider, "update", {"changed": changed}
+    )
     await db.commit()
     return response
 
@@ -973,13 +1009,14 @@ async def delete_provider(
 ) -> None:
     """Soft-delete an SSO provider."""
     svc = SSOService(db)
-    await _locked_provider_mutation(db, request, current_user, provider_id)
+    provider = await _locked_provider_mutation(db, request, current_user, provider_id)
     try:
         deleted = await svc.delete_provider(provider_id)
     except SSOProviderInUseError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc)) from exc
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SSO provider not found")
+    await _record_provider_change(db, request, current_user, provider, "delete")
     await db.commit()
 
 

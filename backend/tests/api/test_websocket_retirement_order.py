@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 import pytest
+from fastapi import WebSocket
 
 from app.api.v1.endpoints import websocket as ws
 
@@ -96,3 +97,41 @@ async def test_other_processes_are_told_before_the_local_sockets_close(
     assert seen["payload"] == {"kind": "organization_retired", "organization_id": _ORG}
     assert seen["registered"] == {}, "broadcast-eligible while the others were told"
     assert seen["touched"] == [False] * 5, "the others waited on local socket shutdown"
+
+
+async def test_a_browser_that_leaves_during_a_send_ends_the_connection_quietly(monkeypatch) -> None:
+    """The send met the closed connection first, and the next read then raised "not
+    connected" out of the route: a traceback in the log for a page change (E874)."""
+
+    async def signed_in(_token: str) -> dict[str, Any]:
+        return {"user_id": "gone-user", "organization_id": None, "token_version": 1}
+
+    async def yes(_of: object) -> bool:
+        return True
+
+    async def every_site(_user_id: str, _role: str | None) -> tuple[bool, list[Any]]:
+        return False, []
+
+    monkeypatch.setattr(ws, "_validate_ws_origin", yes)
+    monkeypatch.setattr(ws, "register_event_bus_forwarder", lambda: None)
+    monkeypatch.setattr(ws, "authenticate_websocket", signed_in)
+    monkeypatch.setattr(ws, "_load_ws_site_scope", every_site)
+    monkeypatch.setattr(ws, "_revalidate_ws_session", yes)
+
+    said = [
+        {"type": "websocket.connect"},
+        {"type": "websocket.receive", "text": '{"type": "auth", "token": "signed-in"}'},
+    ]
+
+    async def receive() -> dict[str, Any]:
+        return said.pop(0)
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] != "websocket.accept":
+            raise OSError("the browser is gone")
+
+    scope = {"type": "websocket", "path": "/api/v1/ws", "query_string": b"", "headers": []}
+    before = ws.manager.active_connections
+    await ws.websocket_endpoint(WebSocket(scope, receive=receive, send=send), token=None)
+    assert ws.manager.active_connections == before
+    assert "gone-user" not in ws.manager._user_connections

@@ -40,6 +40,7 @@ import {
   FormControl,
   FormDescription,
   FormField,
+  FormGroup,
   FormItem,
   FormLabel,
   FormMessage,
@@ -261,7 +262,7 @@ function CreateKeyDialog({
               <FormDescription>
                 {t('APIKeysTab.create.scopesDescription')}
               </FormDescription>
-              <div className="grid grid-cols-2 gap-1.5 rounded-md border p-3">
+              <FormGroup aria-label={t('APIKeysTab.create.scopesLabel')} className="grid grid-cols-2 gap-1.5 rounded-md border p-3">
                 {AVAILABLE_SCOPES.map((scope) => (
                   <label
                     key={scope.value}
@@ -276,7 +277,7 @@ function CreateKeyDialog({
                     {t(`APIKeysTab.${scope.labelKey}`)}
                   </label>
                 ))}
-              </div>
+              </FormGroup>
             </FormItem>
             <FormField
               control={form.control}
@@ -317,7 +318,7 @@ export function APIKeysTab() {
   const [createdKey, setCreatedKey] = useState<APIKeyCreated | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
-  const { data: keys = [], isLoading, isError, refetch } = useQuery({
+  const { data: keys = [], isLoading, isError, error: readFailure, refetch } = useQuery({
     queryKey: ['api-keys'],
     queryFn: () => apiKeyApi.list().then((r) => r.data),
     retry: false,
@@ -389,7 +390,7 @@ export function APIKeysTab() {
       {isLoading ? (
         <div className="py-8 text-center text-sm text-muted-foreground">{t('APIKeysTab.loading')}</div>
       ) : keys.length === 0 && isError ? (
-        <ErrorState message={t('APIKeysTab.loadError')} onRetry={() => void refetch()} />
+        <ErrorState error={readFailure} message={t('APIKeysTab.loadError')} onRetry={() => void refetch()} />
       ) : keys.length === 0 ? (
         <EmptyState
           icon={Key}

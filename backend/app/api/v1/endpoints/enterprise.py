@@ -35,6 +35,7 @@ from app.core.dependencies import (
 from app.core.redaction import CONFIG_MASK_DEPTH, _key_is_sensitive, mask_config
 from app.core.site_access import (
     assert_can_access_site,
+    reachable_site_ids,
     site_scope_filter,
 )
 from app.core.tenancy import tenant_filter
@@ -42,6 +43,7 @@ from app.core.url_secrets import reply_text
 from app.models.core import Site
 from app.models.devices import Device
 from app.models.enterprise import (
+    BulkOperation,
     ConfigTemplate,
     DeviceConfig,
     DeviceGroup,
@@ -2660,6 +2662,7 @@ async def create_bulk_operation(
         operation=payload.operation,
         target=payload.target.model_dump(mode="json"),
         device_ids=[device.id for device in target.devices],
+        site_ids=target.site_ids,
         config=payload.config,
         rollout_strategy=payload.rollout.model_dump() if payload.rollout else None,
         triggered_by=user.id,
@@ -2668,16 +2671,43 @@ async def create_bulk_operation(
 
     # Propagate the operator's identity + required_perm into the task so it
     # can re-check at execution time (see tasks/bulk_operations.py).
-    execute_bulk_operation.apply_async(
-        args=[str(job.id)],
-        kwargs={
-            "triggered_by_user_id": str(user.id),
-            "required_permission": required_perm,
-        },
-        queue="sync",
-    )
+    try:
+        execute_bulk_operation.apply_async(
+            args=[str(job.id)],
+            kwargs={
+                "triggered_by_user_id": str(user.id),
+                "required_permission": required_perm,
+            },
+            queue="sync",
+        )
+    except Exception as exc:
+        logger.warning("Bulk operation %s could not be queued", job.id, exc_info=True)
+        if not await svc.close_unqueued(job):
+            return _bulk_op_response(job, await _bulk_device_results(db, job, user))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The task queue did not answer, so the job was not started. "
+            "No device was contacted; start it again",
+        ) from exc
 
     return _bulk_op_response(job, [])
+
+
+async def _bulk_job_or_404(db: AsyncSession, job_id: UUID, user: CurrentUser) -> BulkOperation:
+    """A job of the caller's organization. A site-limited caller sees one only when they
+    reach every site it was started for, as they had to when it was made (E1105)."""
+    from app.services.enterprise import BulkOperationService
+
+    svc = BulkOperationService(db)
+    job = await svc.get_job(job_id)
+    if job is None or job.organization_id != _org_id(user):
+        raise HTTPException(status_code=404, detail="Bulk operation not found")
+    mine = reachable_site_ids(user, need="read")
+    if mine is not None:
+        sites = await svc.job_site_ids(job)
+        if not (sites and sites <= mine):
+            raise HTTPException(status_code=404, detail="Bulk operation not found")
+    return job
 
 
 _HIDDEN_REASON = "The reason is hidden: it may contain a credential."
@@ -2800,7 +2830,8 @@ async def list_bulk_operations(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("config:read")),
 ) -> Any:
-    """List bulk operations for the organization."""
+    """List the organization's bulk operations; for a site-limited caller, those whose
+    sites they all reach (E1105)."""
     from app.services.enterprise import BulkOperationService
 
     org_id = _org_id(user)
@@ -2809,6 +2840,7 @@ async def list_bulk_operations(
         organization_id=org_id,
         status_filter=status_filter,
         limit=limit,
+        site_ids=reachable_site_ids(user, need="read"),
     )
     return [_bulk_op_response(j) for j in jobs]
 
@@ -2820,14 +2852,7 @@ async def get_bulk_operation(
     user: CurrentUser = Depends(require_permissions("config:read")),
 ) -> Any:
     """Get status and details of a bulk operation job."""
-    from app.services.enterprise import BulkOperationService
-
-    org_id = _org_id(user)
-    svc = BulkOperationService(db)
-    job = await svc.get_job(job_id)
-    if not job or job.organization_id != org_id:
-        raise HTTPException(status_code=404, detail="Bulk operation not found")
-
+    job = await _bulk_job_or_404(db, job_id, user)
     return _bulk_op_response(job, await _bulk_device_results(db, job, user))
 
 
@@ -2853,11 +2878,7 @@ async def cancel_bulk_operation(
             detail="No bulk-operation permissions granted",
         )
 
-    org_id = _org_id(user)
-    svc = BulkOperationService(db)
-    job = await svc.get_job(job_id)
-    if not job or job.organization_id != org_id:
-        raise HTTPException(status_code=404, detail="Bulk operation not found")
+    job = await _bulk_job_or_404(db, job_id, user)
 
     # Symmetric with create: holder of the originally-required perm
     # (or any caller with the perm for the op's category) can cancel.
@@ -2866,6 +2887,18 @@ async def cancel_bulk_operation(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(f"Cancel of {job.operation!r} requires '{required_perm}' permission"),
+        )
+    # At every site of the job, as for making it: a grant there may only read (E1105).
+    svc = BulkOperationService(db)
+    if required_perm and not all(
+        user.has_site_permission(required_perm, site_id=site_id)
+        for site_id in await svc.job_site_ids(job)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Cancel of {job.operation!r} requires '{required_perm}' at every site of the job"
+            ),
         )
 
     try:

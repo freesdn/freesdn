@@ -59,6 +59,7 @@ _PERMANENT_ERROR_MARKERS: tuple[str, ...] = (
     "smtp permanent failure",
     "invalid email",
     "config error",
+    "missing required setting",  # a provider without its URL, token or number (E976)
     "no provider configured",
     "ssrf",
     "unauthorized",  # 401 — credentials wrong, retry won't help

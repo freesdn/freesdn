@@ -13,7 +13,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   PhoneCall, PhoneIncoming, PhoneOutgoing, PhoneMissed,
-  Clock, AlertTriangle,
+  Clock, AlertTriangle, Info,
 } from 'lucide-react';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent } from '@/components/ui/card';
@@ -31,6 +31,10 @@ import { useRememberedState } from '@/hooks/useRememberedState';
 import { NoResultsState } from '@/components/ui/empty-state';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { callImportGaps } from './callImports';
+import { joinLabels } from './pbxSyncGaps';
+import { pbxListQuery } from './voipQueries';
+
 // The list endpoint is asked for at most this many rows; the counts below are
 // computed from what came back, so they must say when they hit the cap.
 const CALL_LOG_LIMIT = 500;
@@ -56,6 +60,15 @@ export default function CallLogsPage() {
     }),
     refetchInterval: pollUntilFinal(30_000),
   });
+
+  // What the imports left out. Without it a PBX that gives no call records looks like one that nobody called.
+  const pbxQuery = useQuery(pbxListQuery(selectedSiteId));
+  const gaps = useMemo(() => callImportGaps(pbxQuery.data?.data.items), [pbxQuery.data]);
+  const failedNotes = [
+    ...gaps.failed.map(({ name, reason, through }) =>
+      through ? t('CallLogsPage.importFailedThrough', { name, day: through, reason }) : t('CallLogsPage.importFailed', { name, reason })),
+    ...gaps.partial.map(({ name, days }) => t('CallLogsPage.importPartial', { name, days: joinLabels(days) })),
+  ];
 
   const allLogs: CallLog[] = useMemo(() => {
     const body = logsRes?.data;
@@ -180,7 +193,7 @@ export default function CallLogsPage() {
             ? t('CallLogsPage.subtitleCapped', { count: totalCalls })
             : t('CallLogsPage.subtitle', { count: isLoading || unknown ? ('-' as unknown as number) : totalCalls })
         }
-        onRefresh={() => refetch()}
+        onRefresh={() => { void refetch(); void pbxQuery.refetch(); }}
         refreshing={isLoading}
       />
 
@@ -189,6 +202,25 @@ export default function CallLogsPage() {
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('CallLogsPage.error.loadFailed')}</span>
+          </CardContent>
+        </Card>
+      )}
+
+      {(failedNotes.length > 0 || gaps.none.length > 0) && (
+        <Card>
+          <CardContent noOffset className="space-y-2 p-4 text-sm">
+            {failedNotes.map((note) => (
+              <p key={note} role="note" className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+                <span className="min-w-0 break-words">{note}</span>
+              </p>
+            ))}
+            {gaps.none.length > 0 && (
+              <p role="note" className="flex items-start gap-2 text-muted-foreground">
+                <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                <span className="min-w-0 break-words">{t('CallLogsPage.importNone', { names: joinLabels(gaps.none) })}</span>
+              </p>
+            )}
           </CardContent>
         </Card>
       )}
@@ -216,7 +248,7 @@ export default function CallLogsPage() {
           className="w-full sm:w-64 sm:flex-none"
         />
         <Select value={filterDirection} onValueChange={setFilterDirection}>
-          <SelectTrigger aria-label={t('common:filterLabels.direction')} className="w-full sm:w-36"><SelectValue placeholder={t('CallLogsPage.filters.directionPlaceholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.direction')} className="w-full sm:w-auto sm:min-w-[144px] sm:max-w-[280px]"><SelectValue placeholder={t('CallLogsPage.filters.directionPlaceholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('CallLogsPage.filters.allDirections')}</SelectItem>
             <SelectItem value="inbound">{t('CallLogsPage.filters.inbound')}</SelectItem>
@@ -225,7 +257,7 @@ export default function CallLogsPage() {
           </SelectContent>
         </Select>
         <Select value={filterStatus} onValueChange={setFilterStatus}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-36"><SelectValue placeholder={t('CallLogsPage.filters.statusPlaceholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[144px] sm:max-w-[280px]"><SelectValue placeholder={t('CallLogsPage.filters.statusPlaceholder')} /></SelectTrigger>
           <SelectContent>
             {/* Values MUST match the vocabulary the CDR normalizer stores
                 (service._normalize_and_store_cdr): an answered call is stored

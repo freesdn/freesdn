@@ -37,6 +37,8 @@ def csv_safe(value: Any) -> Any:
 
 import socket
 import unicodedata
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -135,10 +137,13 @@ def is_private_ip(ip_str: str) -> bool:
 
 
 def _resolve_hostname(hostname: str) -> list[str]:
-    """Resolve hostname to IP addresses. Returns empty list on failure."""
+    """Resolve hostname to IP addresses, IPv4 first. Returns empty list on failure.
+
+    Always in the same order: callers judge and use the first one, and two processes
+    picked different ones of the same name (E831)."""
     try:
         results = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        return list({str(r[4][0]) for r in results})
+        return sorted({str(r[4][0]) for r in results}, key=lambda ip: (":" in ip, ip))
     except (socket.gaierror, OSError):
         return []
 
@@ -533,12 +538,15 @@ def validate_target_host(
     host: str,
     *,
     allow_private: bool = True,
+    addresses: Sequence[str] | None = None,
 ) -> str:
     """
     Validate a target host/IP for device management operations.
 
     Unlike webhook URLs, device targets are normally on private networks,
     but we still block loopback, link-local, and metadata IPs.
+
+    ``addresses``: what the host's name resolves to, for a caller that has looked it up.
     """
     if not host:
         raise ValueError("Host must be a non-empty string")
@@ -597,7 +605,7 @@ def validate_target_host(
         if "blocked" in str(e) or "private" in str(e):
             raise
         # Not an IP → hostname; resolve and check every A/AAAA record.
-        for ip in _resolve_hostname(check_host):
+        for ip in _resolve_hostname(check_host) if addresses is None else addresses:
             try:
                 _check_ip_literal(ip, resolved=True)
             except ValueError as inner:
@@ -607,7 +615,9 @@ def validate_target_host(
     return host
 
 
-def resolve_and_pin_host(host: str, *, allow_private: bool = True) -> str:
+def resolve_and_pin_host(
+    host: str, *, allow_private: bool = True, addresses: Sequence[str] | None = None
+) -> str:
     """Resolve ``host`` to a validated IP literal and return it (SSRF pin).
 
     ``validate_target_host`` only *checks* the host and returns it unchanged, so a
@@ -618,6 +628,9 @@ def resolve_and_pin_host(host: str, *, allow_private: bool = True) -> str:
     ``allow_private=False``), and returns the first safe IP *literal* — so the
     caller connects to a fixed address httpx cannot silently re-point. Use this
     (not validate_target_host) for multi-request probes that share an httpx client.
+
+    ``addresses``: what the name resolves to, for a caller that has looked it up. Raises
+    ValueError, for a name without any address its subclass HostNotResolvedError.
     """
     if not host:
         raise ValueError("Host must be a non-empty string")
@@ -634,13 +647,15 @@ def resolve_and_pin_host(host: str, *, allow_private: bool = True) -> str:
             raise
         # Not an IP literal → fall through to hostname resolution.
 
-    for ip in _resolve_hostname(host):
+    found = _resolve_hostname(host) if addresses is None else addresses
+    for ip in found:
         try:
             validate_target_host(ip, allow_private=allow_private)
             return ip
         except ValueError:
             continue
-    raise ValueError(f"Target host '{host}' did not resolve to any allowed IP")
+    refusal = ValueError if found else HostNotResolvedError
+    raise refusal(f"Target host '{host}' did not resolve to any allowed IP")
 
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -1087,3 +1102,12 @@ def decrypt_field(stored: str) -> str:
         token = stored[len(_FERNET_PREFIX) :].encode()
         return str(_get_fernet().decrypt(token).decode())
     return stored
+
+
+def field_encrypted_at(stored: str) -> datetime | None:
+    """When ``encrypt_field`` made this value: the time is part of what it stores. None for
+    a legacy plaintext, which has none."""
+    if not stored.startswith(_FERNET_PREFIX):
+        return None
+    token = stored[len(_FERNET_PREFIX) :].encode()
+    return datetime.fromtimestamp(_get_fernet().extract_timestamp(token), UTC)

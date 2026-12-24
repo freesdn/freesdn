@@ -77,7 +77,7 @@ import { useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writ
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import {
   Select,
@@ -127,42 +127,44 @@ interface VlanFormDialogProps {
   isLoading?: boolean;
 }
 
+const vlanForm = (vlan?: Vlan): VlanCreate => ({
+  vlan_id: vlan?.vlan_id || 1,
+  name: vlan?.name || '',
+  description: vlan?.description || '',
+  dhcp_enabled: vlan?.dhcp_enabled || false,
+  dhcp_start: vlan?.dhcp_start || '',
+  dhcp_end: vlan?.dhcp_end || '',
+  gateway: vlan?.gateway || '',
+  subnet_mask: vlan?.subnet_mask || '',
+});
+
 function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanFormDialogProps) {
   const { t } = useTranslation('network');
   const isEditing = !!vlan;
   // A VLAN without a site goes to no controller and nobody can find it again, so "All sites" has to pick one.
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const asksSite = !isEditing && !selectedSiteId;
-  const [formData, setFormData] = useState<VlanCreate>({
-    vlan_id: vlan?.vlan_id || 1,
-    name: vlan?.name || '',
-    description: vlan?.description || '',
-    dhcp_enabled: vlan?.dhcp_enabled || false,
-    dhcp_start: vlan?.dhcp_start || '',
-    dhcp_end: vlan?.dhcp_end || '',
-    gateway: vlan?.gateway || '',
-    subnet_mask: vlan?.subnet_mask || '',
-  });
+  const [formData, setFormData] = useState<VlanCreate>(() => vlanForm(vlan));
 
   // Reset form when dialog opens or vlan prop changes
   useEffect(() => {
     if (open) {
-      setFormData({
-        vlan_id: vlan?.vlan_id || 1,
-        name: vlan?.name || '',
-        description: vlan?.description || '',
-        dhcp_enabled: vlan?.dhcp_enabled || false,
-        dhcp_start: vlan?.dhcp_start || '',
-        dhcp_end: vlan?.dhcp_end || '',
-        gateway: vlan?.gateway || '',
-        subnet_mask: vlan?.subnet_mask || '',
-      });
+      setFormData(vlanForm(vlan));
     }
   }, [open, vlan]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmit(formData);
+    if (!vlan) {
+      onSubmit(formData);
+      return;
+    }
+    // Only what was changed is sent: FreeSDN's record can be older than the controller, and a new gateway would bring
+    // the old name back there. A save without a change is sent too, for the controller to be asked again.
+    const before = vlanForm(vlan);
+    onSubmit(Object.fromEntries(
+      Object.entries(formData).filter(([field, value]) => value !== before[field as keyof VlanCreate]),
+    ) as VlanUpdate);
   };
 
   return (
@@ -299,6 +301,11 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
 }
 
 // Main component
+/** One VLAN to create on the controllers that lack it. */
+interface CopyJob { name: string; sourceId: string; targetIds: string[] }
+
+const vlanLabel = (item: { vlan_id: number; name?: string | null }) => `${item.vlan_id} ${item.name ?? ''}`.trim();
+
 export default function VlansPage() {
   const { t } = useTranslation('network');
   // The server's own rule for every change here (network.py).
@@ -318,7 +325,7 @@ export default function VlansPage() {
   const [dhcpFilter, setDhcpFilter] = useRememberedState<string>('dhcpFilter', 'all');
 
   // Fetch VLANs
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, error: failure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['vlans', { siteId: selectedSiteId }],
     queryFn: () => wholeList(500, (skip) => networkApi.vlans.list({ site_id: selectedSiteId ?? undefined, skip, limit: 500 })),
   });
@@ -467,49 +474,51 @@ export default function VlansPage() {
 
   // What "Sync all" copies: a VLAN goes only to controllers that lack it, from one that has it with matching
   // settings. VLANs whose settings differ are left alone, so the plan can be empty below a 100% score.
-  const copyPlan: { name: string; sourceId: string; targetIds: string[] }[] = [];
+  const copyPlan: CopyJob[] = [];
   for (const item of alignment?.items ?? []) {
     if (item.all_aligned) continue;
     const source = (item.controllers ?? []).find((c: any) => c.present && c.network_id && !c.differs);
     const targetIds = (item.controllers ?? []).filter((c: any) => !c.present).map((c: any) => c.controller_id);
     if (!source || targetIds.length === 0) continue;
-    copyPlan.push({ name: `${item.vlan_id} ${item.name ?? ''}`.trim(), sourceId: source.network_id, targetIds });
+    copyPlan.push({ name: vlanLabel(item), sourceId: source.network_id, targetIds });
   }
 
-  // Distribute VLAN mutation
+  // One after the other: they go to the same controllers. The endpoint answers 200 with a result per controller, so a
+  // refusal is in the answer. One message at the end says what failed, by VLAN and controller.
   const distributeMutation = useMutation({
-    mutationFn: ({ sourceId, targetIds }: { sourceId: string; targetIds: string[] }) =>
-      networkApi.distributeVlan(sourceId, targetIds),
-    onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['vlan-alignment'] });
-      queryClient.invalidateQueries({ queryKey: ['vlans'] });
-      // The endpoint answers 200 with a result per controller. This toast used
-      // to say "distributed successfully" even when every controller refused.
-      const body = res?.data ?? {};
-      const failed: { controller_name: string; message?: string | null }[] =
-        (body.results ?? []).filter((r: { success: boolean }) => !r.success);
+    mutationFn: async (plan: CopyJob[]) => {
+      const failed: { name: string; reason: string }[] = [];
+      let total = 0;
+      for (const { name, sourceId, targetIds } of plan) {
+        total += targetIds.length;
+        try {
+          const { data } = await networkApi.distributeVlan(sourceId, targetIds);
+          for (const r of (data?.results ?? []) as { controller_name: string; success: boolean; message?: string | null }[]) {
+            if (!r.success) failed.push({ name: `${name} (${r.controller_name})`, reason: r.message || t('VlansPage.toast.noReason') });
+          }
+        } catch (err) {
+          targetIds.forEach(() => failed.push({ name, reason: getApiErrorMessage(err) }));
+        }
+      }
+      return { total, failed };
+    },
+    onSuccess: ({ total, failed }, plan) => {
       if (failed.length === 0) {
-        toast({ title: t('VlansPage.toast.successTitle'), description: t('VlansPage.toast.distributeSuccess') });
+        toast({ title: t('VlansPage.toast.copied'), description: t('VlansPage.toast.copiedOnlyName', { names: plan.map((p) => p.name).join(', ') }) });
         return;
       }
-      const error = failed
-        .map((r) => (r.message ? `${r.controller_name}: ${r.message}` : r.controller_name))
-        .join('; ');
-      const succeeded = Number(body.succeeded ?? 0);
+      const byReason = new Map<string, Set<string>>();
+      for (const { name, reason } of failed) byReason.set(reason, (byReason.get(reason) ?? new Set()).add(name));
       toast({
-        title: t('VlansPage.toast.errorTitle'),
-        description: succeeded > 0
-          ? t('VlansPage.toast.distributePartial', { count: succeeded, failed: failed.length, error })
-          : t('VlansPage.toast.distributeFailed', { error }),
+        title: t('common:BulkRun.failed', { failed: failed.length, total }),
+        description: [...byReason].map(([reason, names]) => `${[...names].join(', ')}: ${reason}`).join('\n'),
         variant: 'destructive',
+        duration: 10_000,
       });
     },
-    onError: (err: any) => {
-      toast({
-        title: t('VlansPage.toast.errorTitle'),
-        description: t('VlansPage.toast.distributeFailed', { error: getApiErrorMessage(err) }),
-        variant: 'destructive',
-      });
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['vlan-alignment'] });
+      queryClient.invalidateQueries({ queryKey: ['vlans'] });
     },
   });
 
@@ -603,7 +612,7 @@ export default function VlansPage() {
     },
   ];
 
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -611,7 +620,7 @@ export default function VlansPage() {
           title={t('VlansPage.header.title')}
           description={t('VlansPage.header.description')}
         />
-        <ErrorState message={t('VlansPage.errors.loadFailed')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('VlansPage.errors.loadFailed')} onRetry={() => refetch()} />
       </div>
     );
   }
@@ -678,6 +687,7 @@ export default function VlansPage() {
           disabled: !mayWrite,
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayWrite} />
 
@@ -736,7 +746,7 @@ export default function VlansPage() {
               className="w-full sm:w-auto"
             />
             <Select value={dhcpFilter} onValueChange={setDhcpFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.dhcp')} className="w-full sm:w-[160px]">
+              <SelectTrigger aria-label={t('common:filterLabels.dhcp')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
                 <SelectValue placeholder={t('VlansPage.toolbar.allDhcp')} />
               </SelectTrigger>
               <SelectContent>
@@ -880,12 +890,7 @@ export default function VlansPage() {
                                   confirmLabel: t('VlansPage.confirm.syncAll.action'),
                                 });
                                 if (!ok) return;
-                                for (const p of plan) {
-                                  distributeMutation.mutate({
-                                    sourceId: p.sourceId,
-                                    targetIds: p.targetIds,
-                                  });
-                                }
+                                distributeMutation.mutate(plan);
                               }}
                             >
                               {distributeMutation.isPending ? (
@@ -968,10 +973,11 @@ export default function VlansPage() {
                                                 className="text-xs h-6"
                                                 disabled={!mayWrite || distributeMutation.isPending}
                                                 onClick={() =>
-                                                  distributeMutation.mutate({
+                                                  distributeMutation.mutate([{
+                                                    name: vlanLabel(item),
                                                     sourceId: source.network_id,
                                                     targetIds: [ctrl.controller_id],
-                                                  })
+                                                  }])
                                                 }
                                               >
                                                 {t('VlansPage.alignment.copy')}

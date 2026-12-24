@@ -22,6 +22,13 @@ interface Toast {
   };
 }
 
+/** A toast on screen. The same message again raises its count instead of adding a second one. */
+interface ShownToast extends Toast {
+  count: number;
+  /** The id of the newest of them: only its timer closes the toast. */
+  newest: string;
+}
+
 interface ToastContextValue {
   toasts: Toast[];
   addToast: (toast: Omit<Toast, 'id'>) => string;
@@ -47,9 +54,9 @@ export function useToastHelpers() {
     success: (title: string, description?: string) => 
       addToast({ title, description, type: 'success' }),
     error: (title: string, description?: string) => 
-      addToast({ title, description, type: 'error', duration: 8000 }),
+      addToast({ title, description, type: 'error' }),
     warning: (title: string, description?: string) => 
-      addToast({ title, description, type: 'warning', duration: 6000 }),
+      addToast({ title, description, type: 'warning' }),
     info: (title: string, description?: string) => 
       addToast({ title, description, type: 'info' }),
   };
@@ -72,8 +79,20 @@ const styles: Record<ToastType, string> = {
 /** More than a few lines: nobody reads that in a few seconds (a failed change can list what to put back by hand). */
 const isLong = (toast: Pick<Toast, 'description'>) => (toast.description?.length ?? 0) > 280;
 
+const SHORTEST: Record<ToastType, number> = { success: 5000, info: 5000, warning: 6000, error: 8000 };
+
+/**
+ * How long a toast stays: at least the time it takes to read it, about 17 letters a second. Every message was taken
+ * away after five seconds, also one of 250 letters. A Chinese character counts as three letters.
+ */
+export function readingTime({ title, description = '', type }: Pick<Toast, 'title' | 'description' | 'type'>): number {
+  const text = title + description;
+  const letters = text.length + 2 * (text.match(/[\u3400-\u9fff]/g)?.length ?? 0);
+  return Math.max(SHORTEST[type], 2000 + letters * 60);
+}
+
 interface ToastItemProps {
-  toast: Toast;
+  toast: ShownToast;
   onRemove: (id: string) => void;
 }
 
@@ -107,10 +126,13 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
         <Icon className="h-5 w-5" />
       </div>
       <div className="flex-1 min-w-0">
-        <p className="font-semibold text-foreground">{toast.title}</p>
+        <p className="font-semibold text-foreground">
+          {toast.title}
+          {toast.count > 1 && <span className="ml-1.5 font-normal text-muted-foreground">×{toast.count}</span>}
+        </p>
         {toast.description && (
           <p
-            className="mt-1 max-h-[50vh] overflow-y-auto break-words text-sm text-muted-foreground"
+            className="mt-1 max-h-[50vh] overflow-y-auto whitespace-pre-line break-words text-sm text-muted-foreground"
             tabIndex={isLong(toast) ? 0 : undefined}
           >
             {toast.description}
@@ -149,7 +171,6 @@ function GlobalMutationErrorBridge() {
         title: t('Toast.errorTitle'),
         description: getApiErrorMessage(error),
         type: 'error',
-        duration: 8000,
       });
     });
     return () => registerMutationErrorHandler(null);
@@ -163,26 +184,29 @@ interface ToastProviderProps {
 
 export function ToastProvider({ children }: ToastProviderProps) {
   const { t } = useTranslation('common');
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [toasts, setToasts] = useState<ShownToast[]>([]);
 
   const addToast = useCallback((toast: Omit<Toast, 'id'>) => {
     const id = Math.random().toString(36).substring(7);
-    const newToast: Toast = { ...toast, id };
-    
-    setToasts((prev) => [...prev, newToast]);
+    const isSame = (shown: ShownToast) => !toast.action && !shown.action && shown.type === toast.type
+      && shown.title === toast.title && shown.description === toast.description;
+
+    setToasts((prev) => prev.some(isSame)
+      ? prev.map((shown) => (isSame(shown) ? { ...shown, newest: id, count: shown.count + 1 } : shown))
+      : [...prev, { ...toast, id, newest: id, count: 1 }]);
     
     // Auto-dismiss, but not a long problem report: that one is closed by hand.
     if (!((toast.type === 'error' || toast.type === 'warning') && isLong(toast))) {
       setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, toast.duration ?? 5000);
+        setToasts((prev) => prev.filter((t) => t.newest !== id));
+      }, toast.duration ?? readingTime(toast));
     }
     
     return id;
   }, []);
 
   const removeToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts((prev) => prev.filter((t) => t.id !== id && t.newest !== id));
   }, []);
 
   const clearAll = useCallback(() => {
@@ -208,10 +232,11 @@ export function ToastProvider({ children }: ToastProviderProps) {
         aria-label={t('Toast.region')}
         aria-live="polite"
         aria-atomic="false"
-        className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none"
+        // From the bottom up, and scrolled when they do not all fit: the oldest used to leave the screen at the top.
+        className="toast-stack fixed bottom-0 right-0 z-[9999] flex max-h-dvh flex-col-reverse gap-2 overflow-y-auto overflow-x-hidden p-4 pointer-events-none"
       >
         <AnimatePresence mode="popLayout">
-          {toasts.map((toast) => (
+          {[...toasts].reverse().map((toast) => (
             <div key={toast.id} className="pointer-events-auto">
               <ToastItem toast={toast} onRemove={removeToast} />
             </div>

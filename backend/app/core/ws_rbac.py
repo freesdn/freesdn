@@ -60,23 +60,12 @@ SUBSCRIPTION_PERMISSIONS: dict[str, str | None] = {
     "backup.": "backup.view",  # scheduled restore-validation failures
     "overlay.": "vpn:read",  # overlay mesh peers/status — same gate as vpn.
     "omada.": "controller:read",  # controller reach transitions — as controller.
-    # ``network.`` is the one family in that group that is NOT deliverable yet,
-    # and the blocker is not here: modules/network/service.py builds its events
-    # through ``_emit()`` and none of its six call sites (lines 311/335/352/
-    # 473/497/514) pass ``organization_id``, so ``_network_event`` leaves
-    # ``Event.organization_id`` None and ``_should_receive`` drops it before
-    # any subscription is consulted. The mapping is correct and belongs here
-    # regardless -- without it, fixing those six emits would still deliver
-    # nothing and the next reader would look in the wrong file. Mirrors the
-    # REST gate: the whole network module is behind ``device:read``
-    # (modules/network/api.py:455).
+    # VLAN and Wi-Fi changes (modules/network/service.py ``_emit``, org set). Mirrors
+    # the REST gate: the whole network module is behind ``device:read``.
     "network.": "device:read",
-    # NOT mapped, deliberately: ``notification.``. Its events carry the whole
-    # in-app notification plus the target ``user_id`` (services/notification.py:
-    # 2356) and ``_should_receive`` enforces per-user targeting ONLY for
-    # site-limited connections (websocket.py:480-492). Permitting the prefix
-    # would hand every non-site-limited member of an org every other member's
-    # notifications. It needs a user_id check in ``_should_receive`` first.
+    # NOT mapped, deliberately: ``notification.``. Its events carry the whole in-app
+    # notification of one user. ``_should_receive`` hands each only to that user, so a
+    # mapping would leak nothing; no page subscribes to it so far.
     "audit.": "audit:read",  # restricted
     "security.": "audit:read",  # restricted
     "settings.": "settings:read",  # restricted

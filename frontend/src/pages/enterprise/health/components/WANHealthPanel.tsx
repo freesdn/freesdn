@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { enterpriseApi, type WANDeviceHealth } from '@/lib/api';
@@ -55,11 +56,12 @@ function MiniScoreBar({ label, score }: { label: string; score: number | null })
 
 export function WANHealthPanel({ siteId }: WANHealthPanelProps) {
   const { t } = useTranslation('enterprise');
-  const { data: devices, isLoading, isError } = useQuery<WANDeviceHealth[]>({
+  const read = useQuery<WANDeviceHealth[]>({
     queryKey: ['health', 'wan', { siteId }],
     queryFn: () => enterpriseApi.getWANHealth(siteId ? { site_id: siteId } : undefined).then((r) => r.data),
     refetchInterval: 60000,
   });
+  const { data: devices, isLoading, isError } = read;
 
   return (
     <Card>
@@ -67,11 +69,7 @@ export function WANHealthPanel({ siteId }: WANHealthPanelProps) {
         <CardTitle className="text-base">{t('WANHealthPanel.title')}</CardTitle>
       </CardHeader>
       <CardContent>
-        {isError && (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('WANHealthPanel.error')}
-          </div>
-        )}
+        <ReadProblem read={read} message={t('WANHealthPanel.error')} className="mb-3" />
 
         {isLoading && (
           <div className="space-y-2">

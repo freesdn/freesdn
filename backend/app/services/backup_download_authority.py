@@ -31,7 +31,7 @@ from app.db import session as sessions
 from app.models.api_keys import APIKey
 from app.models.core import TokenRevocation, User, UserSession
 from app.modules.backup.models import Backup, StorageLocation
-from app.services.backup import BackupService, BackupStorageBackend, get_storage_backend
+from app.services.backup import BackupService, BackupStorageBackend, open_storage_backend
 
 
 def _digest(value: Any) -> str:
@@ -149,7 +149,7 @@ class BackupDownloadAuthority:
             expiry,
             storage_binding,
         )
-        return authority, get_storage_backend(storage_type, config)
+        return authority, await open_storage_backend(storage_type, config)
 
     async def _current(self) -> Any:
         """One statement, a new bounded session, no auth last_used commit."""

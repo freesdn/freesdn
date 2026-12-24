@@ -84,11 +84,13 @@ async def list_pending_profile_changes(
     changes = await staging.list_pending(
         organization_id=user.organization_id,
         controller_id=controller_id,
+        # In the query, before the limit: another site's newer changes filled it, and this
+        # site's waiting ones were not listed (E1167).
+        site_id=site_id,
         feature_prefix="profile.",
         status_filter=status_filter,
         limit=limit,
     )
-    changes = [c for c in changes if c.site_id == site_id]
     return [PendingChangeResponse.from_model(c) for c in changes]
 
 

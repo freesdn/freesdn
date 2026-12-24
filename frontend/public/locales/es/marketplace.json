@@ -46,6 +46,7 @@
       "description": "Intenta ajustar la búsqueda o el filtro de categoría"
     },
     "card": {
+      "reinstall": "Volver a instalar v{{version}}",
       "disabled": "Instalado, desactivado",
       "notRunning": "Instalado, no se ejecuta",
       "enableToUpdate": "La versión {{version}} está disponible. Activa antes el complemento en la página Complementos de los ajustes.",
@@ -62,6 +63,10 @@
       "body": "Esta versión cambió sus endpoints HTTP. Todo lo demás ya está en la nueva versión, pero esos endpoints seguirán sirviendo la anterior hasta que se reinicie la API."
     },
     "updateDialog": {
+      "repairWarning": "Es código de terceros y se ejecuta con todos los privilegios del backend. Se conservan sus ajustes y programaciones.",
+      "repairTitle": "¿Volver a instalar este complemento?",
+      "repairBody": "{{name}} no se ejecuta porque falló su última actualización o su inicio. FreeSDN descarga v{{to}} y la instala sobre la versión que tienes (v{{from}}).",
+      "repairConfirm": "Volver a instalar",
       "title": "¿Actualizar este complemento?",
       "body": "{{name}} se actualizará de v{{from}} a v{{to}}.",
       "warning": "La nueva versión es código de terceros y se ejecuta con todos los privilegios del backend, igual que la versión que ya tienes. Se detiene, se reemplaza y se reinicia; se conservan sus ajustes y programaciones.",
@@ -69,6 +74,7 @@
     }
   },
   "PluginDetailPage": {
+    "reviewsLoadError": "No se pudieron cargar las reseñas.",
     "disabledWithVersion": "Instalado ({{version}}), desactivado",
     "notRunningWithVersion": "Instalado ({{version}}), no se ejecuta",
     "loading": "Cargando complemento…",

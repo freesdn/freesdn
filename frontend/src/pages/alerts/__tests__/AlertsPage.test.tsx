@@ -136,6 +136,15 @@ describe('details', () => {
     expect(screen.queryByRole('button', { name: 'Confirm suppress' })).not.toBeInTheDocument();
   });
 
+  it('show the reason somebody gave for silencing an alert', async () => {
+    vi.mocked(alertRulesApi.listAlerts).mockResolvedValue({
+      data: { alerts: [alert({ suppressed: true, suppressed_until: '2099-01-01T00:00:00Z', suppression_reason: 'Switch swap in rack 2' })], total: 1 },
+    } as never);
+    const user = renderPage();
+    await user.click(await screen.findByRole('button', { name: 'View CPU above 90' }));
+    expect(within(await screen.findByRole('dialog')).getByText('Switch swap in rack 2')).toBeInTheDocument();
+  });
+
   it('do not call a failed read of the linked events "none"', async () => {
     vi.mocked(correlationApi.getIncidentEvents).mockRejectedValue(new Error('503'));
     const user = renderPage();

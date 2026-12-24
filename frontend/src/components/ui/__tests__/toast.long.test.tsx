@@ -4,10 +4,10 @@
  * A failed change can answer with a list of what to put back by hand, longer than 1,000 characters. The message box
  * took it away after eight seconds.
  */
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ToastProvider, useToast } from '../toast';
+import { readingTime, ToastProvider, useToast } from '../toast';
 
 let add: ReturnType<typeof useToast>['addToast'];
 const Catch = () => { add = useToast().addToast; return null; };
@@ -33,4 +33,27 @@ it.each([
   act(() => { add({ title: 'Message', duration: 20, ...toast }); });
   expect(screen.getByText('Message')).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByText('Message')).not.toBeInTheDocument(), { timeout: 5000 });
+});
+
+describe('the time a message stays', () => {
+  it.each([
+    ['a short one', { title: 'Saved', type: 'success' as const }, 5000, 5000],
+    ['a short failure', { title: 'Not saved', type: 'error' as const, description: 'No answer.' }, 8000, 8000],
+    ['250 letters', { title: 'Tunnel', type: 'success' as const, description: 'a'.repeat(250) }, 15_000, 20_000],
+    ['80 Chinese characters, as long to read as 240 letters', { title: '隧道', type: 'success' as const, description: '网'.repeat(80) }, 15_000, 20_000],
+  ])('is enough to read it: %s', (_name, toast, least, most) => {
+    expect(readingTime(toast)).toBeGreaterThanOrEqual(least);
+    expect(readingTime(toast)).toBeLessThanOrEqual(most);
+  });
+
+  it('a success of 250 letters is still there after ten seconds, and goes', () => {
+    vi.useFakeTimers();
+    try {
+      act(() => { add({ title: 'Tunnel', description: 'b'.repeat(250), type: 'success' }); add({ title: 'Saved', type: 'success' }); });
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.getByText('Tunnel')).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(15_000); });
+    } finally { vi.useRealTimers(); }
+    return waitFor(() => expect(screen.queryByText('Tunnel')).not.toBeInTheDocument(), { timeout: 5000 });
+  });
 });

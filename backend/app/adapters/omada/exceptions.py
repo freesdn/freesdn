@@ -20,6 +20,7 @@ from app.adapters.exceptions import (
     AdapterReadOnlyError,
     AdapterRefusedError,
     AdapterTimeoutError,
+    CapabilityNotSupportedError,
     ConfigurationError,
     DeviceNotFoundError,
     DeviceOfflineError,
@@ -150,8 +151,23 @@ class OmadaInvalidRequestError(OmadaApiError):
     """
 
 
-class OmadaUnsupportedEndpointError(OmadaApiError):
-    """This controller firmware does not serve the endpoint (-1600 or HTTP 404)."""
+class OmadaUnsupportedEndpointError(OmadaApiError, CapabilityNotSupportedError):
+    """This controller firmware does not serve the endpoint (-1600 or HTTP 404).
+
+    Raised past the adapter it is answered 501, as another vendor's missing function is: as
+    a plain adapter error the pages read its 502 as "controller unreachable" (E1166)."""
+
+
+class OmadaNotSetUpError(OmadaError, AdapterRefusedError, ValueError):
+    """What FreeSDN holds of this controller is not enough to connect to it: nothing was
+    sent. As a plain ``ValueError`` every live page of such a controller answered 500
+    (E854). The setup wizard still takes it for one, and shows its text."""
+
+
+class OmadaPageAnswerError(OmadaApiError):
+    """A read answered with the controller's web page, HTTP 200, while the controller said
+    that the session is logged in: some versions answer a path they do not have so. Not an
+    ``OmadaUnsupportedEndpointError``, which a caller may remember for the controller."""
 
 
 class OmadaProOnlyError(OmadaUnsupportedEndpointError):

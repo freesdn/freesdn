@@ -5,10 +5,11 @@
  * Includes site-binding step for mapping Omada sites to FreeSdn sites.
  */
 import { distinctLabel } from '@/lib/distinctLabel';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type ControllerType, type ControllerAddRequest, type ControllerTestResult } from '@/lib/setup-api';
 import { sitesApi, getApiErrorMessage } from '@/lib/api';
+import { useLoginToHost } from '@/hooks/useLoginToHost';
 import { controllerAddress } from '../controllerAddress';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
@@ -82,6 +83,10 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
     cloud_region: '',
     site_mappings: {},
   });
+  const formChanges = useRef(0);
+
+  const login = useLoginToHost();
+  const sendLogin = <T,>(send: (confirmed: boolean) => Promise<T>) => login.send(formData.host, send);
 
   useEffect(() => {
     const loadTypes = async () => {
@@ -149,6 +154,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
     });
     setError(null);
     setTestResult(null);
+    formChanges.current += 1;
   };
 
   const isCloudMode = formData.connection_mode === 'cloud';
@@ -174,15 +180,19 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
     
     setTesting(true);
     setError(null);
-    
+    const tested = formChanges.current;
+
     try {
-      const result = await setupApi.testController({ ...formData, ...address() });
+      const result = await sendLogin((confirmed) => setupApi.testController({ ...formData, ...address() }, confirmed));
+      // Not agreed, or the form has changed since: this result is not about what it says now.
+      if (!result || tested !== formChanges.current) return;
       setTestResult(result);
-      
+
       if (!result.success) {
         setError(result.error || t('ControllersStep.errors.connectionTestFailed'));
       }
     } catch (err: unknown) {
+      if (tested !== formChanges.current) return;
       setError(getApiErrorMessage(err, t('ControllersStep.errors.connectionTestFailed')));
     } finally {
       setTesting(false);
@@ -203,6 +213,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
 
     setProbingRemoteSites(true);
     setError(null);
+    const asked = formChanges.current;
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const probePayload: any = {
@@ -217,7 +228,9 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
         omada_id: formData.omada_id,
         cloud_region: formData.cloud_region,
       };
-      const result = await setupApi.probeRemoteSites(probePayload);
+      const result = await sendLogin((confirmed) => setupApi.probeRemoteSites(probePayload, confirmed));
+      // Not agreed, or changed since: these are the sites of another address, and the new one was not tested.
+      if (!result || asked !== formChanges.current) return;
       setRemoteSites(result.remote_sites || []);
       // Also update freesdn sites from probe response
       if (result.freesdn_sites?.length) {
@@ -231,6 +244,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
       setFormData(prev => ({ ...prev, site_mappings: initialMappings }));
       setFormStep('site-binding');
     } catch (err: unknown) {
+      if (asked !== formChanges.current) return;
       setError(getApiErrorMessage(err, t('ControllersStep.errors.probeFailed')));
     } finally {
       setProbingRemoteSites(false);
@@ -268,9 +282,11 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
       const targetSite = Object.values(activeMappings)[0] || siteId || freesdnSites[0]?.id;
       if (targetSite) payload.site_id = targetSite;
 
-      const response = await setupApi.addController(payload);
-      
+      const response = await sendLogin((confirmed) => setupApi.addController(payload, confirmed));
+      if (!response) return;
+
       if (response.success) {
+        login.forget();
         addController(testResult.devices_found || 0);
         setAddedControllers(prev => [...prev, {
           name: formData.name,
@@ -344,7 +360,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                   className="flex items-center justify-between p-3 rounded-lg bg-accent/50"
                 >
                   <div className="flex items-center gap-3">
-                    <CheckCircle2 className="h-5 w-5 text-success" />
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                     <div>
                       <p className="font-medium">{controller.name}</p>
                       <p className="text-sm text-muted-foreground">{controller.host}</p>
@@ -587,9 +603,9 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                     }`}>
                       <div className="flex items-center gap-2">
                         {testResult.success ? (
-                          <CheckCircle2 className="h-5 w-5 text-success" />
+                          <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                         ) : (
-                          <XCircle className="h-5 w-5 text-destructive" />
+                          <XCircle className="h-5 w-5 shrink-0 text-destructive" />
                         )}
                         <span className={testResult.success ? 'text-success' : 'text-destructive'}>
                           {testResult.success
@@ -607,7 +623,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                     </div>
                   )}
 
-                  <div className="flex gap-2 pt-2">
+                  <div className="flex flex-wrap gap-2 pt-2">
                     <Button
                       variant="outline"
                       onClick={handleTest}
@@ -701,7 +717,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                     </div>
                   )}
 
-                  <div className="flex gap-2 pt-2">
+                  <div className="flex flex-wrap gap-2 pt-2">
                     <Button
                       variant="outline"
                       onClick={() => { setFormStep('connection'); setError(null); }}

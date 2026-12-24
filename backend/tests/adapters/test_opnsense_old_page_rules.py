@@ -9,11 +9,15 @@ rules. E217: a config.xml that could not be downloaded or read was "no rules".
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
+from app.adapters.exceptions import AdapterConnectionError
+from app.adapters.opnsense import adapter as adapter_module
 from app.adapters.opnsense.adapter import OPNsenseAdapter
 from app.adapters.opnsense.client import OPNsenseAPIError
 
@@ -89,3 +93,61 @@ async def test_a_firewall_without_rules_still_reads_as_none() -> None:
     """E217: a config.xml that says so is not a failure."""
     result = await _adapter([], "<opnsense><filter/></opnsense>").get_firewall_rules()
     assert result.success and result.data["rules"] == []
+
+
+#: What the client raises for a download that hit its read time-out.
+TIMED_OUT = AdapterConnectionError("OPNsense get_raw error: ", adapter_id="opnsense")
+
+
+@pytest.mark.parametrize("rows", [[], [API_RULE]], ids=["no-api-rule", "an-api-rule"])
+async def test_a_download_that_did_not_end_is_told_from_a_refused_one(
+    rows: list[dict[str, Any]],
+) -> None:
+    """E1061: the sync waits before it asks for config.xml again after a time-out, which
+    is the whole download's work for the firewall, and not after a plain refusal."""
+    timed_out = await _adapter(rows, TIMED_OUT).get_firewall_rules()
+    assert timed_out.success is bool(rows)
+    assert (timed_out.data or {}).get("config_xml_unread") is True
+
+    refused = OPNsenseAPIError("OPNsense API 403", status_code=403)
+    result = await _adapter(rows, refused).get_firewall_rules()
+    assert "config_xml_unread" not in (result.data or {})
+
+
+@pytest.mark.parametrize("rows", [[], [API_RULE]], ids=["no-api-rule", "an-api-rule"])
+@pytest.mark.parametrize(
+    ("failure", "asked"),
+    [(httpx.ReadTimeout(""), True), (httpx.ConnectTimeout(""), False)],
+    ids=["read-timeout", "no-connection"],
+)
+async def test_a_download_no_connection_was_made_for_is_told(
+    rows: list[dict[str, Any]], failure: Exception, asked: bool
+) -> None:
+    """E1061: it was no work for the firewall, so the sync need not wait."""
+    adapter = _adapter(rows, OLD_PAGE)
+
+    async def download() -> str:
+        raise AdapterConnectionError("OPNsense get_raw error: ") from failure
+
+    adapter._api.download_config_xml = download
+    data = (await adapter.get_firewall_rules()).data
+    assert data["config_xml_unread"] is True
+    assert ("config_xml_not_asked" in data) is not asked
+
+
+async def test_a_download_that_never_ends_keeps_the_rules_already_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1061: a config.xml that comes too slowly ran into the sync's limit for the whole
+    section, and the rules the API had listed before it were lost with it."""
+    monkeypatch.setattr(adapter_module, "_CONFIG_DOWNLOAD_LIMIT", 0.05, raising=False)
+    adapter = _adapter([API_RULE], OLD_PAGE)
+
+    async def slowly() -> str:
+        await asyncio.sleep(2)
+        return OLD_PAGE
+
+    adapter._api.download_config_xml = slowly
+    result = await adapter.get_firewall_rules()
+    assert result.success and _names(result.data) == ["through the API"]
+    assert result.data["legacy_skipped"] is True and result.data["config_xml_unread"] is True

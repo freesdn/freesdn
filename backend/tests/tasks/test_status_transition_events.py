@@ -19,11 +19,13 @@ Real PostgreSQL (rolled back), adapters replaced, the bus calls observed.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 import app.tasks.discovery as discovery
@@ -31,10 +33,16 @@ import app.tasks.sync as sync_tasks
 from app.adapters.base import DiscoveredDevice
 from app.core.crypto import encrypt_dict
 from app.db.models import Device, DeviceStatus
+from app.db.session import CelerySessionLocal
 from app.models.core import Controller, ControllerStatus, Organization, Site
 from app.modules.firewall.models import GatewayConnection
 from app.modules.gateway.services import sync_service
 from app.modules.gateway.services.sync_service import SyncService
+from tests.tasks.test_discovery_tenant_device_authority import (  # noqa: F401 - a fixture
+    another,
+    inventory,
+    names_of,
+)
 
 
 async def _org_site(db):
@@ -152,6 +160,66 @@ async def test_discovery_announces_a_device_going_offline_and_coming_back(db_ses
     await discovery._discover_devices_for_controller_impl(str(ctrl.id))
     [back] = changes()
     assert (back["data"]["old_status"], back["data"]["new_status"]) == ("offline", "online")
+
+
+async def test_a_device_is_announced_when_its_record_changed_and_only_then(
+    inventory,  # noqa: F811
+    monkeypatch,
+):
+    """``device.updated`` went out for every device in every run (E840): a webhook or an
+    automation on it got all of them every five minutes. And each event went out before the
+    commit: who asked for the new device at once was told that there is none."""
+    f = inventory
+    told: list[tuple[str, str, bool]] = []
+
+    async def _tell(event_type, device_id, **kwargs):
+        async with CelerySessionLocal() as reader:
+            name = await reader.scalar(select(Device.name).where(Device.id == UUID(device_id)))
+        told.append((str(event_type), kwargs["data"]["name"], name == kwargs["data"]["name"]))
+
+    monkeypatch.setattr(discovery, "publish_device_event", _tell)
+    [listed] = f.devices
+
+    async def run(**changed):
+        told.clear()
+        f.devices[0] = replace(f.devices[0], **changed)
+        result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+        assert result["success"] is True
+        return told
+
+    assert await run() == [("device.discovered", listed.name, True)]
+    assert await run() == []
+    # Measured anew in every run: no change of the record.
+    assert await run(raw_data={"uptimeLong": 77, "cpuUtil": 9, "memUtil": 40}) == []
+    for changed in (
+        {"firmware_version": "2"},
+        {"ip_address": "192.0.2.77"},
+        {"name": "Renamed on the controller"},
+    ):
+        name = changed.get("name", listed.name)
+        assert await run(**changed) == [("device.updated", name, True)], changed
+        assert await run() == []
+    # The status has an event of its own.
+    assert [event for event, *_ in await run(status="offline")] == ["device.status.changed"]
+
+
+async def test_an_announcement_that_fails_keeps_none_of_the_others_back(
+    inventory,  # noqa: F811
+    monkeypatch,
+):
+    f = inventory
+    f.devices.append(another(f))
+    told = []
+
+    async def _tell(event_type, **kwargs):
+        told.append(kwargs["data"]["name"])
+        raise RuntimeError("the bus is away")
+
+    monkeypatch.setattr(discovery, "publish_device_event", _tell)
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert result["success"] is True
+    assert sorted(told) == sorted(device.name for device in f.devices)
+    assert len(await names_of(f.controller)) == 2
 
 
 def _commit_lost() -> OperationalError:

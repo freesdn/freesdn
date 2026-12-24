@@ -440,15 +440,15 @@ class TrueNASWSClient:
             raise TrueNASAPIError("TrueNAS pool.query returned non-list")
         return data
 
-    async def list_datasets(self) -> list[dict[str, Any]]:
-        """List datasets, flattened.
+    async def list_datasets(self, names: list[str] | None = None) -> list[dict[str, Any]]:
+        """List datasets, flattened; with ``names`` those only, and what is under them.
 
         ``pool.dataset.query`` returns a nested tree (each dataset
         carries a ``children`` list). The REST surface was top-level
         only; flattening here surfaces child datasets too, which the
         normalized :class:`Dataset` parser handles one node at a time.
         """
-        data = await self._call(WS_METHOD_DATASETS, [])
+        data = await self._call(WS_METHOD_DATASETS, [[["id", "in", names]]] if names else [])
         if not isinstance(data, list):
             raise TrueNASAPIError("TrueNAS pool.dataset.query returned non-list")
         return _flatten_datasets(data)
@@ -500,9 +500,17 @@ class TrueNASWSClient:
         return data
 
     async def data_protection_counts(self) -> dict[str, int | None]:
-        """Configured data-protection task counts (snapshot / replication /
+        """Counts of the data-protection tasks that run (snapshot / replication /
         cloud-sync). A zero count is a real coverage gap worth surfacing; one that
-        could not be read is None, not 0 (E265)."""
+        could not be read is None, not 0 (E265). A task switched off on the appliance
+        protects nothing and is not counted (E906), nor is one that pulls: it brings
+        another system's data here, and copies none of this one's."""
+
+        def protects(task: Any) -> bool:
+            return not isinstance(task, dict) or (
+                task.get("enabled") is not False and task.get("direction") != "PULL"
+            )
+
         out: dict[str, int | None] = {}
         for key, method in (
             ("snapshot_tasks", WS_METHOD_SNAPSHOT_TASKS),
@@ -511,7 +519,7 @@ class TrueNASWSClient:
         ):
             try:
                 r = await self._call(method, [])
-                out[key] = len(r) if isinstance(r, list) else None
+                out[key] = sum(map(protects, r)) if isinstance(r, list) else None
             except (TrueNASAPIError, AdapterConnectionError, AdapterTimeoutError):
                 out[key] = None
         return out

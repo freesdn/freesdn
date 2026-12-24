@@ -10,10 +10,12 @@ E553: a host typed as an address gave ``https://https://...``.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -372,3 +374,114 @@ async def test_a_loopback_address_is_still_refused(wizard, tested) -> None:
     saved = await wizard.client.post("/api/v1/setup/controllers", json=body)
     assert "not permitted" in checked.json()["error"]
     assert saved.status_code == 400 and tested == []
+
+
+def _is_the_question(answer: Any) -> None:
+    """What the page recognises, and asks the operator about."""
+    assert answer.status_code == 409, answer.text
+    error = answer.json()["error"]
+    assert error["type"] == "confirmation_required", answer.text
+    assert "confirm_public_host=true" in error["message"]
+
+
+async def test_a_public_address_is_asked_about_before_the_login_goes_there(wizard, tested) -> None:
+    """E723: a mistyped address sent the typed login to a stranger's host, and stored it for
+    every later sync. The controllers page asks; so does the wizard now, before either."""
+    body = _body(wizard, "opnsense", "8.8.8.8")
+    checked = await wizard.client.post("/api/v1/setup/controllers/test", json=body)
+    saved = await wizard.client.post("/api/v1/setup/controllers", json=body)
+    assert tested == []
+    _is_the_question(checked)
+    _is_the_question(saved)
+    of_the_site = select(Controller).where(Controller.site_id == wizard.site.id)
+    assert await wizard.db.scalar(of_the_site) is None
+
+    yes = {"confirm_public_host": "true"}
+    checked = await wizard.client.post("/api/v1/setup/controllers/test", json=body, params=yes)
+    assert checked.status_code == 200 and checked.json()["success"] is True, checked.text
+    assert [sent["host"] for sent in tested] == ["8.8.8.8"]
+    saved = await wizard.client.post("/api/v1/setup/controllers", json=body, params=yes)
+    assert saved.status_code == 200, saved.text
+    row = await wizard.db.scalar(of_the_site)
+    assert row is not None and row.host == "8.8.8.8"
+
+
+async def test_the_address_asked_about_is_the_one_the_login_goes_to(
+    wizard, tested, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E723: a name is looked up once. A second look, for the question alone, could answer
+    with a private address while the login goes to the public one."""
+    answers = iter(["8.8.8.8"])
+    monkeypatch.setattr(
+        "app.core.security_utils._resolve_hostname",
+        lambda _name: [next(answers, "10.77.0.5")],
+    )
+    body = _body(wizard, "opnsense", "firewall.example.com")
+    checked = await wizard.client.post("/api/v1/setup/controllers/test", json=body)
+    assert tested == []
+    _is_the_question(checked)
+
+
+@pytest.mark.parametrize("answer", [["10.77.0.5", "8.8.8.8"], ["8.8.8.8", "10.77.0.5"]])
+async def test_a_stored_name_is_asked_about_when_any_address_of_it_is_public(
+    wizard, tested, monkeypatch: pytest.MonkeyPatch, answer: list[str]
+) -> None:
+    """E781: the name is what is stored, and every sync looks it up again. Only the address
+    that happened to come first was judged, so the login could go to the public one later."""
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", lambda _name: answer)
+    monkeypatch.setattr("app.services.same_box._lookup", AsyncMock(return_value=answer))
+    body = _body(wizard, "opnsense", "firewall.example.com")
+    _is_the_question(await wizard.client.post("/api/v1/setup/controllers", json=body))
+    of_the_site = select(Controller).where(Controller.site_id == wizard.site.id)
+    assert await wizard.db.scalar(of_the_site) is None and tested == []
+
+
+async def test_a_test_asks_only_about_the_address_it_connects_to(
+    wizard, tested, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E781: the test stores nothing and sends the login to the one address it judged."""
+    answer = ["10.77.0.5", "8.8.8.8"]
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", lambda _name: answer)
+    body = _body(wizard, "opnsense", "firewall.example.com")
+    checked = await wizard.client.post("/api/v1/setup/controllers/test", json=body)
+    assert checked.status_code == 200 and checked.json()["success"] is True, checked.text
+    assert [sent["host"] for sent in tested] == ["10.77.0.5"]
+
+
+async def test_the_wizard_looks_a_name_up_once_and_holds_up_nobody(
+    wizard, tested, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E830: each check of the address looked it up again, in the event loop."""
+    made: list[bool] = []
+
+    def look(_name: str) -> list[str]:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            made.append(True)
+        else:
+            made.append(False)
+        return ["10.77.0.5"]
+
+    again = AsyncMock(return_value=["10.77.0.5"])
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", look)
+    monkeypatch.setattr("app.services.same_box._lookup", again)
+    body = _body(wizard, "opnsense", "firewall.example.com")
+    for path in ("/api/v1/setup/controllers/test", "/api/v1/setup/controllers"):
+        made.clear()
+        answer = await wizard.client.post(path, json=body)
+        assert answer.status_code == 200 and made == [True], answer.text
+    again.assert_not_awaited()
+
+
+async def test_the_wizard_tests_a_name_of_the_overlay(
+    wizard, tested, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E829: with VPN_MODE=userspace the overlay's proxy looks a MagicDNS name up; the test
+    called it a loopback, link-local or metadata address."""
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", lambda _name: [])
+    monkeypatch.setattr("app.core.http_client.overlay_socks_proxy", lambda: "socks5://p:1055")
+    body = _body(wizard, "opnsense", "fw.tailnet-example.ts.net")
+    checked = await wizard.client.post("/api/v1/setup/controllers/test", json=body)
+    assert checked.status_code == 200 and checked.json()["success"] is True, checked.text
+    assert [sent["host"] for sent in tested] == ["fw.tailnet-example.ts.net"]

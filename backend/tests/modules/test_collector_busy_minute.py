@@ -9,8 +9,10 @@ was dropped with a log line as the only trace. Real PostgreSQL.
 
 from __future__ import annotations
 
+import struct
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from ipaddress import ip_network
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -82,3 +84,50 @@ async def test_flows_given_up_on_are_counted_in_the_status() -> None:
     manager._snmp_receiver = manager._syslog_receiver = None
     manager._netflow_receiver = receiver
     assert manager.status()["netflow"]["dropped"] == 40
+
+
+async def test_a_count_too_large_to_store_costs_only_its_own_flow(db_session) -> None:
+    """E1156: an 8-byte counter read against a template that is no longer the exporter's fits
+    no column, and the whole minute of every exporter was lost with it."""
+
+    @asynccontextmanager
+    async def factory():
+        yield db_session
+
+    org_id = uuid4()
+
+    class _Known:
+        async def resolve(self, _source_ip: str):
+            return org_id, None
+
+    receiver = NetFlowReceiver(
+        session_factory=factory,
+        resolver=_Known(),
+        allowlist=[ip_network("192.0.2.0/24")],
+    )
+    fields = [(8, 4), (12, 4), (4, 1), (1, 8), (2, 4)]  # addresses, protocol, bytes, packets
+    template = struct.pack("!HH", 256, len(fields)) + b"".join(
+        struct.pack("!HH", *field) for field in fields
+    )
+
+    def record(octets: int) -> bytes:
+        return bytes([192, 0, 2, 1, 198, 51, 100, 1, 6]) + struct.pack("!QI", octets, 1)
+
+    def flowset(number: int, body: bytes) -> bytes:
+        return struct.pack("!HH", number, 4 + len(body)) + body
+
+    packet = (
+        struct.pack("!HHIIII", 9, 2, 1, 1_700_000_000, 1, 0)
+        + flowset(0, template)
+        + flowset(256, record(2**64 - 1) + record(700))
+    )
+
+    await receiver._handle(packet, "192.0.2.1")
+    await receiver._handle(packet, "192.0.2.2")  # another exporter, in the same minute
+    await receiver._flush()
+
+    stored = await db_session.scalars(
+        select(FlowRecord.bytes_in).where(FlowRecord.organization_id == org_id)
+    )
+    assert list(stored) == [700, 700]
+    assert receiver._pending_retry == [] and receiver._dropped_packets == 2

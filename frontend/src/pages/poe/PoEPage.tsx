@@ -29,6 +29,7 @@ import { ViewOnlyNote } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { DefaultEmptyState } from '@/components/ui/data-table';
 import { SearchBar } from '@/components/ui/search-bar';
@@ -81,6 +82,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { poeApi, getApiErrorMessage } from '@/lib/api';
+import { forgetPorts } from '@/lib/api/deviceLists';
 import { useToastHelpers } from '@/components/ui/toast';
 import { useDeviceCapabilities } from '@/hooks/useDeviceCapabilities';
 import { useConfirm } from '@/hooks';
@@ -319,6 +321,8 @@ export default function PoEPage() {
     canPoeControl,
     getDisabledReason,
     isLoading: capsLoading,
+    error: capsError,
+    refetch: refetchCaps,
   } = useDeviceCapabilities(selectedDevice);
   
   // Determine if PoE controls should be shown for this device
@@ -343,7 +347,7 @@ export default function PoEPage() {
       // The previous devicePortsApi.setPoeState path posted to
       // /devices/{id}/ports/{n}/poe, which has no backend route -> silent 404.
       await poeApi.updatePort(selectedPort.port_id, portChanges);
-      queryClient.invalidateQueries({ queryKey: ['poe-ports'] });
+      forgetPorts(queryClient);
       setPortDialogOpen(false);
       toast.success(t('PoEPage.toast.updated'));
     } catch (error) {
@@ -356,23 +360,35 @@ export default function PoEPage() {
       // poeApi.cyclePort (POST /poe/ports/{id}/reset) is the wired route; the
       // old devicePortsApi.cyclePoePort path had no backend route (404).
       await poeApi.cyclePort(portId);
-      queryClient.invalidateQueries({ queryKey: ['poe-ports'] });
+      forgetPorts(queryClient);
       toast.success(t('PoEPage.toast.reset'));
     } catch (error) {
       toast.error(t('PoEPage.toast.resetFailed'), getApiErrorMessage(error));
     }
   };
 
+  // Only ticked ports the list shows: those of another switch, or hidden by the search, were switched off unseen.
+  const shownSelection = filteredPorts.filter((port) => selectedPorts.includes(port.port_id));
+
   const handleBulkToggle = async (enabled: boolean) => {
-    if (selectedPorts.length === 0) return;
+    const chosen = shownSelection;
+    if (chosen.length === 0) return;
+    if (!enabled && !(await confirm({
+      title: t('PoEPage.ports.bulk.confirmOff.title'),
+      description: t('PoEPage.ports.bulk.confirmOff.body'),
+      count: chosen.length,
+      items: chosen.map((port) => `${port.device_name} · ${port.port_name}`),
+      confirmLabel: t('PoEPage.ports.bulk.confirmOff.action'),
+      destructive: true,
+    }))) return;
     try {
       const { data } = await poeApi.bulkUpdate({
-        port_ids: selectedPorts,
+        port_ids: chosen.map((port) => port.port_id),
         poe_enabled: enabled,
       });
-      queryClient.invalidateQueries({ queryKey: ['poe-ports'] });
+      forgetPorts(queryClient);
       // The server answers 200 with `success: false` and the reasons when a switch refused.
-      const total = selectedPorts.length;
+      const total = chosen.length;
       const updated = data?.ports_updated ?? (data?.success === false ? 0 : total);
       if (data?.success === false || updated < total) {
         toast.error(
@@ -491,7 +507,7 @@ export default function PoEPage() {
   const handlePortPoeToggle = async (port: PoEPort) => {
     try {
       await poeApi.updatePort(port.port_id, { poe_enabled: !port.poe_enabled });
-      queryClient.invalidateQueries({ queryKey: ['poe-ports'] });
+      forgetPorts(queryClient);
       toast.success(t('PoEPage.toast.updated'));
     } catch (error) {
       toast.error(t('PoEPage.toast.updateFailed'), getApiErrorMessage(error));
@@ -526,7 +542,10 @@ export default function PoEPage() {
         )}
 
         {/* Capability Warning Banner */}
-        {selectedDevice && !canPoeControl && !capsLoading && (
+        {selectedDevice && capsError && !capsLoading && (
+          <ErrorState message={t('PoEPage.capability.notRead')} onRetry={() => refetchCaps()} />
+        )}
+        {selectedDevice && !canPoeControl && !capsLoading && !capsError && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
@@ -706,7 +725,7 @@ export default function PoEPage() {
               <div className="space-y-4">
           {/* Toolbar */}
           <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:flex-nowrap">
               <SearchBar
                 value={searchQuery}
                 resultCount={filteredPorts.length}
@@ -717,7 +736,7 @@ export default function PoEPage() {
                 value={selectedDevice || 'all'}
                 onValueChange={(v) => setSelectedDevice(v === 'all' ? null : v)}
               >
-                <SelectTrigger aria-label={t('common:filterLabels.device')} className="w-48">
+                <SelectTrigger aria-label={t('common:filterLabels.device')} className="w-auto min-w-[192px] max-w-[280px]">
                   <SelectValue placeholder={t('PoEPage.ports.allDevicesPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -732,7 +751,7 @@ export default function PoEPage() {
             </div>
 
             <div className="flex items-center gap-2">
-              {bulkSelectMode && selectedPorts.length > 0 && showPoeControls && (
+              {bulkSelectMode && shownSelection.length > 0 && showPoeControls && (
                 <>
                   <Button
                     variant="outline"
@@ -741,7 +760,7 @@ export default function PoEPage() {
                     onClick={() => handleBulkToggle(true)}
                   >
                     <ToggleRight className="mr-2 h-4 w-4" />
-                    {t('PoEPage.ports.bulk.enable', { count: selectedPorts.length })}
+                    {t('PoEPage.ports.bulk.enable', { count: shownSelection.length })}
                   </Button>
                   <Button
                     variant="outline"
@@ -750,7 +769,7 @@ export default function PoEPage() {
                     onClick={() => handleBulkToggle(false)}
                   >
                     <ToggleLeft className="mr-2 h-4 w-4" />
-                    {t('PoEPage.ports.bulk.disable', { count: selectedPorts.length })}
+                    {t('PoEPage.ports.bulk.disable', { count: shownSelection.length })}
                   </Button>
                 </>
               )}
@@ -808,18 +827,12 @@ export default function PoEPage() {
                   <TableRow key={port.port_id}>
                     {bulkSelectMode && (
                       <TableCell>
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           aria-label={t('PoEPage.ports.bulk.selectPort', { port: port.port_name, device: port.device_name })}
                           checked={selectedPorts.includes(port.port_id)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedPorts([...selectedPorts, port.port_id]);
-                            } else {
-                              setSelectedPorts(selectedPorts.filter(id => id !== port.port_id));
-                            }
-                          }}
-                          className="rounded"
+                          onCheckedChange={(on) => setSelectedPorts(on === true
+                            ? [...selectedPorts, port.port_id]
+                            : selectedPorts.filter((id) => id !== port.port_id))}
                         />
                       </TableCell>
                     )}

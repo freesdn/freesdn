@@ -19,8 +19,10 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import Enum, StrEnum
 from typing import Any
 from uuid import UUID, uuid4
@@ -149,6 +151,22 @@ def _canonical_row_json(record: "AuditLogRecord") -> bytes:
         payload["chain_format"] = 2
         payload["append_sequence"] = record.append_sequence
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def _as_stored(value: Any) -> Any:
+    """``value`` with its numbers as a JSONB column gives them back.
+
+    It keeps a number as a decimal: ``-0.0`` comes back as ``0.0``, and one that Python
+    writes with an exponent (``1e+16``) as a whole number. Signed as they were passed, such
+    a row did not verify any more, and every audit write after it was refused (E1215)."""
+    if isinstance(value, float) and math.isfinite(value):
+        # The digits Python writes are what is stored; int(value) can have others.
+        return int(Decimal(repr(value))) if abs(value) >= 1e16 else value + 0.0
+    if isinstance(value, dict):
+        return {key: _as_stored(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_as_stored(item) for item in value]
+    return value
 
 
 def _compute_row_hmac(
@@ -672,7 +690,7 @@ class AuditService:
         its historical best-effort contract by catching that exception; setup
         does the same explicitly. It must never re-sign existing history.
 
-        PostgreSQL-normalized defaults, timestamps and floating-point duration
+        PostgreSQL-normalized defaults, timestamps, numbers and floating-point duration
         are applied before signing so the durable row has the same canonical
         body. An occurrence time is normalized to UTC, never moved forward.
         """
@@ -699,6 +717,8 @@ class AuditService:
             if record.tags is None:
                 record.tags = []
             self._sanitize_entry(record)
+            for column in ("changes", "previous_state", "new_state", "tags", "extra_metadata"):
+                setattr(record, column, _as_stored(getattr(record, column)))
 
             # begin_nested first flushes the caller's pending ORM state. The
             # shared chain lock and INSERT remain inside the actual savepoint;
@@ -1055,6 +1075,16 @@ class AuditService:
         )
         by_resource = {row[0]: row[1] for row in resource_result.all()}
 
+        # By actor: a user by email, a job or an agent by its name or kind. It was always
+        # empty (E962).
+        actor = func.coalesce(
+            AuditLogRecord.actor_email, AuditLogRecord.actor_name, AuditLogRecord.actor_type
+        )
+        actor_result = await self.db.execute(
+            select(actor, func.count(AuditLogRecord.id)).where(base_where).group_by(actor)
+        )
+        by_actor = {row[0]: row[1] for row in actor_result.all()}
+
         # By status
         status_result = await self.db.execute(
             select(AuditLogRecord.status, func.count(AuditLogRecord.id))
@@ -1067,7 +1097,7 @@ class AuditService:
             "total_events": total,
             "by_action": by_action,
             "by_resource_type": by_resource,
-            "by_actor": {},
+            "by_actor": by_actor,
             "by_status": by_status,
             "period": {
                 "start": start_date.isoformat(),

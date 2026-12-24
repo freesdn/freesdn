@@ -267,6 +267,7 @@ class StorageModule(BaseModule):
                 "pool_status": {"type": "string"},
                 "capacity_pct": {"type": "number"},
                 "critical_alerts": {"type": "integer"},
+                "detail": {"type": "string"},
             },
         }
 

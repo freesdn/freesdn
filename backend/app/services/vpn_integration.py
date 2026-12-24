@@ -3388,9 +3388,9 @@ class PersistentVPNService:
         connect action wrote: "connecting", with the tunnel up (lab, 2026-12-06).
 
         A disconnected record is the user's choice and is left alone, and so is one that
-        was never connected, but for a Tailscale node that is up: its Disconnect takes the
-        node down, so somebody logged in since. A browser login ends minutes after its
-        request, and nothing wrote it down when the API process that waited for it was
+        was never connected, but for a Tailscale or NetBird node that is up: its Disconnect
+        takes the node down, so somebody logged in since. A browser login ends minutes after
+        its request, and nothing wrote it down when the API process that waited for it was
         replaced. A tunnel
         that stops while the user wants it up becomes "error" (or "connecting"
         while its daemon retries) and fires the down alert; its return fires the
@@ -3412,7 +3412,7 @@ class PersistentVPNService:
                         or_(
                             VPNConnectionRecord.status.in_(("connected", "connecting", "error")),
                             and_(
-                                VPNConnectionRecord.vpn_type == "tailscale",
+                                VPNConnectionRecord.vpn_type.in_(("tailscale", "netbird")),
                                 VPNConnectionRecord.status.in_(idle),
                             ),
                         ),
@@ -3514,6 +3514,7 @@ class PersistentVPNService:
 
         from app.core.crypto import encrypt_credential
         from app.models.vpn import SiteVPNConfiguration
+        from app.services.vpn_preflight import forget_old_test
 
         data = {
             k: None if v == "" else v
@@ -3541,6 +3542,7 @@ class PersistentVPNService:
             for k, v in data.items():
                 if hasattr(config, k):
                     setattr(config, k, v)
+            forget_old_test(config)
         else:
             # organization_id was never set here, and EVERY read filters on it
             # (endpoints/vpn.py and vpn_cert_lifecycle.py both do), so a config

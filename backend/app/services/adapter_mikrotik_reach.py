@@ -39,7 +39,9 @@ first. The pages confirm every delete, so a question about one would be seen by 
 once it is off, and FreeSDN is still there, it can be deleted. For the same reason the
 delete of a firewall rule, an address list entry, a route or an entry of a bridge's VLAN
 table is refused when FreeSDN surely does not reach the router without it, and otherwise
-left to that confirmation.
+left to that confirmation. A read that fails and may work at the next try is no way past
+the refusal of an interface's, a peer's or such an entry's end: confirmed, it is refused
+until the router answers (E692, E757).
 
 Others may sign in with FreeSDN's login too, another FreeSDN say. When this host's own
 address is among those the router sees that login come from, it is the one that counts.
@@ -84,15 +86,19 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters._response_limits import ResponseTooLargeError
+from app.adapters.mikrotik import wireguard
 from app.adapters.mikrotik.adapter import _id_key, _vid_in_set
 from app.adapters.mikrotik.client import MikroTikAPIError
 from app.adapters.mikrotik.rule_clears import split_edit
+from app.adapters.wireguard_link import TunnelSide
 from app.core.url_secrets import JudgedText, reply_text
 from app.services.adapter_mikrotik_interfaces import (
     listed_row,
@@ -139,6 +145,7 @@ _BRIDGE_PORTS = "the bridge ports"
 _BRIDGE_VLANS = "the bridge VLAN entries"
 _BONDS = "the bonds"
 _PPPOE_CLIENTS = "the PPPoE clients"
+_DHCP_CLIENTS = "the DHCP clients"
 _INTERFACES = "the interfaces"
 _SESSIONS = "the open sessions"
 _SERVICES = "the services"
@@ -190,6 +197,13 @@ _OF_ITS_OWN = frozenset({"ether", "bond", "wlan", "wifi", "lte"})
 #: Those whose traffic comes in by no interface but what this looks up; ``veth`` is a
 #: container's on the router itself.
 _LOOKED_UP = _OF_ITS_OWN | {"bridge", "vlan", "pppoe-out", "veth"}
+#: Those that may add a default route of their own by a setting that is not read here.
+_MAY_ADD_A_DEFAULT = frozenset({"l2tp-out", "pptp-out", "sstp-out", "ovpn-out", "ppp-out", "lte"})
+#: The other types that ride on the interface they name, and where they are listed.
+_ON_ANOTHER = {
+    "vrrp": ("the VRRP interfaces", "/interface/vrrp"),
+    "macvlan": ("the MACVLAN interfaces", "/interface/macvlan"),
+}
 #: The mangle chains the router's own answers do not pass.
 _NOT_FOR_ANSWERS = ("prerouting", "input", "forward", "postrouting")
 
@@ -329,8 +343,10 @@ def _is_a_name(entry: dict[str, Any]) -> bool:
 
 def _stands_for(row: dict[str, Any]) -> list[str]:
     """The names an address on a list stands for. The router lists an address once, with
-    all of its names for the comment (``a.lab,b.lab``); [] for one entered by hand."""
-    return _names(_text(row.get("comment")).lower()) if _on(row.get("dynamic")) else []
+    all of its names for the comment (``a.lab,b.lab``); [] for one entered by hand. One with
+    a timeout is dynamic too, and its comment is what somebody wrote (E693)."""
+    made = _on(row.get("dynamic")) and not _text(row.get("timeout"))
+    return _names(_text(row.get("comment")).lower()) if made else []
 
 
 #: The rules a router called invalid to the end of the wait, by its controller and the
@@ -346,6 +362,10 @@ def _invalid(rules: list[dict[str, Any]] | None) -> frozenset[tuple[Any, ...]]:
         for rule in rules or ()
         if _on(rule.get("invalid")) and not _on(rule.get("disabled"))
     )
+
+
+class _TooManyRowsError(Exception):
+    """A table is too long to look through, by the router's own count of it."""
 
 
 class _Facts:
@@ -369,6 +389,8 @@ class _Facts:
         self.unread: dict[str, str] = {}
         #: Those of them the router does not let FreeSDN's login read.
         self.forbidden: set[str] = set()
+        #: What was not read and may be at the next try.
+        self.try_again: list[str] = []
         self._tables: dict[str, list[dict[str, Any]] | None] = {}
         self._on_list: dict[tuple[str, str | None, frozenset[str]], int] = {}
         self._ways: dict[str | None, tuple[str | None, str]] = {}
@@ -383,10 +405,18 @@ class _Facts:
         except Exception as exc:  # noqa: BLE001 - one more thing it cannot tell
             logger.warning("MikroTik reach check: %s not read (%s)", what, type(exc).__name__)
             self.unread[what] = what
+            code = exc.error_code if isinstance(exc, MikroTikAPIError) else None
+            refused = code is not None and 400 <= code < 500 and code not in (408, 429)
             if _NOT_PERMITTED in str(exc).lower():
                 self.forbidden.add(what)
                 rows = "who is signed in (/user/active)" if what == _SESSIONS else "them"
                 self.unread[what] = f"{what}, as the router does not let its login read {rows}"
+            elif isinstance(exc, ResponseTooLargeError):
+                self.unread[what] = f"{what} (the router's answer is too large)"
+            elif isinstance(exc, _TooManyRowsError):
+                self.unread[what] = f"{what} (more than {MOST_ROWS} rows)"
+            elif not refused:
+                self.try_again.append(what)
             return None
 
     async def rows(
@@ -403,6 +433,27 @@ class _Facts:
                     self.unread[what] = f"{what} (more than {MOST_ROWS} rows)"
                 self.unread.setdefault(what, what)
         return self._tables[what]
+
+    async def counted(
+        self, what: str, read: Callable[[], Awaitable[Any]], menu: str, *where: str
+    ) -> list[dict[str, Any]] | None:
+        """:meth:`rows` of a table that may be too long, which the router is asked first.
+        Read all the same, a full routing table took longer than a read may: a confirmed
+        change was told to try again, and that at every try (E784)."""
+
+        async def unless_too_long() -> Any:
+            try:
+                count = await self.client.count_rows(menu, *where)
+            except (MikroTikAPIError, KeyError, ValueError):
+                count = 0  # it does not count: the read says why, or gives the rows
+            if count > MOST_ROWS:
+                raise _TooManyRowsError
+            return await read()
+
+        return await self.rows(what, unless_too_long)
+
+    async def routes(self) -> list[dict[str, Any]] | None:
+        return await self.counted(_ROUTES, self.client.get_routes, "/ip/route")
 
     async def rules(self, table: str) -> list[dict[str, Any]] | None:
         """A firewall table (:data:`_MENUS`), read again while the router calls a rule that
@@ -437,7 +488,7 @@ class _Facts:
     async def ask(self, need: str) -> None:
         """Read what an answer hangs on (one of a match's ``needs``)."""
         if need in (_ROUTES, _ROUTING_RULES):
-            await self.rows(_ROUTES, self.client.get_routes)
+            await self.routes()
             rules = await self.rows(_ROUTING_RULES, self.client.get_routing_rules)
             marks = {
                 _text(r.get("routing-mark")) for r in rules or () if not _on(r.get("disabled"))
@@ -456,7 +507,8 @@ class _Facts:
             await self.rows(_LIST_MEMBERS, self.client.get_interface_list_members)
         else:
             name = need.removeprefix(_list_named(""))
-            await self.rows(need, lambda: self.client.get_firewall_address_lists(list_name=name))
+            read = partial(self.client.get_firewall_address_lists, list_name=name)
+            await self.counted(need, read, "/ip/firewall/address-list", f"list={name}")
 
     # What is not read yet is MAYBE, with the table that would tell.
 
@@ -1398,7 +1450,7 @@ async def _route_problem(facts: _Facts, change: Any, router: str | None) -> str 
 
     if change.operation == "create" and not carries(payload):
         return None
-    routes = await facts.rows(_ROUTES, facts.client.get_routes)
+    routes = await facts.routes()
     if routes is None:
         return (
             f"FreeSDN could not read {facts.unread[_ROUTES]}, so it cannot tell whether this "
@@ -1668,16 +1720,38 @@ def _ends_an_interface(change: Any) -> bool:
     return operation == "delete"
 
 
-def _would_cut(way: str, ends: str, first: str = "") -> HTTPException:
-    """The refusal to end what FreeSDN comes in by, which no confirmation answers.
-    ``first``: what makes it possible from here."""
-    return HTTPException(
-        409,
-        detail=reply_text(
-            f"{way}: {ends} would cut FreeSDN off from the router. Nothing was changed; "
-            f"{f'{first}; or ' if first else ''}make this change on the router itself"
-        ),
-    )
+class CutOffError(HTTPException):
+    """The refusal to end what FreeSDN comes in by (``way``), which no confirmation
+    answers. ``first``: what makes it possible from here."""
+
+    def __init__(self, way: str, ends: str, first: str = "") -> None:
+        self.way = way
+        super().__init__(
+            409,
+            detail=reply_text(
+                f"{way}: {ends} would cut FreeSDN off from the router. Nothing was changed; "
+                f"{f'{first}; or ' if first else ''}make this change on the router itself"
+            ),
+        )
+
+
+class NotAnsweredError(HTTPException):
+    """The refusal of a confirmed end of a peer, an interface or an entry of a bridge's VLAN
+    table while a read fails (``unread``) that tells whether FreeSDN surely comes in by it.
+    That is refused when it is known, so a failed read is no way past it (E692, E757). What
+    the router does not let FreeSDN's login read is, and so is an answer too large to take:
+    no other try would tell."""
+
+    def __init__(self, unread: Sequence[str] = ()) -> None:
+        what = ", ".join(dict.fromkeys(unread)) or "what it needs from the router"
+        super().__init__(
+            409,
+            detail=reply_text(
+                f"FreeSDN could not read {what}, so it cannot rule out that this surely cuts "
+                "it off. Nothing was changed; try again, or make this change on the router "
+                "itself"
+            ),
+        )
 
 
 def _one_of_them(ways: list[str]) -> str:
@@ -1686,6 +1760,17 @@ def _one_of_them(ways: list[str]) -> str:
         f"{ways[0]}, and FreeSDN could not tell which of the addresses its login comes from "
         "is its own"
     )
+
+
+def _starts_an_interface(change: Any) -> bool:
+    """Whether the change may switch an interface on."""
+    payload: dict[str, Any] = change.payload or {}
+    if change.feature not in _INTERFACE_MENUS or not change.target_id:
+        return False
+    if change.feature == _INTERFACE_TOGGLE:
+        return _on(payload.get("enabled"))
+    off = _text(payload.get("disabled")).lower()
+    return change.operation == "update" and off in ("false", "no")
 
 
 def _name_of(change: Any, facts: _Facts | None = None) -> str:
@@ -1850,7 +1935,7 @@ async def _rule_delete_problem(facts: _Facts, change: Any, router: str | None) -
                     cut[source] = f"{why} once {gone}{shared}"
     if len(cut) < len(facts.sources):
         return None
-    raise _would_cut(next(iter(cut.values())), "deleting it", first)
+    raise CutOffError(next(iter(cut.values())), "deleting it", first)
 
 
 def _names_list(rules: list[dict[str, Any]], name: str) -> bool:
@@ -1885,7 +1970,7 @@ async def _route_delete_problem(facts: _Facts, change: Any, router: str | None) 
         ]
         if others or not any(route is row for route in _best_routes(routes, source)):
             return None
-    raise _would_cut(
+    raise CutOffError(
         f"the router answers FreeSDN at {facts.sources[0]} by the route to {_destination(row)} "
         f"by {_text(row.get('gateway'))}, and has no other one for it",
         "deleting it",
@@ -1931,7 +2016,7 @@ async def _peer_end_problem(facts: _Facts, change: Any) -> str | None:
             f"which way that reaches this router, because {facts.why(source)}"
         )
     if len(surely) == len(facts.sources):
-        raise _would_cut(surely[0], ends)
+        raise CutOffError(surely[0], ends)
     return _one_of_them(surely) if surely else doubt
 
 
@@ -1983,7 +2068,11 @@ async def _peer_problem(facts: _Facts, change: Any, router: str | None) -> str |
             still = interface == way and _peer_reach(facts, new, source) > others
             if still and changed == {"allowed-address"}:
                 continue
-            return f"FreeSDN at {source} reaches this router through {name}"
+            allowed = {**row, "allowed-address": new.get("allowed-address")}
+            lost = ""
+            if _peer_reach(facts, allowed, source) <= others:
+                lost = ", which does not carry it with the new allowed addresses"
+            return f"FreeSDN at {source} reaches this router through {name}{lost}"
         if interface == way and _peer_reach(facts, new, source) >= max(others, 0):
             return (
                 f"FreeSDN at {source} reaches this router through {way}, and {name} "
@@ -2065,6 +2154,96 @@ async def _pppoe_problem(facts: _Facts, change: Any, router: str | None) -> str 
     return problem and f"{problem}: the router adds it once the line of this PPPoE client is up"
 
 
+async def _start_problem(facts: _Facts, change: Any, router: str | None) -> str | None:
+    """An interface switched on, and with it what rides on it: its addresses, the routes by
+    it and a default route of its own come back, and each may take the answers to FreeSDN
+    over as one made by hand may (E713). What a lease or a routing protocol brings is not
+    known before."""
+    if _version(router) == 6:
+        return None
+    table, read, what = _INTERFACE_MENUS[change.feature]
+    rows = await facts.rows(table, getattr(facts.client, read))
+    if rows is None:
+        return (
+            f"FreeSDN could not read {facts.unread[table]}, so it cannot tell which routes "
+            "switching this one on brings back"
+        )
+    row = _listed(rows, change.target_id, what)
+    if not _on(row.get("disabled")):
+        return None  # it is on
+    name = _text(row.get("name"))
+    above = await _carried_by(facts, name)
+    if above is None:
+        return f"FreeSDN could not tell which routes switching {name} on brings back"
+    interfaces = {_text(i.get("name")): i for i in facts.table(_INTERFACES) or ()}
+    up = {i for i in above if i == name or not _on(interfaces.get(i, {}).get("disabled"))}
+
+    await facts.ask(_ROUTES)
+    held = await facts.rows("the addresses", facts.client.get_ip_addresses)
+    for menu in ("the addresses", _ROUTES):
+        if facts.table(menu) is None:
+            return (
+                f"FreeSDN could not read {facts.unread[menu]}, so it cannot tell which routes "
+                f"switching {name} on brings back"
+            )
+    addresses = [
+        a for a in held or () if _text(a.get("interface")) in up and not _on(a.get("disabled"))
+    ]
+    made = [(_IP_ADDRESS, address) for address in addresses]
+    # The other end of a point to point address is its ``network``, outside the address.
+    networks = [_text(a.get(key)) for a in addresses for key in ("address", "network")]
+    networks = [network for network in networks if network]
+    waiting = [r for r in facts.table(_ROUTES) or () if not (_active(r) or _on(r.get("disabled")))]
+    while waiting:
+        hops = {hop for route in waiting for hop in _names(route.get("gateway"))}
+        reached = {
+            hop
+            for hop in hops
+            if hop.rpartition("%")[2] in up
+            or (_version(hop) == 4 and any(_address_matches(n, hop) == YES for n in networks))
+        }
+        back = [r for r in waiting if not reached.isdisjoint(_names(r.get("gateway")))]
+        if not back:
+            break
+        made += [(_ROUTE, route) for route in back]
+        # The gateway of another may be reached by one of these.
+        networks = [_destination(route) for route in back]
+        waiting = [r for r in waiting if reached.isdisjoint(_names(r.get("gateway")))]
+
+    def default(interface: str, distance: str) -> tuple[str, dict[str, Any]]:
+        route = {"dst-address": "0.0.0.0/0", "gateway": interface, "distance": distance}
+        return _ROUTE, route
+
+    kinds = {i: _text(interfaces.get(i, {}).get("type")) for i in sorted(up)}
+    made += [default(i, "1") for i, kind in kinds.items() if kind in _MAY_ADD_A_DEFAULT]
+    if "pppoe-out" in kinds.values():
+        lines = await facts.rows(_PPPOE_CLIENTS, facts.client.get_pppoe_clients)
+        if lines is None:
+            made += [default(i, "1") for i, kind in kinds.items() if kind == "pppoe-out"]
+        for line in lines or ():
+            distance = _adds_a_default({**line, "disabled": "false"})
+            if distance and _text(line.get("name")) in up:
+                made.append(default(_text(line.get("name")), distance))
+    leases = await facts.rows(_DHCP_CLIENTS, lambda: facts.client.get("/ip/dhcp-client"))
+    if leases is None:  # one on it may add a default route, as they do unless told not to
+        made.append(default(name, "1"))
+    for lease in leases or ():
+        adds = _text(lease.get("add-default-route")).lower() not in ("no", "false")
+        if adds and _text(lease.get("interface")) in up and not _on(lease.get("disabled")):
+            made.append(
+                default(
+                    _text(lease.get("interface")), _text(lease.get("default-route-distance")) or "1"
+                )
+            )
+    for kind, payload in made:
+        write = DirectWrite(change.controller_id, kind, "create", None, payload)
+        judge = _address_problem if kind == _IP_ADDRESS else _route_problem
+        problem = await judge(facts, write, router)
+        if problem is not None:
+            return f"{problem}: that may come up with {name}"
+    return None
+
+
 def _has(interfaces: list[dict[str, Any]] | None, kind: str) -> bool:
     return any(_text(row.get("type")) == kind for row in interfaces or ())
 
@@ -2106,25 +2285,31 @@ async def _way_in(
 
 async def _rides(facts: _Facts) -> tuple[list[tuple[str, str]], set[str]] | None:
     """Which interface the traffic of another comes in by, lower and upper: the port of a
-    bridge or a bond and that, what a VLAN or a PPPoE client is on and that. Then the
-    ports. None when this cannot tell."""
+    bridge or a bond and that, what a VLAN, a PPPoE client, a VRRP or a MACVLAN interface is
+    on and that. Then the ports. None when this cannot tell."""
     riders = await _riders(facts)
     ports = await facts.rows(_BRIDGE_PORTS, facts.client.get_bridge_ports)
     bonds: list[dict[str, Any]] | None = []
     if _has(facts.table(_INTERFACES), "bond"):
         bonds = await facts.rows(_BONDS, facts.client.get_bonding_interfaces)
-    if riders is None or ports is None or bonds is None:
+    others: list[dict[str, Any]] | None = []
+    for kind, (what, menu) in _ON_ANOTHER.items():
+        if others is not None and _has(facts.table(_INTERFACES), kind):
+            more = await facts.rows(what, partial(facts.client.get, menu))
+            others = None if more is None else others + more
+    if riders is None or ports is None or bonds is None or others is None:
         return None
     port_of = [(_text(port.get("interface")), _text(port.get("bridge"))) for port in ports]
     port_of += [(port, _text(b.get("name"))) for b in bonds for port in _names(b.get("slaves"))]
     rides = [*port_of, *((_text(row.get("interface")), upper) for upper, row in riders.items())]
+    rides += [(_text(row.get("interface")), _text(row.get("name"))) for row in others]
     return rides, {port for port, _ in port_of}
 
 
 async def _carried_by(facts: _Facts, name: str) -> set[str] | None:
     """The interfaces whose traffic may pass the interface ``name``: itself, the bridge or
-    the bond it is a port of, the VLANs and PPPoE clients on any of them, and so on up.
-    None when this cannot tell, as for a port of something else."""
+    the bond it is a port of, the VLANs, PPPoE clients, VRRP and MACVLAN interfaces on any
+    of them, and so on up. None when this cannot tell, as for a port of something else."""
     known = await _rides(facts)
     interfaces = facts.table(_INTERFACES)
     if known is None or interfaces is None:
@@ -2248,7 +2433,7 @@ async def _interface_problem(facts: _Facts, change: Any, router: str | None) -> 
             )
     if surely:
         if len(surely) == len(facts.sources):
-            raise _would_cut(surely[0], ends)
+            raise CutOffError(surely[0], ends)
         doubt = _one_of_them(surely)
     if not does and (doubt is not None or isinstance(change, DirectWrite)):
         # What the applier refuses is not asked about first, nor told to be switched off. A
@@ -2355,7 +2540,21 @@ async def _bridge_vlan_delete_problem(facts: _Facts, change: Any, router: str | 
             f"FreeSDN at {source} reaches this router by the bridge {name}, VLAN {tag}, and "
             f"this entry (VLAN {ids}) is what lets that VLAN in there"
         )
-    raise _would_cut(cut[0], "deleting it")
+    raise CutOffError(cut[0], "deleting it")
+
+
+async def _entry_delete_doubt(facts: _Facts, change: Any, router: str | None) -> str | None:
+    """Whether the staged delete of an entry in a bridge's VLAN table may take FreeSDN's way
+    in, asked where a read failed: :func:`_bridge_vlan_delete_problem` says only what is
+    sure."""
+    rows = facts.table(_BRIDGE_VLANS)
+    if rows is None:
+        return "FreeSDN could not read what this entry is for"
+    row = _row_of(rows, change.target_id)
+    if not row or _on(row.get("disabled")):
+        return None
+    entry = DirectWrite(change.controller_id, _BRIDGE_VLAN, "delete", change.target_id, row)
+    return await _bridge_problem(facts, entry, router)
 
 
 # ── Asking ───────────────────────────────────────────────────────────
@@ -2375,14 +2574,76 @@ class DirectWrite:
     done: tuple[str, ...] = ()
 
 
-async def tunnel_side_writes(client: Any, controller_id: UUID, name: str) -> list[DirectWrite]:
-    """What goes when the side ``name`` of a site-to-site tunnel is removed, and first of all
-    when it is pushed again (``MikroTikAdapter._remove_wireguard_side``): the peers on its
-    interface or marked with it, then the interface."""
-    peers, tunnels = await client.get_wireguard_peers(), await client.get_wireguard_interfaces()
-    gone = [(_PEER, row) for row in peers if name in (row.get("interface"), row.get("comment"))]
-    gone += [(_TUNNEL, row) for row in tunnels if row.get("name") == name]
-    return [DirectWrite(controller_id, kind, "delete", _text(row.get(".id"))) for kind, row in gone]
+class TunnelRows:
+    """A router's WireGuard peers and interfaces, for what is asked about one side ``name`` of
+    a site-to-site tunnel there. The interfaces' private keys are among them: no key goes
+    into a :class:`DirectWrite`."""
+
+    def __init__(self, controller_id: UUID, name: str, peers: Any, tunnels: Any) -> None:
+        self.controller_id, self.name = controller_id, name
+        self._peers: list[dict[str, Any]] = peers
+        self._on_it = [row for row in peers if row.get("interface") == name]
+        self._interface = next((row for row in tunnels if row.get("name") == name), None)
+
+    @classmethod
+    async def read(cls, client: Any, controller_id: UUID, name: str) -> TunnelRows:
+        """The request, and the tunnel's row, wait for this no longer than for the check
+        itself (E785)."""
+        async with asyncio.timeout(CHECK_SECONDS):
+            peers = await client.get_wireguard_peers()
+            return cls(controller_id, name, peers, await client.get_wireguard_interfaces())
+
+    def _write(
+        self, feature: str, operation: str, row: dict[str, Any], payload: dict[str, Any]
+    ) -> DirectWrite:
+        rid = _text(row.get(".id")) or None
+        return DirectWrite(self.controller_id, feature, operation, rid, payload)
+
+    def ends(self) -> list[DirectWrite]:
+        """What goes when the side is removed (``MikroTikAdapter._remove_wireguard_side``):
+        the peers on its interface or marked with it, then the interface."""
+        marked = [r for r in self._peers if self.name in (r.get("interface"), r.get("comment"))]
+        gone = [self._write(_PEER, "delete", row, {}) for row in marked]
+        if self._interface is not None:
+            gone.append(self._write(_TUNNEL, "delete", self._interface, {}))
+        return gone
+
+    def touched(self, own: Any) -> list[DirectWrite]:
+        """The peers that lose their connection when the tunnel changes, if only for a
+        while, as what ends them: the side's own, and with another key for the interface than
+        ``own`` those added by hand as well. The interface and its addresses stay."""
+        if self._interface is None:
+            return []
+        rows = self._on_it
+        if self._interface.get("public-key") == own:
+            rows = [row for row in rows if row.get("comment") == self.name] or rows
+        return [self._write(_PEER, "delete", row, {}) for row in rows]
+
+    def has_keys(self, other: Any, own: Any) -> bool:
+        """Whether the side has these public keys, the other side's and its own."""
+        return (
+            bool(other and own)
+            and self._interface is not None
+            and self._interface.get("public-key") == own
+            and any(row.get("public-key") == other for row in self._on_it)
+        )
+
+    def edits(self, side: TunnelSide) -> list[DirectWrite] | None:
+        """What a push of ``side`` changes there (``MikroTikAdapter._change_side``); None: the
+        side is made new. ``OwnPeerError``: that push is refused."""
+        if self._interface is None:
+            return None
+        peer = wireguard.own_peer(self._on_it, side)
+        edits = []
+        if peer is None:
+            edits.append(self._write(_PEER, "create", {}, dict(wireguard.peer_body(side))))
+        elif change := wireguard.peer_change(peer, side):
+            edits.append(self._write(_PEER, "update", peer, dict(change)))
+        if change := wireguard.interface_change(self._interface, side):
+            if "private-key" in change:
+                change["private-key"] = "another one"
+            edits.append(self._write(_TUNNEL, "update", self._interface, dict(change)))
+        return edits
 
 
 async def vlan_delete_writes(client: Any, controller_id: UUID, tag: int) -> list[DirectWrite]:
@@ -2395,9 +2656,9 @@ async def vlan_delete_writes(client: Any, controller_id: UUID, tag: int) -> list
         if _vid_in_set(tag, _text(row.get("vlan-ids")))
     ]
     if entries:
-        # Taken away, an entry decides what it decides when made.
         table = {"bridge": _text(entries[0].get("bridge")), "vlan-ids": str(tag)}
-        entry = DirectWrite(controller_id, _BRIDGE_VLAN, "create", None, table)
+        rid = _text(entries[0].get(".id"))
+        entry = DirectWrite(controller_id, _BRIDGE_VLAN, "delete", rid, table)
         return [entry] if len(entries) == 1 else []
     rows = [r for r in await client.get_vlan_interfaces() if _text(r.get("vlan-id")) == str(tag)]
     interface = [DirectWrite(controller_id, _VLAN, "delete", _text(r.get(".id"))) for r in rows]
@@ -2499,8 +2760,10 @@ def looks_at_the_router(change: Any, *, confirmed: bool) -> bool:
         return True
     if change.operation == "delete" and change.feature in _DELETES:
         return True
+    if confirmed:
+        return False
     judged = (change.feature or "", change.operation or "") in _JUDGES
-    return judged and not confirmed and not _harmless(change)
+    return (judged and not _harmless(change)) or _starts_an_interface(change)
 
 
 def _refused_in_doubt(change: Any) -> bool:
@@ -2512,6 +2775,13 @@ def _refused_in_doubt(change: Any) -> bool:
         and change.feature not in _DELETES
         and not isinstance(change, DirectWrite)
     )
+
+
+def _ends_its_way(change: Any) -> bool:
+    """Whether the change ends a peer, an interface or an entry of a bridge's VLAN table,
+    which is refused when FreeSDN surely comes in by it."""
+    entry: bool = change.feature == _BRIDGE_VLAN and change.operation == "delete"
+    return entry or _ends_a_peer(change) or _ends_an_interface(change)
 
 
 def in_one_text(doubts: Sequence[str]) -> str:
@@ -2540,26 +2810,31 @@ async def _in_time(
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 - what it cannot read it cannot rule out
-        change = changes[0]
-        logger.warning(
-            "MikroTik reach check of change %s (%s) failed",
-            getattr(change, "id", None),
-            change.feature,
-            exc_info=True,
+        failed = exc
+    # Answered here, not above: with the timeout as its context a refusal reads as a write
+    # whose answer was lost, and none was sent.
+    change = changes[0]
+    logger.warning(
+        "MikroTik reach check of change %s (%s) failed",
+        getattr(change, "id", None),
+        change.feature,
+        exc_info=failed,
+    )
+    if _refused_in_doubt(change):
+        raise _not_deleted(
+            "FreeSDN could not read what it needs from the router, so it cannot tell "
+            "whether it comes in by this",
+            _name_of(change),
         )
-        if _refused_in_doubt(change):
-            raise _not_deleted(
-                "FreeSDN could not read what it needs from the router, so it cannot tell "
-                "whether it comes in by this",
-                _name_of(change),
-            ) from None
-        if confirmed:
-            return []  # it was asked about
-        return [
-            f"the router did not answer FreeSDN's questions within {CHECK_SECONDS:g} seconds"
-            if isinstance(exc, TimeoutError)
-            else "FreeSDN could not read from the router whether it does"
-        ]
+    if confirmed and any(map(_ends_its_way, changes)):
+        raise NotAnsweredError()
+    if confirmed:
+        return []  # it was asked about
+    return [
+        f"the router did not answer FreeSDN's questions within {CHECK_SECONDS:g} seconds"
+        if isinstance(failed, TimeoutError)
+        else "FreeSDN could not read from the router whether it does"
+    ]
 
 
 async def ask_before_cutting_off(db: AsyncSession, change: Any, *, confirmed: bool) -> None:
@@ -2600,7 +2875,8 @@ async def ask_before_cutting_off(db: AsyncSession, change: Any, *, confirmed: bo
             f"{change.feature} ({change.operation}) could cut FreeSDN off from this "
             f"router: {in_one_text(doubts)}. Nothing was changed; re-apply the change with "
             "confirmed=true to proceed"
-        )
+        ),
+        confirm_with="confirmed",
     )
 
 
@@ -2641,14 +2917,23 @@ async def _doubt(facts: _Facts, change: Any, router: str | None, *, confirmed: b
         judge = (
             _DELETES[change.feature]
             if change.operation == "delete"
-            else _JUDGES[change.feature, change.operation]
+            else _JUDGES.get((change.feature, change.operation))
         )
-        table, doubt = "", await judge(facts, change, router)
+        table, doubt = "", None if judge is None else await judge(facts, change, router)
         if judge is _rule_delete_problem and isinstance(change, DirectWrite) and not confirmed:
             # No typed confirmation comes with it, as with a staged delete.
             doubt = await _rule_problem(facts, change, router)
+        if judge is _bridge_vlan_delete_problem and isinstance(change, DirectWrite):
+            # Nor with this one. Taken away, an entry decides what it decides when made.
+            doubt = await _bridge_problem(facts, change, router)
+        elif judge is _bridge_vlan_delete_problem and confirmed and facts.try_again:
+            doubt = await _entry_delete_doubt(facts, change, router)
     if doubt is not None and _refused_in_doubt(change):
         raise _not_deleted(doubt, _name_of(change, facts), facts, table)
+    if doubt is not None and confirmed and facts.try_again and _ends_its_way(change):
+        raise NotAnsweredError(facts.try_again)
+    if doubt is None and not confirmed and _starts_an_interface(change):
+        doubt = await _start_problem(facts, change, router)
     return None if confirmed else doubt
 
 

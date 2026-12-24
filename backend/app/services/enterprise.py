@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, and_, select, update
+from sqlalchemy import CursorResult, String, and_, func, literal, or_, select, update
+from sqlalchemy import cast as cast_to
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redaction import redact_secrets
@@ -746,6 +748,13 @@ def left_out_count(job: BulkOperation) -> int:
     return int(run_state(job).get("left_out", 0))
 
 
+#: A run that ended in the middle may have sent a command without storing its result (E1109).
+MAY_HAVE_BEEN_REACHED = (
+    "One of the devices without a result may have received the command: check them before "
+    "you start it again"
+)
+
+
 def _next_run(job: BulkOperation) -> int:
     return int(run_state(job).get("next", 0))
 
@@ -765,17 +774,23 @@ class BulkOperationService:
         operation: str,
         target: dict[str, Any],
         device_ids: list[UUID],
+        site_ids: Iterable[UUID] = (),
         config: dict[str, Any] | None = None,
         rollout_strategy: dict[str, Any] | None = None,
         triggered_by: UUID | None = None,
     ) -> BulkOperation:
         """Create a new bulk operation job record for ``device_ids``: the devices the
-        submitter's permission was checked for are the ones the job acts on."""
+        submitter's permission was checked for are the ones the job acts on.
+
+        ``site_ids``: the sites it was checked at; they decide who sees and cancels it."""
+        state = {"device_ids": [str(d) for d in device_ids]}
+        if sites := sorted(str(s) for s in site_ids):
+            state["site_ids"] = sites
         job = BulkOperation(
             organization_id=organization_id,
             operation=operation,
             status=BulkOperationStatus.PENDING,
-            target={**target, RUN_STATE: {"device_ids": [str(d) for d in device_ids]}},
+            target={**target, RUN_STATE: state},
             config=config,
             rollout_strategy=rollout_strategy,
             devices_total=len(device_ids),
@@ -798,16 +813,49 @@ class BulkOperationService:
         result = await self.db.execute(select(BulkOperation).where(BulkOperation.id == job_id))
         return result.scalar_one_or_none()
 
+    async def job_site_ids(self, job: BulkOperation) -> set[UUID]:
+        """The sites the submitter needed the permission on. A job stored by a version
+        that did not keep them has those its devices are at now; none when FreeSDN does
+        not know every one of them."""
+        state = run_state(job)
+        if "site_ids" in state:
+            return {UUID(site_id) for site_id in state["site_ids"]}
+        device_ids = {UUID(device_id) for device_id in state.get("device_ids", [])}
+        # freesdn:include-deleted
+        found = await self.db.execute(
+            select(Device.id, Device.site_id).where(Device.id.in_(device_ids))
+        )
+        sites = dict(found.tuples().all())
+        return set(sites.values()) if sites.keys() == device_ids else set()
+
     async def list_jobs(
         self,
         organization_id: UUID,
         status_filter: str | None = None,
         limit: int = 50,
+        site_ids: set[UUID] | None = None,
     ) -> Sequence[BulkOperation]:
-        """List bulk operations for an organization."""
+        """List bulk operations for an organization. ``site_ids``: only the jobs whose
+        sites (:meth:`job_site_ids`) are all among these (None: every job)."""
         conditions = [BulkOperation.organization_id == organization_id]
         if status_filter:
             conditions.append(BulkOperation.status == status_filter)
+        if site_ids is not None:
+            state = BulkOperation.target[RUN_STATE]
+            # freesdn:include-deleted
+            reached = select(func.jsonb_agg(cast_to(Device.id, String))).where(
+                Device.site_id.in_(site_ids)
+            )
+            conditions.append(
+                or_(
+                    state["site_ids"].contained_by([str(s) for s in site_ids]),
+                    and_(
+                        state["site_ids"].is_(None),
+                        state["device_ids"] != literal([], JSONB),
+                        state["device_ids"].contained_by(reached.scalar_subquery()),
+                    ),
+                )
+            )
 
         result = await self.db.execute(
             select(BulkOperation)
@@ -868,27 +916,36 @@ class BulkOperationService:
         )
         return bool(status == BulkOperationStatus.RUNNING)
 
-    async def fail_abandoned(self, older_than: timedelta) -> int:
+    async def fail_abandoned(self, older_than: timedelta, not_started_for: timedelta) -> int:
         """Fail running jobs nothing has touched for ``older_than``: the worker died, or
-        the message of the next run was lost. Returns how many."""
-        result = await self.db.execute(
-            update(BulkOperation)
-            .where(
+        the message of the next run was lost. And jobs that wait for a worker for
+        ``not_started_for``: the server ended before it told the queue. Should a message
+        arrive after that, :meth:`claim_run` starts nothing. Returns how many."""
+        now = datetime.now(UTC)
+        abandoned = (
+            (
                 BulkOperation.status == BulkOperationStatus.RUNNING,
-                BulkOperation.updated_at < datetime.now(UTC) - older_than,
-            )
-            .values(
-                status=BulkOperationStatus.FAILED,
-                completed_at=datetime.now(UTC),
-                error_message=(
-                    "Stopped before it finished: the worker that ran it went away. "
-                    "The devices without a result were not reached"
-                ),
-            )
-            .execution_options(synchronize_session=False)
+                BulkOperation.updated_at < now - older_than,
+                "Stopped before it finished: the worker that ran it went away. "
+                + MAY_HAVE_BEEN_REACHED,
+            ),
+            (
+                BulkOperation.status == BulkOperationStatus.PENDING,
+                BulkOperation.created_at < now - not_started_for,
+                "No worker took it in time. No device was contacted; start it again",
+            ),
         )
+        failed = 0
+        for status, since, reason in abandoned:
+            result = await self.db.execute(
+                update(BulkOperation)
+                .where(status, since)
+                .values(status=BulkOperationStatus.FAILED, completed_at=now, error_message=reason)
+                .execution_options(synchronize_session=False)
+            )
+            failed += int(cast(CursorResult[Any], result).rowcount or 0)
         await self.db.commit()
-        return int(cast(CursorResult[Any], result).rowcount or 0)
+        return failed
 
     async def record_device_result(
         self,
@@ -956,6 +1013,27 @@ class BulkOperationService:
             job.devices_failed,
         )
         return job
+
+    async def close_unqueued(self, job: BulkOperation) -> bool:
+        """End a job the broker did not take, with the reason: it read "pending" for good,
+        and no worker was ever told about it (E1110). False when it is not pending any more:
+        the broker had taken it, only its answer was lost, and a worker has the job."""
+        closed = await self.db.execute(
+            update(BulkOperation)
+            .where(BulkOperation.id == job.id, BulkOperation.status == BulkOperationStatus.PENDING)
+            .values(
+                status=BulkOperationStatus.FAILED,
+                completed_at=datetime.now(UTC),
+                error_message=(
+                    "It could not be queued: the task queue did not answer. No device was "
+                    "contacted; start it again"
+                ),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await self.db.commit()
+        await self.db.refresh(job)
+        return bool(cast(CursorResult[Any], closed).rowcount)
 
     async def cancel_job(self, job: BulkOperation) -> BulkOperation:
         """Cancel a pending or running job."""

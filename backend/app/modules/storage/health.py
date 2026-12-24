@@ -86,6 +86,20 @@ def _alert_id(alert: dict[str, Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def pool_space(pool: Any, datasets: list[Any]) -> tuple[int, int, int]:
+    """A pool's size, used and free bytes as its data sees them.
+
+    ``pool.query`` gives the raw numbers of the disks, on a RAIDZ pool with the parity
+    in them: three 4 TB disks in RAIDZ1 read as 12 TB, with 12 TB free (E900). The pool's
+    root dataset, which has the pool's name, gives what can be stored. The raw numbers
+    stand when it was not read.
+    """
+    root = next((d.usage for d in datasets if d.name == pool.name), None)
+    if root is None or root.used_bytes + root.available_bytes <= 0:
+        return pool.usage.size, pool.usage.allocated, pool.usage.free
+    return root.used_bytes + root.available_bytes, root.used_bytes, root.available_bytes
+
+
 def summarize_health(
     pools: list[Any],
     alerts: list[dict[str, Any]] | None,

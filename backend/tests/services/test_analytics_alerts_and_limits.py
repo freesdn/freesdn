@@ -13,10 +13,11 @@ from typing import Any
 from uuid import uuid4
 
 import pytest_asyncio
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 
 from app.db.session import get_logdb_celery_factory
 from app.models.analytics import AlertStatus, AnalyticsAlert, MetricDataPoint
+from app.models.core import Organization
 from app.services.analytics import PersistentAnalyticsService
 from app.tasks.analytics import _open_threshold_series
 from tests.tasks.test_metric_thresholds_per_series import _ensure_metric_table
@@ -99,6 +100,48 @@ async def test_a_query_over_its_limit_keeps_the_newest_points(readings):
 
     assert [row["value"]["value"] for row in rows] == [7.0, 8.0, 9.0]
     assert [row["timestamp"] for row in rows] == sorted(row["timestamp"] for row in rows)
+
+
+async def test_a_percentile_is_not_the_average(readings):
+    """E1162: the API offers p50 to p99 and answered each of them with the average."""
+    asked = {}
+    async with get_logdb_celery_factory()() as logdb:
+        # TimescaleDB's, which the test database does not have; never committed. All ten
+        # readings fall into one bucket.
+        await logdb.execute(
+            text(
+                "CREATE FUNCTION time_bucket(interval, timestamptz) RETURNS timestamptz "
+                "LANGUAGE sql AS $$ SELECT TIMESTAMPTZ '2000-01-01' $$"
+            )
+        )
+        for name in ("avg", "p50", "p90", "p95", "p99", "max"):
+            [row] = await PersistentAnalyticsService.query_metrics(
+                logdb, readings, granularity="1h", aggregation=name
+            )
+            asked[name] = round(row["value"]["value"], 2)
+        await logdb.rollback()
+
+    assert asked == {"avg": 4.5, "p50": 4.5, "p90": 8.1, "p95": 8.55, "p99": 8.91, "max": 9.0}
+
+
+async def test_a_critical_alert_is_the_first_of_the_top_issues(db_session):
+    """E1163: ordered by the word, "warning" came first and "critical" last: five warnings
+    were the five top issues, and the critical alert was not among them."""
+    org = Organization(name="Top issues", slug="top-" + uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    for n, severity in enumerate(["critical", *["warning"] * 6, "info"]):
+        alert = _alert("cpu", AlertStatus.ACTIVE, triggered=10 - n)  # the critical one is oldest
+        alert.severity, alert.title, alert.organization_id = severity, f"{severity} {n}", org.id
+        db_session.add(alert)
+    await db_session.flush()
+
+    summary = await PersistentAnalyticsService.get_dashboard_summary(
+        db_session, organization_id=org.id
+    )
+
+    first, second = [issue["severity"] for issue in summary["top_issues"]][:2]
+    assert (first, second) == ("critical", "warning")
 
 
 async def test_the_bucketed_query_asks_for_the_newest_too():

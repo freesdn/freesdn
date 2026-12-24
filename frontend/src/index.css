@@ -20,6 +20,16 @@
   }
 }
 
+/* The notices have their distance inside, and scroll: up to the top of the screen, not past it. */
+.demo-mode .toast-stack {
+  --demo-banner: 4.25rem;
+  bottom: var(--demo-banner);
+  max-height: calc(100dvh - var(--demo-banner));
+  @media (width >= 640px) {
+    --demo-banner: 2.75rem;
+  }
+}
+
 /* Source detection (replaces content[] in tailwind.config.ts) */
 @source './**/*.{js,ts,jsx,tsx}';
 @source '../index.html';

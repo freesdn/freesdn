@@ -30,6 +30,7 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -181,13 +182,11 @@ export function RunScanDialog({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{t('RunScanDialog.title', { agentName })}</DialogTitle>
+          {!activeTaskId && <DialogDescription>{t('RunScanDialog.form.intro')}</DialogDescription>}
         </DialogHeader>
 
         {!activeTaskId ? (
           <div className="space-y-3 pt-2">
-            <div className="text-xs text-muted-foreground">
-              {t('RunScanDialog.form.intro')}
-            </div>
             <div>
               <Label htmlFor="scan-type">{t('RunScanDialog.form.scanTypeLabel')}</Label>
               <Select value={scanType} onValueChange={setScanType}>

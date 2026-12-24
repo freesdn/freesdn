@@ -31,16 +31,25 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 # NOTE(C2): Per-packet DB lookups would tank ingest. Cache resolution
 # with a 60s TTL. Misses are cached too (as None) so a flood of unknown
-# sources can't hammer the DB.
+# sources can't hammer the DB. A lookup that failed is no miss: the answer from before it
+# holds, and it is not repeated for a few seconds, since every packet that waits for the
+# database is a task (NetFlow has no limit on them).
 
 _RESOLVER_TTL_SECONDS = 60.0
+_RETRY_SECONDS = 5.0
+
+
+class _LookupFailed(Exception):
+    """The database did not say whose address it is."""
 
 
 class SourceResolver:
     """Resolve a source IP to (organization_id, device_id) via Device.ip_address.
 
     Lookup chain: Device.ip_address == source_ip → Device.site → Site.organization_id.
-    Caches both hits and misses for ``_RESOLVER_TTL_SECONDS``.
+    Caches both hits and misses for ``_RESOLVER_TTL_SECONDS``. A database error is
+    neither: kept as a miss, it dropped a known device's records for a minute (E1155).
+    ``unanswered`` has the addresses that no lookup has succeeded for yet.
 
     Private addresses repeat from site to site. One that devices of several sites have
     belongs to none of them: whoever sees the one device would read what the other sends.
@@ -49,8 +58,10 @@ class SourceResolver:
 
     def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
         self._session_factory = session_factory
+        # Until when an answer holds, and the answer.
         self._cache: dict[tuple[Any, ...], tuple[float, tuple[UUID, UUID] | None]] = {}
         self.ambiguous: dict[str, int] = {}
+        self.unanswered: set[str] = set()
 
     async def resolve(
         self,
@@ -63,15 +74,26 @@ class SourceResolver:
         now = time.monotonic()
         key = (source_ip, organization_id, site_id)
         entry = self._cache.get(key)
-        if entry is not None and now - entry[0] < _RESOLVER_TTL_SECONDS:
+        if entry is not None and now < entry[0]:
             value = entry[1]
         else:
-            value = await self._lookup(source_ip, organization_id, site_id)
-            self._cache[key] = (now, value)
+            if entry is not None:
+                # The packets that come in meanwhile go by the last answer.
+                self._cache[key] = (now + _RETRY_SECONDS, entry[1])
+            try:
+                value = await self._lookup(source_ip, organization_id, site_id)
+                self._cache[key] = (now + _RESOLVER_TTL_SECONDS, value)
+                self.unanswered.discard(source_ip)
+            except _LookupFailed:
+                if key not in self._cache:
+                    self.unanswered.add(source_ip)
+                value = self._cache.get(key, (0.0, None))[1]
+                self._cache[key] = (time.monotonic() + _RETRY_SECONDS, value)
             # Cheap LRU-ish bound: drop oldest if cache balloons
             if len(self._cache) > 4096:
                 for k in list(self._cache)[:1024]:
                     self._cache.pop(k, None)
+                    self.unanswered.discard(k[0])
         if value is None and source_ip in self.ambiguous:
             self.ambiguous[source_ip] += 1
         return value
@@ -102,7 +124,7 @@ class SourceResolver:
                 found = [tuple(row) for row in result.all()]
         except Exception as exc:
             logger.debug("SourceResolver DB lookup failed for %s: %s", source_ip, exc)
-            return None
+            raise _LookupFailed from exc
         if organization_id is not None:
             found = [known for known in found if known[0] == organization_id]
         found = [known for known in found if known[1] == site_id] or found
@@ -119,6 +141,15 @@ class SourceResolver:
             return None
         organization, _site, device_id = found[0]
         return (organization, device_id)
+
+
+def _lost_after_admission(receiver: Any) -> dict[str, int]:
+    """Packets from an allowed address that no device was found for, by the reason."""
+    return {
+        "dropped_unknown_source": getattr(receiver, "_dropped_unknown_source", 0),
+        "dropped_ambiguous_source": getattr(receiver, "_dropped_ambiguous_source", 0),
+        "dropped_lookup_failed": getattr(receiver, "_dropped_lookup_failed", 0),
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -264,24 +295,35 @@ class CollectorManager:
         return self._publisher.stats()
 
     def status(self) -> dict[str, Any]:
-        """Return the running status of each collector service."""
+        """Return the running status of each collector service.
+
+        The ``dropped_*`` numbers are packets from an allowed address that were not stored:
+        no device has it, or devices of several sites do, or the database did not say, or
+        too many came at once. They were counted and shown nowhere: "Running", nothing
+        refused, an empty log (E1155).
+        """
         return {
             "snmp_trap": {
                 "running": self._snmp_receiver is not None,
                 "port": getattr(self._snmp_receiver, "port", None),
                 "rejected": getattr(self._snmp_receiver, "_rejected_packets", 0),
                 "rejected_community": getattr(self._snmp_receiver, "_rejected_community", 0),
+                **_lost_after_admission(self._snmp_receiver),
+                "dropped_overload": getattr(self._snmp_receiver, "_dropped_overload", 0),
             },
             "syslog": {
                 "running": self._syslog_receiver is not None,
                 "port": getattr(self._syslog_receiver, "port", None),
                 "rejected": getattr(self._syslog_receiver, "_rejected_packets", 0),
+                **_lost_after_admission(self._syslog_receiver),
+                "dropped_overload": getattr(self._syslog_receiver, "_dropped_overload", 0),
             },
             "netflow": {
                 "running": self._netflow_receiver is not None,
                 "port": getattr(self._netflow_receiver, "port", None),
                 "rejected": getattr(self._netflow_receiver, "_rejected_packets", 0),
                 "dropped": getattr(self._netflow_receiver, "_dropped_packets", 0),
+                **_lost_after_admission(self._netflow_receiver),
             },
         }
 

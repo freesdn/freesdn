@@ -37,6 +37,32 @@ class _Info:
         return {"controllerVer": "6.3"}
 
 
+@pytest.mark.parametrize(
+    ("said", "version"),
+    [
+        ({"controllerVer": "6.3", "version": "x"}, "6.3"),
+        ({"version": "7.16 (stable)"}, "7.16 (stable)"),
+        ({"version": {"version": "2.8.0-RELEASE", "patch": "0"}}, "2.8.0-RELEASE"),
+        ({"release_version": "24.10.0", "uptime": 5}, "24.10.0"),
+        ({"version": "", "uptime": 5}, None),
+    ],
+    ids=["Omada", "MikroTik, OPNsense", "pfSense", "OpenWrt", "said nothing"],
+)
+async def test_each_vendors_version_is_stored(inventory, said, version) -> None:
+    """E861: only Omada's name for it was read, so the pages had no version of the others."""
+
+    class _Says:
+        async def get_system_info(self) -> dict[str, Any]:
+            return said
+
+    async with CelerySessionLocal() as db:
+        controller = await db.get(Controller, inventory.controller)
+        await _sync_controller_metadata(db, _Says(), controller)
+        await db.commit()
+
+    assert (await _stored(inventory.controller)).config["runtime_status"].get("version") == version
+
+
 async def _store(controller_id: Any, **values: Any) -> None:
     async with CelerySessionLocal() as db:
         await db.execute(update(Controller).where(Controller.id == controller_id).values(**values))

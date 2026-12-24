@@ -160,13 +160,10 @@
       "targetFirmware": "目标固件",
       "selectFirmwarePlaceholder": "选择固件版本",
       "criticalSuffix": "（关键）",
-      "scheduleOptional": "计划（可选）",
-      "leaveEmptyHint": "留空则立即开始",
       "backupBefore": "升级前备份",
       "backupBeforeHint": "更新前创建配置备份",
       "rollbackOnFailure": "失败时回滚",
       "rollbackOnFailureHint": "升级失败时恢复到先前版本",
-      "scheduleUpgrade": "计划升级",
       "startUpgrade": "开始升级"
     },
     "releaseNotesDialog": {

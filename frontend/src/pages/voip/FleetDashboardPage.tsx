@@ -67,9 +67,9 @@ export default function FleetDashboardPage() {
   const updating = dash?.by_lifecycle?.firmware_updating ?? 0;
   const decomm = dash?.by_lifecycle?.decommissioned ?? 0;
 
-  const topVendors = Object.entries(dash?.by_vendor ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const topModels = Object.entries(dash?.by_model ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
-  const topFW = Object.entries(dash?.by_firmware ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const topVendors = Object.entries(dash?.by_vendor ?? {}).sort((a, b) => b[1] - a[1]);
+  const topModels = Object.entries(dash?.by_model ?? {}).sort((a, b) => b[1] - a[1]);
+  const topFW = Object.entries(dash?.by_firmware ?? {}).sort((a, b) => b[1] - a[1]);
 
   return (
     <div className="space-y-6">
@@ -179,9 +179,9 @@ export default function FleetDashboardPage() {
 
       {/* Vendor distribution + Model distribution + Firmware */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <DistributionCard title={t('FleetDashboardPage.distribution.vendor')} icon={Shield} entries={topVendors} total={totalPhones} vendorNames />
-        <DistributionCard title={t('FleetDashboardPage.distribution.model')} icon={Cpu} entries={topModels} total={totalPhones} />
-        <DistributionCard title={t('FleetDashboardPage.distribution.firmware')} icon={HardDrive} entries={topFW} total={totalPhones} />
+        <DistributionCard title={t('FleetDashboardPage.distribution.vendor')} icon={Shield} entries={topVendors} max={6} total={totalPhones} vendorNames />
+        <DistributionCard title={t('FleetDashboardPage.distribution.model')} icon={Cpu} entries={topModels} max={8} total={totalPhones} />
+        <DistributionCard title={t('FleetDashboardPage.distribution.firmware')} icon={HardDrive} entries={topFW} max={8} total={totalPhones} />
       </div>
 
       {/* SIP Registration overview */}
@@ -244,8 +244,10 @@ function LifecycleBar({ label, value, total, color, icon: Icon }: {
   );
 }
 
-function DistributionCard({ title, icon: Icon, entries, total, vendorNames }: {
+function DistributionCard({ title, icon: Icon, entries: all, max, total, vendorNames }: {
   title: string; icon: typeof Shield; entries: [string, number][]; total: number;
+  /** Rows shown; the others are added up in one row. */
+  max: number;
   /** Entries are vendor ids ("grandstream"): shown by name. */
   vendorNames?: boolean;
 }) {
@@ -254,6 +256,9 @@ function DistributionCard({ title, icon: Icon, entries, total, vendorNames }: {
     'bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4',
     'bg-chart-5', 'bg-chart-6', 'bg-chart-7', 'bg-chart-8',
   ];
+  const entries = all.slice(0, max);
+  const others = all.slice(max);
+  const othersCount = others.reduce((sum, [, count]) => sum + count, 0);
 
   return (
     <Card>
@@ -279,6 +284,14 @@ function DistributionCard({ title, icon: Icon, entries, total, vendorNames }: {
                 </div>
               );
             })}
+            {others.length > 0 && (
+              <div className="flex items-center gap-2">
+                <div className="h-2.5 w-2.5 rounded-full shrink-0 bg-muted-foreground/40" />
+                <span className="flex-1 text-sm truncate">{t('FleetDashboardPage.distribution.others', { count: others.length })}</span>
+                <span className="text-xs text-muted-foreground font-mono">{othersCount}</span>
+                <span className="text-xs text-muted-foreground w-10 text-right">{formatPercent(total > 0 ? (othersCount / total) * 100 : 0, 0)}</span>
+              </div>
+            )}
           </div>
         )}
       </CardContent>

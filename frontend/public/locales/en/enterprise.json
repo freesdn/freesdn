@@ -181,7 +181,7 @@
       "eventTypePlaceholder": "e.g. device.status.changed, camera.alert.tamper",
       "minimumCount": "Minimum count",
       "timeWindow": "Time window (seconds)",
-      "anomalyDescription": "Compares the latest reading of the metric with its recent readings and fires when it is further from their average than the deviation you set.",
+      "anomalyDescription": "Compares each device with its own earlier readings and alerts when two readings in a row are further from the average than the deviation you set.",
       "timingBehavior": "Timing & behavior",
       "checkInterval": "Check interval (seconds)",
       "checkIntervalHint": "How often to evaluate",
@@ -617,8 +617,8 @@
         "critical": "0-49 · Critical"
       }
     },
-    "unmeasured_one": "{{count}} device has no health record. FreeSDN measures the devices whose lifecycle state is Managed, every few minutes.",
-    "unmeasured_other": "{{count}} devices have no health record. FreeSDN measures the devices whose lifecycle state is Managed, every few minutes.",
+    "unmeasured_one": "{{count}} device has no health record. FreeSDN measures the devices it manages, every few minutes. It leaves out devices that wait for their adoption, that are in maintenance or out of service, or that nobody adopted.",
+    "unmeasured_other": "{{count}} devices have no health record. FreeSDN measures the devices it manages, every few minutes. It leaves out devices that wait for their adoption, that are in maintenance or out of service, or that nobody adopted.",
     "unmeasuredLink": "See lifecycle states"
   },
   "IncidentsPage": {
@@ -682,6 +682,7 @@
       "closed": "Closed"
     },
     "severity": {
+      "info": "Info",
       "critical": "Critical",
       "high": "High",
       "medium": "Medium",
@@ -861,6 +862,40 @@
     }
   },
   "NotificationProvidersPage": {
+    "fields": {
+      "smtp_host": "SMTP host",
+      "port": "Port",
+      "username": "Username",
+      "password": "Password",
+      "from_email": "From email",
+      "from_email_sender_signature": "From email (sender signature)",
+      "from_email_verified": "From email (verified)",
+      "gmail_address": "Gmail address",
+      "from_name": "From name",
+      "from_number": "From number",
+      "whatsapp_number": "WhatsApp number",
+      "use_tls": "Use TLS",
+      "default_channel": "Default channel",
+      "bot_name": "Bot name",
+      "icon_emoji": "Icon emoji",
+      "theme_color": "Theme color",
+      "display_name": "Display name",
+      "server_url": "Server URL",
+      "topic": "Topic",
+      "access_token": "Access token",
+      "application_token": "Application token",
+      "endpoint_url": "Endpoint URL",
+      "custom_headers": "Custom headers",
+      "http_method": "HTTP method",
+      "webhook_url": "Webhook URL",
+      "sending_domain": "Sending domain",
+      "region": "Region",
+      "aws_region": "AWS region",
+      "api_key": "API key",
+      "app_password": "App password",
+      "hmac_secret": "HMAC secret",
+      "server_api_token": "Server API token"
+    },
     "typeNames": {
       "smtp": "SMTP e-mail",
       "slack_webhook": "Slack webhook",
@@ -870,6 +905,7 @@
       "twilio_whatsapp": "Twilio WhatsApp"
     },
     "common": {
+      "noLimit": "No limit",
       "default": "Default",
       "never": "never",
       "cancel": "Cancel",
@@ -973,6 +1009,8 @@
       "setDefaultFailed": "Set default failed"
     },
     "form": {
+      "notInAlertRules": "Alert rules cannot send to {{channel}} yet. Only test messages and the API use this provider.",
+      "rateHint": "The most messages it sends. 0 means no limit.",
       "title": {
         "edit": "Edit provider",
         "selectType": "Select provider type",
@@ -1063,6 +1101,7 @@
       "viewConfig": "View config (masked)"
     },
     "channels": {
+      "whatsapp": "WhatsApp",
       "email": "Email",
       "slack": "Slack",
       "sms": "SMS",
@@ -1130,6 +1169,7 @@
       "failed": "The resolved config could not be loaded."
     },
     "inspector": {
+      "pushError": "The last push failed: {{reason}}",
       "title": "Config inspector",
       "description": "Three-state config model for {{name}}",
       "loading": "Loading config…",
@@ -1561,7 +1601,6 @@
       "createFailed": "Create template failed",
       "updateFailed": "Update template failed",
       "deleteFailed": "Delete template failed",
-      "duplicateFailed": "Duplicate template failed",
       "loadFailed": "Failed to load config templates"
     },
     "tableItemName": "templates"
@@ -1575,6 +1614,7 @@
       "loadFailed": "Failed to load topology data. Please try again."
     },
     "stats": {
+      "cut": "Not every device is on this map. It holds {{max}} at most, with gateways, switches and access points first. The numbers count only what is shown, and a device can look unconnected because its neighbor is not on the map.",
       "devices": "Devices",
       "links": "Links",
       "orphans": "Orphans",

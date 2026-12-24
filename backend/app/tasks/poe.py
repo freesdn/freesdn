@@ -391,11 +391,15 @@ async def _apply_schedule_to_device(
                 try:
                     seen, following = await adapter.read_switch_ports(device.mac_address, wanted)
                 except AdapterError as e:
-                    silent = controller_gone(e) and not isinstance(e, AdapterOutOfTimeError)
-                    if silent and await adapter.still_answers():
+                    if not controller_gone(e) or isinstance(e, AdapterOutOfTimeError):
+                        raise
+                    answers = await adapter.still_answers()
+                    if answers:
                         raise _SwitchSilentError(
                             "This switch gave no answer. Nothing was sent to it; it is tried again"
                         ) from e
+                    if answers is None:
+                        raise AdapterOutOfTimeError(_NO_TIME) from e
                     raise
                 if following:
                     # On record before the first write: a task stopped after it would
@@ -415,9 +419,9 @@ async def _apply_schedule_to_device(
                 seen=seen,
             )
             unanswered = [r for r in done.values() if (r.data or {}).get("controller_gone")]
-            if unanswered and await adapter.still_answers():
+            if unanswered and (answers := await adapter.still_answers()) is not False:
                 for result in unanswered:
-                    result.data = {"controller_gone": False}
+                    result.data = {"controller_gone": False} if answers else {"time_over": True}
     finally:
         await device_slots.arelease(lease)
     for result in done.values():
@@ -468,6 +472,8 @@ class _Pass:
     last: bool = False
     #: A switch had its turn.
     begun: bool = False
+    #: Somebody waits for these schedules (:func:`_somebody_waits`): the rest is for the next.
+    over: bool = False
 
 
 def _unit_key(schedule: Any, device: Any) -> str:
@@ -575,7 +581,11 @@ async def _devices(session: Any, run: _Run) -> list[Any]:
 
 
 async def _ports_to_do(
-    session: Any, run: _Run, device: Any, wanted_off: list[tuple[Any, set[Any], set[int]]]
+    session: Any,
+    run: _Run,
+    device: Any,
+    wanted_off: list[tuple[Any, set[Any], set[int]]],
+    pauses: Any,
 ) -> tuple[list[int], set[int], dict[int, dict[str, Any]]]:
     """The ports of one switch a schedule still has to switch, the ports that are on record
     as failed since its window began, and what its ports had from their port profile."""
@@ -616,21 +626,39 @@ async def _ports_to_do(
             run.done = True
         else:
             todo.append(port)
-    # One that gave no answer may do so again, and end the turn of those behind it.
+    # One that gave no answer may do so again, and end the turn of those behind it: each try
+    # begins with another port, as one that was only read is not known from the ledger.
+    if todo:
+        tries = pauses.status(_tries_key(schedule, device, run.action)).get("failures", 0)
+        first = tries % len(todo)
+        todo = todo[first:] + todo[:first]
     todo.sort(key=lambda port: newest.get(port, (None,))[0] is poe_enabled)
     return todo, on_record, follows
+
+
+async def _somebody_waits(session: Any) -> bool:
+    """Whether an edit of one of these schedules, or of a device group of theirs, waits for this
+    pass to end. It holds the schedules until then: a switch taken out of its group waited for
+    the turns of all the others, up to two minutes (E722)."""
+    from sqlalchemy import text
+
+    # Not pg_stat_activity, which stays as it was at the first look of a transaction.
+    waits = text(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+        "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+    )
+    return bool(await session.scalar(waits))
 
 
 async def _take_turn(session: Any, this: _Pass, run: _Run, device: Any) -> None:
     """Switch what a schedule owes on one switch, when it is to be asked now.
 
-    A controller that lets nobody in is asked once: its other switches wait until its pause
-    is over. That is no failed try of a switch. A switch that refused a port, or gave no
-    answer once its controller had let FreeSDN in, has failed: it waits, and its controller
-    only when that has stopped answering as well. A controller that was busy, and a turn that
-    ended with the time of the pass, say nothing of either: the switch keeps its place, but
-    for the first of a pass, which had all the time there is and would come first in every
-    pass.
+    A controller that gives no answer, to the login or to anything after it, waits with all
+    its switches until its pause is over. That is no failed try of a switch. A switch that
+    refused a port, or gave no answer while its controller still does, has failed: only this
+    switch waits. A controller that was busy, and a turn that ended with the time of the pass,
+    say nothing of either: the switch keeps its place, but for the first of a pass, which had
+    all the time there is and would come first in every pass.
     """
     from app.adapters.base import AdapterResult
     from app.adapters.exceptions import AdapterOutOfTimeError
@@ -651,7 +679,7 @@ async def _take_turn(session: Any, this: _Pass, run: _Run, device: Any) -> None:
     if seconds <= 0 or pauses.peek(tries_key) == OPEN:
         run.left = True
         return
-    todo, on_record, follows = await _ports_to_do(session, run, device, this.wanted_off)
+    todo, on_record, follows = await _ports_to_do(session, run, device, this.wanted_off, pauses)
     if not todo:
         return
 
@@ -711,8 +739,6 @@ async def _take_turn(session: Any, this: _Pass, run: _Run, device: Any) -> None:
             )
 
     this.turns.record_failure(unit)
-    #: Its controller let FreeSDN in.
-    asked = True
     try:
         problems = await _apply_schedule_to_device(
             session,
@@ -739,7 +765,6 @@ async def _take_turn(session: Any, this: _Pass, run: _Run, device: Any) -> None:
         problems = dict.fromkeys(todo, AdapterResult.fail(str(e)))
         time_over = isinstance(e, AdapterOutOfTimeError)
         gone = controller_gone(e) and not time_over
-        asked = not gone
         if gone or time_over:
             await not_asked(_NO_ANSWER if gone else _NO_TIME)
         elif isinstance(e, _SwitchSilentError):
@@ -768,7 +793,7 @@ async def _take_turn(session: Any, this: _Pass, run: _Run, device: Any) -> None:
     newest = (await _poe_writes(session, schedule, device, run.since))[0]
     if any(newest.get(port, (None,))[0] is poe_enabled for port in problems):
         run.done = True
-    if asked and not gone and not time_over:
+    if not gone and not time_over:
         tries = pauses.record_failure(tries_key, last_error).consecutive_failures
         if poe_enabled and tries >= _POWER_ON_TRIES:
             await _record_failure(
@@ -864,6 +889,11 @@ async def _evaluate_poe_schedules(now: datetime | None = None) -> dict[str, Any]
                 this.last, this.busy = part is this.later, set()
                 for run, device in part:
                     try:
+                        this.over = this.over or (this.begun and await _somebody_waits(session))
+                        if this.over:
+                            run.left = True
+                            run.not_asked += 1
+                            continue
                         await _take_turn(session, this, run, device)
                     except SoftTimeLimitExceeded:
                         raise
@@ -938,7 +968,8 @@ def evaluate_poe_schedules(self) -> dict[str, Any]:
 
     The switches of all schedules are asked in one order: whose last turn is the longest
     ago comes first, and a controller that gave no answer last time comes after all others
-    (``_place``). What a pass has no time for is first in the next.
+    (``_place``). What a pass has no time for is first in the next, and so is what is left
+    when an edit of a schedule or a device group waits for the pass.
 
     A schedule that was switched off, deleted or pointed at other ports while its
     ports were off switches them on again first. A port that another schedule wants off

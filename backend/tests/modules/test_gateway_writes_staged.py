@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -36,6 +37,7 @@ from sqlalchemy import select
 import app.core.runtime_flags as rf
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterError
+from app.adapters.opnsense.client import ConfigHistoryEntry
 from app.core.config import settings
 from app.core.crypto import encrypt_dict
 from app.core.device_slot import DeviceWriteBusyError, device_slots, gateway_slot_key
@@ -51,6 +53,13 @@ class _Gateway:
 
     def __init__(self, box: SimpleNamespace) -> None:
         self._box = box
+        # Its configuration history holds an entry: a change of the rules has a way back.
+        entry = ConfigHistoryEntry("config-1796474000.0001.xml", "(root)", "Factory defaults")
+        self.client = SimpleNamespace(
+            config_history=AsyncMock(return_value=[entry]),
+            get_aliases=AsyncMock(return_value={"rows": []}),
+            each_load_fills_the_tables=AsyncMock(return_value=False),
+        )
 
     async def connect(self) -> bool:
         self._box.connected += 1
@@ -507,3 +516,44 @@ async def test_read_only_mode_refuses_the_firmware_check(db_session, gw, mode) -
 
     assert refused.value.status_code == 403
     assert gw.box.calls == []
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize(
+    ("method", "args", "described"),
+    [
+        ("reboot_live_gateway", (), {}),
+        ("halt_live_gateway", (), {}),
+        ("control_live_service", ("pf", "restart"), {"service": "pf"}),
+    ],
+)
+async def test_a_confirmed_action_says_so_in_its_record(
+    db_session, gw, mode, method, args, described, confirmed
+) -> None:
+    """E728: that a person had accepted that a restart may cut FreeSDN off was in no record.
+    One that nobody confirmed says nothing about it."""
+    answer = {"confirm_cut_off": True} if confirmed else {}
+    await getattr(gw.svc, method)(gw.row.id, gw.org.id, *args, **answer)
+    (record,) = await _actions(db_session)
+    assert record.new_state["parameters"] == {**described, **answer}
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("method", ["apply_live_ipsec_changes", "firmware_update"])
+async def test_a_confirmed_write_says_so_in_its_record(
+    db_session, gw, mode, method, confirmed
+) -> None:
+    """E728: the same for a configuration write, in the staging ledger."""
+    answer = {"confirm_cut_off": True} if confirmed else {}
+    await getattr(gw.svc, method)(gw.row.id, gw.org.id, **answer)
+    (row,) = await _ledger(db_session)
+    assert row.status == "applied"
+    assert row.payload.get("confirm_cut_off") is (True if confirmed else None)
+
+
+async def test_what_a_caller_writes_in_the_payload_is_no_confirmation(db_session, gw, mode) -> None:
+    """E728, and E782 for the second flag: only the request's own is recorded as one."""
+    rule = {"action": "pass", "confirmed": True, "confirm_cut_off": True}
+    await gw.svc.push_firewall_rule(gw.row.id, gw.org.id, rule)
+    (row,) = await _ledger(db_session)
+    assert "confirmed" not in row.payload and "confirm_cut_off" not in row.payload

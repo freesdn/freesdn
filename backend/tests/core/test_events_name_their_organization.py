@@ -18,9 +18,11 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
-from app.models.core import Organization
+from app.models.core import Organization, Site
 from app.models.sla import SLAPolicy
+from app.models.vpn import SiteToSiteTunnel, VPNConnectionRecord, VPNEvent
 from app.services.sla import SLAMonitoringService
 from app.services.vpn_alerts import VPNAlertService
 from app.services.ztp import AdoptionOrchestrator
@@ -92,6 +94,36 @@ async def test_vpn_events_name_their_organization(published):
     ]
 
 
+async def test_a_tunnel_event_names_the_two_sites_of_the_tunnel(db_session, published):
+    """E839: a tunnel has no name of its own, and its page could only say that some tunnel
+    had changed. One that is gone keeps the start of its id."""
+    org = Organization(name="Tunnel events", slug="tunnel-events-" + uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    sites = [Site(organization_id=org.id, name=n, slug=n.lower()) for n in ("Oslo", "Bergen")]
+    db_session.add_all(sites)
+    await db_session.flush()
+    tunnel = SiteToSiteTunnel(
+        organization_id=org.id, site_a_id=sites[0].id, site_b_id=sites[1].id, status="active"
+    )
+    db_session.add(tunnel)
+    await db_session.flush()
+    service = VPNAlertService(db_session)
+    service._record_event = AsyncMock()  # type: ignore[method-assign]
+    service._try_notify = AsyncMock()  # type: ignore[method-assign]
+    gone = uuid4()
+
+    await service.on_tunnel_status_change(tunnel.id, org.id, "active", "error")
+    await service.on_tunnel_status_change(gone, org.id, "active", "error")
+
+    assert [(e.organization_id, e.payload.get("tunnel_name")) for e in published] == [
+        (str(org.id), "Oslo \u2194 Bergen"),
+        (str(org.id), None),
+    ]
+    titles = [call.kwargs["title"] for call in service._record_event.await_args_list]
+    assert "Oslo \u2194 Bergen" in titles[0] and str(gone)[:8] in titles[1]
+
+
 async def test_adoption_events_name_their_organization(published):
     org = uuid4()
     await AdoptionOrchestrator()._publish_event(
@@ -128,3 +160,26 @@ def test_no_event_keeps_its_organization_in_the_payload_only():
             if names_it and "organization_id" not in given and None not in given:
                 offenders.append((path.relative_to(APP).as_posix(), node.lineno))
     assert offenders == []
+
+
+async def test_a_vpn_with_the_longest_name_still_records_its_events(db_session, published):
+    """E977: the event's words around a name of 255 characters made a title longer than
+    its column; the event was not saved, and the database session failed with it."""
+    org = Organization(name="vpn", slug=uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    connection = VPNConnectionRecord(name="v" * 255, vpn_type="wireguard", organization_id=org.id)
+    db_session.add(connection)
+    await db_session.flush()
+    service = VPNAlertService(db_session)
+    service._try_notify = AsyncMock()  # type: ignore[method-assign]
+
+    await service.on_health_degraded(connection, 900.0)
+    await service.on_reconnect_started(connection, 1, 5)
+    await service.on_reconnect_success(connection, 1)
+    await service.on_reconnect_exhausted(connection, 5)
+
+    titles = list(
+        await db_session.scalars(select(VPNEvent.title).where(VPNEvent.organization_id == org.id))
+    )
+    assert len(titles) == 4 and all(len(title) == 255 for title in titles)

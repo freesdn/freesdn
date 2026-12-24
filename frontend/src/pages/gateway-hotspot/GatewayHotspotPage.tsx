@@ -63,7 +63,7 @@ export default function GatewayHotspotPage() {
   const ready = controllerId && siteId;
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-hotspot', selectedSiteId],
+    queryKey: ['controllers', 'for-hotspot', selectedSiteId],
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
@@ -187,6 +187,7 @@ export default function GatewayHotspotPage() {
                   <Skeleton className="h-32 w-full" />
                 ) : operatorsQuery.isError ? (
                   <ErrorState
+                    error={operatorsQuery.error}
                     message={
                     isControllerUnreachable(operatorsQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')
@@ -223,6 +224,7 @@ export default function GatewayHotspotPage() {
                   <Skeleton className="h-32 w-full" />
                 ) : smsQuery.isError ? (
                   <ErrorState
+                    error={smsQuery.error}
                     message={
                     isControllerUnreachable(smsQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')
@@ -254,6 +256,7 @@ export default function GatewayHotspotPage() {
                   <Skeleton className="h-32 w-full" />
                 ) : freeAuthQuery.isError ? (
                   <ErrorState
+                    error={freeAuthQuery.error}
                     message={
                     isControllerUnreachable(freeAuthQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')

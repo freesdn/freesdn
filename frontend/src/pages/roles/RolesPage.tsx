@@ -43,7 +43,7 @@ import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicato
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import {
   Dialog,
@@ -376,6 +376,9 @@ export default function RolesPage() {
     data: rolesData,
     isLoading,
     error,
+    isLoadingError,
+    isRefetchError,
+    dataUpdatedAt,
     refetch,
   } = useQuery({
     queryKey: ['roles'],
@@ -629,7 +632,7 @@ export default function RolesPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -664,6 +667,7 @@ export default function RolesPage() {
           disabled: !mayCreate,
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       <ViewOnlyNote show={!mayCreate && !mayUpdate && !mayDelete} />
 
       {/* Stats */}
@@ -1052,6 +1056,8 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                         <div
                           className={cn('flex items-center justify-between px-4 py-3 bg-muted/30 cursor-pointer hover:bg-muted/50 transition-colors', PRESSABLE_FOCUS)}
                           onClick={() => toggleCategory(permissions)} {...pressable(() => toggleCategory(permissions))}
+                          role="checkbox"
+                          aria-checked={allSelected ? true : chosen > 0 ? 'mixed' : false}
                         >
                           <h3 className="text-sm font-medium">{t(`RolesPage.${CATEGORY_LABEL_KEYS[category]}`)}</h3>
                           <div className="flex items-center gap-2">

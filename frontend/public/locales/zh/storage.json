@@ -77,6 +77,7 @@
     "notRead": "FreeSDN 不通过旧版 REST API 读取服务。"
   },
   "disks": {
+    "inUse": "使用中",
     "device": "设备",
     "type": "类型",
     "model": "型号",
@@ -109,6 +110,9 @@
     "used": "已用"
   },
   "pool": {
+    "noRedundancy": "无冗余：一块磁盘损坏就可能丢失整个存储池",
+    "redundancyUnknown": "未报告冗余情况",
+    "mirror": "镜像",
     "usedFree": "已用 <strong>{{used}}</strong> · 可用 {{free}}",
     "ofTotal": "共 {{total}}",
     "width": "{{width}} 盘",
@@ -202,7 +206,7 @@
     "testing": "正在测试…",
     "testOk": "连接正常",
     "testFailed": "连接失败",
-    "writesNote": "FreeSDN 读取存储池健康状况、容量、磁盘、数据集和快照。从存储页面发起的快照、数据集或校验会暂存在待处理变更中，只有在您应用后才会到达设备。",
+    "writesNote": "FreeSDN 读取存储池健康状况、容量、磁盘、数据集和快照。从存储页面发起的快照、数据集或校验会暂存在待处理更改中，只有在您应用后才会到达设备。",
     "validation": {
       "name": "名称为必填项",
       "site": "站点为必填项",

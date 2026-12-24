@@ -16,8 +16,11 @@ No device is contacted: DNS is a table, and HTTP is a recorder.
 from __future__ import annotations
 
 import socket
+import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -26,7 +29,13 @@ from app.adapters.exceptions import AdapterConnectionError
 from app.adapters.onvif.adapter import ONVIFAdapter
 from app.core.crypto import encrypt_credential
 from app.modules.cameras.host_guard import CameraHostRefused, check_stored_camera_host
-from app.modules.cameras.service import NVRDiscoveryService, StreamService
+from app.modules.cameras.service import (
+    AudioService,
+    CameraError,
+    NVRDiscoveryService,
+    StreamService,
+    ThermalService,
+)
 
 _REAL_GETADDRINFO = socket.getaddrinfo
 
@@ -153,3 +162,48 @@ async def test_onvif_snapshot_offers_basic_auth_only_to_a_checked_address(
     with pytest.raises(AdapterConnectionError):
         await adapter.get_snapshot(channel=1)
     assert http.auth == expected
+
+
+@pytest.mark.parametrize("ask", ["two-way audio", "thermal data", "thermal limits"])
+async def test_a_stored_name_is_looked_up_outside_the_event_loop(monkeypatch, ask) -> None:
+    """E883: these three looked the name up in the event loop: a name server that does not
+    answer held up every other request."""
+    threads: list[Any] = []
+    hosts: list[str] = []
+
+    def lookup(host, port, family=0, type=0, proto=0, flags=0):
+        threads.append(threading.current_thread())
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", 0))]
+
+    def build(**kwargs):
+        hosts.append(kwargs["host"])
+        raise CameraError("no device here")
+
+    camera = SimpleNamespace(
+        id=uuid4(),
+        nvr_id=None,
+        ip_address="cam.lan.test",
+        port=80,
+        settings={"thermal_enabled": True},
+        camera_type="thermal",
+        username="viewer",
+        password_encrypted=encrypt_credential("synthetic"),
+        channel_id=1,
+        vendor="hikvision",
+    )
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: camera))
+    )
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(StreamService, "_create_camera_adapter", build)
+
+    with pytest.raises(CameraError, match="no device here"):
+        if ask == "two-way audio":
+            await AudioService(db)._get_camera_and_adapter(camera.id, uuid4())
+        elif ask == "thermal data":
+            await ThermalService(db).get_thermal_data(camera.id, uuid4())
+        else:
+            await ThermalService(db).set_threshold_alert(camera.id, 0, 100, uuid4())
+
+    assert hosts == ["10.1.2.3"]
+    assert threads and threading.main_thread() not in threads

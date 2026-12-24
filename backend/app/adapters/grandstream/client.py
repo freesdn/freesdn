@@ -181,10 +181,11 @@ class GrandstreamPhoneClient:
                 "set acknowledge_plaintext=True on the phone record to opt in"
             )
         # The same host check as every adapter (app/adapters/base.py): a phone
-        # record's address is where its admin password is sent (26.11.3).
+        # record's address is where its admin password is sent (26.11.3). A name is
+        # looked up at the connect, by the connector that checks each address.
         from app.adapters.base import validate_host
 
-        self.host = validate_host(host)
+        self.host = validate_host(host, resolve=False)
         # No port given: the scheme's own. A fixed 80 sent every HTTPS phone (the
         # default) a TLS handshake on its HTTP port, so no phone action ever reached
         # a phone that serves HTTPS (the lab GXP2170, 2026-12-09).

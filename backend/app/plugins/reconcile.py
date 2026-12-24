@@ -35,29 +35,34 @@ runs under the lock (an on_start held it, and every disable with it, for as long
 ran,): a stop takes the runtime out under the lock and its on_stop runs after; a
 start runs after it with the stop marks read under it, so a stop counted since undoes it.
 
-Each hook runs in its own session, and the pass waits for it at most
+Each hook runs in its own session, and the pass waits for an on_start at most
 :data:`STEP_SECONDS`: one that has not returned by then goes on by itself, its plugin and
 organization skipped by later passes until it ends. A hook that never returned held back
 every later pass, and with it every stop on this worker, and kept the pass's database
 connection. The pass's own reads are committed before any hook runs.
-Each hook still running keeps its own connection, so a pass starts no plugin while
-:data:`MAX_SLOW_HOOKS` of them run; the next pass tries again (SORT F60). They are
-counted one by one: two of one plugin and organization are two connections.
+Each on_start still running keeps its own connection, so a pass starts no plugin while
+:data:`MAX_SLOW_HOOKS` of them run; the next pass tries again (SORT F60).
+An on_stop has the time a disable gives it, and is then cancelled and given up as there:
+its plugin is off, and nothing waits for it.
+
+An update that ended with its API process is undone by a pass too, when the start of an API
+process could not do it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.plugins.loader import PluginStartSuperseded
+from app.plugins.loader import STOP_CANCEL_SECONDS, STOP_HOOK_SECONDS, PluginStartSuperseded
 from app.plugins.supervision import apply_shared_resets
 
 logger = logging.getLogger(__name__)
@@ -66,7 +71,7 @@ logger = logging.getLogger(__name__)
 RECONCILE_SECONDS = 15.0
 #: How long a failed load or start waits before this worker tries it again.
 RETRY_FAILED_SECONDS = 600.0
-#: How long a pass waits for one plugin's on_start or on_stop before going on.
+#: How long a pass waits for one plugin's on_start before going on.
 STEP_SECONDS = 60.0
 #: How many hooks may run on past their passes, each holding a database connection,
 #: before a pass starts no more plugins: several stalled on_starts drained the pool.
@@ -74,12 +79,14 @@ MAX_SLOW_HOOKS = 3
 
 #: (plugin id, organization id or None for a load) -> when it last failed here.
 _failed_at: dict[tuple[str, Any], float] = {}
+#: The key of an interrupted update that could not be undone.
+_UNDO = ("", None)
 #: (plugin id, organization id) -> its hook, still running after its pass went on.
 _slow: dict[tuple[str, Any], asyncio.Task[Any]] = {}
-#: Every hook still running after its pass went on. A slow on_stop and the slow on_stop of
-#: a replacement an enable started meanwhile are one key in :data:`_slow`, the newer in
-#: the older's place: counted by key, three stalled hooks read as one and a pass started
-#: more, and the shutdown cancelled only the newer.
+#: Every hook still running after its pass went on, one by one: two of one plugin and
+#: organization are one key in :data:`_slow`, the newer in the older's place. Counted by
+#: key, three stalled hooks read as one and a pass started more, and the shutdown cancelled
+#: only the newer.
 _running: set[asyncio.Task[Any]] = set()
 
 Sessions = Callable[[], contextlib.AbstractAsyncContextManager[AsyncSession]]
@@ -210,35 +217,52 @@ async def _read_code(db: AsyncSession, plugin_id: str) -> tuple[str, str] | None
 async def _start(
     loader: Any, sessions: Sessions, plugin_id: str, organization_id: Any, marks: Any
 ) -> None:
-    async with sessions() as step_db:
-        await loader.start_for_org(plugin_id, organization_id, step_db, marks=marks)
+    made: list[tuple[Any, Any]] = []
+    try:
+        async with sessions() as step_db:
+            await loader.start_for_org(
+                plugin_id, organization_id, step_db, marks=marks, created=made
+            )
+            await step_db.commit()  # what on_start wrote
+    except Exception:
+        if made:  # it was published, and what it wrote could not be committed
+            await loader.take_back(plugin_id, made)
+        raise
 
 
 async def _stop(
     loader: Any, sessions: Sessions, plugin_id: str, organization_id: Any, runtime: Any
 ) -> None:
-    async with sessions() as step_db:
-        await loader.finish_stop(plugin_id, organization_id, runtime, step_db)
-
-
-async def _finish_stop(key: tuple[str, Any], work: Coroutine[Any, Any, Any]) -> None:
-    """A detached runtime's on_stop, waited for at most :data:`STEP_SECONDS`."""
     try:
-        await _bounded(key, work)
-    except _StepSlow:
-        logger.warning(
-            "Plugin %s: on_stop for org %s still running after %.0f s; going on",
-            key[0],
-            key[1],
-            STEP_SECONDS,
-        )
+        async with sessions() as step_db:
+            await loader.finish_stop(plugin_id, organization_id, runtime, step_db)
+            await step_db.commit()  # what on_stop wrote, as an update's stop keeps it
     except Exception:
         logger.warning(
-            "Plugin %s: on_stop failed for org %s",
-            key[0],
-            key[1],
-            exc_info=True,
+            "Plugin %s: on_stop failed for org %s", plugin_id, organization_id, exc_info=True
         )
+
+
+async def _finish_stop(
+    loader: Any, sessions: Sessions, plugin_id: str, organization_id: Any, runtime: Any
+) -> None:
+    """A detached runtime's on_stop, with the time a disable gives it. Then it is cancelled,
+    and given up when it goes on: left to itself it kept its database connection on every
+    worker but the one that served the disable, and three of them held back every start."""
+    stop = asyncio.ensure_future(_stop(loader, sessions, plugin_id, organization_id, runtime))
+    try:
+        if (await asyncio.wait({stop}, timeout=STOP_HOOK_SECONDS))[0]:
+            return
+        logger.warning(
+            "Plugin %s: on_stop for org %s did not return in time; cancelled",
+            plugin_id,
+            organization_id,
+        )
+        stop.cancel()
+        if not (await asyncio.wait({stop}, timeout=STOP_CANCEL_SECONDS))[0]:
+            await loader.give_up_stop(plugin_id, runtime)
+    finally:
+        stop.cancel()  # nothing for one that ended; for this pass cancelled while it waits
 
 
 async def reconcile_plugins(
@@ -251,6 +275,10 @@ async def reconcile_plugins(
     from app.models.plugins import InstalledPlugin, PluginOrganizationState
 
     hook_sessions = sessions if sessions is not None else _shared(db)
+    stop_sessions: Sessions = hook_sessions
+    if isinstance(sessions, async_sessionmaker):
+        # One that is given up gets no other connection (PluginLoader.give_up_stop).
+        stop_sessions = functools.partial(sessions, close_resets_only=False)
     # Taken before the rows are read: code loaded here since (by a request on this
     # worker) is not what a row read below as uninstalled was about.
     code_before = loader.loaded_code()
@@ -290,6 +318,18 @@ async def reconcile_plugins(
         ).all()
     }
     await db.commit()
+    if upgrading and _may_try(_UNDO):
+        # An API process that started while another update ran left the row of one that was
+        # cut off "upgrading", and nothing came back to it until the next start. This pass
+        # leaves these plugins alone all the same; the next one starts what is back.
+        try:
+            await loader.undo_interrupted_updates(db)
+        except BlockingIOError:
+            pass  # it still runs, or another process is at this
+        except Exception:
+            _failed_at[_UNDO] = time.monotonic()
+            logger.warning("An interrupted plugin update could not be undone", exc_info=True)
+            await db.rollback()
     counts = {"stopped": 0, "started": 0, "failed": 0}
     # The hooks still running from earlier passes, taken with the active runtimes: a
     # slow start that published while the stops below were awaited left the active
@@ -329,6 +369,7 @@ async def reconcile_plugins(
             try:
                 detached = loader.reload_code(plugin_id, *now)
             except Exception:
+                loader.forget_code(plugin_id)
                 counts["failed"] += 1
                 _failed_at[(plugin_id, None)] = time.monotonic()
                 logger.warning(
@@ -346,10 +387,7 @@ async def reconcile_plugins(
             )
         for organization_id, runtime in detached:
             counts["stopped"] += 1
-            await _finish_stop(
-                (plugin_id, organization_id),
-                _stop(loader, hook_sessions, plugin_id, organization_id, runtime),
-            )
+            await _finish_stop(loader, stop_sessions, plugin_id, organization_id, runtime)
 
     for plugin_id, organization_id in list(loader.get_active()):
         key = (plugin_id, organization_id)
@@ -375,7 +413,7 @@ async def reconcile_plugins(
             plugin_id,
             organization_id,
         )
-        await _finish_stop(key, _stop(loader, hook_sessions, plugin_id, organization_id, runtime))
+        await _finish_stop(loader, stop_sessions, plugin_id, organization_id, runtime)
 
     # A hook that outlived its pass, for an organization the plugin is now off in: its
     # stop is counted, so a start among them undoes itself when its on_start returns.
@@ -396,7 +434,7 @@ async def reconcile_plugins(
         if runtime is None:
             continue
         counts["stopped"] += 1
-        await _finish_stop(key, _stop(loader, hook_sessions, plugin_id, organization_id, runtime))
+        await _finish_stop(loader, stop_sessions, plugin_id, organization_id, runtime)
 
     for plugin_id in sorted(wanted):
         if busy(plugin_id):

@@ -15,6 +15,7 @@ import { camerasApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { relativeTime } from '@/lib/relativeTime';
 
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -122,7 +123,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
   const queryClient = useQueryClient();
   const [showAcknowledged, setShowAcknowledged] = useState(false);
 
-  const { data, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['camera-events', cameraId, showAcknowledged, limit],
     queryFn: () =>
       camerasApi
@@ -136,6 +137,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
     // the ack mutation invalidates it locally (useWebSocket.ts).
     staleTime: 5_000,
   });
+  const { data, isLoading } = read;
 
   const ackMutation = useMutation({
     mutationFn: (eventId: string) => camerasApi.acknowledgeEvent(eventId),
@@ -204,18 +206,14 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
         </div>
       </CardHeader>
       <CardContent className="flex-1 overflow-y-auto max-h-[500px] space-y-1.5 pt-0">
+        <ReadProblem read={read} message={t('CameraEventAlerts.feed.loadError')} className="mb-2" />
         {isLoading ? (
           <div className="space-y-2 pt-2">
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-14 w-full" />
             ))}
           </div>
-        ) : isError ? (
-          <div className="text-center py-8 text-destructive">
-            <AlertTriangle className="h-8 w-8 mx-auto mb-2 opacity-60" />
-            <p className="text-sm">{t('CameraEventAlerts.feed.loadError')}</p>
-          </div>
-        ) : events.length === 0 ? (
+        ) : read.isError && !data ? null : events.length === 0 ? (
           <div className="text-center py-8 text-muted-foreground">
             <Bell className="h-8 w-8 mx-auto mb-2 opacity-30" />
             <p className="text-sm">

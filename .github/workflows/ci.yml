@@ -330,6 +330,18 @@ jobs:
         working-directory: backend
         run: poetry run python ../scripts/check_api_contract.py
 
+      # The frontend's types are generated from the committed openapi.json. The
+      # frontend job compares only the two committed files with each other, so a
+      # route could change and its old description stayed green.
+      - name: The committed API description must be the server's
+        working-directory: backend
+        run: |
+          poetry run python scripts/export_openapi.py --output "$RUNNER_TEMP/openapi.json"
+          if ! cmp "$RUNNER_TEMP/openapi.json" ../frontend/openapi.json; then
+            echo "::error::frontend/openapi.json is out of date: run npm run gen:api in frontend/"
+            exit 1
+          fi
+
   # ==========================================================================
   # Dependency CVE audit (GATING) - actionable dependency vulns fail the build
   # (Python via pip-audit, JS via npm audit). Base-image CVEs are handled

@@ -18,12 +18,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, update
 
-from app.api.v1.endpoints import controllers, organizations, sites
+from app.api.v1.endpoints import controllers, dashboard, organizations, sites
 from app.api.v1.endpoints.analytics import get_enterprise_analytics
 from app.core.dependencies import CurrentUser
+from app.models.alert_rules import Alert, AlertRule
 from app.models.core import Controller, Organization, Site, User
 from app.models.correlation import Incident
-from app.models.devices import Device
+from app.models.devices import Device, DeviceClient, DevicePort
 from app.models.enterprise import DeviceHealth
 from app.models.security_audit import AuditLogRecord
 from app.schemas.analytics import DashboardSummaryResponse
@@ -101,6 +102,27 @@ async def test_the_dashboard_summary_counts_live_rows(db_session):
     assert summary["health_score_avg"] == 50.0
 
 
+@pytest.mark.parametrize(
+    ("errors", "total"), [([], None), ([None, None], None), ([0, None], 0), ([2, 3], 5)], ids=str
+)
+async def test_port_errors_that_nobody_counts_are_not_zero(db_session, errors, total):
+    """E864: the dashboard said "0 errors" of ports whose errors are not read."""
+    org, user = await _org(db_session)
+    device_id = await db_session.scalar(
+        select(Device.id)
+        .join(Site, Site.id == Device.site_id)
+        .where(Site.organization_id == org.id, Device.name == "online-False")
+        .where(Site.deleted_at.is_(None))
+    )
+    for number, count in enumerate(errors, 1):
+        db_session.add(DevicePort(device_id=device_id, port_number=number, errors=count))
+    await db_session.flush()
+
+    data = await get_enterprise_analytics(hours=24, site_id=None, session=db_session, user=user)
+
+    assert data["ports"]["total_errors"] == total
+
+
 @pytest.mark.parametrize(("status", "warnings"), [("unknown", 0), ("degraded", 1)])
 async def test_a_device_nobody_looked_at_is_no_warning(db_session, status, warnings):
     """Review of the fourth round, point 4: a device that no scan looked for becomes
@@ -148,13 +170,13 @@ async def test_a_device_nobody_could_tell_about_has_its_own_count(db_session):
     paged = {"page": 1, "per_page": 20}
 
     site_list = await sites.list_sites(db_session, user, search=None, **paged)
-    dashboard = await organizations.get_organization_dashboard(org.id, db_session, user)
+    overview = await organizations.get_organization_dashboard(org.id, db_session, user)
     controller_list = await controllers.list_controllers(user, db_session, **paged)
     counted = {
         "sites": site_list.items[0],
         "site": await sites.get_site(site_id, db_session, user),
-        "organization": dashboard,
-        "its sites": dashboard.recent_sites[0],
+        "organization": overview,
+        "its sites": overview.recent_sites[0],
         "controllers": controller_list.items[0],
         "controller": await controllers.get_controller(ctrl_id, user, db_session),
     }
@@ -330,3 +352,101 @@ async def test_a_selected_site_shows_its_own_incidents_and_audit_events(db_sessi
     assert summary["organization_wide"] == []
     assert data["incidents"] == {"open": 1, "investigating": 1, "resolved": 1, "total": 3}
     assert data["audit"]["total_events"] == 3
+
+
+async def test_a_wireless_client_of_an_unknown_band_is_not_wired(db_session):
+    """E867: the pages take every client outside the three bands for a wired one."""
+    org, user = await _org(db_session)
+    rows = select(Device).where(Device.deleted_at.is_(None), Device.controller_id.is_not(None))
+    device = (await db_session.execute(rows)).scalars().first()
+    for n, (ssid, band) in enumerate(
+        [("office", "5GHz"), ("office", None), ("guest", "5g"), (None, None)]
+    ):
+        db_session.add(
+            DeviceClient(
+                device_id=device.id,
+                mac_address=f"AA:00:00:00:00:0{n}",
+                ssid=ssid,
+                band=band,
+                last_seen=datetime.now(UTC),
+            )
+        )
+    await db_session.flush()
+
+    data = await get_enterprise_analytics(hours=24, site_id=None, session=db_session, user=user)
+
+    clients = data["clients"]
+    bands = [clients[f"band_{name}"] for name in ("2g", "5g", "6g", "unknown")]
+    assert (clients["total"], bands) == (4, [0, 1, 0, 2])
+
+
+async def test_clients_that_left_are_not_in_the_wifi_figures(db_session):
+    """E1152: a client keeps its row, with its last band, signal and traffic, after it
+    left, and every figure counted it, whatever the period."""
+    org, user = await _org(db_session)
+    rows = select(Device).where(Device.deleted_at.is_(None), Device.controller_id.is_not(None))
+    device = (await db_session.execute(rows)).scalars().first()
+    now = datetime.now(UTC)
+    for n, (online, hours_ago, band, signal, ssid) in enumerate(
+        [
+            (True, 0, "5GHz", -50, "office"),
+            (False, 3, "2.4GHz", -90, "guest"),  # here this morning
+            (False, 24 * 90, "2.4GHz", -90, "old name"),
+            (True, 24 * 90, "2.4GHz", -90, "old name"),  # its access point is gone
+            (True, 0, None, None, None),  # on a cable
+            (False, 3, None, None, None),
+        ]
+    ):
+        db_session.add(
+            DeviceClient(
+                device_id=device.id,
+                mac_address=f"AA:00:00:00:00:0{n}",
+                ssid=ssid,
+                band=band,
+                signal_dbm=signal,
+                tx_bytes=100,
+                rx_bytes=10,
+                is_online=online,
+                last_seen=now - timedelta(hours=hours_ago),
+            )
+        )
+    await db_session.flush()
+
+    data = await get_enterprise_analytics(hours=24, site_id=None, session=db_session, user=user)
+
+    clients = data["clients"]
+    # Wired is said: the page took it for the total less the bands, which made wired
+    # clients of the phones that left.
+    assert (clients["total"], clients["online"], clients["wired"]) == (4, 2, 1)
+    assert [clients[f"band_{name}"] for name in ("2g", "5g", "6g", "unknown")] == [0, 1, 0, 0]
+    assert clients["avg_signal_dbm"] == -50
+    assert (clients["total_tx_bytes"], clients["total_rx_bytes"]) == (200, 20)
+    assert sum(clients["signal_distribution"].values()) == 1
+    assert [row["ssid"] for row in clients["top_ssids"]] == ["office"]
+
+
+async def test_the_dashboard_numbers_leave_out_what_is_gone(db_session):
+    """E1158: deleted devices, sites and controllers and resolved alerts stayed in them."""
+    org, user = await _org(db_session)
+    rule = AlertRule(organization_id=org.id, name="Offline")
+    db_session.add(rule)
+    await db_session.flush()
+    for status in ("firing", "acknowledged", "resolved", "suppressed"):
+        db_session.add(
+            Alert(
+                organization_id=org.id,
+                rule_id=rule.id,
+                severity="critical",
+                title=status,
+                message="",
+                status=status,
+                fingerprint=status,
+            )
+        )
+    await db_session.flush()
+
+    stats = await dashboard.get_dashboard_stats(user, db_session, site_id=None)
+
+    assert (stats.sites, stats.controllers) == (1, 1)
+    assert (stats.devices.total, stats.devices.online, stats.devices.offline) == (2, 1, 1)
+    assert (stats.alerts.total, stats.alerts.critical) == (2, 2)

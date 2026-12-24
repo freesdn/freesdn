@@ -19,7 +19,6 @@ import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } fr
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { clampOffset, clampPage } from '@/lib/paging';
-import { mergedGroupMembers } from './groupMembers';
 import { useAllCameras } from './useAllCameras';
 import { describeSchedule, leavesDaysAlone, NEW_TEMPLATE_SCHEDULE, templateToRecordingSchedule } from './recordingTemplates';
 import { useLocation, useNavigate, useSearchParams, Link } from 'react-router-dom';
@@ -64,6 +63,7 @@ import {
   AlertTriangle,
   Loader2,
   Wrench,
+  Pencil,
 } from 'lucide-react';
 import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
@@ -425,16 +425,18 @@ function CameraCard({
 // Create / Edit Group Dialog
 // ---------------------------------------------------------------------------
 
+interface GroupMember { camera_id: string; name: string; status: CameraDevice['status'] }
+const NO_MEMBERS: GroupMember[] = [];
+const GROUP_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16'];
+
 function GroupDialog({
   open,
   onOpenChange,
   existingGroup,
-  cameras,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   existingGroup?: CameraGroup | null;
-  cameras: CameraDevice[];
 }) {
   const { t } = useTranslation('cameras');
   const qc = useQueryClient();
@@ -442,17 +444,40 @@ function GroupDialog({
   const [name, setName] = useState(existingGroup?.name || '');
   const [description, setDescription] = useState(existingGroup?.description || '');
   const [color, setColor] = useState(existingGroup?.color || '#3b82f6');
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  /** What was ticked (true) or unticked here. The group's own cameras are not in it, so a new read of them keeps it. */
+  const [changes, setChanges] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [search, setSearch] = useState('');
   const [filterNvr, setFilterNvr] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
 
-  // Fetch existing group members when editing
-  const { data: groupDetail } = useQuery({
+  const membersRead = useQuery({
     queryKey: ['camera-group-detail', existingGroup?.id],
     queryFn: () => existingGroup ? camerasApi.getGroup(existingGroup.id) : null,
     enabled: open && !!existingGroup,
+    staleTime: 0,
   });
+  const members: GroupMember[] | undefined = existingGroup ? membersRead.data?.data?.cameras : NO_MEMBERS;
+  const selectedIds = useMemo(() => {
+    const ids = new Set((members ?? NO_MEMBERS).map((m) => m.camera_id));
+    changes.forEach((on, id) => { if (on) ids.add(id); else ids.delete(id); });
+    return ids;
+  }, [members, changes]);
+  const change = (ids: Iterable<string>, on: boolean) =>
+    setChanges((prev) => new Map([...prev, ...[...ids].map((id) => [id, on] as const)]));
+
+  // The page's own list is one page of 100, narrowed by its search. Here are all cameras of the chosen site, and those
+  // of the group that are at another one.
+  const allCameras = useAllCameras(open);
+  const siteId = useSiteStore((s) => s.selectedSiteId);
+  const cameras = useMemo(() => {
+    const listed = (allCameras.cameras as unknown as CameraDevice[]).filter((c) => !siteId || c.site_id === siteId);
+    const ids = new Set(listed.map((c) => String(c.id)));
+    const others = (members ?? NO_MEMBERS).filter((m) => !ids.has(m.camera_id))
+      .map((m) => (allCameras.find(m.camera_id) as CameraDevice | undefined) ?? { id: m.camera_id, name: m.name, status: m.status });
+    return [...listed, ...others];
+  }, [allCameras, siteId, members]);
+  const isRead = allCameras.isRead && members !== undefined;
+  const failedRead = allCameras.isError && !allCameras.isRead ? allCameras : membersRead.isError && !members ? membersRead : null;
 
   useEffect(() => {
     if (open) {
@@ -462,14 +487,9 @@ function GroupDialog({
       setSearch('');
       setFilterNvr('all');
       setFilterStatus('all');
-      // Pre-populate members from fetched group detail
-      if (existingGroup && groupDetail?.data?.cameras) {
-        setSelectedIds(new Set(groupDetail.data.cameras.map((c: { camera_id: string }) => c.camera_id)));
-      } else {
-        setSelectedIds(new Set());
-      }
+      setChanges(new Map());
     }
-  }, [open, existingGroup, groupDetail]);
+  }, [open, existingGroup]);
 
   // Derive unique NVR list from cameras for filter dropdown
   const nvrOptions = useMemo(() => {
@@ -510,17 +530,7 @@ function GroupDialog({
   const allFilteredSelected = filteredCameras.length > 0 && filteredCameras.every((c) => selectedIds.has(String(c.id)));
   const someFilteredSelected = filteredCameras.some((c) => selectedIds.has(String(c.id)));
 
-  const toggleSelectAll = () => {
-    const next = new Set(selectedIds);
-    if (allFilteredSelected) {
-      // Deselect all visible
-      filteredCameras.forEach((c) => next.delete(String(c.id)));
-    } else {
-      // Select all visible
-      filteredCameras.forEach((c) => next.add(String(c.id)));
-    }
-    setSelectedIds(next);
-  };
+  const toggleSelectAll = () => change(filteredCameras.map((c) => String(c.id)), !allFilteredSelected);
 
   const createMut = useMutation({
     // Awaited rather than returned: the two branches produce AxiosResponse
@@ -532,11 +542,18 @@ function GroupDialog({
     mutationFn: async () => {
       // On an edit an emptied description is sent empty, which the server stores as cleared; leaving it out kept the
       // old description while the dialog closed as saved.
-      const body = { name, description: existingGroup ? description.trim() : description.trim() || undefined, color, camera_ids: [...selectedIds] };
       if (existingGroup) {
-        await camerasApi.updateGroup(existingGroup.id, body);
+        // Only what changed: a whole list would undo what somebody else changed meanwhile.
+        const before = new Set((members ?? NO_MEMBERS).map((m) => m.camera_id));
+        const added = [...selectedIds].filter((id) => !before.has(id));
+        const removed = [...before].filter((id) => !selectedIds.has(id));
+        await camerasApi.updateGroup(existingGroup.id, {
+          name, description: description.trim(), color,
+          ...(added.length > 0 && { add_camera_ids: added }),
+          ...(removed.length > 0 && { remove_camera_ids: removed }),
+        });
       } else {
-        await camerasApi.createGroup(body);
+        await camerasApi.createGroup({ name, description: description.trim() || undefined, color, camera_ids: [...selectedIds] });
       }
     },
     onSuccess: () => {
@@ -574,7 +591,7 @@ function GroupDialog({
           <div className="space-y-2">
             <Label>{t('CamerasPage.groupDialog.colorLabel')}</Label>
             <div className="flex gap-2">
-              {['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16'].map((c) => (
+              {(existingGroup && !GROUP_COLORS.includes(existingGroup.color) ? [existingGroup.color, ...GROUP_COLORS] : GROUP_COLORS).map((c) => (
                 <button
                   key={c}
                   type="button"
@@ -607,7 +624,7 @@ function GroupDialog({
               />
               {nvrOptions.length > 0 && (
                 <Select value={filterNvr} onValueChange={setFilterNvr}>
-                  <SelectTrigger aria-label={t('common:filterLabels.nvr')} className="w-[140px] h-8 text-xs">
+                  <SelectTrigger aria-label={t('common:filterLabels.nvr')} className="w-auto min-w-[140px] max-w-[280px] h-8 text-xs">
                     <SelectValue placeholder={t('CamerasPage.filters.allNvrs')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -620,7 +637,7 @@ function GroupDialog({
                 </Select>
               )}
               <Select value={filterStatus} onValueChange={setFilterStatus}>
-                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[110px] h-8 text-xs">
+                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-auto min-w-[110px] h-8 text-xs">
                   <SelectValue placeholder={t('CamerasPage.filters.all')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -629,6 +646,8 @@ function GroupDialog({
                   <SelectItem value="offline">{t('CamerasPage.status.offline')}</SelectItem>
                   <SelectItem value="recording">{t('CamerasPage.status.recording')}</SelectItem>
                   <SelectItem value="error">{t('CamerasPage.status.error')}</SelectItem>
+                  <SelectItem value="unknown">{t('CamerasPage.status.unknown')}</SelectItem>
+                  <SelectItem value="maintenance">{t('common:statusValues.maintenance')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -647,7 +666,7 @@ function GroupDialog({
               {selectedIds.size > 0 && (
                 <button type="button"
                   className="text-xs text-destructive hover:underline"
-                  onClick={() => setSelectedIds(new Set())}
+                  onClick={() => change(selectedIds, false)}
                 >
                   {t('CamerasPage.groupDialog.clearSelection')}
                 </button>
@@ -657,7 +676,13 @@ function GroupDialog({
             {/* Camera List */}
             {/* Its content box is a table that grows with a long name: the status was pushed out of sight on a phone. */}
             <ScrollArea className="h-56 border rounded-md [&_[data-radix-scroll-area-viewport]>div]:block!">
-              {filteredCameras.length === 0 ? (
+              {failedRead ? (
+                <ErrorState variant="compact" error={failedRead.error} onRetry={() => void failedRead.refetch()} />
+              ) : !isRead ? (
+                <div className="space-y-2 p-2" aria-busy="true">
+                  {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-9 w-full" />)}
+                </div>
+              ) : filteredCameras.length === 0 ? (
                 <EmptyState
                   icon={Camera}
                   title={t('CamerasPage.groupDialog.noMatchTitle')}
@@ -676,11 +701,7 @@ function GroupDialog({
                     >
                       <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: cam.name })}
                         checked={selectedIds.has(String(cam.id))}
-                        onCheckedChange={(v) => {
-                          const next = new Set(selectedIds);
-                          if (v) next.add(String(cam.id)); else next.delete(String(cam.id));
-                          setSelectedIds(next);
-                        }}
+                        onCheckedChange={(v) => change([String(cam.id)], v === true)}
                       />
                       <div className="flex-1 min-w-0">
                         <span title={cam.name} className="text-sm truncate block">{cam.name}</span>
@@ -698,7 +719,7 @@ function GroupDialog({
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('CamerasPage.actions.cancel')}</Button>
-          <Button type="submit" disabled={!name.trim() || createMut.isPending}>
+          <Button type="submit" disabled={!name.trim() || createMut.isPending || (!!existingGroup && !members)}>
             {createMut.isPending ? t('CamerasPage.actions.saving') : existingGroup ? t('CamerasPage.actions.update') : t('CamerasPage.actions.create')}
           </Button>
         </DialogFooter>
@@ -865,7 +886,9 @@ function CameraSidebar({
   onFiltersChange,
   groups,
   cameras,
+  total,
   onCreateGroup,
+  onEditGroup,
   onDeleteGroup,
   groupsRead,
   className,
@@ -876,6 +899,9 @@ function CameraSidebar({
   groups: CameraGroup[];
   cameras: CameraDevice[];
   onCreateGroup: () => void;
+  onEditGroup: (group: CameraGroup) => void;
+  /** All cameras of the site; `cameras` is one page of those the search finds. */
+  total?: number;
   onDeleteGroup: (group: CameraGroup) => void;
   /** The groups read failed: say so, with a retry, instead of listing no groups. */
   groupsRead?: { error: unknown; retry: () => void };
@@ -933,39 +959,47 @@ function CameraSidebar({
               )}
             >
               <span>{t('CamerasPage.sidebar.allCameras')}</span>
-              <Badge variant="secondary" className="text-[10px] px-1.5">{cameras.length}</Badge>
+              {total !== undefined && <Badge variant="secondary" className="text-[10px] px-1.5">{total}</Badge>}
             </button>
 
             {groupsRead && <ErrorState variant="compact" error={groupsRead.error} onRetry={groupsRead.retry} />}
             {groups.map((g) => (
+              // The button beside Edit and Delete, not around them.
               <div
                 key={g.id}
-                role="button"
-                tabIndex={0}
-                aria-pressed={filters.groupId === g.id}
                 className={cn(
-                  'flex items-center justify-between rounded px-2 py-1.5 text-sm hover:bg-muted/50 cursor-pointer group/g',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex items-center rounded pr-2 text-sm hover:bg-muted/50 group/g',
                   filters.groupId === g.id && 'bg-primary/10 text-primary font-medium',
                 )}
-                onClick={() => onFiltersChange({ ...filters, groupId: g.id })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onFiltersChange({ ...filters, groupId: g.id }); }
-                }}
               >
-                <span className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-pressed={filters.groupId === g.id}
+                  onClick={() => onFiltersChange({ ...filters, groupId: g.id })}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded py-1.5 pl-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
                   <span className="h-2.5 w-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: g.color }} />
                   <span title={g.name} className="truncate">{g.name}</span>
-                </span>
-                <div className="flex items-center gap-1">
+                </button>
+                <div className="flex flex-shrink-0 items-center gap-1 pl-1">
                   <Badge variant="secondary" className="text-[10px] px-1.5">{g.camera_count}</Badge>
                   <Button
                     disabled={!mayManage}
                     variant="ghost"
                     size="icon"
                     className="h-5 w-5 opacity-0 group-hover/g:opacity-100 focus-visible:opacity-100 pointer-coarse:h-6 pointer-coarse:w-6 pointer-coarse:opacity-100"
+                    aria-label={t('CamerasPage.sidebar.editGroupAria', { name: g.name })} title={t('CamerasPage.sidebar.editGroupAria', { name: g.name })}
+                    onClick={() => onEditGroup(g)}
+                  >
+                    <Pencil className="h-3 w-3 text-muted-foreground" />
+                  </Button>
+                  <Button
+                    disabled={!mayManage}
+                    variant="ghost"
+                    size="icon"
+                    className="h-5 w-5 opacity-0 group-hover/g:opacity-100 focus-visible:opacity-100 pointer-coarse:h-6 pointer-coarse:w-6 pointer-coarse:opacity-100"
                     aria-label={t('CamerasPage.sidebar.deleteGroupAria', { name: g.name })} title={t('CamerasPage.sidebar.deleteGroupAria', { name: g.name })}
-                    onClick={(e) => { e.stopPropagation(); onDeleteGroup(g); }}
+                    onClick={() => onDeleteGroup(g)}
                   >
                     <Trash2 className="h-3 w-3 text-muted-foreground" />
                   </Button>
@@ -1011,6 +1045,7 @@ function CameraSidebar({
                   <SelectItem value="recording">{t('CamerasPage.status.recording')}</SelectItem>
                   <SelectItem value="error">{t('CamerasPage.status.error')}</SelectItem>
                   <SelectItem value="unknown">{t('CamerasPage.status.unknown')}</SelectItem>
+                  <SelectItem value="maintenance">{t('common:statusValues.maintenance')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1173,6 +1208,11 @@ export default function CamerasPage() {
   const [streamingPaused, setStreamingPaused] = useState(false);
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [showGroupDialog, setShowGroupDialog] = useState(false);
+  const [editGroup, setEditGroup] = useState<CameraGroup | null>(null);
+  const openGroupDialog = (group: CameraGroup | null) => {
+    setEditGroup(group);
+    setShowGroupDialog(true);
+  };
   const [showFilterSheet, setShowFilterSheet] = useState(false);
   const [showSaveView, setShowSaveView] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -1469,7 +1509,9 @@ export default function CamerasPage() {
       const results = await Promise.allSettled(ids.map((id) => camerasApi.setRecordingSchedule(id, body)));
       return { total: ids.length, failures: results.filter((r) => r.status === 'rejected').map((r) => r.reason as unknown) };
     },
-    onSuccess: ({ total, failures }) => {
+    onSuccess: ({ total, failures }, { ids }) => {
+      // The camera's own form kept the schedule from before, and a save there brought it back.
+      ids.forEach((id) => void queryClient.invalidateQueries({ queryKey: ['cameras', id, 'recording-schedule'] }));
       if (failures.length === 0) {
         toast({ title: t('CamerasPage.toasts.scheduleApplied', { count: total }) });
         return;
@@ -1519,15 +1561,12 @@ export default function CamerasPage() {
   });
 
   const bulkGroupAssignMut = useMutation({
-    mutationFn: async ({ groupId, cameraIds }: { groupId: string; cameraIds: string[] }) => {
-      const group = await camerasApi.getGroup(groupId);
-      // The update replaces the member list (groupMembers.ts): without the group's members, write nothing.
-      const merged = mergedGroupMembers(group.data, cameraIds);
-      if (!merged) throw new Error(t('CamerasPage.toasts.groupMembersUnknown'));
-      await camerasApi.updateGroup(groupId, { camera_ids: merged });
-    },
-    onSuccess: () => {
+    mutationFn: ({ groupId, cameraIds }: { groupId: string; cameraIds: string[] }) =>
+      camerasApi.updateGroup(groupId, { add_camera_ids: cameraIds }),
+    onSuccess: (_res, { groupId }) => {
       queryClient.invalidateQueries({ queryKey: ['camera-groups'] });
+      // The page filters by it: a group on screen did not show the cameras just added.
+      queryClient.invalidateQueries({ queryKey: ['camera-group-detail', groupId] });
       setSelectedIds(new Set());
       toast({ title: t('CamerasPage.toasts.camerasAddedToGroup') });
     },
@@ -1981,7 +2020,7 @@ export default function CamerasPage() {
         />
 
         <Select value={filters.status} onValueChange={(v) => setFilters((f) => ({ ...f, status: v }))}>
-          <SelectTrigger aria-label={t('CamerasPage.filters.statusLabel')} className="w-[130px] h-9 text-xs lg:hidden">
+          <SelectTrigger aria-label={t('CamerasPage.filters.statusLabel')} className="w-auto min-w-[130px] max-w-[280px] h-9 text-xs lg:hidden">
             <SelectValue placeholder={t('CamerasPage.filters.statusLabel')} />
           </SelectTrigger>
           <SelectContent>
@@ -1991,6 +2030,7 @@ export default function CamerasPage() {
             <SelectItem value="recording">{t('CamerasPage.status.recording')}</SelectItem>
             <SelectItem value="error">{t('CamerasPage.status.error')}</SelectItem>
             <SelectItem value="unknown">{t('CamerasPage.status.unknown')}</SelectItem>
+            <SelectItem value="maintenance">{t('common:statusValues.maintenance')}</SelectItem>
           </SelectContent>
         </Select>
 
@@ -2078,7 +2118,9 @@ export default function CamerasPage() {
             groups={groups}
             cameras={cameras}
             groupsRead={groupsError ? { error: groupsLoadError, retry: () => void refetchGroups() } : undefined}
-            onCreateGroup={() => setShowGroupDialog(true)}
+            onCreateGroup={() => openGroupDialog(null)}
+            onEditGroup={openGroupDialog}
+            total={statsData?.total}
             onDeleteGroup={(group) => setDeleteGroupTarget(group)}
           />
         )}
@@ -2094,7 +2136,9 @@ export default function CamerasPage() {
               groups={groups}
               cameras={cameras}
               groupsRead={groupsError ? { error: groupsLoadError, retry: () => void refetchGroups() } : undefined}
-              onCreateGroup={() => { setShowFilterSheet(false); setShowGroupDialog(true); }}
+              onCreateGroup={() => { setShowFilterSheet(false); openGroupDialog(null); }}
+              onEditGroup={(group) => { setShowFilterSheet(false); openGroupDialog(group); }}
+              total={statsData?.total}
               onDeleteGroup={(group) => { setShowFilterSheet(false); setDeleteGroupTarget(group); }}
             />
           </SheetContent>
@@ -2298,7 +2342,7 @@ export default function CamerasPage() {
               {/* Event filters */}
               <div className="flex items-center gap-3 flex-wrap">
                 <Select value={eventFilters.event_type} onValueChange={(v) => setEventFilters((f) => ({ ...f, event_type: v, offset: 0 }))}>
-                  <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-[160px] h-9 text-xs">
+                  <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-auto min-w-[160px] max-w-[280px] h-9 text-xs">
                     <SelectValue placeholder={t('CamerasPage.events.eventTypePlaceholder')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -2308,7 +2352,7 @@ export default function CamerasPage() {
                 </Select>
 
                 <Select value={eventFilters.acknowledged} onValueChange={(v) => setEventFilters((f) => ({ ...f, acknowledged: v, offset: 0 }))}>
-                  <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[160px] h-9 text-xs">
+                  <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-auto min-w-[160px] max-w-[280px] h-9 text-xs">
                     <SelectValue placeholder={t('CamerasPage.filters.statusLabel')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -2725,7 +2769,7 @@ export default function CamerasPage() {
         />
       )}
 
-      <GroupDialog open={showGroupDialog} onOpenChange={setShowGroupDialog} cameras={cameras} />
+      <GroupDialog open={showGroupDialog} onOpenChange={setShowGroupDialog} existingGroup={editGroup} />
 
       <SaveViewDialog
         open={showSaveView}

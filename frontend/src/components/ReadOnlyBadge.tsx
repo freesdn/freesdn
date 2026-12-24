@@ -23,6 +23,7 @@ export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
   const readOnlyMode = useUIStore((state) => state.readOnlyMode);
   // The switch is on a settings page: whoever may not open that sees the badge without the link.
   const maySeeSettings = useAuthStore((s) => !s.user || s.hasPermission('settings:read'));
+  const maySwitchMode = useAuthStore((s) => !s.user || s.user.is_superuser);
   if (!readOnlyMode) return null;
 
   if (collapsed) {
@@ -68,7 +69,9 @@ export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
       {maySeeSettings ? (
         <Link
           to="/settings/access"
-          title={t('ReadOnlyBadge.title', 'Read-only mode: device writes are off. Click to change.')}
+          title={maySwitchMode
+            ? t('ReadOnlyBadge.title', 'Read-only mode: device writes are off. Click to change.')
+            : t('ReadOnlyBadge.tooltip', 'Read only: device writes are off')}
           className={`${look} transition-colors hover:bg-warning/20`}
         >
           {text}

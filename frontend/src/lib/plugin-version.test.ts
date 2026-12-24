@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { compareVersions, isUpdateAvailable, versionTuple } from './plugin-version';
+import { compareVersions, isUpdateAvailable, pluginUpdateOffer, versionTuple } from './plugin-version';
 
 describe('versionTuple', () => {
   it('parses a plain dotted version', () => {
@@ -82,5 +82,19 @@ describe('isUpdateAvailable', () => {
     // hello-world went 1.1.0 -> 1.2.0 in the registry while an instance still
     // had 1.1.0 installed. That is the case this whole feature exists for.
     expect(isUpdateAvailable('1.1.0', '1.2.0')).toBe(true);
+  });
+});
+
+describe('pluginUpdateOffer', () => {
+  it.each([
+    ['installed', '1.0.0', '1.0.1', 'update'],
+    ['installed', '1.0.1', '1.0.1', null],
+    ['disabled', '1.0.0', '1.0.1', null],
+    ['error', '1.0.0', '1.0.1', 'repair'],
+    ['error', '1.0.1', '1.0.1', 'repair'],
+    ['error', '1.0.2', '1.0.1', null],
+    [null, null, '1.0.1', null],
+  ])('%s at %s with %s in the catalogue: %s', (status, installed, latest, offer) => {
+    expect(pluginUpdateOffer(status, installed, latest)).toBe(offer);
   });
 });

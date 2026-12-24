@@ -98,6 +98,23 @@ async def test_propfind_missing_object_is_false(webdav_peer, request, case):
         await backend.close()
 
 
+@pytest.mark.parametrize("earlier", [False, True])
+async def test_a_missing_file_is_not_reported_as_deleted(webdav_peer, earlier):
+    """E919: a server that was replaced, under the same name or behind a new address, has none
+    of the older backups: 404 is no proof that the file is gone, so the record must stay."""
+    peer = webdav_peer
+    backend = WebDAVStorageBackend(peer.config())
+    host = "8.8.8.8" if earlier else HOST
+    try:
+        with pytest.raises(FileNotFoundError):
+            await backend.delete(f"webdav://{host}:{peer.port}{PATH}")
+        peer.files[PATH] = BODY
+        assert await backend.delete(f"webdav://{host}:{peer.port}{PATH}") is True
+        assert not peer.files
+    finally:
+        await backend.close()
+
+
 BAD_METADATA = ["forbidden", "malformed", "wrong-href", "foreign-href", "duplicate-href",
                 "negative-size", "nonnumeric-size", "property-404", "entity", "oversized"]
 
@@ -161,17 +178,6 @@ async def test_redirect_is_not_followed_or_acknowledged(webdav_peer, request, op
                 exception_type=type(error).__name__ if error else None)
         assert len(peer.requests) == 1 and peer.requests[0]["target"] == PATH
         assert isinstance(error, (ValueError, httpx.HTTPStatusError)) or (operation in {"delete", "exists"} and result is False)
-    finally:
-        await backend.close()
-
-
-async def test_already_absent_delete_is_acknowledged(webdav_peer, request):
-    peer = webdav_peer
-    backend = WebDAVStorageBackend(peer.config())
-    try:
-        result = await backend.delete(peer.locator())
-        observe(request, peer, deletion_acknowledged=result, stored_files=len(peer.files))
-        assert result is True and not peer.files
     finally:
         await backend.close()
 

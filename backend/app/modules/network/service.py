@@ -16,13 +16,13 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.events import Event, EventCategory, get_event_bus
 from app.core.security_utils import escape_like
-from app.models.core import Site
+from app.models.core import Controller, Site
 
 # Device models - used by switch port, client, device services.
 from app.models.devices import (
@@ -58,6 +58,30 @@ def _kept(model: Any, organization_id: UUID) -> tuple[Any, ...]:
     return (
         model.site_id.in_(_sites_for_org(organization_id)),
         of_live_controller(model.controller_id),
+    )
+
+
+def client_is_listed() -> Any:
+    """Whether a client row is shown: its device is there, or the client is blocked on a
+    controller that is there.
+
+    A deleted device keeps its client rows, and no sync marks them offline (E1104). A block
+    holds on the controller all the same, whose list of active clients leaves the client
+    out: without this row nobody could find the client to unblock it."""
+    # freesdn:include-deleted
+    of_live_controllers = (
+        select(NetworkDevice.id)
+        .join(Controller, Controller.id == NetworkDevice.controller_id)
+        .where(Controller.deleted_at.is_(None))
+    )
+    return or_(
+        NetworkClient.device_id.in_(
+            select(NetworkDevice.id).where(NetworkDevice.deleted_at.is_(None))
+        ),
+        and_(
+            NetworkClient.client_metadata["blocked"].as_boolean().is_(True),
+            NetworkClient.device_id.in_(of_live_controllers),
+        ),
     )
 
 
@@ -715,15 +739,17 @@ class NetworkClientService:
         site_id: UUID | None = None,
         site_ids: set[UUID] | None = None,
     ):
-        """Device IDs within the tenant AND every supplied site restriction."""
+        """The listed clients (``client_is_listed``) of the devices within the tenant AND
+        every supplied site restriction."""
+        # freesdn:include-deleted
         query = select(NetworkDevice.id).where(
-            NetworkDevice.site_id.in_(_sites_for_org(organization_id))
+            NetworkDevice.site_id.in_(_sites_for_org(organization_id)),
         )
         if site_ids is not None:
             query = query.where(NetworkDevice.site_id.in_(site_ids))
         if site_id is not None:
             query = query.where(NetworkDevice.site_id == site_id)
-        return query.scalar_subquery()
+        return and_(NetworkClient.device_id.in_(query.scalar_subquery()), client_is_listed())
 
     # ------------------------------------------------------------------
 
@@ -745,9 +771,9 @@ class NetworkClientService:
         clients) to a site-limited user's granted sites. None = no
         site-limit (org scope only).
         """
-        device_ids = self._org_scope(organization_id, site_id=site_id, site_ids=site_ids)
-
-        query = select(NetworkClient).where(NetworkClient.device_id.in_(device_ids))
+        query = select(NetworkClient).where(
+            self._org_scope(organization_id, site_id=site_id, site_ids=site_ids)
+        )
 
         if is_online is not None:
             query = query.where(NetworkClient.is_online == is_online)
@@ -791,7 +817,7 @@ class NetworkClientService:
         result = await self.db.execute(
             select(NetworkClient).where(
                 NetworkClient.id == client_id,
-                NetworkClient.device_id.in_(self._org_scope(organization_id)),
+                self._org_scope(organization_id),
             )
         )
         client = result.scalar_one_or_none()
@@ -808,7 +834,7 @@ class NetworkClientService:
         result = await self.db.execute(
             select(NetworkClient).where(
                 NetworkClient.mac_address == mac_address.upper(),
-                NetworkClient.device_id.in_(self._org_scope(organization_id)),
+                self._org_scope(organization_id),
             )
         )
         return result.scalar_one_or_none()
@@ -864,9 +890,9 @@ class NetworkClientService:
         ``site_ids`` restricts the device set to a
         site-limited user's granted sites. None = no site-limit.
         """
-        device_ids = self._org_scope(organization_id, site_id=site_id, site_ids=site_ids)
-
-        base = select(NetworkClient).where(NetworkClient.device_id.in_(device_ids))
+        base = select(NetworkClient).where(
+            self._org_scope(organization_id, site_id=site_id, site_ids=site_ids)
+        )
 
         total = await self.db.scalar(select(func.count()).select_from(base.subquery())) or 0
 

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -169,3 +170,41 @@ async def test_a_blocked_client_is_stored_as_blocked(
     await site.net.unblock_client(str(client_row.id), session=db_session, _user=site.user)
     assert await _stored() == {"vendor": "acme", "blocked": False}
     assert [c[0] for c in omada.calls] == ["block_client", "unblock_client"]
+
+
+async def test_the_pages_of_the_client_list_give_every_client_once(
+    db_session,
+    site,  # noqa: F811
+    client_row: DeviceClient,
+) -> None:
+    """A poll stamps its clients with one time, and nothing told them apart after that: a
+    client could come on two pages, and another one on none."""
+    seen = datetime.now(UTC)
+    client_row.last_seen = seen
+    db_session.add_all(
+        DeviceClient(
+            device_id=client_row.device_id,
+            mac_address=f"02:00:00:01:{number // 256:02x}:{number % 256:02x}",
+            last_seen=seen,
+        )
+        for number in range(399)
+    )
+    await db_session.commit()
+
+    ids: list[str] = []
+    for skip in range(0, 400, 50):
+        page = await site.net.list_clients(
+            site_id=str(site.site.id),
+            connection_type=None,
+            status=None,
+            blocked=None,
+            search=None,
+            skip=skip,
+            limit=50,
+            session=db_session,
+            _user=site.user,
+        )
+        ids += [client.id for client in page.items]
+
+    assert len(ids) == 400
+    assert len(set(ids)) == 400

@@ -186,20 +186,18 @@ async def test_a_mangle_rule_edit_is_checked_the_same_way(changed: bool) -> None
 
 
 async def test_a_clear_on_a_rule_changed_since_writes_nothing() -> None:
-    """A clear goes through PATCH plus unset (``apply_rule_edit``), not the update call."""
+    """A clear goes through a PATCH of its own (``apply_rule_edit``), not the update call."""
     edit = {"dst-port": "", **_MARK, "_opened": _opened(RULE)}
     svc, client, change = _applier(
         "mikrotik.firewall.filter_rule", "update", edit, [{**RULE, "action": "drop"}]
     )
     client.patch = AsyncMock(return_value={"ok": True})
-    client.unset_firewall_rule_property = AsyncMock(return_value={"ok": True})
 
     with pytest.raises(HTTPException) as refused:
         await svc.build_applier(change)(change)
 
     assert refused.value.status_code == 409
     client.patch.assert_not_awaited()
-    client.unset_firewall_rule_property.assert_not_awaited()
     client.update_firewall_filter_rule.assert_not_awaited()
 
 

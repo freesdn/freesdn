@@ -155,7 +155,8 @@ async def test_the_site_stored_with_a_waiting_device_does_not_name_it(w: Any) ->
 
     w.ctrl.site_mappings = None
     await w.db.commit()
-    assert await _zero_touch(w, ap) is None
+    another = await _device(w, w.b, device_metadata={"_omada_site_id": "o1"})
+    assert await _zero_touch(w, another) is None
 
 
 @pytest.mark.parametrize("read_from", [(), ("o1", "o2")])

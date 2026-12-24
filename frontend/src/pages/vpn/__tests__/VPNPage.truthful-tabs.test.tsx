@@ -78,7 +78,7 @@ it('a type the server cannot connect has no Connect button, and says it is a rec
   expect(await screen.findByText('Office tunnel')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
   expect(screen.getByText(/cannot connect this type/)).toBeInTheDocument();
-  expect(screen.getByText('Not connected')).toBeInTheDocument();
+  expect(screen.getByText('Not checked')).toBeInTheDocument();
 });
 
 it('a connect the server refused is a failure', async () => {
@@ -93,7 +93,7 @@ it('a connect the server refused is a failure', async () => {
   expect(screen.getByText('No configuration stored')).toBeInTheDocument();
 });
 
-it('health history asks for all checks of a day, and says where a cut list starts', async () => {
+it('health history asks for all checks of a day, and says that a long range is a sample', async () => {
   const base = Date.now();
   const many = Array.from({ length: 1000 }, (_, i) => ({
     time: new Date(base - i * 300_000).toISOString(), is_healthy: true, latency_ms: 10, status: 'connected', error_message: null, rx_bytes: 0, tx_bytes: 0, peer_count: 1,
@@ -103,12 +103,12 @@ it('health history asks for all checks of a day, and says where a cut list start
   render('connections');
   await user.click(await screen.findByRole('button', { name: 'Show health history' }));
   await waitFor(() => expect(asked.find((a) => /health-history/.test(a.url))?.params.limit).toBe(1000));
-  expect(await screen.findByText(/Only the newest 1,000 checks/)).toBeInTheDocument();
+  expect(await screen.findByText(/1,000 checks, spread evenly/)).toBeInTheDocument();
 });
 
 it('Events says it covers 24 hours, and what a selected site leaves out', async () => {
   const { unmount } = render('events');
-  expect(await screen.findByText(/last 24 hours/)).toBeInTheDocument();
+  expect(await screen.findByText(/last 24 hours, newest first, up to 200/)).toBeInTheDocument();
   expect(screen.queryByText(/not shown while a site is selected/)).toBeNull();
   unmount();
   useSiteStore.setState({ selectedSiteId: 'site-1' });
@@ -141,4 +141,15 @@ it('no certificate in the window is not "no certificates"', async () => {
   answers = [[/\/vpn\/certs\/expiring/, { certs: [], total: 0 }]];
   render('certificates');
   expect(await screen.findByText(/No known certificate expires in the next 90 days/)).toBeInTheDocument();
+});
+
+it('gives no byte count for a type whose bytes nobody reads', async () => {
+  const none = { count: 1, rx_bytes: 0, tx_bytes: 0, avg_latency_ms: 12 };
+  answers = [[/\/vpn\/metrics\/aggregate/, {
+    total_rx_bytes: 0, total_tx_bytes: 0, avg_latency_ms: 12, connection_count: 2, by_provider: { wireguard: none, tailscale: none },
+  }]];
+  render('metrics');
+  expect(await screen.findAllByText('RX: 0 B')).toHaveLength(1);
+  expect(screen.getByText('RX: -')).toBeInTheDocument();
+  expect(screen.getByText('TX: -')).toBeInTheDocument();
 });

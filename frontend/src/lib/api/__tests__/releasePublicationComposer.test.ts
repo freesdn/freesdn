@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { api } from '../client';
 import { captureReleasePublication, type ReleasePublicationDraft } from '../releasePublicationComposer';
-import { decodeReleaseIntent } from '../releaseOperationCodec';
+import { decodeReleaseIntent, releaseIntentCommitment } from '../releaseOperationCodec';
 import { hashReleasePayload } from '../releasePayloadHash';
 
 vi.mock('@/demo/mode', () => ({ isDemoMode: false }));
@@ -117,4 +117,18 @@ describe('captured new publication intent', () => {
     controller.abort(); expect(signal?.aborted).toBe(true); resolve('a'.repeat(64));
     await expect(pending).rejects.toThrow(); expect(() => value.getIntent()).toThrow(); expect(requests).not.toHaveBeenCalled();
   });
+});
+
+it('prepares over plain http, where the browser has neither randomUUID nor subtle', async () => {
+  const withSubtle = capture(external());
+  await withSubtle.execute();
+  const document = decodeReleaseIntent(withSubtle.getIntent());
+  const expected = await releaseIntentCommitment(document);
+  vi.stubGlobal('crypto', { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+
+  const value = capture(external());
+  await value.execute();
+  expect(decodeReleaseIntent(value.getIntent()).operation_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  // The fingerprint the server compares is the same one.
+  expect(await releaseIntentCommitment(document)).toBe(expected);
 });

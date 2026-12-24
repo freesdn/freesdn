@@ -157,7 +157,14 @@ class DeviceMigrationService:
                     PBX.deleted_at.is_(None),
                     PBX.ip_address == old_pbx.ip_address,
                 )
-                new_pbx = (await self.db.execute(match_q)).scalar_one_or_none()
+                matches = list((await self.db.scalars(match_q)).all())
+                if len(matches) > 1:
+                    raise DeviceMigrationError(
+                        f"{target.name} has {len(matches)} PBX entries with the address "
+                        f"{old_pbx.ip_address}. Delete the one that is not in use, or move the "
+                        "phone without its links."
+                    )
+                new_pbx = matches[0] if matches else None
                 if new_pbx:
                     new_pbx_id = new_pbx.id
                     plan["pbx_rebound"] = True
@@ -288,11 +295,14 @@ class DeviceMigrationService:
 
         plan["status"] = "success"
         plan["moved"] = 1
-        plan["message"] = f"Phone {phone.ip_address} moved to {target.name}" + (
-            ", PBX/extension rebound."
-            if plan["pbx_rebound"]
-            else " — links were cleared, run auto-link to bind to the new site's PBX."
-        )
+        links = ". Its links were cleared: run auto-link to bind it to the new site's PBX."
+        if plan["extension_rebound"]:
+            links = ", PBX/extension rebound."
+        elif plan["pbx_rebound"] and plan["extension_unlinked"]:
+            links = ", PBX rebound. It has no such extension: the extension link was cleared."
+        elif plan["pbx_rebound"]:
+            links = ", PBX rebound."
+        plan["message"] = f"Phone {phone.ip_address} moved to {target.name}{links}"
         return plan
 
     # ── Internals ────────────────────────────────────────────────────

@@ -18,6 +18,7 @@
       "api_key": "API 密钥"
     },
     "status": {
+      "noOrganization": "没有组织，看不到任何内容",
       "active": "活跃",
       "inactive": "未激活",
       "pending": "待处理"
@@ -140,6 +141,7 @@
       }
     },
     "addUser": {
+      "noOrganizationHint": "此账户尚不属于任何组织，看不到任何内容。指定组织后将无法更改。",
       "title": "添加新用户",
       "description": "创建用户账户。系统不会发送电子邮件：请您自行将密码告知用户。",
       "submit": "创建用户",

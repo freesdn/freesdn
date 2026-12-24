@@ -110,6 +110,13 @@ async def ledger_session(db: AsyncSession | None) -> AsyncIterator[AsyncSession]
         yield session
 
 
+def yes_answers(**asked: bool | None) -> dict[str, bool]:
+    """What a person confirmed for a change, for its record: only what was said yes to, by
+    the name of the request's flag. That a change known to be able to cut FreeSDN off was
+    confirmed was in no record (E728)."""
+    return {name: True for name, yes in asked.items() if yes}
+
+
 async def write_through_staging[T](
     db: AsyncSession,
     *,
@@ -126,13 +133,15 @@ async def write_through_staging[T](
     notes: str | None = None,
     return_failed_result: bool = False,
     slot_key: str | None = None,
+    answers: dict[str, bool] | None = None,
 ) -> T:
     """Make a configuration write through the staging chokepoint, in this request.
 
     ``feature`` is recorded as ``direct.<feature>``; ``operation`` is
     ``create``, ``update`` or ``delete``; ``payload`` describes the write and is
     stored with secrets redacted. ``slot_key`` names the device for a write
-    with no controller row (the write waits for that device's turn). See
+    with no controller row (the write waits for that device's turn). ``answers``
+    is what a person confirmed for it (``yes_answers``). See
     ``AdapterStagingService.apply_now``.
     """
     from app.services.adapter_staging import AdapterStagingService
@@ -156,6 +165,7 @@ async def write_through_staging[T](
                 notes=notes,
                 return_failed_result=return_failed_result,
                 slot_key=slot_key,
+                answers=answers,
             )
 
 
@@ -265,14 +275,15 @@ async def device_slot_key_for(db: AsyncSession, device: Any, scope: WriteScope) 
 
 
 def adapter_implements(adapter: Any, name: str) -> bool:
-    """True when the adapter really implements ``name``.
+    """True when the adapter, or an adapter class, really implements ``name``.
 
     ``BaseAdapter`` defines most write methods as a placeholder answering
     NOT_SUPPORTED, so ``hasattr`` is always true; compare against it instead.
     """
     from app.adapters.base import BaseAdapter
 
-    method = getattr(type(adapter), name, None)
+    kind = adapter if isinstance(adapter, type) else type(adapter)
+    method = getattr(kind, name, None)
     return method is not None and method is not getattr(BaseAdapter, name, None)
 
 
@@ -404,6 +415,7 @@ async def write_device_config[T](
     force: bool = True,
     return_failed_result: bool = True,
     slot_key: str | None = None,
+    answers: dict[str, bool] | None = None,
 ) -> T:
     """:func:`write_through_staging` for a write to one device row.
 
@@ -430,6 +442,7 @@ async def write_device_config[T](
         actor_id=actor_id,
         return_failed_result=return_failed_result,
         slot_key=slot_key or await device_slot_key_for(db, device, scope),
+        answers=answers,
     )
 
 

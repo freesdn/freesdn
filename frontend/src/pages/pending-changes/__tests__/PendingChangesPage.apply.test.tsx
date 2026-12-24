@@ -289,6 +289,25 @@ describe('a change the server asks about', () => {
   });
 });
 
+describe('discarding a change', () => {
+  it('asks first: the trash button threw the staged work away with one press', async () => {
+    const discard = vi.mocked(gatewayVpnApi.discardChange);
+    discard.mockResolvedValue({ data: {} } as never);
+    vpn.mockResolvedValue(list(row('v1', 'vpn.site_to_site', { target_id: 'branch' })));
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Discard this change' }));
+    let dialog = await screen.findByRole('alertdialog', { name: 'Discard change?' });
+    expect(dialog).toHaveTextContent('vpn.site_to_site (branch)');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(discard).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Discard this change' }));
+    dialog = await screen.findByRole('alertdialog', { name: 'Discard change?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(discard).toHaveBeenCalledWith('v1'));
+  });
+});
+
 describe('an account without the permission of a change', () => {
   const NOTE = 'Your access lets you view this page, but not change anything on it.';
   const as = (role: 'operator' | 'org_admin', permissions: string[]) =>

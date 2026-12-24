@@ -228,15 +228,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
           <AlertDialogHeader>
             <AlertDialogTitle>{t('UniFiVpnTab.dialog.deleteTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiVpnTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.vpn.delete
-              </code>{' '}
-              {t('UniFiVpnTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.label}
-              </code>
-              {t('UniFiVpnTab.dialog.suffix')}
+              {t('UniFiStage.delete', { name: confirm?.label })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

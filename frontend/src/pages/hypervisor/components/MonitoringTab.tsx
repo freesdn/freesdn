@@ -173,7 +173,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
         <div className="flex items-center gap-2">
           <Label className="text-sm">{t('MonitoringTab.controls.timeframe')}</Label>
           <Select value={timeframe} onValueChange={setTimeframe}>
-            <SelectTrigger aria-label={t('MonitoringTab.controls.timeframe')} className="w-[140px]">
+            <SelectTrigger aria-label={t('MonitoringTab.controls.timeframe')} className="w-auto min-w-[140px] max-w-[280px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -188,7 +188,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
           <div className="flex items-center gap-2">
             <Label className="text-sm">{t('MonitoringTab.controls.node')}</Label>
             <Select value={activeNode} onValueChange={setSelectedNode}>
-              <SelectTrigger aria-label={t('MonitoringTab.controls.node')} className="w-[160px]">
+              <SelectTrigger aria-label={t('MonitoringTab.controls.node')} className="w-auto min-w-[160px] max-w-[280px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -213,7 +213,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
               }
             }}
           >
-            <SelectTrigger aria-label={t('MonitoringTab.controls.vmCt')} className="w-[220px]">
+            <SelectTrigger aria-label={t('MonitoringTab.controls.vmCt')} className="w-auto min-w-[220px] max-w-[280px]">
               <SelectValue placeholder={t('MonitoringTab.controls.nodeMetricsPlaceholder')} />
             </SelectTrigger>
             <SelectContent>

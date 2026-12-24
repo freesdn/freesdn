@@ -14,12 +14,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -41,14 +40,27 @@ from app.db import get_session
 from app.models.core import Site
 from app.models.devices import (
     Device,
-    DeviceStatus,
     DeviceType,
 )
 from app.services.adapter_factory import build_adapter_for_controller, choose_site_to_adopt
 from app.services.adapter_preflight_common import confirmation_required
 from app.services.device_metadata import firmware_update_known
-from app.services.device_writes import device_action, within, write_device_config
-from app.services.ztp import NOT_ADOPTED_AGAIN, note_forgotten
+from app.services.device_writes import (
+    device_action,
+    within,
+    write_device_config,
+    yes_answers,
+)
+from app.services.ztp import (
+    NOT_ADOPTED_AGAIN,
+    adoptable,
+    hold_for_adoption,
+    hold_where_it_is,
+    may_not_be_there,
+    note_adopted,
+    note_forgotten,
+    refuse_second_adoption,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -114,8 +126,14 @@ class APDetailOut(BaseModel):
     lan_port_vlan_enabled: bool = False
     lan_port_vlan_id: int | None = None
     lan_port_poe_enabled: bool | None = None
-    ssid_overrides: list[dict[str, Any]] = Field(default_factory=list)
+    #: Null when they were not read; an access point without any has an empty list (E812).
+    ssid_overrides: list[dict[str, Any]] | None
     location: dict[str, Any] | None = None
+    #: As in the device's own detail (E773).
+    can_be_adopted: bool
+    #: Whether the controller answered for this access point just now. The values are those
+    #: that were stored before when it did not (E812).
+    is_live: bool
 
 
 class APClientOut(BaseModel):
@@ -167,6 +185,13 @@ class LocationUpdateIn(BaseModel):
 class APNameUpdateIn(BaseModel):
     name: str
 
+    @field_validator("name")
+    @classmethod
+    def _named(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("An access point needs a name")
+        return value.strip()
+
 
 # =====================================================================
 # Helpers
@@ -201,7 +226,7 @@ async def _get_adapter_for_device(device: Device) -> Any:
     # SSRF gate — mirrors GatewayServiceBase enforcement so direct
     # adapter callers reject loopback / metadata hosts even on the
     # legacy switch/AP path.
-    GatewayServiceBase._validate_controller_host(ctrl.host or "")
+    await GatewayServiceBase.allowed_addresses(ctrl.host)
 
     # A page's live read waits briefly for the controller's turn, or is answered
     # with its last response (app/services/device_live_read.py).
@@ -435,15 +460,20 @@ async def get_access_point(
     meta = device.device_metadata or {}
 
     mac = device.mac_address
-    live_detail: dict[str, Any] = await _live_read(device, lambda a: a.get_ap_detail(mac)) or {}
+    live_detail: dict[str, Any] = {}
+    ssid_overrides: list[dict[str, Any]] | None = None
+    try:
+        live_detail = await _live_read(device, lambda a: a.get_ap_detail(mac)) or {}
+        ssid_overrides = await _live_read(device, lambda a: a.get_ap_ssid_overrides(mac))
+    except HTTPException as e:
+        if e.status_code != 502 or not may_not_be_there(device):
+            raise
 
     # Merge live data with DB data
     radios_raw = live_detail.get("radios") or meta.get("radios") or meta.get("radioConfig") or []
     radios = []
     if isinstance(radios_raw, list):
         radios = [_radio_out(r, meta) for r in radios_raw]
-
-    ssid_overrides = await _live_read(device, lambda a: a.get_ap_ssid_overrides(mac)) or []
 
     return APDetailOut(
         id=str(device.id),
@@ -469,6 +499,8 @@ async def get_access_point(
         lan_port_poe_enabled=live_detail.get("lan_port_poe_enabled"),
         ssid_overrides=ssid_overrides,
         location=meta.get("location"),
+        can_be_adopted=device.id in await adoptable(session, [device]),
+        is_live=bool(live_detail),
     )
 
 
@@ -957,8 +989,13 @@ async def adopt_ap(
 ) -> Any:
     """Adopt a pending AP into the controller."""
     device = await _get_ap(session, ap_id, _user)
+    await refuse_second_adoption(session, device)
     adapter = await _get_adapter_for_device(device)
     choose_site_to_adopt(adapter, device.controller, device, device.site_id)
+
+    async def adopt() -> Any:
+        await hold_for_adoption(session, device)
+        return await within(adapter, lambda: adapter.adopt_device(device.mac_address))
 
     try:
         result = await write_device_config(
@@ -968,7 +1005,7 @@ async def adopt_ap(
             feature="device.adopt",
             operation="create",
             payload={},
-            perform=lambda: within(adapter, lambda: adapter.adopt_device(device.mac_address)),
+            perform=adopt,
         )
     except HTTPException:
         raise
@@ -980,9 +1017,7 @@ async def adopt_ap(
         logger.error("AP adoption failed: %s", result.message)
         raise_for_adapter_result(result)
 
-    device.is_adopted = True
-    device.status = DeviceStatus.ADOPTING
-    device.adopted_at = datetime.now(UTC)
+    await note_adopted(session, Device.id == device.id)
     await session.commit()
 
     return {"success": True, "message": f"Adoption initiated for {device.name}"}
@@ -1008,9 +1043,14 @@ async def forget_ap(
         raise confirmation_required(
             "Forgetting an access point is irreversible (it is unadopted and its "
             "config is dropped; the device must be re-adopted). Re-issue with "
-            "confirmed=true to proceed."
+            "confirmed=true to proceed.",
+            confirm_with="confirmed",
         )
     adapter = await _get_adapter_for_device(device)
+
+    async def forget() -> Any:
+        await hold_where_it_is(session, device)
+        return await within(adapter, lambda: adapter.forget_device(device.mac_address))
 
     try:
         result = await write_device_config(
@@ -1019,8 +1059,9 @@ async def forget_ap(
             actor_id=_user.id,
             feature="device.forget",
             operation="delete",
-            payload={"confirmed": confirmed},
-            perform=lambda: within(adapter, lambda: adapter.forget_device(device.mac_address)),
+            payload={},
+            answers=yes_answers(confirmed=confirmed),
+            perform=forget,
         )
     except HTTPException:
         raise
@@ -1059,7 +1100,8 @@ async def upgrade_ap_firmware(
     if not confirmed:
         raise confirmation_required(
             "Flashing AP firmware reboots the device and can brick it (not undoable). "
-            "Re-issue with confirmed=true to proceed."
+            "Re-issue with confirmed=true to proceed.",
+            confirm_with="confirmed",
         )
     adapter = await _get_adapter_for_device(device)
 
@@ -1070,7 +1112,8 @@ async def upgrade_ap_firmware(
             actor_id=_user.id,
             feature="device.firmware_upgrade",
             operation="update",
-            payload={"confirmed": confirmed},
+            payload={},
+            answers=yes_answers(confirmed=confirmed),
             perform=lambda: within(adapter, lambda: adapter.upgrade_firmware(device.mac_address)),
         )
     except HTTPException:

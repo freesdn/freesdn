@@ -788,9 +788,11 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
         already animates its width with `overflow-hidden`, so the labels clip
         smoothly on collapse/expand without any per-item animation. Matches the
         pinned Dashboard + Recent labels, which were already plain spans.
+        A name too long for one line takes two small ones, which fit the fixed
+        height: "Diagnóstico de puerta de enlace" ran off the edge of the menu.
       */}
       {!collapsed && (
-        <span className="whitespace-nowrap text-[13px]">{item.name}</span>
+        <span className="min-w-0 line-clamp-2 text-[13px] leading-4">{item.name}</span>
       )}
       {!settingsMenu && badgeWithSettings}
     </Link>

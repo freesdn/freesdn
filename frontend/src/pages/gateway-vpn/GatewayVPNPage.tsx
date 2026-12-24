@@ -41,6 +41,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { ObjectView } from '@/components/object-view/ObjectView';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   gatewayVpnApi,
@@ -75,7 +76,7 @@ export default function GatewayVPNPage() {
   const ready = controllerId && siteId;
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-vpn', selectedSiteId],
+    queryKey: ['controllers', 'for-vpn', selectedSiteId],
     // Gateway VPN only supports Omada controllers (backend rejects others
     // with 400). Constrain the picker so non-Omada controllers aren't
     // offered as targets that can never work.
@@ -245,25 +246,24 @@ function ProtocolView({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {configQuery.isLoading || listQuery.isLoading ? (
+          {listQuery.isLoading ? (
             <Skeleton className="h-32 w-full" />
-          ) : configQuery.isError || listQuery.isError ? (
+          ) : listQuery.isError ? (
             <ErrorState
+              error={listQuery.error}
               message={
-                isControllerUnreachable(configQuery.error ?? listQuery.error)
+                isControllerUnreachable(listQuery.error)
                   ? t('GatewayControllerSitePicker.unreachable')
                   : t('GatewayVPNPage.configLoadError', { protocol: label })
               }
               onRetry={() => {
-                configQuery.refetch();
                 listQuery.refetch();
               }}
             />
           ) : items.length === 0 ? (
             <EmptyState
               icon={Lock}
-              title={t('GatewayVPNPage.nothingConfigured')}
-              description={t('GatewayVPNPage.nothingConfiguredDescription', {
+              title={t('GatewayVPNPage.nothingConfiguredDescription', {
                 protocol: label,
                 entryType: hasUsers
                   ? t('GatewayVPNPage.entryType.users')
@@ -302,6 +302,32 @@ function ProtocolView({
               </TableBody>
             </Table>
           )}
+          {/* The protocol's own settings (a WireGuard interface, the OpenVPN server). They were read and never shown:
+              a site with an interface and no peers read "Nothing configured", and a failed settings read hid a list
+              that had loaded. GRE has no settings of its own. */}
+          {protocol !== 'gre' && (
+            <section className="mt-6 space-y-2" aria-label={t('GatewayVPNPage.settings')}>
+              <h3 className="text-sm font-medium">{t('GatewayVPNPage.settings')}</h3>
+              {configQuery.isLoading ? (
+                <Skeleton className="h-16 w-full" />
+              ) : configQuery.isError ? (
+                <ErrorState
+                  variant="compact"
+                  error={configQuery.error}
+                  message={
+                    isControllerUnreachable(configQuery.error)
+                      ? t('GatewayControllerSitePicker.unreachable')
+                      : t('GatewayVPNPage.settingsLoadError', { protocol: label })
+                  }
+                  onRetry={() => {
+                    configQuery.refetch();
+                  }}
+                />
+              ) : (
+                <ObjectView value={configQuery.data?.data?.item} emptyText={t('GatewayVPNPage.noSettings')} />
+              )}
+            </section>
+          )}
         </CardContent>
       </Card>
 
@@ -314,6 +340,7 @@ function ProtocolView({
             <Skeleton className="h-24 w-full" />
           ) : statusQuery.isError ? (
             <ErrorState
+              error={statusQuery.error}
               message={
                 isControllerUnreachable(statusQuery.error)
                   ? t('GatewayControllerSitePicker.unreachable')

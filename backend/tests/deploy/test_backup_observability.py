@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import runpy
 import subprocess
 import time
@@ -187,7 +188,7 @@ def test_offsite_acknowledges_only_verified_pairs(tmp_path: Path, case: str):
     script = (ROOT / "docker/backup-offsite.sh").read_text()
     script = script.replace("/backups", str(backups)).replace("/offsite-status", str(offsite))
     script = script.replace("/tmp/offsite.", str(tmp_path / "work."))
-    script = script.replace('sleep "$INTERVAL_SECONDS"', "exit 0")
+    script = script.replace('sleep "$WAIT"', 'echo "next in $WAIT"; exit 0')
     result = subprocess.run(
         ["sh", "-c", script],
         capture_output=True,
@@ -206,6 +207,10 @@ def test_offsite_acknowledges_only_verified_pairs(tmp_path: Path, case: str):
         },
     )
     state = dict(line.split() for line in (offsite / "offsite.prom").read_text().splitlines())
+    # E1123: on a new installation the first dump is not finished when this starts, and the
+    # first copy came a day later.
+    due = {"success": 86400, "retention": 86400, "bad_interval": None}.get(case, 600)
+    assert re.findall(r"next in (\d+)", result.stdout) == ([str(due)] if due else [])
     if case in ("success", "retention"):
         assert result.returncode == 0, result.stderr
         assert state[REMOTE + "last_attempt_failed"] == "0"

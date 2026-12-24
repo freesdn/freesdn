@@ -13,12 +13,11 @@ import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useParams, useNavigate, Navigate, Link } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { sitesApi, devicesApi, vpnApi, agentsApi, getApiErrorMessage } from '@/lib/api';
 import type { SiteVPNConfig, SiteVPNConfigList, AgentSummary, BrainVPNDiscovery, BrainVPNServer, VPNPreflightResult, VPNDeviceReachability } from '@/lib/api/types';
 import { everyController } from '@/lib/api/everyRow';
 import {
-  AlertTriangle,
   ArrowLeft,
   RefreshCw,
   Edit,
@@ -56,8 +55,9 @@ import {
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
+import type { TFunction } from 'i18next';
 import { PageHeader } from '@/components/layout';
-import { useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayRead, useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -111,14 +111,15 @@ import { DataTable, DataTableColumn } from '@/components/ui/data-table';
 import { useToast } from '@/hooks/use-toast';
 import { DATE_FORMATS, TIME_FORMATS, useConfirm } from '@/hooks';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
-import { ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, StaleReadBanner, ReadProblem } from '@/components/ui/empty-state';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { AgentRegisterCommands } from '@/components/agent/AgentRegisterCommands';
 import { cn } from '@/lib/utils';
+import { isNotFoundError } from '@/lib/api/errors';
 import { deviceCounts } from '@/lib/deviceCounts';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
-import { vendorLabel } from '@/components/ui/type-badge';
+import { vendorLabel, typeLabel } from '@/components/ui/type-badge';
 import { vpnTypeLabel } from '@/lib/vpnType';
 import { formatPercent } from '@/lib/number';
 
@@ -279,17 +280,6 @@ function formatRelative(ts: string | null | undefined, t: TFn): string {
   return formatDateTime(new Date(ts), 'date');
 }
 
-const DEVICE_TYPE_LABELS: Record<string, string> = {
-  switch: 'Switch', access_point: 'Access point', router: 'Router', gateway: 'Gateway',
-  firewall: 'Firewall', camera: 'Camera', nvr: 'NVR', voip_phone: 'VoIP phone',
-  pbx: 'PBX', server: 'Server', hypervisor: 'Hypervisor', other: 'Other',
-};
-
-const STATUS_LABELS: Record<string, string> = {
-  online: 'Online', offline: 'Offline', degraded: 'Degraded',
-  adopting: 'Adopting', provisioning: 'Provisioning', unknown: 'Unknown',
-};
-
 const VPN_STATUS_COLORS: Record<string, string> = {
   connected: 'border-success/30 bg-success/10 text-success',
   disconnected: 'border-muted-foreground/30 bg-muted-foreground/10 text-muted-foreground',
@@ -297,6 +287,13 @@ const VPN_STATUS_COLORS: Record<string, string> = {
   error: 'border-destructive/30 bg-destructive/10 text-destructive',
   not_configured: 'border-muted-foreground/30 bg-muted-foreground/10 text-muted-foreground',
 };
+
+/**
+ * The state of a site's stored VPN. The server keeps "not_configured" for one that was saved by hand until its first
+ * test: it is configured, and nobody has looked at it.
+ */
+const siteVpnStatusText = (t: TFunction, status: string) =>
+  status === 'not_configured' ? t('sites:SiteDetailPage.vpn.neverChecked') : statusText(t, status);
 
 const AGENT_STATUS_COLORS: Record<string, string> = {
   online: 'border-success/30 bg-success/10 text-success',
@@ -332,7 +329,9 @@ export default function SiteDetailPage() {
   const { t } = useTranslation('sites');
 
   const validSiteId = !!(siteId && UUID_RE.test(siteId));
-  const activeTab = tab && VALID_TABS.has(tab) ? tab : 'overview';
+  // A viewer may not read agents (agents.py): then the page asks for none and has no part about them.
+  const mayReadAgents = useMayRead('agent:read');
+  const activeTab = tab && VALID_TABS.has(tab) && (tab !== 'agent' || mayReadAgents) ? tab : 'overview';
   const mayChangeSite = useMayChangeSite(siteId);
   // The other tabs change more than the site: its VPN (vpn.py) and its agents (agents.py).
   const mayWriteVpn = useMayWrite('vpn:write', siteId);
@@ -355,7 +354,7 @@ export default function SiteDetailPage() {
   }, [siteId, navigate]);
 
   // ── Fetch site ────────────────────────────────────────────
-  const { data: site, isLoading, isError, error, refetch, isFetching } = useQuery<Site>({
+  const { data: site, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } = useQuery<Site>({
     queryKey: ['site', siteId],
     queryFn: async () => {
       const r = await sitesApi.getById(siteId!);
@@ -380,12 +379,12 @@ export default function SiteDetailPage() {
   // ── Fetch VPN config for this site ────────────────────────
   // Devices per status, the read of the Devices page: the site's own reply has only a total and an online count.
   const { data: deviceStats } = useQuery<{ by_status?: Record<string, number> }>({
-    queryKey: ['device-stats', { siteId }],
+    queryKey: ['devices', 'stats', { siteId }],
     queryFn: async () => (await devicesApi.getStats(siteId)).data,
     enabled: !!siteId,
   });
 
-  const { data: vpnConfig, isLoading: vpnLoading, isError: vpnError } = useQuery<SiteVPNConfig | null>({
+  const vpnRead = useQuery<SiteVPNConfig | null>({
     queryKey: ['site-vpn', siteId],
     queryFn: async () => {
       try {
@@ -403,6 +402,7 @@ export default function SiteDetailPage() {
     enabled: !!siteId,
     refetchInterval: 30_000,
   });
+  const { data: vpnConfig, isLoading: vpnLoading, isError: vpnError } = vpnRead;
 
   // ── Fetch agents for this site ────────────────────────────
   const { data: agentList, isLoading: agentsLoading, error: agentsReadError, refetch: refetchAgents } = useQuery<AgentSummary[]>({
@@ -411,7 +411,7 @@ export default function SiteDetailPage() {
       const r = await agentsApi.getForSite(siteId!);
       return r.data ?? [];
     },
-    enabled: !!siteId,
+    enabled: !!siteId && mayReadAgents,
     refetchInterval: 15_000,
   });
   const agents = agentList ?? [];
@@ -457,7 +457,7 @@ export default function SiteDetailPage() {
               {d.name}
             </div>
             <div className="text-xs text-muted-foreground">
-              {t(`SiteDetailPage.deviceTypes.${d.device_type}`, { defaultValue: DEVICE_TYPE_LABELS[d.device_type] ?? d.device_type })}
+              {t(`SiteDetailPage.deviceTypes.${d.device_type}`, { defaultValue: typeLabel(d.device_type) })}
               {d.manufacturer && ` \u00b7 ${vendorLabel(d.manufacturer)}`}
             </div>
           </div>
@@ -472,7 +472,7 @@ export default function SiteDetailPage() {
           d.status === 'offline' ? 'border-destructive/30 bg-destructive/10 text-destructive' :
           'border-warning/30 bg-warning/10 text-warning',
         )}>
-          {t(`SiteDetailPage.statuses.${d.status}`, { defaultValue: STATUS_LABELS[d.status] ?? d.status })}
+          {t(`SiteDetailPage.statuses.${d.status}`, { defaultValue: statusText(t, d.status) })}
         </Badge>
       ),
     },
@@ -515,7 +515,8 @@ export default function SiteDetailPage() {
   }
 
   // ── Error state ───────────────────────────────────────────
-  if (isError || !site) {
+  // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
+  if (!site || isNotFoundError(error)) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-destructive/10 mb-4">
@@ -550,6 +551,7 @@ export default function SiteDetailPage() {
   return (
     <TooltipProvider delayDuration={300}>
       <div className="space-y-6">
+
 
         {/* ---- Header ---- */}
         <PageHeader
@@ -611,6 +613,7 @@ export default function SiteDetailPage() {
             </>
           }
         />
+        <StaleReadBanner show={isError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
         <ViewOnlyNote show={!mayChangeSite && !mayWriteVpn && !mayWriteAgents} />
 
@@ -656,15 +659,17 @@ export default function SiteDetailPage() {
                 </>
               )}
             </TabsTrigger>
-            <TabsTrigger value="agent" className="gap-1.5">
-              <Bot className="h-4 w-4" /> {t('SiteDetailPage.tabs.agent')}
-              {onlineAgent && (
-                <>
-                  <span className="ml-1 h-2 w-2 rounded-full bg-success" title={t('statusValues.online', { ns: 'common' })} />
-                  <span className="sr-only">{t('statusValues.online', { ns: 'common' })}</span>
-                </>
-              )}
-            </TabsTrigger>
+            {mayReadAgents && (
+              <TabsTrigger value="agent" className="gap-1.5">
+                <Bot className="h-4 w-4" /> {t('SiteDetailPage.tabs.agent')}
+                {onlineAgent && (
+                  <>
+                    <span className="ml-1 h-2 w-2 rounded-full bg-success" title={t('statusValues.online', { ns: 'common' })} />
+                    <span className="sr-only">{t('statusValues.online', { ns: 'common' })}</span>
+                  </>
+                )}
+              </TabsTrigger>
+            )}
             <TabsTrigger value="devices" className="gap-1.5">
               <Wifi className="h-4 w-4" /> {t('SiteDetailPage.tabs.devices')}
               {site.device_count > 0 && (
@@ -741,7 +746,7 @@ export default function SiteDetailPage() {
                       <div className="flex items-center justify-between">
                         <span className="text-sm text-muted-foreground">{t('SiteDetailPage.fields.status')}</span>
                         <Badge variant="outline" className={cn('text-xs', VPN_STATUS_COLORS[vpnConfig.status] ?? '')}>
-                          {statusText(t, vpnConfig.status)}
+                          {siteVpnStatusText(t, vpnConfig.status)}
                         </Badge>
                       </div>
                       {vpnConfig.last_health_check && (
@@ -766,45 +771,50 @@ export default function SiteDetailPage() {
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <Bot className="h-4 w-4 text-primary" /> {t('SiteDetailPage.overview.agentStatus')}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {agentsLoading ? <Skeleton className="h-16" /> : agentsError ? (
-                    <p className="text-sm text-muted-foreground py-4 text-center" role="alert">{t('common:StatsGrid.unavailable')}</p>
-                  ) : agents.length > 0 ? (
-                    <div className="space-y-3">
-                      {agents.slice(0, 2).map(agent => (
-                        <div key={agent.id} className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className={cn('h-2 w-2 rounded-full',
-                              agent.status === 'online' ? 'bg-success' : agent.status === 'error' ? 'bg-destructive' : 'bg-muted-foreground'
-                            )} />
-                            <span className="text-sm font-medium">{agent.name}</span>
+              {mayReadAgents && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Bot className="h-4 w-4 text-primary" /> {t('SiteDetailPage.overview.agentStatus')}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    {agentsLoading ? <Skeleton className="h-16" /> : agentsError ? (
+                      <p className="text-sm text-muted-foreground py-4 text-center" role="alert">{t('common:StatsGrid.unavailable')}</p>
+                    ) : agents.length > 0 ? (
+                      <div className="space-y-3">
+                        {agents.slice(0, 2).map(agent => (
+                          <div key={agent.id} className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span className={cn('h-2 w-2 rounded-full',
+                                agent.status === 'online' ? 'bg-success' : agent.status === 'error' ? 'bg-destructive' : 'bg-muted-foreground'
+                              )} />
+                              <span className="text-sm font-medium">{agent.name}</span>
+                            </div>
+                            <Badge variant="outline" className={cn('text-xs', AGENT_STATUS_COLORS[agent.status] ?? '')}>
+                              {statusText(t, agent.status)}
+                            </Badge>
                           </div>
-                          <Badge variant="outline" className={cn('text-xs', AGENT_STATUS_COLORS[agent.status] ?? '')}>
-                            {statusText(t, agent.status)}
-                          </Badge>
-                        </div>
-                      ))}
-                      <Button variant="outline" size="sm" className="w-full mt-2" onClick={() => setActiveTab('agent')}>
-                        {t('SiteDetailPage.actions.manageAgents')}
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="text-center py-4">
-                      <Bot className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
-                      <p className="text-sm text-muted-foreground">{t('SiteDetailPage.overview.noAgentsDeployed')}</p>
-                      <Button variant="outline" size="sm" className="mt-3" onClick={() => setActiveTab('agent')}>
-                        {t('SiteDetailPage.actions.deployAgent')}
-                      </Button>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
+                        ))}
+                        {agents.length > 2 && (
+                          <p className="text-xs text-muted-foreground">{t('common:ConfirmDialog.moreItems', { count: agents.length - 2 })}</p>
+                        )}
+                        <Button variant="outline" size="sm" className="w-full mt-2" onClick={() => setActiveTab('agent')}>
+                          {t('SiteDetailPage.actions.manageAgents')}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="text-center py-4">
+                        <Bot className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+                        <p className="text-sm text-muted-foreground">{t('SiteDetailPage.overview.noAgentsDeployed')}</p>
+                        <Button variant="outline" size="sm" className="mt-3" onClick={() => setActiveTab('agent')}>
+                          {t('SiteDetailPage.actions.deployAgent')}
+                        </Button>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
             </div>
 
             {/* Device Health Summary */}
@@ -872,7 +882,7 @@ export default function SiteDetailPage() {
               siteId={siteId!}
               vpnConfig={vpnConfig}
               vpnLoading={vpnLoading}
-              vpnError={vpnError}
+              vpnRead={vpnRead}
               toast={toast}
             />
           </TabsContent>
@@ -1005,7 +1015,7 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
         });
       }
       if (data.vlan_id) {
-        const n = parseInt(data.vlan_id, 10);
+        const n = Number(data.vlan_id);
         if (!Number.isInteger(n) || n < 1 || n > 4094) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -1184,7 +1194,7 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
           const entry: SubnetEntry = {
             cidr: values.cidr.trim(),
             name: values.name.trim(),
-            vlan_id: values.vlan_id ? parseInt(values.vlan_id, 10) : null,
+            vlan_id: values.vlan_id ? Number(values.vlan_id) : null,
             description: values.description.trim(),
           };
           // A refusal rejects: the dialog stays open and shows the reason.
@@ -1282,11 +1292,11 @@ const CLEARABLE_VPN_FIELDS = {
 type ClearableVpnField = keyof typeof CLEARABLE_VPN_FIELDS;
 type SiteVPNPatch = Omit<Partial<SiteVPNConfig>, ClearableVpnField> & { [K in ClearableVpnField]?: string | null };
 
-function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
+function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
   siteId: string;
   vpnConfig: SiteVPNConfig | null | undefined;
   vpnLoading: boolean;
-  vpnError?: boolean;
+  vpnRead: UseQueryResult<SiteVPNConfig | null>;
   toast: ReturnType<typeof useToast>['toast'];
 }) {
   const { t } = useTranslation('sites');
@@ -1339,7 +1349,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
 
   // Fetch brain-capable controllers at this site
   const { data: controllersRes } = useQuery({
-    queryKey: ['site-controllers', siteId],
+    queryKey: ['controllers', 'of-site', siteId],
     queryFn: async () => ({ data: await everyController<{ id: string; controller_type: string; name?: string }>(siteId) }),
   });
   const brainControllers = useMemo(() => {
@@ -1399,7 +1409,8 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
   // A test saves what it finds, so the server asks for "write" at the site next to vpn:read.
   const mayTest = useMayWrite('vpn:read', siteId, 'write');
   const testMutation = useMutation({
-    mutationFn: () => vpnApi.testSiteVPN(siteId),
+    // The primary configuration without an id.
+    mutationFn: (configId?: string) => vpnApi.testSiteVPN(siteId, configId),
     onSuccess: (res) => {
       // Backend POST /vpn/sites/{id}/test returns `vpn_connected` (not `reachable`).
       // `checked: false`: there was nothing to look at, so `vpn_connected` says nothing. Servers before 27.01 send neither.
@@ -1415,6 +1426,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
         toast({ title: t('SiteDetailPage.vpn.toasts.testFailed'), description: data?.error || t('SiteDetailPage.vpn.toasts.siteNotReachable'), variant: 'destructive' });
       }
       queryClient.invalidateQueries({ queryKey: ['site-vpn', siteId] });
+      queryClient.invalidateQueries({ queryKey: ['siteVpnConfigs', siteId] });
     },
     onError: (err: any) => {
       toast({ title: t('SiteDetailPage.vpn.toasts.testError'), description: getApiErrorMessage(err, t('SiteDetailPage.vpn.toasts.connectivityFailed')), variant: 'destructive' });
@@ -1492,7 +1504,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
   const [showAddConfig, setShowAddConfig] = useState(false);
   const [addConfigForm, setAddConfigForm] = useState({ vpn_type: 'tailscale', enabled: true });
 
-  const { data: multiConfigs } = useQuery<SiteVPNConfigList>({
+  const configsRead = useQuery<SiteVPNConfigList>({
     queryKey: ['siteVpnConfigs', siteId],
     queryFn: async () => {
       const r = await vpnApi.siteConfigs.list(siteId);
@@ -1500,6 +1512,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
     },
     enabled: !!siteId,
   });
+  const multiConfigs = configsRead.data;
 
   const createSiteConfig = useMutation({
     mutationFn: (data: Partial<SiteVPNConfig>) => vpnApi.siteConfigs.create(siteId, data),
@@ -1569,22 +1582,16 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
 
   if (vpnLoading) return <Skeleton className="h-64" />;
 
-  if (vpnError) return (
-    <Card className="border-destructive">
-      <CardContent noOffset className="flex items-center gap-3 p-6">
-        <AlertTriangle className="h-5 w-5 text-destructive shrink-0" />
-        <div>
-          <p className="text-sm font-medium">{t('SiteDetailPage.vpn.loadFailedTitle')}</p>
-          <p className="text-xs text-muted-foreground mt-1">{t('SiteDetailPage.vpn.loadFailedDesc')}</p>
-        </div>
-      </CardContent>
-    </Card>
-  );
+  const problem = <ReadProblem read={vpnRead} message={t('SiteDetailPage.vpn.loadFailedTitle')} className="mb-4" />;
+  if (vpnRead.isLoadingError) return problem;
 
-  const configured = vpnConfig && vpnConfig.status !== 'not_configured';
+  // The server answers 404 (null here) for a site without one. A stored one that was never tested has the status
+  // "not_configured", and the page went on saying "No VPN configured" after it was saved, without the Test button.
+  const configured = !!vpnConfig;
 
   return (
     <>
+      {problem}
       {/* ── VPN Preflight Indicator ─────────────────────────── */}
       <div className="mb-2">
         {preflightLoading ? (
@@ -1644,7 +1651,8 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
       </div>
 
       {/* ── Multi-VPN Configurations ──────────────────── */}
-      {multiConfigs?.total && multiConfigs.total >= 1 && (
+      {!vpnRead.isError && <ReadProblem read={configsRead} message={t('SiteDetailPage.vpn.loadFailedTitle')} className="mb-4" />}
+      {multiConfigs && multiConfigs.total >= 1 && (
         <Card>
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1663,21 +1671,21 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                 <div
                   key={cfg.id}
                   className={cn(
-                    'flex items-center justify-between p-3 rounded-lg border',
+                    'flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg border',
                     cfg.is_primary
                       ? 'border-primary/30 bg-primary/5 dark:bg-primary/10'
                       : 'bg-muted',
                   )}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
                     {cfg.is_primary && (
                       <Star className="h-4 w-4 text-amber-500 fill-amber-500 shrink-0" /* the primary marker, not a state */ />
                     )}
-                    <div>
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-medium">{vpnTypeLabel(cfg.vpn_type)}</span>
                         <Badge variant="outline" className={cn('text-xs', VPN_STATUS_COLORS[cfg.status] ?? '')}>
-                          {statusText(t, cfg.status)}
+                          {siteVpnStatusText(t, cfg.status)}
                         </Badge>
                         {cfg.is_primary && (
                           <Badge variant="secondary" className="text-xs">{t('SiteDetailPage.vpn.primary')}</Badge>
@@ -1686,14 +1694,25 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                           <Badge variant="outline" className="text-xs border-border text-muted-foreground">{t('SiteDetailPage.vpn.disabled')}</Badge>
                         )}
                       </div>
-                      <p className="text-xs text-muted-foreground mt-0.5">
+                      <p className="text-xs text-muted-foreground mt-0.5 break-words">
                         {cfg.vpn_endpoint || cfg.tailscale_hostname || cfg.netbird_peer_id || cfg.zerotier_network_id || t('SiteDetailPage.vpn.noEndpointConfigured')}
                         {cfg.vpn_source === 'brain_import' && ` \u00b7 ${t('SiteDetailPage.vpn.viaBrain')}`}
+                        {/* The state above is the one of that test, not of now. */}
+                        {cfg.last_health_check && ` \u00b7 ${t('SiteDetailPage.vpn.lastCheck')}: ${formatRelative(cfg.last_health_check, t)}`}
                       </p>
                     </div>
                   </div>
                   {!cfg.is_primary && (
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t('SiteDetailPage.vpn.testConfig', { name: vpnTypeLabel(cfg.vpn_type) })}
+                        onClick={() => cfg.id && testMutation.mutate(cfg.id)}
+                        disabled={!mayTest || testMutation.isPending}
+                      >
+                        <Zap className={cn('mr-1 h-3.5 w-3.5', testMutation.isPending && testMutation.variables === cfg.id && 'animate-spin')} /> {t('SiteDetailPage.vpn.test')}
+                      </Button>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -1902,8 +1921,8 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
             </div>
             <div className="flex flex-wrap gap-2">
               {configured && (
-                <Button variant="outline" size="sm" onClick={() => testMutation.mutate()} disabled={!mayTest || testMutation.isPending}>
-                  <Zap className={cn('mr-2 h-4 w-4', testMutation.isPending && 'animate-spin')} />
+                <Button variant="outline" size="sm" onClick={() => testMutation.mutate(undefined)} disabled={!mayTest || testMutation.isPending}>
+                  <Zap className={cn('mr-2 h-4 w-4', testMutation.isPending && !testMutation.variables && 'animate-spin')} />
                   {t('SiteDetailPage.vpn.test')}
                 </Button>
               )}
@@ -1935,7 +1954,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                   <span className="text-xs text-muted-foreground">{t('SiteDetailPage.fields.status')}</span>
                   <div className="mt-0.5">
                     <Badge variant="outline" className={cn('text-xs', VPN_STATUS_COLORS[vpnConfig!.status] ?? '')}>
-                      {statusText(t, vpnConfig!.status)}
+                      {siteVpnStatusText(t, vpnConfig!.status)}
                     </Badge>
                   </div>
                 </div>
@@ -2304,11 +2323,13 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                         <tr key={dev.device_id} className="border-b last:border-0 hover:bg-accent">
                           <td className="px-3 py-2 font-medium">{dev.device_name}</td>
                           <td className="px-3 py-2 text-muted-foreground">
-                            {t(`SiteDetailPage.deviceTypes.${dev.device_type}`, { defaultValue: DEVICE_TYPE_LABELS[dev.device_type] ?? dev.device_type })}
+                            {t(`SiteDetailPage.deviceTypes.${dev.device_type}`, { defaultValue: typeLabel(dev.device_type) })}
                           </td>
                           <td className="px-3 py-2 font-mono text-xs">{dev.ip ?? '-'}</td>
                           <td className="px-3 py-2 text-center">
-                            {dev.reachable ? (
+                            {!dev.reachable && !dev.ip ? (
+                              <span className="text-xs text-muted-foreground">{t('SiteDetailPage.reachability.notTested')}</span>
+                            ) : dev.reachable ? (
                               <CheckCircle role="img" aria-label={t('SiteDetailPage.reachability.reachable')} className="h-4 w-4 text-success inline-block" />
                             ) : (
                               <TooltipProvider delayDuration={200}>

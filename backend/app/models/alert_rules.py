@@ -397,3 +397,12 @@ class Alert(Base, UUIDMixin, AuditMixin):
         "AlertRule",
         back_populates="alerts",
     )
+
+    @property
+    def still_to_settle(self) -> bool:
+        """Whether resolving this resolved alert still ends something: a rule, a plugin or
+        somebody who may not settle it resolved it, and it is the record of what a person has
+        to say is dealt with (``UNRECORDED_CHANGE_KEY``). What the resolve route goes by, and
+        in the reply, for the page's button (E889)."""
+        recorded = UNRECORDED_CHANGE_KEY in (self.extra_metadata or {})
+        return recorded and self.status == AlertStatus.RESOLVED

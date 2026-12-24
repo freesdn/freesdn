@@ -345,6 +345,33 @@ async def publish_incident_event(
     return True
 
 
+def never_matched(event_patterns: list[dict[str, Any]]) -> str | None:
+    """Why a rule with ``event_patterns`` can never fire, or None: every pattern has to
+    match, and the events counted are the stored ones, which are few (E965)."""
+    from app.services.alert_rules import recorded_event_types
+
+    stored = recorded_event_types()
+    for pattern in event_patterns:
+        named = pattern.get("event_type", "*")
+        # As ``_pattern_matches`` reads it.
+        if not any(fnmatch(name, named) for name in stored):
+            return (
+                f'no event of the type "{named}" is stored, so this rule could never '
+                f"fire; a correlation rule can match {', '.join(stored)}"
+            )
+    return None
+
+
+def _apply_edit(row: Any, data: dict[str, Any]) -> None:
+    """Set the sent fields on ``row``. A null clears a field that can be empty (it was
+    dropped, and the edit answered 200 with the old value: E971); one a row must have
+    keeps its value, as before."""
+    columns = type(row).__table__.c
+    for key, value in data.items():
+        if value is not None or (key in columns and columns[key].nullable):
+            setattr(row, key, value)
+
+
 class EventCorrelationService:
     """Correlates events into incidents based on configured rules."""
 
@@ -400,9 +427,7 @@ class EventCorrelationService:
         rule = await self.get_rule(rule_id)
         if not rule:
             return None
-        for key, value in data.items():
-            if value is not None:
-                setattr(rule, key, value)
+        _apply_edit(rule, data)
         await self.db.flush()
         # The flush expired ``updated_at`` (set by the database on update); the
         # response read it outside the async session and every edit answered 500,
@@ -518,9 +543,7 @@ class EventCorrelationService:
                 if not incident.resolved_at:
                     data.setdefault("resolved_at", now)
 
-        for key, value in data.items():
-            if value is not None:
-                setattr(incident, key, value)
+        _apply_edit(incident, data)
         await self.db.flush()
         return incident
 
@@ -1106,11 +1129,18 @@ class EventCorrelationService:
             quiet = limits[incident.rule_id]
             if not quiet or last_added is None:
                 continue
-            if (now - last_added).total_seconds() > max(quiet, AUTO_RESOLVE_MIN_SECONDS):
+            # One resolved before and opened again by an operator: quiet since that
+            # change, not since an event that was old already. The next pass resolved it
+            # again, over the operator's notes (E972).
+            since = last_added
+            if incident.resolved_at is not None and incident.updated_at is not None:
+                since = max(since, incident.updated_at)
+            if (now - since).total_seconds() > max(quiet, AUTO_RESOLVE_MIN_SECONDS):
                 resolved.append((incident, incident.status))
                 incident.status = IncidentStatus.RESOLVED.value
                 incident.resolved_at = now
-                incident.resolution_notes = "Auto-resolved: no new events within window"
+                if not incident.resolution_notes:
+                    incident.resolution_notes = "Auto-resolved: no new events within window"
         await self.db.commit()
         for incident, prior_status in resolved:
             await publish_incident_event(
@@ -1378,8 +1408,20 @@ class EventCorrelationService:
     def _payload_matches(self, payload: dict[str, Any], conditions: dict[str, Any]) -> bool:
         """Check if event payload matches JSONB conditions (simple key=value). An event
         without a payload says none of what a condition asks for: it matched them all
-        (E140)."""
-        return all((payload or {}).get(key) == expected for key, expected in conditions.items())
+        (E140). A key the payload does not have is read as a path into it
+        ("changes.status"), as an automation's condition is (E966)."""
+
+        def value(key: str) -> Any:
+            current: Any = payload or {}
+            if key in current:
+                return current[key]
+            for part in key.split("."):
+                if not isinstance(current, dict) or part not in current:
+                    return None
+                current = current[part]
+            return current
+
+        return all(value(key) == expected for key, expected in conditions.items())
 
     async def _open_incidents(
         self,

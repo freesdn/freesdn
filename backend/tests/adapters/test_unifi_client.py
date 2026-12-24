@@ -154,23 +154,38 @@ class TestSessionReuse:
 
 class TestConnectionPinning:
     def test_ip_host_pin_is_noop_and_redirects_off(self) -> None:
-        """An IP host is a strict no-op for the DNS-rebind pin
-        (base_url keeps the IP, no SNI extension) — so live IP/Tailscale controllers
-        are untouched — and follow_redirects is OFF so a rebinding/compromised
-        upstream cannot 30x-pivot the credentialed session to an internal host that
-        httpx would re-resolve unvalidated."""
+        """An IP host stays as it is in base_url, and follow_redirects is OFF so a
+        rebinding/compromised upstream cannot 30x-pivot the credentialed session to an
+        internal host."""
         client = _make_client()  # host=192.0.2.1 (an IP literal)
         assert "192.0.2.1" in client.base_url
-        assert client._req_extensions is None
         assert client._client.follow_redirects is False
 
+    @pytest.mark.parametrize(
+        ("host", "reached"),
+        [
+            ("10.0.0.5/", "10.0.0.5"),
+            ("unifi.lan/manage", "unifi.lan"),
+            ("https://unifi.lan", "unifi.lan"),
+            ("https://unifi.lan:443/manage", "unifi.lan"),
+            ("fd12:3456::20", "[fd12:3456::20]"),
+            ("[fd12:3456::20]", "[fd12:3456::20]"),
+        ],
+    )
+    def test_the_login_goes_to_the_port_field(self, host: str, reached: str) -> None:
+        """A path behind the host took the port with it: "https://10.0.0.5/:8443" is port
+        443. No name is looked up here."""
+        client = UniFiClient(host=host, username="admin", password="x", port=8443)
+        assert client.base_url == f"https://{reached}:8443"
+        assert client._client.base_url.port == 8443
+
     def test_blocked_host_fails_closed(self) -> None:
-        """A host that resolves to a blocked (loopback/metadata)
-        address must FAIL CLOSED — refuse to build the client — NOT fall back to the
-        raw host (which httpx would re-resolve and DNS-rebind straight to it)."""
+        """A blocked (loopback/metadata) address: the client is not even made. A name that
+        leads to one is refused at the connect
+        (tests/security/test_adapter_names_are_checked_at_the_connect.py)."""
         with pytest.raises(UniFiConnectionError):
             UniFiClient(
-                host="127.0.0.1",  # loopback → resolve_and_pin_host rejects it
+                host="127.0.0.1",
                 username="admin",
                 password="x",
                 port=443,

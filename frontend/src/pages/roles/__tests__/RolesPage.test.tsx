@@ -137,6 +137,21 @@ describe('permissions', () => {
     expect(writes[0].body?.permissions).toEqual(['user:read', 'device:actions', 'settings:update', 'device:read']);
   });
 
+  it('shows a group of rights as a checkbox: none, some or all of them', async () => {
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByText('Night shift'));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Edit role' }));
+    const form = await screen.findByRole('dialog', { name: 'Edit role' });
+    const group = () => within(form).getAllByRole('checkbox', { name: /\d+\/\d+$/ })[0];
+    const before = group().getAttribute('aria-checked');
+    expect(['false', 'mixed']).toContain(before);
+    await user.click(group());
+    expect(group()).toHaveAttribute('aria-checked', 'true');
+    await user.click(group());
+    expect(group()).toHaveAttribute('aria-checked', 'false');
+  });
+
   it('shows that the roles are loading instead of a table without roles', async () => {
     let arrive = () => {};
     rolesReply = new Promise<void>((r) => {

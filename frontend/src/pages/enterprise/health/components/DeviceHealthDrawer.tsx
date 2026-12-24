@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { ReadProblem } from '@/components/ui/empty-state';
 import {
   Sheet,
   SheetContent,
@@ -40,11 +41,15 @@ interface DeviceHealthDrawerProps {
 
 export function DeviceHealthDrawer({ deviceId, deviceName, siteName, onClose }: DeviceHealthDrawerProps) {
   const { t } = useTranslation('enterprise');
-  const { data: device, isLoading, isError } = useQuery<DeviceHealthResponse>({
+  const read = useQuery<DeviceHealthResponse>({
     queryKey: ['health', 'device', deviceId],
     queryFn: () => enterpriseApi.getDeviceHealth(deviceId!).then((r) => r.data),
     enabled: !!deviceId,
+    // The list behind it polls: the two showed different scores for up to 5 minutes.
+    staleTime: 0,
+    refetchInterval: 30_000,
   });
+  const { data: device, isLoading } = read;
 
   // Backend emits ``{t: ISO, s: int}`` per ``services/enterprise.py:_record_score``.
   // The previous accessor read ``p.time / p.score`` and produced
@@ -65,11 +70,7 @@ export function DeviceHealthDrawer({ deviceId, deviceName, siteName, onClose }: 
           </SheetDescription>
         </SheetHeader>
 
-        {isError && (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive mt-4">
-            {t('DeviceHealthDrawer.error')}
-          </div>
-        )}
+        <ReadProblem read={read} message={t('DeviceHealthDrawer.error')} className="mt-4" />
 
         {isLoading && (
           <div className="space-y-4 mt-6">

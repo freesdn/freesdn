@@ -38,7 +38,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, StaleReadBanner } from '@/components/ui/empty-state';
 import {
   Select,
   SelectContent,
@@ -91,6 +91,7 @@ import {
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
+import { useEventCategories } from '@/hooks/useEventCategories';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { formatPercent } from '@/lib/number';
 import { typeLabel } from '@/components/ui/type-badge';
@@ -105,6 +106,13 @@ interface TestResult {
   response_time_ms?: number;
   error?: string;
 }
+
+/**
+ * The newest delivery did not arrive. With retries left (the default) the server calls it "retrying", not "failed",
+ * for the seven minutes until the last try, so an integration that always failed read "Active".
+ */
+const lastDeliveryFailed = (i: Integration) =>
+  i.last_delivery_status === 'failed' || i.last_delivery_status === 'retrying';
 
 // ─── Icon map for integration types ──────────────────────────────────────────
 
@@ -240,11 +248,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
   });
   const { data: typesData, isLoading: typesLoading } = typeListQuery;
 
-  const categoriesQuery = useQuery({
-    queryKey: ['event-categories'],
-    queryFn: async () => (await integrationsApi.getEventCategories()).data,
-    enabled: isOpen,
-  });
+  const categoriesQuery = useEventCategories(isOpen);
   const { data: categoriesData, isLoading: categoriesLoading } = categoriesQuery;
 
   const handleOpenChange = (next: boolean) => {
@@ -273,7 +277,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
   };
 
   const types = typesData?.types ?? [];
-  const categories = categoriesData?.categories ?? [];
+  const categories = categoriesData ?? [];
 
   const steps: WizardStep<SetupValues>[] = [
     {
@@ -734,6 +738,8 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
       return Array.isArray(res.data) ? res.data : (res.data as any)?.items ?? [];
     },
     enabled: isOpen,
+    // Changes in the background: opened again, it is read again.
+    staleTime: 0,
   });
 
   const {
@@ -749,15 +755,12 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
       return res.data;
     },
     enabled: isOpen,
+    staleTime: 0,
   });
 
   const dlqItems = dlqData?.items ?? [];
-  // J-5: Use total from API response, not page-item count (which is capped at per_page=30)
-  const dlqUnreplayedTotal: number = dlqData?.total
-    ? dlqItems.filter((d: any) => !d.replayed_at).length +
-      Math.max(0, (dlqData.total - dlqItems.length))
-    : dlqItems.filter((d: any) => !d.replayed_at).length;
-  const hasUnreplayed = dlqItems.some((d: any) => !d.replayed_at) || dlqUnreplayedTotal > 0;
+  // Of all of them, not of the page on screen (E865).
+  const dlqWaiting = dlqData?.unreplayed ?? 0;
 
   const handleReplay = async (dlqId: string) => {
     if (!webhookId) return;
@@ -807,9 +810,9 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
             <TabsTrigger value="deliveries" className="flex-1">{t('IntegrationsPage.history.tabs.deliveries')}</TabsTrigger>
             <TabsTrigger value="dlq" className="flex-1">
               {t('IntegrationsPage.history.tabs.dlq')}
-              {dlqUnreplayedTotal > 0 && (
+              {dlqWaiting > 0 && (
                 <span className="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-destructive/10 text-destructive font-medium">
-                  {dlqUnreplayedTotal}
+                  {dlqWaiting}
                 </span>
               )}
             </TabsTrigger>
@@ -863,7 +866,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
 
           {/* Dead-Letter Queue tab */}
           <TabsContent value="dlq" className="flex-1 overflow-y-auto mt-0">
-            {dlqItems.length > 0 && hasUnreplayed && (
+            {dlqWaiting > 0 && (
               <div className="flex justify-end mb-2 px-1">
                 <Button
                   variant="outline"
@@ -935,6 +938,9 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                     </div>
                   </div>
                 ))}
+                {(dlqData?.total ?? 0) > dlqItems.length && (
+                  <p className="text-xs text-muted-foreground">{t('common:objectView.moreRows', { shown: dlqItems.length, count: dlqData?.total })}</p>
+                )}
               </div>
             )}
           </TabsContent>
@@ -1146,7 +1152,7 @@ export default function IntegrationsPage() {
     webhookId: string;
   } | null>(null);
 
-  const { data, isLoading, error, refetch, isFetching } = useQuery({
+  const { data, isLoading, error, isLoadingError, isRefetchError, dataUpdatedAt, refetch, isFetching } = useQuery({
     queryKey: ['integrations'],
     queryFn: async () => (await integrationsApi.list({ per_page: 100 })).data,
   });
@@ -1304,7 +1310,7 @@ export default function IntegrationsPage() {
     if (typeFilter !== 'all' && i.integration_type !== typeFilter) return false;
     if (statusFilter === 'enabled' && !i.is_enabled) return false;
     if (statusFilter === 'disabled' && i.is_enabled) return false;
-    if (statusFilter === 'failing' && i.last_delivery_status !== 'failed') return false;
+    if (statusFilter === 'failing' && !lastDeliveryFailed(i)) return false;
     return true;
   });
 
@@ -1312,7 +1318,7 @@ export default function IntegrationsPage() {
   const stats = {
     total: allIntegrations.length,
     enabled: allIntegrations.filter((i) => i.is_enabled).length,
-    failing: allIntegrations.filter((i) => i.last_delivery_status === 'failed').length,
+    failing: allIntegrations.filter(lastDeliveryFailed).length,
     deliveries7d: allIntegrations.reduce((sum, i) => sum + (i.delivery_count_7d || 0), 0),
   };
 
@@ -1354,12 +1360,12 @@ export default function IntegrationsPage() {
       cell: (i) => {
         const variant: StatusVariant = !i.is_enabled
           ? 'disabled'
-          : i.last_delivery_status === 'failed'
+          : lastDeliveryFailed(i)
             ? 'error'
             : 'success';
         const label = !i.is_enabled
           ? t('IntegrationsPage.status.disabled')
-          : i.last_delivery_status === 'failed'
+          : lastDeliveryFailed(i)
             ? t('IntegrationsPage.status.lastFailed')
             : t('IntegrationsPage.status.active');
         return <StatusBadge variant={variant}>{label}</StatusBadge>;
@@ -1462,7 +1468,7 @@ export default function IntegrationsPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -1496,6 +1502,7 @@ export default function IntegrationsPage() {
           onClick: () => setShowWizard(true),
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       {/* Stats */}
       <StatsGrid

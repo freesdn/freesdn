@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.url_secrets import reply_text
@@ -66,6 +66,51 @@ def not_checked_reason(config: Any) -> str:
     )
 
 
+# What the answer of a site's VPN test depends on: its address, port, keys and networks.
+_TESTED_FIELDS = (
+    "vpn_type", "health_check_ip", "vpn_endpoint", "vpn_port", "remote_subnets",
+    "local_subnets", "tailscale_node", "tailscale_hostname", "wireguard_interface",
+    "wireguard_peer_public_key", "wireguard_endpoint", "wireguard_allowed_ips",
+    "openvpn_config_path", "openvpn_protocol", "openvpn_config_content", "openvpn_mode",
+    "zerotier_network_id", "zerotier_node_id", "netbird_peer_id",
+)  # fmt: skip
+
+
+def forget_old_test(config: SiteVPNConfiguration) -> None:
+    """After an edit, before it is written: the last test was of another tunnel when one of
+    ``_TESTED_FIELDS`` changed, and the site went on reading "connected". It is unchecked
+    until its next test. A profile saved anew counts as changed: only its encrypted text,
+    never the same twice, is at hand. A new configuration keeps the status it is made with."""
+    row = inspect(config)
+    if not row.persistent:
+        return
+    for name in _TESTED_FIELDS:
+        change = row.attrs[name].history
+        # The form sends an empty list for networks that were never set.
+        if change.added and (change.added[0] or None) != (next(iter(change.deleted), None) or None):
+            config.status = VPNStatus.NOT_CONFIGURED
+            config.last_health_check = None
+            return
+
+
+def what_is_tested(config: Any) -> tuple[Any, ...]:
+    """The values that a test of this configuration depends on, as they are now."""
+    return tuple(getattr(config, name, None) for name in _TESTED_FIELDS)
+
+
+async def held_as_tested(session: AsyncSession, config: Any, tested: tuple[Any, ...]) -> bool:
+    """After a test, which takes seconds: the configuration read again and held until
+    ``session`` ends. False when somebody removed it or changed what was tested, for the
+    answer of the old one was stored as the new one's (E885)."""
+    current = await session.scalar(
+        select(SiteVPNConfiguration)
+        .where(SiteVPNConfiguration.id == config.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return current is not None and what_is_tested(current) == tested
+
+
 @dataclass
 class PreflightResult:
     """Result of a VPN pre-flight check."""
@@ -89,7 +134,8 @@ class DeviceReachability:
     device_name: str
     device_type: str
     ip: str | None = None
-    reachable: bool = False
+    #: None: not checked, the reason in ``error``.
+    reachable: bool | None = False
     latency_ms: float | None = None
     error: str | None = None
 
@@ -222,7 +268,9 @@ class VPNPreflightService:
     ) -> list[DeviceReachability]:
         """
         Check reachability of all devices at a site via VPN.
-        Returns per-device results with bounded concurrency.
+        Returns per-device results with bounded concurrency. ``reachable`` is None for a
+        device whose turn did not come before the time ran out: the answers that were there
+        were thrown away with it, and the site read as one without devices (E859).
         """
         # Device is in app.models.devices and is org-scoped via the Site
         # join (no Device.organization_id column). The old
@@ -269,16 +317,19 @@ class VPNPreflightService:
         devices = list(devices_q.scalars().all())
 
         sem = asyncio.Semaphore(self.MAX_CONCURRENT)
-        results: list[DeviceReachability] = []
 
-        async def check_one(device: Any) -> DeviceReachability:
+        def nothing_known(device: Any) -> DeviceReachability:
             ip = getattr(device, "ip_address", None) or getattr(device, "host", None)
-            dr = DeviceReachability(
+            return DeviceReachability(
                 device_id=str(device.id),
                 device_name=device.name or str(device.id)[:8],
                 device_type=getattr(device, "device_type", "unknown"),
                 ip=str(ip) if ip else None,
             )
+
+        async def check_one(device: Any) -> DeviceReachability:
+            dr = nothing_known(device)
+            ip = dr.ip
             if not ip:
                 dr.error = "No management IP"
                 return dr
@@ -299,18 +350,29 @@ class VPNPreflightService:
                     dr.error = reply_text(exc)[:100]
             return dr
 
+        if not devices:
+            return []
+        checks = [asyncio.create_task(check_one(d)) for d in devices]
         try:
-            tasks = [check_one(d) for d in devices]
-            raw_results = await asyncio.wait_for(
-                asyncio.gather(*tasks, return_exceptions=True),
-                timeout=self.TOTAL_TIMEOUT,
-            )
-            results = [r for r in raw_results if isinstance(r, DeviceReachability)]
-        except TimeoutError:
+            _, unfinished = await asyncio.wait(checks, timeout=self.TOTAL_TIMEOUT)
+        finally:
+            for check in checks:
+                check.cancel()  # nothing for one that is done
+        if unfinished:
+            await asyncio.gather(*unfinished, return_exceptions=True)
             logger.warning(
                 "Site %s reachability check timed out after %ss", site_id, self.TOTAL_TIMEOUT
             )
 
+        results: list[DeviceReachability] = []
+        for device, check in zip(devices, checks, strict=True):
+            if check in unfinished:
+                not_asked = nothing_known(device)
+                not_asked.reachable = None
+                not_asked.error = "Not checked: the time for this check ran out"
+                results.append(not_asked)
+            else:
+                results.append(check.result())
         return results
 
     # ── internal helpers ─────────────────────────────────────────────────

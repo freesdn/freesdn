@@ -5,7 +5,7 @@
       "subtitle": "网络安全 · 网关集成、规则、NAT、VPN 和 IDS/IPS"
     },
     "tabs": {
-      "dashboard": "仪表盘",
+      "dashboard": "仪表板",
       "gateways": "网关",
       "rules": "规则",
       "nat": "NAT",
@@ -124,6 +124,7 @@
       "all": "所有厂商"
     },
     "stats": {
+      "syncFailed": "{{count}} 个失败",
       "gateways": "网关",
       "online": "在线",
       "offline": "离线",
@@ -860,7 +861,7 @@
       "disableBridgeNote": "网桥关闭期间，通过它连接的所有设备都会离线。",
       "disableTitle": "为无线接口暂存禁用？",
       "enableTitle": "为无线接口暂存启用？",
-      "descriptionPrefix": "这将为接口暂存一项更改",
+      "descriptionPrefix": "这将暂存一项更改，接口：",
       "descriptionSuffix": "。该更改通过待处理更改面板应用。"
     },
     "toasts": {
@@ -957,6 +958,7 @@
     }
   },
   "MikroTikDnsTab": {
+    "pattern": "匹配模式（regexp）",
     "loading": "正在加载 RouterOS DNS…",
     "entryFallback": "条目",
     "yes": "是",
@@ -997,6 +999,8 @@
       "emptyDescription": "没有缓存条目, RouterOS 最近未解析任何内容。"
     },
     "dialog": {
+      "patternLabel": "匹配模式（regexp），此处不可更改",
+      "valueKept": "此表单没有该类型的字段。其值保持不变：{{value}}",
       "editTitle": "编辑静态 DNS 条目",
       "addTitle": "添加静态 DNS 条目",
       "description": "为 RouterOS /ip/dns/static 暂存一项更改。",
@@ -1160,7 +1164,7 @@
     "empty": "此控制器上没有已纳管的设备。请使用上方的“按 MAC 暂存”表单针对特定设备暂存操作。",
     "subtitle": {
       "sitePrefix": "站点：",
-      "body": "· 暂存重启 / 禁用 / PoE。重启和禁用为高危操作, 需要键入 APPLY 且具备 site_admin 权限。"
+      "body": "· 暂存重启、禁用或 PoE 更改。应用重启或禁用时需要输入 APPLY，并且需要站点管理员权限。"
     },
     "stageByMac": {
       "label": "按 MAC 暂存"
@@ -1185,7 +1189,7 @@
       "unknown": "未知错误"
     },
     "toast": {
-      "staged": "已暂存设备 {{kind}} 操作",
+      "staged": "已暂存设备更改",
       "stageFailed": "暂存更改失败"
     },
     "operations": {
@@ -1196,13 +1200,8 @@
     },
     "dialog": {
       "title": "暂存{{operation}}？",
-      "bodyPrefix": "暂存",
-      "bodyAgainst": "针对",
-      "bodySuffix": "？",
-      "catastrophicPrefix": "这是一项",
-      "catastrophicWord": "高危",
-      "catastrophicMid": "更改, 应用时该面板将要求键入",
-      "catastrophicSuffix": "，且操作员必须具备 site_admin 权限。"
+      "body": "这会将 {{name}} 的更改添加到待处理更改。在那里应用之前，设备上不会发生任何变化。",
+      "typed": "应用时需要输入 APPLY，并且需要站点管理员权限。"
     }
   },
   "GatewayOverviewTab": {
@@ -1581,6 +1580,7 @@
       "keepCertificate": "保留当前证书"
     },
     "staticRoute": {
+      "gatewayHint": "此防火墙某个网关的名称",
       "title": "新建静态路由",
       "description": "添加手动配置的路由。",
       "created": "静态路由已创建",
@@ -1748,13 +1748,14 @@
     },
     "deleteDialog": {
       "title": "暂存删除？",
-      "descriptionBefore": "这将为",
+      "descriptionBefore": "这将暂存删除",
       "descriptionAfter": "请通过“待处理更改”面板应用。"
     }
   },
   "MikroTikDhcpTab": {
     "loading": "正在加载 RouterOS DHCP…",
     "common": {
+      "after": "{{time}}后",
       "yes": "是",
       "no": "否"
     },
@@ -1877,7 +1878,7 @@
     "makeStaticDialog": {
       "title": "暂存静态映射？",
       "descriptionPrefix": "这将暂存一个静态租约映射",
-      "descriptionSuffix": "到 RouterOS。请通过“待应用更改”面板应用。"
+      "descriptionSuffix": "到 RouterOS。请通过“待处理更改”面板应用。"
     }
   },
   "MikroTikFirmwareTab": {
@@ -2032,8 +2033,8 @@
       "portError": "端口必须介于 1 和 65535 之间",
       "apiKeyLabel": "API Key",
       "apiKeyPlaceholder": "输入 API key",
-      "apiSecretLabel": "API 密钥",
-      "apiSecretPlaceholder": "输入 API 密钥",
+      "apiSecretLabel": "API 密钥（Secret）",
+      "apiSecretPlaceholder": "输入 API 密钥（Secret）",
       "usernameLabel": "用户名",
       "passwordLabel": "密码",
       "passwordPlaceholder": "输入密码",
@@ -2515,11 +2516,7 @@
       "title": "暂存 VLAN 创建？",
       "updateTitle": "暂存更新？",
       "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "forVlan": "用于 VLAN",
-      "subnetLabel": "子网：",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "subnetLabel": "子网："
     },
     "toast": {
       "staged": {
@@ -2571,8 +2568,6 @@
       "rotatePskTitle": "轮换 PSK？",
       "enableTitle": "启用 WLAN？",
       "disableTitle": "禁用 WLAN？",
-      "stagePrefix": "暂存",
-      "against": "针对",
       "pskNote": "新的 PSK 通过同一加密通道发送，并在抽屉负载中被掩码。"
     }
   },
@@ -2912,6 +2907,8 @@
       "confirmSuffix": "的 trap？"
     },
     "v3Dialog": {
+      "addressesEmptied": "要允许所有地址，请输入 0.0.0.0/0。",
+      "noEncryption": "无（不加密）",
       "editTitle": "编辑 SNMPv3 用户",
       "addTitle": "添加 SNMPv3 用户",
       "description": "密码为只写。编辑时，将密码字段留空以保留现有值；输入新值以轮换。",
@@ -3563,15 +3560,13 @@
     "blocked": "已阻止",
     "dialog": {
       "title": "暂存{{op}}？",
-      "descriptionPrefix": "暂存",
-      "descriptionAgainst": "针对",
-      "descriptionSuffix": "？该更改通过待处理更改抽屉应用。",
+      "body": "这会将 {{name}} 的更改添加到待处理更改。在那里应用之前，该客户端不受影响。",
       "cancel": "取消",
       "confirm": "暂存{{op}}"
     },
     "toast": {
       "staged": {
-        "title": "客户端{{op}}已暂存"
+        "title": "已暂存客户端更改"
       },
       "stageFailed": {
         "title": "暂存更改失败"
@@ -3585,7 +3580,7 @@
   "UniFiFirewallTab": {
     "title": "UniFi 防火墙",
     "siteLabel": "站点：",
-    "description": "暂存基于区域的策略、区域、NAT、组以及经典规则的创建/删除。区域矩阵为只读。更改会显示在“待应用更改”面板中，直到被应用。",
+    "description": "暂存基于区域的策略、区域、NAT、组以及经典规则的创建/删除。区域矩阵为只读。更改会显示在“待处理更改”面板中，直到被应用。",
     "loading": "正在加载…",
     "loadError": "加载防火墙配置失败：",
     "unknownError": "未知错误",
@@ -3631,10 +3626,7 @@
     },
     "dialog": {
       "createTitle": "暂存创建？",
-      "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "deleteTitle": "暂存删除？"
     },
     "toast": {
       "created": {
@@ -3657,7 +3649,7 @@
   "UniFiTrafficTab": {
     "title": "UniFi 流量",
     "siteLabel": "站点：",
-    "description": "暂存流量规则、流量路由和 QoS 的创建/删除。更改会显示在“待应用更改”面板中，直到被应用。",
+    "description": "暂存流量规则、流量路由和 QoS 的创建/删除。更改会显示在“待处理更改”面板中，直到被应用。",
     "loading": "正在加载…",
     "loadError": "加载流量配置失败：",
     "unknownError": "未知错误",
@@ -3691,10 +3683,7 @@
     },
     "dialog": {
       "createTitle": "暂存创建？",
-      "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "deleteTitle": "暂存删除？"
     },
     "toast": {
       "created": {
@@ -3712,7 +3701,7 @@
   "UniFiDnsTab": {
     "title": "UniFi DNS",
     "siteLabel": "站点：",
-    "description": "暂存静态和动态 DNS 记录的创建/删除。更改会显示在“待应用更改”面板中，直到被应用。",
+    "description": "暂存静态和动态 DNS 记录的创建/删除。更改会显示在“待处理更改”面板中，直到被应用。",
     "loading": "正在加载…",
     "loadError": "加载 DNS 记录失败：",
     "unknownError": "未知错误",
@@ -3744,10 +3733,7 @@
     },
     "dialog": {
       "createTitle": "暂存创建？",
-      "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "deleteTitle": "暂存删除？"
     },
     "toast": {
       "created": {
@@ -3765,7 +3751,7 @@
   "UniFiRoutingTab": {
     "title": "UniFi 路由",
     "siteLabel": "站点：",
-    "description": "暂存静态路由的创建/删除。更改会显示在“待应用更改”面板中，直到被应用。",
+    "description": "暂存静态路由的创建/删除。更改会显示在“待处理更改”面板中，直到被应用。",
     "loading": "正在加载…",
     "loadError": "加载路由失败：",
     "unknownError": "未知错误",
@@ -3789,10 +3775,7 @@
     },
     "dialog": {
       "createTitle": "暂存创建？",
-      "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "deleteTitle": "暂存删除？"
     },
     "toast": {
       "created": {
@@ -3832,10 +3815,7 @@
     },
     "dialog": {
       "createTitle": "暂存创建？",
-      "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "deleteTitle": "暂存删除？"
     },
     "toast": {
       "created": {
@@ -3850,10 +3830,15 @@
     },
     "createOnConsole": "VPN 需要按控制器命名的用途和类型，此页面尚未收集这些信息。请在 UniFi 控制台上创建 VPN；它们会在此列出并可删除。"
   },
+  "UniFiStage": {
+    "create": "这会将创建 {{name}} 添加到待处理更改。在那里应用之前，控制器上不会发生任何变化。",
+    "update": "这会将 {{name}} 的更改添加到待处理更改。在那里应用之前，控制器上不会发生任何变化。",
+    "delete": "这会将删除 {{name}} 添加到待处理更改。在那里应用之前，控制器上不会发生任何变化。"
+  },
   "UniFiSwitchTab": {
     "title": "UniFi 交换机端口",
     "siteLabel": "站点：",
-    "description": "暂存每个端口的 PoE、配置文件、重命名和重启。所有操作都针对交换机 MAC + 端口暂存。",
+    "description": "暂存某个交换机端口的更改：PoE、端口配置文件、名称或重新上电。",
     "loading": "正在加载…",
     "loadError": "加载交换机失败：",
     "unknownError": "未知错误",
@@ -3893,16 +3878,11 @@
     },
     "dialog": {
       "title": "{{operation}}？",
-      "stagePrefix": "暂存",
-      "against": "针对",
-      "onPort": "在端口",
-      "suffix": "。该更改通过“待应用更改”面板应用。",
-      "powerCyclePrefix": "这会",
-      "powerCycleWord": "中断该端口的链路",
-      "powerCycleSuffix": "，并需要在面板中输入 APPLY。"
+      "body": "这会将 {{name}} 端口 {{port}} 的更改添加到待处理更改。在那里应用之前，交换机上不会发生任何变化。",
+      "powerCycle": "应用后会中断该端口的链路。"
     },
     "toast": {
-      "staged": "已暂存交换机 {{kind}}",
+      "staged": "已暂存交换机更改",
       "stageFailed": "暂存更改失败"
     }
   },
@@ -3928,10 +3908,7 @@
     },
     "dialog": {
       "createTitle": "暂存创建？",
-      "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "deleteTitle": "暂存删除？"
     },
     "toast": {
       "created": {
@@ -3948,7 +3925,7 @@
   "UniFiRadiosTab": {
     "title": "UniFi 无线电",
     "siteLabel": "站点：",
-    "description": "暂存 AP 上每个无线电的信道、发射功率和带宽。空白字段会从负载中省略。",
+    "description": "为接入点的某个无线电暂存新的信道、发射功率或带宽。留空的字段保持不变。",
     "loading": "正在加载…",
     "loadError": "加载无线电失败：",
     "unknownError": "未知错误",
@@ -3959,6 +3936,7 @@
       "6e": "6 GHz (6e)"
     },
     "fields": {
+      "channelProblem": "请输入 auto 或信道编号，例如 36。",
       "mac": "AP MAC",
       "band": "频段",
       "channel": "信道",
@@ -3979,10 +3957,7 @@
       "cancel": "取消"
     },
     "dialog": {
-      "title": "暂存无线电更新？",
-      "stagePrefix": "暂存",
-      "against": "针对",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "title": "暂存无线电更新？"
     },
     "toast": {
       "staged": {
@@ -4016,10 +3991,7 @@
     },
     "dialog": {
       "createTitle": "暂存创建？",
-      "deleteTitle": "暂存删除？",
-      "stagePrefix": "暂存",
-      "against": "用于",
-      "suffix": "。该更改通过“待应用更改”面板应用。"
+      "deleteTitle": "暂存删除？"
     },
     "toast": {
       "created": {
@@ -4115,7 +4087,7 @@
   "UniFiRadiusTab": {
     "title": "RADIUS 用户",
     "siteLabel": "站点：",
-    "description": "暂存内置 RADIUS 用户的创建/删除（WPA-Enterprise 与端口认证）。更改通过待应用更改抽屉生效。",
+    "description": "暂存内置 RADIUS 用户的创建/删除（WPA-Enterprise 与端口认证）。更改通过待处理更改抽屉生效。",
     "form": {
       "create": "暂存新的 RADIUS 用户"
     },
@@ -4147,16 +4119,13 @@
     },
     "dialog": {
       "createTitle": "暂存 RADIUS 用户？",
-      "deleteTitle": "暂存 RADIUS 用户删除？",
-      "stagePrefix": "暂存",
-      "against": "针对",
-      "suffix": "？该更改通过待应用更改抽屉生效。"
+      "deleteTitle": "暂存 RADIUS 用户删除？"
     }
   },
   "UniFiHotspotTab": {
     "title": "热点",
     "siteLabel": "站点：",
-    "description": "暂存访客凭证与门户操作员。更改通过待应用更改抽屉生效。",
+    "description": "暂存访客凭证与门户操作员。更改通过待处理更改抽屉生效。",
     "kinds": {
       "voucher": "凭证",
       "operator": "操作员"
@@ -4199,8 +4168,8 @@
     "dialog": {
       "createTitle": "暂存热点创建？",
       "deleteTitle": "暂存热点删除？",
-      "createBody": "暂存此热点创建？该更改通过待应用更改抽屉生效。",
-      "deleteBody": "暂存删除 {{label}}？该更改通过待应用更改抽屉生效。"
+      "createBody": "暂存此热点创建？该更改通过待处理更改抽屉生效。",
+      "deleteBody": "暂存删除 {{label}}？该更改通过待处理更改抽屉生效。"
     }
   },
   "UniFiControllerPage": {
@@ -4220,7 +4189,7 @@
       "vpn": "VPN",
       "switch": "交换机端口",
       "portProfiles": "端口配置文件",
-      "radios": "无线电",
+      "radios": "射频",
       "wlanGroups": "WLAN 组",
       "radius": "RADIUS",
       "hotspot": "热点"
@@ -4288,6 +4257,7 @@
     "unavailable": "IP 服务不可用。"
   },
   "MikroTikEdit": {
+    "listCut": "列表在 {{shown}} 行处截断：路由器上共有 {{total}} 行。",
     "cannotClearTitle": "无法在此清空该字段",
     "cannotClear": "RouterOS 不接受空的 {{fields}}：它会拒绝该值，或将其当作名称的开头。未暂存任何更改：请填写一个值，或在路由器上修改。",
     "nothingChanged": "没有更改，因此未暂存任何内容"

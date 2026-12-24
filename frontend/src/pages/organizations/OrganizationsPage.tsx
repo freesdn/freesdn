@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import {
   Plus,
@@ -31,7 +32,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { FormDialog } from '@/components/ui/form-dialog';
 import {
@@ -322,6 +323,7 @@ function EditOrgDialog({
 export function OrganizationsPage() {
   const { t } = useTranslation();
   const { t: tOrg } = useTranslation('organizations');
+  const queryClient = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
   const navigate = useNavigate();
@@ -333,6 +335,8 @@ export function OrganizationsPage() {
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // When the list on the page was read; 0 before the first answer.
+  const [loadedAt, setLoadedAt] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
   const [editOrg, setEditOrg] = useState<Organization | null>(null);
   const [selectedRows, setSelectedRows] = useState<Organization[]>([]);
@@ -360,9 +364,9 @@ export function OrganizationsPage() {
       const items = Array.isArray(response.data.items) ? response.data.items : [];
       setOrgs(items.map(mapOrganization));
       setTotal(response.data.total ?? items.length);
+      setLoadedAt(Date.now());
     } catch (err) {
       setError(getApiErrorMessage(err, t('organizations.errors.loadGeneric')));
-      setOrgs([]);
     } finally {
       setIsLoading(false);
     }
@@ -400,6 +404,12 @@ export function OrganizationsPage() {
     setStatusFilter('all');
   };
 
+  // This page reads its own list; the organization pickers of other pages keep theirs in the query cache.
+  const reloadAfterChange = async () => {
+    void queryClient.invalidateQueries({ queryKey: ['organizations'] });
+    await loadOrganizations();
+  };
+
   // Create, throws on failure so FormDialog surfaces the server-error banner.
   const handleAddOrg = async (orgData: Partial<Organization>) => {
     await api.post('/organizations', {
@@ -408,7 +418,7 @@ export function OrganizationsPage() {
       description: orgData.description || null,
       contact_email: orgData.owner_email || null,
     });
-    await loadOrganizations();
+    await reloadAfterChange();
     toast({ title: t('common:success'), description: t('organizations.actions.createOrganization') });
   };
 
@@ -423,7 +433,7 @@ export function OrganizationsPage() {
       description: values.description || null,
       contact_email: values.owner_email || null,
     });
-    await loadOrganizations();
+    await reloadAfterChange();
     toast({ title: t('common:success'), description: t('organizations.actions.editOrganization') });
   };
 
@@ -439,7 +449,7 @@ export function OrganizationsPage() {
     void (async () => {
       try {
         await api.delete(`/organizations/${org.id}`);
-        await loadOrganizations();
+        await reloadAfterChange();
         toast({ title: t('common:success'), description: org.name });
       } catch (err) {
         toast({
@@ -468,7 +478,7 @@ export function OrganizationsPage() {
       );
       const ok = results.filter((r) => r.status === 'fulfilled').length;
       const failed = results.length - ok;
-      await loadOrganizations();
+      await reloadAfterChange();
       setSelectedRows([]);
       toast({
         title: failed === 0 ? t('common:success') : t('common:error'),
@@ -603,7 +613,7 @@ export function OrganizationsPage() {
     },
   ];
 
-  if (error && !isLoading) {
+  if (error && !isLoading && !loadedAt) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -639,6 +649,8 @@ export function OrganizationsPage() {
           hidden: !canAddAndDelete,
         }}
       />
+
+      <StaleReadBanner show={!!error} updatedAt={loadedAt} onRetry={() => void loadOrganizations()} />
 
       {/* Stats */}
       <StatsGrid

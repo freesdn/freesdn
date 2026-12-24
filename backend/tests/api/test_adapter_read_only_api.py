@@ -18,11 +18,18 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 
 import app.core.redis_client as redis_client
 import app.core.runtime_flags as rf
 from app.api.v1.endpoints import system
+from app.core.dependencies import (
+    DEFAULT_ROLE_PERMISSIONS,
+    CurrentUser,
+    get_current_active_user,
+)
+from app.db import get_session
 
 
 class _Valkey:
@@ -144,6 +151,28 @@ async def test_put_saves_the_switch_and_reports_it(flags, db_session) -> None:
     )
     assert state.read_only is False
     assert state.enforced_by == "none"
+
+
+@pytest.mark.parametrize("role", ["operator", "viewer"])
+async def test_whoever_is_signed_in_sees_the_mode_and_changes_nothing(
+    flags, db_session, role: str
+) -> None:
+    """Every page asks for it, and an operator got a 403 on each and no badge (E872)."""
+    app = FastAPI()
+    app.include_router(system.router, prefix="/system")
+    app.dependency_overrides[get_session] = lambda: db_session
+    reader = SimpleNamespace(
+        id=uuid4(), email="r@example.org", organization_id=uuid4(), is_superuser=False, role=role
+    )
+    app.dependency_overrides[get_current_active_user] = lambda: CurrentUser(
+        reader, DEFAULT_ROLE_PERMISSIONS[role]
+    )
+    flags["env"]["read_only"] = True
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        shown = await client.get("/system/settings/adapter-read-only")
+        assert (shown.status_code, shown.json()["read_only"]) == (200, True)
+        changed = await client.put("/system/settings/adapter-read-only", json={"read_only": False})
+        assert changed.status_code == 403
 
 
 async def test_put_needs_an_unscoped_super_admin(flags, db_session) -> None:

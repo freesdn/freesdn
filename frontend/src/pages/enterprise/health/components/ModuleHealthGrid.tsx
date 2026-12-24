@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Network, Camera, Phone, Shield, Server, Boxes } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 
@@ -65,11 +66,12 @@ function DistributionBar({
 
 export function ModuleHealthGrid({ siteId }: ModuleHealthGridProps) {
   const { t } = useTranslation('enterprise');
-  const { data, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['health', 'modules', { siteId }],
     queryFn: () => enterpriseApi.getModuleHealth({ site_id: siteId }).then((r) => r.data),
     refetchInterval: 60_000,
   });
+  const { data, isLoading, isError } = read;
 
   return (
     <Card>
@@ -77,17 +79,14 @@ export function ModuleHealthGrid({ siteId }: ModuleHealthGridProps) {
         <CardTitle className="text-base">{t('ModuleHealthGrid.title')}</CardTitle>
       </CardHeader>
       <CardContent>
+        <ReadProblem read={read} message={t('ModuleHealthGrid.error')} className="mb-3" />
         {isLoading ? (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, i) => (
               <Skeleton key={i} className="h-32" />
             ))}
           </div>
-        ) : isError ? (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('ModuleHealthGrid.error')}
-          </div>
-        ) : !data?.length ? (
+        ) : isError && !data ? null : !data?.length ? (
           <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
             {t('ModuleHealthGrid.empty')}
           </div>

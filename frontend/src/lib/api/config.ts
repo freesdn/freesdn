@@ -172,7 +172,10 @@ export const integrationsApi = {
         replayed_at?: string;
         created_at: string;
       }[];
+      /** The whole list, replayed ones too. */
       total: number;
+      /** Those that still wait. */
+      unreplayed: number;
       page: number;
       per_page: number;
       pages: number;
@@ -271,7 +274,6 @@ export const firmwareApi = {
   createJob: (data: {
     device_ids: string[];
     firmware_id: string;
-    scheduled_at?: string;
     backup_before?: boolean;
     rollback_on_failure?: boolean;
     batch_size?: number;

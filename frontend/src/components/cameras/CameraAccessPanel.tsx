@@ -18,8 +18,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { cameraAccessApi } from '@/lib/api';
-import type { CameraAccessGrant } from '@/lib/api/cameras';
-import { usersApi } from '@/lib/api';
+import type { CameraAccessGrant, CameraAccessPerson } from '@/lib/api/cameras';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -45,11 +44,12 @@ import {
 import { cn } from '@/lib/utils';
 import { formatDateTime } from '@/lib/formatLocale';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { humanizeValue } from '@/lib/statusText';
 import { readAllPages } from '@/lib/api/readAllPages';
 import { FailedRead } from '@/components/ui/empty-state';
 
-/** The most users the server sends in one page (users.py). */
-const USERS_PAGE = 200;
+/** The most people the server sends in one page (cameras/api.py). */
+const PEOPLE_PAGE = 200;
 
 interface CameraAccessPanelProps {
   cameraId: string;
@@ -164,7 +164,7 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
                 grant={grant}
                 onUpdate={(data) => updateMut.mutate({ id: grant.id, data })}
                 onDelete={async () => {
-                  const user = grant.user_email || grant.user_id;
+                  const user = grant.user_name || grant.user_email || t('CameraAccessPanel.unknownUser');
                   const ok = await confirm({
                     title: t('CameraAccessPanel.confirmRevoke', { user }),
                     description: t('CameraAccessPanel.confirmRevokeBody'),
@@ -263,7 +263,7 @@ function GrantRow({
           onUpdate({ access_level: v, ...presets[v as keyof typeof presets] });
         }}
       >
-        <SelectTrigger aria-label={t('common:accessLevel')} className="w-[110px] h-8 text-xs">
+        <SelectTrigger aria-label={t('common:accessLevel')} className="w-[125px] h-8 text-xs">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -297,7 +297,7 @@ function AddGrantForm({
   cameraId: string;
   onSuccess: () => void;
 }) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'users']);
   const { toast } = useToast();
   const [userId, setUserId] = useState('');
   const [accessLevel, setAccessLevel] = useState('viewer');
@@ -306,14 +306,19 @@ function AddGrantForm({
   const [expiresDays, setExpiresDays] = useState<number | null>(null);
   const queryClient = useQueryClient();
 
-  // Fetch org users for the dropdown
-  const usersQuery = useQuery({
-    queryKey: ['org-users'],
-    // Every user: the server answers with 20 when nothing is asked for.
-    queryFn: () => readAllPages(USERS_PAGE, (page) => usersApi.list({ page, per_page: USERS_PAGE })),
+  // Whom a grant can be given to. The list of users is for organization administrators, and a site administrator
+  // manages camera grants too: the form had nobody to choose.
+  const peopleQuery = useQuery({
+    queryKey: ['camera-access-people'],
+    queryFn: () => readAllPages(PEOPLE_PAGE, (page) => cameraAccessApi.listPeople({ page, per_page: PEOPLE_PAGE })),
     staleTime: 60_000,
   });
-  const users = usersQuery.data ?? [];
+  const people = peopleQuery.data ?? [];
+  const personLabel = (person: CameraAccessPerson) => t('CameraAccessPanel.form.person', {
+    // An account without a name is told apart by the start of its ID; its sign-in name is not shown here.
+    name: person.name?.trim() || t('CameraAccessPanel.form.unnamed', { id: person.id.slice(0, 8) }),
+    role: t(`users:UsersPage.roles.${person.role}`, { defaultValue: humanizeValue(person.role) }),
+  });
 
   const createMut = useMutation({
     mutationFn: () => {
@@ -346,8 +351,10 @@ function AddGrantForm({
   return (
     <Card>
       <CardContent noOffset className="p-4 space-y-3">
-        {/* Only an administrator may list the users: the reason comes with the answer. */}
-        <FailedRead read={usersQuery} />
+        <FailedRead read={peopleQuery} />
+        {peopleQuery.isSuccess && people.length === 0 && (
+          <p role="status" className="text-sm text-muted-foreground">{t('CameraAccessPanel.form.nobody')}</p>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {/* User select */}
           <div>
@@ -357,10 +364,8 @@ function AddGrantForm({
                 <SelectValue placeholder={t('CameraAccessPanel.form.userPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
-                {(users as any[]).map((u: any) => (
-                  <SelectItem key={u.id} value={u.id}>
-                    {u.full_name || u.email || u.username}
-                  </SelectItem>
+                {people.map((person) => (
+                  <SelectItem key={person.id} value={person.id}>{personLabel(person)}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

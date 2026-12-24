@@ -540,7 +540,7 @@ export default function FabricPage() {
     return (
       <div className="space-y-6">
         <PageHeader icon={Workflow} title={t('FabricPage.header.title')} />
-        <ErrorState message={t('FabricPage.errors.loadFailed')} onRetry={() => connectionsQ.refetch()} />
+        <ErrorState error={connectionsQ.error} message={t('FabricPage.errors.loadFailed')} onRetry={() => connectionsQ.refetch()} />
       </div>
     );
   }
@@ -895,6 +895,7 @@ export default function FabricPage() {
               <IntegerInput
                 id="fabric-cooldown"
                 min={0}
+                max={86_400}
                 value={cooldownSeconds}
                 onValueChange={(n) => setCooldownSeconds(n)}
                 className="w-40"
@@ -937,7 +938,7 @@ export default function FabricPage() {
       <RunsDialog connection={runsFor} onClose={() => setRunsFor(null)} />
 
       {/* Delete confirm */}
-      <AlertDialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+      <AlertDialog open={!!deleteTarget} pending={deleteMut.isPending} onOpenChange={(o) => !o && setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('FabricPage.deleteDialog.title')}</AlertDialogTitle>
@@ -1114,6 +1115,9 @@ function RunsDialog({ connection, onClose }: { connection: FabricConnection | nu
           <p className="text-sm text-muted-foreground">{t('FabricPage.runsDialog.empty')}</p>
         ) : (
           <div className="space-y-2">
+            {runsQ.data?.some((r) => r.trigger_payload === '[redacted]') && (
+              <p className="text-sm text-muted-foreground">{t('FabricPage.runsDialog.detailsHidden')}</p>
+            )}
             {(runsQ.data ?? []).map((r) => (
               <div key={r.id} className="rounded-md border border-border p-3 text-xs">
                 <div className="flex items-center justify-between">

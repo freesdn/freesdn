@@ -169,6 +169,8 @@
       "removeSubnetAction": "Eliminar subred"
     },
     "vpn": {
+      "testConfig": "Probar {{name}}",
+      "neverChecked": "Aún sin comprobar",
       "provider": "Proveedor",
       "lastCheck": "Última comprobación",
       "configurations": "Configuraciones de VPN",
@@ -298,6 +300,7 @@
       "removeConfigAction": "Eliminar configuración"
     },
     "reachability": {
+      "notTested": "Sin probar: no tiene dirección IP",
       "title": "Accesibilidad de dispositivos",
       "reachableCount": "{{reachable}}/{{total}} accesibles",
       "description": "Comprueba qué dispositivos de este sitio son accesibles a través del túnel VPN.",
@@ -365,7 +368,7 @@
         "heading": "Adopción automática de descubrimientos",
         "toggleLabel": "Adoptar automáticamente descubrimientos de alta confianza",
         "toggleDesc": "Omite el paso de Adopción para los hosts descubiertos que coincidan con un controlador de proveedor conocido (UniFi, MikroTik, Grandstream, Sangoma, etc.). Los hosts desconocidos aún requieren revisión manual. Desactivado de forma predeterminada.",
-        "minConfidence": "Confianza mínima del proveedor (0.0-1.0)",
+        "minConfidence": "Confianza mínima del fabricante (0.0-1.0)",
         "minConfidenceHint": "Predeterminado 0.7. Más alto = menos adopciones falsas pero más dispositivos legítimos atascados en Descubiertos."
       }
     }

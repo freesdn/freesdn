@@ -8,6 +8,7 @@
  * keeps it sorted at the top of the directory listing and signals "internal".
  */
 import { formatSpan } from '@/lib/duration';
+import { formatDateTime } from '@/lib/formatLocale';
 import { relativeTime } from '@/lib/relativeTime';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatDecimal, formatMeasure } from '@/lib/number';
@@ -31,6 +32,14 @@ export const formatActivity = (bytesPerSec?: number) => {
   if (bytesPerSec < 1024) return `${bytesPerSec.toFixed(0)} B/s`;
   if (bytesPerSec < 1024 * 1024) return `${formatDecimal((bytesPerSec / 1024), 1)} KB/s`;
   return `${formatDecimal((bytesPerSec / (1024 * 1024)), 1)} MB/s`;
+};
+
+/** The time of a controller's event. Omada sends milliseconds, others seconds or a text: read as seconds, an event of
+ *  today was shown in the year 58000. */
+export const formatEventTime = (value?: number | string | null) => {
+  if (value == null || value === '' || value === 0) return '-';
+  const n = Number(value);
+  return formatDateTime(new Date(Number.isNaN(n) ? value : n < 1e11 ? n * 1000 : n));
 };
 
 export const formatTimeAgo = (iso?: string) => relativeTime(iso) ?? '-';

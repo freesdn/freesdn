@@ -522,8 +522,12 @@ async def install_from_marketplace(
     plugin = await _resolve_published(session, slug)
     check_authority = _marketplace_mutation_check(check_account, session, plugin)
 
+    from app.api.v1.endpoints.plugins import _actor_as_read
     from app.plugins.loader import PluginLoadError, plugin_loader
 
+    # Read now: the loader may roll back (an on_install cut off), which expires the rows.
+    actor = _actor_as_read(current_user)
+    checksum, downloads = plugin.checksum_sha256, plugin.download_count
     try:
         raw = await _download_and_verify(plugin)
         # Downloads can outlast catalog validity. Refuse before changing files
@@ -540,36 +544,23 @@ async def install_from_marketplace(
             expected_version=plugin.latest_version,
         )
 
-        # START it. Installing wrote the files and the database row and stopped
-        # there: no per-organisation runtime was created and no routes were
-        # mounted, so a plugin installed from the marketplace did nothing at all
-        # until the next API restart -- while the button reported success and
-        # the plugin list showed it installed. The upload path had always called
-        # this; the marketplace path, which is the one in the UI, never did.
-        #
-        # Not one that is turned off for everyone, whose files were gone: its row stays
-        # disabled, and it ran all the same.
-        from app.api.v1.endpoints.plugins import _start_unless_disabled
-
-        await _start_unless_disabled(record.plugin_id, session, request.app, record)
-
-        # Audit trail for marketplace installs
+        # Audit trail for marketplace installs, kept before the start as an upload's is:
+        # a plugin whose start failed was installed with no record of it (E901).
         try:
             audit = AuditService(session)
             await audit.log(
                 action=AuditAction.INSTALL,
                 resource_type=ResourceType.PLUGIN,
                 resource_name=record.name,
-                actor_id=current_user.id,
-                actor_name=getattr(current_user, "full_name", None)
-                or getattr(current_user, "email", None),
-                actor_email=getattr(current_user, "email", None),
-                organization_id=getattr(current_user, "organization_id", None),
+                actor_id=actor.id,
+                actor_name=actor.full_name or actor.email,
+                actor_email=actor.email,
+                organization_id=actor.organization_id,
                 extra_metadata={
                     "plugin_id": record.plugin_id,
                     "plugin_version": record.version,
                     "source": f"marketplace:{slug}",
-                    "checksum_sha256": plugin.checksum_sha256,
+                    "checksum_sha256": checksum,
                 },
                 tags=["plugin", "supply-chain", "marketplace"],
             )
@@ -579,8 +570,22 @@ async def install_from_marketplace(
             )
 
         # Increment download count
-        plugin.download_count += 1
+        plugin.download_count = downloads + 1
         await session.commit()
+
+        # START it. Installing wrote the files and the database row and stopped
+        # there: no per-organisation runtime was created and no routes were
+        # mounted, so a plugin installed from the marketplace did nothing at all
+        # until the next API restart -- while the button reported success and
+        # the plugin list showed it installed. The upload path had always called
+        # this; the marketplace path, which is the one in the UI, never did.
+        #
+        # Not one that is turned off for everyone, whose files were gone: its row stays
+        # disabled, and it ran all the same.
+        from app.api.v1.endpoints.plugins import _start_failure_named, _start_unless_disabled
+
+        with _start_failure_named(record.plugin_id, "installed"):
+            await _start_unless_disabled(record.plugin_id, session, request.app, record)
 
         # Whether this install is fully live, answered the SAME way as every
         # other install and upgrade path.
@@ -615,7 +620,8 @@ async def install_from_marketplace(
         # audience here that should not see a plugin diagnostic.
         logger.error("Marketplace plugin install failed for %s: %s", slug, exc, exc_info=True)
         raise HTTPException(
-            status_code=400, detail=reply_text(f"Plugin installation failed: {exception_text(exc)}")
+            status_code=exc.http_status,
+            detail=reply_text(f"Plugin installation failed: {exception_text(exc)}"),
         ) from exc
     except HTTPException:
         raise
@@ -645,17 +651,33 @@ async def upgrade_from_marketplace(
     plugin = await _resolve_published(session, slug)
     check_authority = _marketplace_mutation_check(check_account, session, plugin)
 
-    from app.plugins.loader import PluginLoadError, _version_tuple, plugin_loader
+    from app.plugins.loader import (
+        PluginBeingUpdated,
+        PluginLoadError,
+        _version_tuple,
+        plugin_loader,
+    )
 
     installed = (
         await session.execute(
             select(InstalledPlugin).where(InstalledPlugin.plugin_id == plugin.plugin_id)
         )
     ).scalar_one_or_none()
-    if installed is None or installed.status != "installed":
+    if installed is None or installed.status == "uninstalled":
         raise HTTPException(
             status_code=404,
             detail=f"'{slug}' is not installed. Install it first.",
+        )
+    # One in "error" is taken: an update of it failed and the version before could not be
+    # put back, and updating it again is the way out. Refused as not installed, it had none:
+    # an installed plugin offers no install (E904).
+    broken = installed.status == "error"
+    if installed.status == "upgrading":
+        raise HTTPException(status_code=409, detail=str(PluginBeingUpdated(slug)))
+    if installed.status != "installed" and not broken:
+        raise HTTPException(
+            status_code=404,
+            detail=f"'{slug}' is installed, but turned off. Enable it first, then update it.",
         )
 
     from_version = installed.version
@@ -667,7 +689,8 @@ async def upgrade_from_marketplace(
     # the operator asked for.
     current_t, target_t = _version_tuple(from_version or ""), _version_tuple(target or "")
     if current_t and target_t:
-        if current_t == target_t:
+        # The same version is what repairs a broken one that the registry has no newer of.
+        if current_t == target_t and not broken:
             raise HTTPException(
                 status_code=409,
                 detail=f"'{slug}' is already on {from_version}. Sync the registry if you "
@@ -699,13 +722,7 @@ async def upgrade_from_marketplace(
             before_mutation=check_authority,
             source_url=f"marketplace:{slug}",
         )
-        from app.api.v1.endpoints.plugins import _start_unless_disabled
-
-        # Not one that is turned off for everyone: an upgrade turned it on (E424).
-        await _start_unless_disabled(
-            record.plugin_id, session, request.app, record, replace_routes=True
-        )
-
+        # Kept before the start, as an install's record is (E901).
         try:
             audit = AuditService(session)
             await audit.log(
@@ -733,7 +750,17 @@ async def upgrade_from_marketplace(
 
         await session.commit()
 
-        from app.api.v1.endpoints.plugins import _reload_note
+        from app.api.v1.endpoints.plugins import (
+            _reload_note,
+            _start_failure_named,
+            _start_unless_disabled,
+        )
+
+        # Not one that is turned off for everyone: an upgrade turned it on (E424).
+        with _start_failure_named(record.plugin_id, f"updated to {record.version}"):
+            await _start_unless_disabled(
+                record.plugin_id, session, request.app, record, replace_routes=True
+            )
 
         return {
             "plugin_id": record.plugin_id,
@@ -748,7 +775,8 @@ async def upgrade_from_marketplace(
         # actionable by the unscoped super admin this endpoint already requires.
         logger.error("Marketplace plugin upgrade failed for %s: %s", slug, exc, exc_info=True)
         raise HTTPException(
-            status_code=400, detail=reply_text(f"Plugin upgrade failed: {exception_text(exc)}")
+            status_code=exc.http_status,
+            detail=reply_text(f"Plugin upgrade failed: {exception_text(exc)}"),
         ) from exc
     except HTTPException:
         raise

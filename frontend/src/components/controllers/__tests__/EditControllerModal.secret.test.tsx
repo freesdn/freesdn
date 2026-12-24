@@ -73,6 +73,22 @@ describe('EditControllerModal', () => {
     expect(patches[0]).toMatchObject({ host: '198.51.100.11', password: 'synthetic-pass' });
   }, 15_000);
 
+  it('does not send a sync interval above a day, which the server refuses', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<EditControllerModal controller={base} open onOpenChange={() => {}} />);
+    const interval = screen.getByRole('spinbutton', { name: /Sync interval/i });
+    await user.clear(interval);
+    await user.type(interval, '86401');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(interval).toBeInvalid());
+    expect(patches).toEqual([]);
+    await user.clear(interval);
+    await user.type(interval, '86400');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ sync_interval_seconds: 86400 });
+  }, 15_000);
+
   it.each([
     ['tells it', { controller_min_seconds: 900, gateway_min_seconds: 1800 }, /shortest interval is 900 seconds \(15m\)\. A shorter one is raised/],
     ['does not (404)', null, /unless the server is set up differently/],

@@ -9,15 +9,15 @@
 # the default.
 #
 # Usage (the profile starts the `vpn` service; the overlay rewires the api+edge):
-#   COMPOSE_PROFILES=vpn \
-#   docker compose --env-file .env.<tier> -f docker-compose.yml -f docker-compose.vpn.yml up -d
+#   1. In .env.<tier> add vpn to COMPOSE_PROFILES, and keep the profiles that are there.
+#   2. ./install.sh --tier <tier> --overlay docker-compose.vpn.yml
+#      or docker compose --env-file .env.<tier> -f docker-compose.yml -f docker-compose.vpn.yml up -d
 #
-# There is NO `install.sh --vpn`: install.sh's flag parser rejects any flag it
-# does not know (`*) err "unknown flag: $1"`), and it never appends this file.
-# Enabling the sidecar is the two-part manual command above -- BOTH parts, every
-# time. `-f docker-compose.vpn.yml` without COMPOSE_PROFILES=vpn leaves the `vpn`
+# install.sh and scripts/start.sh add this file only when told, with --overlay; without it
+# they stop when FreeSDN was last started with this file. They do not set the profile. BOTH
+# parts, every time: `-f docker-compose.vpn.yml` without the vpn profile leaves the `vpn`
 # service unstarted while api/worker/worker-io ask to join its namespace, and
-# COMPOSE_PROFILES=vpn without this file starts a sidecar nothing routes through.
+# the profile without this file starts a sidecar nothing routes through.
 #
 # NOTE: the nginx escape-hatch edge (profile: nginx) hardcodes api:8000 and does
 # NOT read API_UPSTREAM, so the nginx edge + VPN sidecar combo needs the api on

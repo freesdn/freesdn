@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import GatewayDetailPage from '../GatewayDetailPage';
 import { renderWithProviders } from '@/test-utils';
+import { signInAs } from '@/pages/voip/__tests__/viewOnly';
 
 const state = vi.hoisted(() => ({ vendor: 'opnsense', inventory: vi.fn(), create: vi.fn(), revert: vi.fn(), remove: vi.fn(), download: vi.fn(), toast: vi.fn() }));
 const ID = '12345678-1234-4123-8123-123456789abc';
@@ -25,6 +26,8 @@ vi.mock('@/lib/api', async () => {
 });
 
 beforeEach(() => {
+  // The export and the comparison are for super admins.
+  signInAs('super_admin', ['*']);
   state.vendor = 'opnsense';
   for (const fn of [state.inventory, state.create, state.revert, state.remove, state.download, state.toast]) fn.mockReset();
   state.inventory.mockResolvedValue({ data: { gateway_id: ID, vendor: state.vendor, backups: [row], count: 1 } });

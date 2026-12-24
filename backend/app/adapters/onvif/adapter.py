@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import math
 from collections.abc import AsyncIterator, Collection
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunparse, urlunsplit
 
@@ -271,6 +273,25 @@ class OnvifRedirectRefused(Exception):
     it was not followed (S13-1). The call has no answer of its own."""
 
 
+class OnvifNameRefused(ConnectionError):
+    """A camera's name that FreeSDN does not connect to. Its text is one of two fixed
+    sentences, so a reply may show it."""
+
+
+_BLOCKED_NAME = "The camera's name leads to an address FreeSDN does not connect to."
+
+
+def _name_refusal(exc: BaseException) -> str | None:
+    """The words of the :class:`OnvifNameRefused` behind ``exc``, if there is one:
+    onvif-zeep raises its own error for every failure of a call."""
+    link: BaseException | None = exc
+    for _ in range(20):
+        if link is None or isinstance(link, OnvifNameRefused):
+            break
+        link = link.__cause__ or link.__context__
+    return str(link) if isinstance(link, OnvifNameRefused) else None
+
+
 def _on_camera_host(url: str, host: str) -> str:
     """``url`` on the camera's own ``host``: its scheme, port and path kept, any login
     dropped. The service addresses a camera reports (GetCapabilities' XAddrs, a pull
@@ -305,6 +326,69 @@ def _drop_url_login(request: Any, own_login: bool) -> None:
     if own_login or not any(get_auth_from_url(request.url)):
         return
     request.headers.pop("Authorization", None)
+
+
+def _refuse_a_blocked_name(host: str, url: str, proxies: Any) -> None:
+    """Before a SOAP call, in its thread: this library connects by itself, not through the
+    shared clients that check each address, so the camera's name is looked up here.
+
+    A name without an address is refused too: requests asks the name server again, and may
+    then be told FreeSDN's own host. A proxy in between (``proxies``) looks it up itself."""
+    from requests.utils import select_proxy
+
+    from app.core.security_utils import _resolve_hostname, is_ssrf_blocked_ip
+
+    name = host.strip().strip("[]")
+    try:
+        ipaddress.ip_address(name)
+        addresses = [name]
+    except ValueError:
+        addresses = _resolve_hostname(name)
+        if not addresses and not select_proxy(url, proxies):
+            raise OnvifNameRefused("The camera's name has no address.") from None
+    if any(is_ssrf_blocked_ip(address) for address in addresses):
+        raise OnvifNameRefused(_BLOCKED_NAME)
+
+
+def _checked_peers() -> Any:
+    """The requests adapter of a camera's session: a connection that reached an address
+    FreeSDN does not connect to is closed before anything is sent on it.
+
+    requests asks the name server again after :func:`_refuse_a_blocked_name`, and a name
+    server that alternates its answers can name another address then (E909). A proxy's
+    connections are not checked: requests keeps those in a pool manager of their own."""
+    from requests.adapters import HTTPAdapter
+    from urllib3 import HTTPConnectionPool, HTTPSConnectionPool
+    from urllib3.connection import HTTPConnection, HTTPSConnection
+
+    from app.core.security_utils import is_ssrf_blocked_ip
+
+    class _CheckedPeer:
+        def _new_conn(self) -> Any:
+            sock = super()._new_conn()  # type: ignore[misc]
+            if is_ssrf_blocked_ip(str(sock.getpeername()[0]).split("%")[0]):
+                sock.close()
+                raise OnvifNameRefused(_BLOCKED_NAME)
+            return sock
+
+    class _HTTP(_CheckedPeer, HTTPConnection):
+        pass
+
+    class _HTTPS(_CheckedPeer, HTTPSConnection):
+        pass
+
+    class _HTTPPool(HTTPConnectionPool):
+        ConnectionCls = _HTTP
+
+    class _HTTPSPool(HTTPSConnectionPool):
+        ConnectionCls = _HTTPS
+
+    class _Adapter(HTTPAdapter):
+        def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+            super().init_poolmanager(*args, **kwargs)
+            self.poolmanager.pool_classes_by_scheme = {"http": _HTTPPool, "https": _HTTPSPool}
+
+    return _Adapter()
 
 
 def same_origin_soap_session(camera_host: str | None = None) -> Any:
@@ -345,6 +429,7 @@ def same_origin_soap_session(camera_host: str | None = None) -> Any:
                 if pinned != request.url:
                     _drop_url_login(request, self.auth is not None)
                 request.url = pinned
+                _refuse_a_blocked_name(camera_host, request.url, kwargs.get("proxies"))
             return super().send(request, **kwargs)
 
         def get_redirect_target(self, resp: Any) -> Any:
@@ -371,7 +456,11 @@ def same_origin_soap_session(camera_host: str | None = None) -> Any:
                 "it was not followed"
             )
 
-    return _SameOriginSession()
+    session = _SameOriginSession()
+    if camera_host is not None:
+        for scheme in ("http://", "https://"):
+            session.mount(scheme, _checked_peers())
+    return session
 
 
 class ONVIFAdapter(BaseAdapter):
@@ -549,6 +638,9 @@ class ONVIFAdapter(BaseAdapter):
                 return AdapterResult.fail(
                     f"Connection failed. {certificate}", error_code="CONN_FAILED"
                 )
+            refused = _name_refusal(exc)
+            if refused:
+                return AdapterResult.fail(f"Connection failed. {refused}", error_code="CONN_FAILED")
             # Classify by exception type first, message string as fallback
             if isinstance(exc, (PermissionError,)):
                 return AdapterResult.fail("Authentication failed", error_code="AUTH_FAILED")
@@ -624,6 +716,11 @@ class ONVIFAdapter(BaseAdapter):
             self._connected = False
             await self._cleanup()
             logger.error("ONVIF connect to %s:%d failed: %s", self.host, self.port, exc)
+            refused = _name_refusal(exc)
+            if refused:
+                raise AdapterConnectionError(
+                    f"ONVIF connection failed. {refused}", adapter_id="onvif"
+                )
             # Detect auth failures by exception type first, then by message as fallback
             if isinstance(exc, (PermissionError,)):
                 raise AdapterAuthenticationError(
@@ -741,11 +838,14 @@ class ONVIFAdapter(BaseAdapter):
         # anywhere, so a transport that cannot be built fails the connect.
         kwargs["transport"] = self._soap_transport()
 
-        cam = ONVIFCamera(**kwargs)
+        # Both in a thread: the constructor calls update_xaddrs() as well, which asks the
+        # device. One that never answers held up every other request until the timeouts
+        # above (E830).
+        cam = await self._run_in_executor(partial(ONVIFCamera, **kwargs))
 
         # ONVIFCamera.update_xaddrs() is a coroutine in newer versions,
         # but synchronous in older ones.  Handle both.
-        update = cam.update_xaddrs()
+        update = await self._run_in_executor(cam.update_xaddrs)
         if asyncio.iscoroutine(update) or asyncio.isfuture(update):
             await update
 

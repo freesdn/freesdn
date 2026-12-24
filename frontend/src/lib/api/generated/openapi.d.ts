@@ -3367,7 +3367,7 @@ export interface paths {
         put?: never;
         /**
          * Mfa Disable
-         * @description Disable MFA (requires password confirmation).
+         * @description Disable MFA (requires the password, or a code for an account without one).
          */
         post: operations["mfa_disable_api_v1_auth_mfa_disable_post"];
         delete?: never;
@@ -3414,10 +3414,13 @@ export interface paths {
          *     ``POST /auth/mfa/enable`` — so an abandoned re-enrolment never clobbers a
          *     working authenticator.
          *
-         *     Re-enrolling on an account that ALREADY has MFA enabled requires step-up
-         *     re-authentication: the request body must carry the account password.
+         *     The request body must carry the account password. An account without one
+         *     (it signs in through SSO) confirms with a code when it has MFA, and starts
+         *     its first setup soon after a sign-in (``_require_recent_sign_in``).
          *     Without this, anyone holding a live access token for the victim could
-         *     silently rebind the second factor to a device they control.
+         *     silently rebind the second factor to a device they control, or give an
+         *     account without MFA one that its owner cannot get past: a password reset
+         *     does not remove it (E1083).
          */
         post: operations["mfa_setup_api_v1_auth_mfa_setup_post"];
         delete?: never;
@@ -4727,7 +4730,8 @@ export interface paths {
         };
         /**
          * List Access Grants
-         * @description List camera access grants, optionally filtered by camera or user.
+         * @description List camera access grants, optionally filtered by camera or user: for a
+         *     site-limited caller, those that cover a camera of their sites (E1125).
          */
         get: operations["list_access_grants_api_v1_cameras_access_grants_get"];
         put?: never;
@@ -4764,6 +4768,32 @@ export interface paths {
          * @description Update an existing camera access grant.
          */
         patch: operations["update_access_grant_api_v1_cameras_access_grants__grant_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/cameras/access/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Access People
+         * @description List whom the caller can give a camera grant: id, name and role.
+         *
+         *     The form took them from ``GET /users/``, which is for organization administrators, and a
+         *     site administrator holds cameras.access too (E1054). A caller limited to sites finds who
+         *     reaches one of those they may change: with a site grant there, or without any, which is
+         *     every site. Organization administrators are left out, whom no camera grant limits
+         *     (``check_access``), and so is the caller (``_refuse_own_grant``).
+         */
+        get: operations["list_access_people_api_v1_cameras_access_people_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/cameras/discovery/scan": {
@@ -5034,14 +5064,15 @@ export interface paths {
         post?: never;
         /**
          * Delete Group
-         * @description Soft-delete a camera group.
+         * @description Soft-delete a camera group. Refused while it holds a camera you cannot see.
          */
         delete: operations["delete_group_api_v1_cameras_groups__group_id__delete"];
         options?: never;
         head?: never;
         /**
          * Update Group
-         * @description Update a camera group. If camera_ids provided, replaces all members.
+         * @description Update a camera group. ``add_camera_ids`` and ``remove_camera_ids`` change some of its
+         *     cameras; ``camera_ids`` replaces those of them that you can see.
          */
         patch: operations["update_group_api_v1_cameras_groups__group_id__patch"];
         trace?: never;
@@ -9390,7 +9421,8 @@ export interface paths {
         };
         /**
          * List Bulk Operations
-         * @description List bulk operations for the organization.
+         * @description List the organization's bulk operations; for a site-limited caller, those whose
+         *     sites they all reach (E1105).
          */
         get: operations["list_bulk_operations_api_v1_enterprise_bulk_operations_get"];
         put?: never;
@@ -13752,7 +13784,8 @@ export interface paths {
          * Test Existing Gateway
          * @description Test connectivity of an already-saved gateway against its STORED host.
          *
-         *     An optional body may toggle ``verify_ssl`` only. Host/port are NOT
+         *     An optional body may toggle ``verify_ssl`` only; turning off a certificate check
+         *     that is saved as on needs firewall.manage_rules. Host/port are NOT
          *     overridable here (replaying the stored credentials to a
          *     caller-chosen host would leak the firewall's admin secrets); to test an
          *     edited host/port before saving, use the unsaved POST /gateways/test
@@ -29264,7 +29297,7 @@ export interface paths {
         };
         /**
          * Get Device Alerts
-         * @description Get active alerts from the controller.
+         * @description Get active alerts from the controller, filtered to this device.
          */
         get: operations["get_device_alerts_api_v1_switches__switch_id__alerts_get"];
         put?: never;
@@ -29334,7 +29367,11 @@ export interface paths {
          *     Tries the adapter's switch-specific client method which attempts:
          *     1. Omada ``/switches/{mac}/clients`` endpoint (switch-scoped)
          *     2. Full client list filtered by switchMac + clients on downstream APs
-         *     Falls back to DB DeviceClient records.
+         *
+         *     What FreeSDN has on record answers only where there is nothing to ask: no controller,
+         *     or a vendor without this read. A read that failed is an error, and one that found nobody
+         *     an empty list: both were answered with the clients of the last sync as if they were
+         *     connected now (E856).
          */
         get: operations["get_switch_clients_api_v1_switches__switch_id__clients_get"];
         put?: never;
@@ -30113,7 +30150,8 @@ export interface paths {
          * @description Get VLANs/networks configured on this switch's controller.
          *
          *     Returns VLAN definitions with port membership counts computed from
-         *     the switch's port data.
+         *     the switch's port data: null where that says nothing of its ports' VLANs, as with
+         *     UniFi, for which 0 was answered (E864).
          */
         get: operations["get_switch_vlans_api_v1_switches__switch_id__vlans_get"];
         put?: never;
@@ -30412,6 +30450,9 @@ export interface paths {
          *     Args:
          *         task_id: ID of task to revoke
          *         terminate: If true, send SIGTERM to worker process
+         *
+         *     ``revoked`` is false when the task goes on or is over already: a running task is only
+         *     stopped with ``terminate``.
          */
         delete: operations["revoke_task_endpoint_api_v1_tasks__task_id__delete"];
         options?: never;
@@ -31048,8 +31089,9 @@ export interface paths {
          *
          *     An organization administrator may reset its own users with a lower role, a super
          *     admin anyone, nobody themself. It needs a signed-in session (not an API key) and
-         *     the administrator's own password, ends the user's sessions, and is audited and
-         *     recorded as a security event. The user can turn MFA on again after signing in.
+         *     the administrator's own password (or a code of their own MFA, for one who signs in
+         *     through SSO), ends the user's sessions, and is audited and recorded as a security
+         *     event. The user can turn MFA on again after signing in.
          */
         post: operations["reset_user_mfa_api_v1_users__user_id__mfa_reset_post"];
         delete?: never;
@@ -33133,6 +33175,10 @@ export interface paths {
          *     cross-referenced against the org's managed devices (by overlay address or
          *     hostname) so the inbox flags ones you already manage. See
          *     docs.freesdn.org.
+         *
+         *     ``mode`` is "off" only when there is no overlay to read here and no connection to one is
+         *     saved. ``unread`` names the meshes in use whose daemon did not answer: their peers are
+         *     missing from the list.
          */
         get: operations["discover_overlay_api_v1_vpn_discovery_get"];
         put?: never;
@@ -33580,7 +33626,9 @@ export interface paths {
         put?: never;
         /**
          * Test Site Vpn
-         * @description Test VPN connectivity for a site.
+         * @description Test VPN connectivity for a site: its primary configuration, or the one of ``config_id``.
+         *
+         *     A configuration saved by hand is ``not_configured`` until its first test.
          *
          *     ``checked`` is false when there was nothing to look at: ``vpn_connected`` then says
          *     nothing about the tunnel, and ``error`` says why and what to do about it.
@@ -34278,6 +34326,8 @@ export interface paths {
         /**
          * List Dead Letters
          * @description List dead-letter queue entries for a webhook (deliveries that exhausted all retries).
+         *
+         *     ``total`` counts the whole list, replayed entries too; ``unreplayed`` those that still wait.
          */
         get: operations["list_dead_letters_api_v1_webhooks__webhook_id__dead_letters_get"];
         put?: never;
@@ -34753,6 +34803,8 @@ export interface components {
         };
         /** APDetailOut */
         APDetailOut: {
+            /** Can Be Adopted */
+            can_be_adopted: boolean;
             /** Clients */
             clients?: number | null;
             /** Controller Id */
@@ -34765,6 +34817,8 @@ export interface components {
             id: string;
             /** Ip Address */
             ip_address?: string | null;
+            /** Is Live */
+            is_live: boolean;
             /** Lan Port Poe Enabled */
             lan_port_poe_enabled?: boolean | null;
             /**
@@ -34800,9 +34854,9 @@ export interface components {
             /** Site Id */
             site_id?: string | null;
             /** Ssid Overrides */
-            ssid_overrides?: {
+            ssid_overrides: {
                 [key: string]: unknown;
-            }[];
+            }[] | null;
             /**
              * Status
              * @default unknown
@@ -38302,6 +38356,21 @@ export interface components {
             expires_at?: string | null;
         };
         /**
+         * CameraAccessPerson
+         * @description Somebody a camera grant can be given to.
+         */
+        CameraAccessPerson: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string | null;
+            /** Role */
+            role: string;
+        };
+        /**
          * CameraCreateRequest
          * @description Create standalone camera.
          */
@@ -40562,7 +40631,7 @@ export interface components {
         };
         /**
          * ControllerResponse
-         * @description Controller response schema.
+         * @description Controller response schema, without the limits of ``ControllerBase`` (E1081).
          */
         ControllerResponse: {
             /** Config */
@@ -40574,7 +40643,8 @@ export interface components {
              * @default local
              */
             connection_mode: string;
-            controller_type: components["schemas"]["ControllerType"];
+            /** Controller Type */
+            controller_type: components["schemas"]["ControllerType"] | string;
             /**
              * Created At
              * Format: date-time
@@ -40749,7 +40819,8 @@ export interface components {
              * @default local
              */
             connection_mode: string;
-            controller_type: components["schemas"]["ControllerType"];
+            /** Controller Type */
+            controller_type: components["schemas"]["ControllerType"] | string;
             /**
              * Created At
              * Format: date-time
@@ -40968,7 +41039,10 @@ export interface components {
         };
         /** CorrelationRuleUpdate */
         CorrelationRuleUpdate: {
-            /** Auto Resolve Seconds */
+            /**
+             * Auto Resolve Seconds
+             * @description Seconds without a new event until an incident is resolved by itself: 60 or more, or 0 for never
+             */
             auto_resolve_seconds?: number | null;
             /** Conditions */
             conditions?: {
@@ -42543,7 +42617,8 @@ export interface components {
         };
         /**
          * DeviceResponse
-         * @description Device response schema.
+         * @description Device response schema, without the limits of ``DeviceBase``: what is stored is
+         *     shown, or one device takes the whole list away (E1081).
          */
         DeviceResponse: {
             connection_type: components["schemas"]["ConnectionType"] | null;
@@ -42729,6 +42804,8 @@ export interface components {
              * @default 0
              */
             active_port_count: number;
+            /** Can Be Adopted */
+            can_be_adopted: boolean;
             /** Capabilities */
             capabilities?: {
                 [key: string]: unknown;
@@ -43736,7 +43813,7 @@ export interface components {
             } | null;
             /**
              * Event Type
-             * @description Event type glob, e.g. 'device.offline'
+             * @description Event type glob, e.g. 'device.status.changed' or 'camera.alert.*'
              */
             event_type: string;
             /**
@@ -44094,26 +44171,26 @@ export interface components {
         };
         /**
          * FaceDetectionUpdateRequest
-         * @description Set face detection configuration.
+         * @description Set face detection configuration. The camera keeps what is left out.
          */
         FaceDetectionUpdateRequest: {
             /** Enabled */
             enabled: boolean;
             /**
              * Generation Speed
-             * @default 3
+             * @description Left out: kept
              */
-            generation_speed: number;
+            generation_speed?: number | null;
             /**
              * Sensitivity
-             * @default 50
+             * @description Left out: kept
              */
-            sensitivity: number;
+            sensitivity?: number | null;
             /**
              * Snap Interval
-             * @default 0
+             * @description Left out: kept
              */
-            snap_interval: number;
+            snap_interval?: number | null;
         };
         /**
          * FailedLoginListResponse
@@ -46264,7 +46341,15 @@ export interface components {
          * @description Partial update for a camera group.
          */
         GroupUpdateRequest: {
-            /** Camera Ids */
+            /**
+             * Add Camera Ids
+             * @description Cameras to put into the group, behind the others. One that is in it stays where it is. Not together with camera_ids.
+             */
+            add_camera_ids?: string[] | null;
+            /**
+             * Camera Ids
+             * @description Replaces the cameras of the group that you can see, in this order. Cameras of sites you cannot see stay in the group. Refused with 409 when you see more than 500.
+             */
             camera_ids?: string[] | null;
             /** Color */
             color?: string | null;
@@ -46274,6 +46359,11 @@ export interface components {
             icon?: string | null;
             /** Name */
             name?: string | null;
+            /**
+             * Remove Camera Ids
+             * @description Cameras to take out of the group. One that is not in it, or that you cannot see, changes nothing. Not together with camera_ids.
+             */
+            remove_camera_ids?: string[] | null;
         };
         /** GuestAgentInfoResponse */
         GuestAgentInfoResponse: {
@@ -46792,9 +46882,56 @@ export interface components {
         };
         /**
          * HolidayEntry
-         * @description A single NVR holiday definition.
+         * @description An NVR holiday definition in a request.
          */
         HolidayEntry: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * End Day
+             * @default 1
+             */
+            end_day: number;
+            /**
+             * End Month
+             * @default 1
+             */
+            end_month: number;
+            /**
+             * Id
+             * @default 0
+             */
+            id: number;
+            /**
+             * Mode
+             * @description date | week | month
+             * @default date
+             */
+            mode: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Start Day
+             * @default 1
+             */
+            start_day: number;
+            /**
+             * Start Month
+             * @default 1
+             */
+            start_month: number;
+        };
+        /**
+         * HolidayEntryOut
+         * @description A single NVR holiday definition.
+         */
+        HolidayEntryOut: {
             /**
              * Enabled
              * @default true
@@ -46843,7 +46980,7 @@ export interface components {
          */
         HolidayListResponse: {
             /** Holidays */
-            holidays?: components["schemas"]["HolidayEntry"][];
+            holidays?: components["schemas"]["HolidayEntryOut"][];
         };
         /**
          * HolidayScheduleResponse
@@ -46851,7 +46988,7 @@ export interface components {
          */
         HolidayScheduleResponse: {
             /** Days */
-            days?: components["schemas"]["ScheduleDay"][];
+            days?: components["schemas"]["ScheduleDayOut"][];
             /**
              * Enabled
              * @default false
@@ -46863,8 +47000,11 @@ export interface components {
          * @description Set holiday recording schedule for a channel.
          */
         HolidayScheduleUpdateRequest: {
-            /** Days */
-            days?: components["schemas"]["ScheduleDay"][];
+            /**
+             * Days
+             * @description A day left out: kept
+             */
+            days?: components["schemas"]["ScheduleDayUpdate"][];
             /** Enabled */
             enabled: boolean;
         };
@@ -48393,13 +48533,13 @@ export interface components {
              */
             enabled: boolean;
             /** Rules */
-            rules?: components["schemas"]["IntrusionDetectionRule"][];
+            rules?: components["schemas"]["IntrusionDetectionRuleOut"][];
         };
         /**
-         * IntrusionDetectionRule
+         * IntrusionDetectionRuleOut
          * @description A single intrusion / field detection rule.
          */
-        IntrusionDetectionRule: {
+        IntrusionDetectionRuleOut: {
             /**
              * Coordinates
              * @description Polygon [{x,y}, …]
@@ -48427,14 +48567,50 @@ export interface components {
             time_threshold: number;
         };
         /**
+         * IntrusionDetectionRuleUpdate
+         * @description One area in a save. The camera keeps what is left out.
+         */
+        IntrusionDetectionRuleUpdate: {
+            /**
+             * Coordinates
+             * @description Polygon [{x,y}, …], at least 3 points. Left out: kept. Empty: cleared
+             */
+            coordinates?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Enabled
+             * @description Left out: kept
+             */
+            enabled?: boolean | null;
+            /**
+             * Id
+             * @description The camera's id of it. Left out: refused
+             */
+            id?: number | null;
+            /**
+             * Sensitivity
+             * @description Left out: kept
+             */
+            sensitivity?: number | null;
+            /**
+             * Time Threshold
+             * @description Seconds before trigger. Left out: kept
+             */
+            time_threshold?: number | null;
+        };
+        /**
          * IntrusionDetectionUpdateRequest
          * @description Set intrusion detection configuration.
          */
         IntrusionDetectionUpdateRequest: {
             /** Enabled */
             enabled: boolean;
-            /** Rules */
-            rules?: components["schemas"]["IntrusionDetectionRule"][];
+            /**
+             * Rules
+             * @description An area left out: kept
+             */
+            rules?: components["schemas"]["IntrusionDetectionRuleUpdate"][];
         };
         /** InvokeIn */
         InvokeIn: {
@@ -48738,13 +48914,13 @@ export interface components {
              */
             enabled: boolean;
             /** Rules */
-            rules?: components["schemas"]["LineCrossingRule"][];
+            rules?: components["schemas"]["LineCrossingRuleOut"][];
         };
         /**
-         * LineCrossingRule
+         * LineCrossingRuleOut
          * @description A single line-crossing detection rule.
          */
-        LineCrossingRule: {
+        LineCrossingRuleOut: {
             /**
              * Coordinates
              * @description Start/end points [{x,y}, {x,y}]
@@ -48754,7 +48930,7 @@ export interface components {
             }[];
             /**
              * Direction
-             * @description both | left-to-right | right-to-left
+             * @description The camera's own word: any | both | left-right | right-left | A-B | B-A. A line without one: both
              * @default both
              */
             direction: string;
@@ -48772,14 +48948,50 @@ export interface components {
             sensitivity: number;
         };
         /**
+         * LineCrossingRuleUpdate
+         * @description One line in a save. The camera keeps what is left out.
+         */
+        LineCrossingRuleUpdate: {
+            /**
+             * Coordinates
+             * @description Start/end points [{x,y}, {x,y}]. Left out: kept. Empty: cleared
+             */
+            coordinates?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Direction
+             * @description any | both | left-right | right-left | A-B | B-A, or the camera's own word. Left out: kept. Another one: refused
+             */
+            direction?: string | null;
+            /**
+             * Enabled
+             * @description Left out: kept
+             */
+            enabled?: boolean | null;
+            /**
+             * Id
+             * @description The camera's id of it. Left out: refused
+             */
+            id?: number | null;
+            /**
+             * Sensitivity
+             * @description Left out: kept
+             */
+            sensitivity?: number | null;
+        };
+        /**
          * LineCrossingUpdateRequest
          * @description Set line crossing detection configuration.
          */
         LineCrossingUpdateRequest: {
             /** Enabled */
             enabled: boolean;
-            /** Rules */
-            rules?: components["schemas"]["LineCrossingRule"][];
+            /**
+             * Rules
+             * @description A line left out: kept
+             */
+            rules?: components["schemas"]["LineCrossingRuleUpdate"][];
         };
         /** LocalSigningExecutionRequest */
         LocalSigningExecutionRequest: {
@@ -49365,11 +49577,14 @@ export interface components {
         };
         /**
          * MfaDisableRequest
-         * @description Disable MFA (requires password confirmation).
+         * @description Disable MFA: the account's password, or in ``code`` a current TOTP or an unused
+         *     recovery code when the account has no password (it signs in through SSO).
          */
         MfaDisableRequest: {
+            /** Code */
+            code?: string | null;
             /** Password */
-            password: string;
+            password?: string | null;
         };
         /**
          * MfaEnableRequest
@@ -49391,14 +49606,15 @@ export interface components {
         };
         /**
          * MfaSetupRequest
-         * @description Optional body for POST /auth/mfa/setup.
+         * @description Body for POST /auth/mfa/setup.
          *
-         *        Fresh enrollment (MFA not yet enabled) needs no body. Re-enrolling on an
-         *        account that ALREADY has MFA enabled requires step-up re-authentication
-         *     — supply the account password here. The whole body is
-         *        optional so the fresh-enrollment flow is unchanged.
+         *     Supply the account password. An account without one (it signs in through SSO)
+         *     supplies in ``code`` a current TOTP or an unused recovery code when it already
+         *     has MFA. Its first setup needs no body, but a sign-in in the last 10 minutes.
          */
         MfaSetupRequest: {
+            /** Code */
+            code?: string | null;
             /** Password */
             password?: string | null;
         };
@@ -51602,7 +51818,8 @@ export interface components {
         };
         /**
          * OrganizationResponse
-         * @description Organization response schema.
+         * @description Organization response schema. Without the limits of ``OrganizationBase``, which are
+         *     for what is typed, as in ``UserResponse`` (E1049).
          */
         OrganizationResponse: {
             /** Contact Email */
@@ -51736,7 +51953,8 @@ export interface components {
          * OwnUserResponse
          * @description The signed-in user. ``site_access``: null for a user who is not limited to sites,
          *     else each site it was given with what it may do there. The role's permissions apply
-         *     besides.
+         *     besides. ``has_local_password``: what a change of its MFA has to be confirmed with, the
+         *     password or (false: it signs in only through SSO or a directory) a code.
          */
         OwnUserResponse: {
             /**
@@ -51744,13 +51962,12 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
-            /**
-             * Email
-             * Format: email
-             */
+            /** Email */
             email: string;
             /** Full Name */
             full_name?: string | null;
+            /** Has Local Password */
+            has_local_password: boolean;
             /**
              * Id
              * Format: uuid
@@ -51984,9 +52201,33 @@ export interface components {
         };
         /**
          * PTZPatrolAction
-         * @description A single step in a PTZ patrol (visit a preset with dwell time).
+         * @description A step of a PTZ patrol in a request.
          */
         PTZPatrolAction: {
+            /**
+             * Dwell
+             * @description Seconds to stay at preset
+             * @default 10
+             */
+            dwell: number;
+            /**
+             * Id
+             * @default 0
+             */
+            id: number;
+            /** Preset Id */
+            preset_id: number;
+            /**
+             * Speed
+             * @default 50
+             */
+            speed: number;
+        };
+        /**
+         * PTZPatrolActionOut
+         * @description A single step in a PTZ patrol (visit a preset with dwell time).
+         */
+        PTZPatrolActionOut: {
             /**
              * Dwell
              * @description Seconds to stay at preset
@@ -52027,7 +52268,7 @@ export interface components {
          */
         PTZPatrolResponse: {
             /** Actions */
-            actions?: components["schemas"]["PTZPatrolAction"][];
+            actions?: components["schemas"]["PTZPatrolActionOut"][];
             /**
              * Enabled
              * @default true
@@ -52121,6 +52362,19 @@ export interface components {
         PaginatedResponse_AuditLogResponse_: {
             /** Items */
             items: components["schemas"]["app__api__v1__endpoints__audit__AuditLogResponse"][];
+            /** Page */
+            page: number;
+            /** Pages */
+            pages: number;
+            /** Per Page */
+            per_page: number;
+            /** Total */
+            total: number;
+        };
+        /** PaginatedResponse[CameraAccessPerson] */
+        PaginatedResponse_CameraAccessPerson_: {
+            /** Items */
+            items: components["schemas"]["CameraAccessPerson"][];
             /** Page */
             page: number;
             /** Pages */
@@ -53172,6 +53426,25 @@ export interface components {
             power_limit?: number | null;
         };
         /**
+         * PoeConfigOut
+         * @description A port's PoE settings as the switch has them; ``PoeConfig`` has the limits of a write.
+         */
+        PoeConfigOut: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Mode
+             * @default auto
+             * @enum {string}
+             */
+            mode: "auto" | "manual" | "fixed";
+            /** Power Limit */
+            power_limit?: number | null;
+        };
+        /**
          * PortForwardRequest
          * @description Create/update a port forward rule.
          */
@@ -53498,6 +53771,29 @@ export interface components {
             id?: number | null;
         };
         /**
+         * PrivacyMaskRegionUpdate
+         * @description One mask in a save. The camera keeps what is left out.
+         */
+        PrivacyMaskRegionUpdate: {
+            /**
+             * Coordinates
+             * @description List of {x, y} normalised coordinate pairs, at least 4. Left out: kept. Empty: cleared
+             */
+            coordinates?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Enabled
+             * @description Left out: kept
+             */
+            enabled?: boolean | null;
+            /**
+             * Id
+             * @description The camera's id of it. Left out: refused
+             */
+            id?: number | null;
+        };
+        /**
          * PrivacyMaskResponse
          * @description Current privacy mask configuration.
          */
@@ -53517,8 +53813,11 @@ export interface components {
         PrivacyMaskUpdateRequest: {
             /** Enabled */
             enabled: boolean;
-            /** Regions */
-            regions?: components["schemas"]["PrivacyMaskRegion"][];
+            /**
+             * Regions
+             * @description A mask left out: kept
+             */
+            regions?: components["schemas"]["PrivacyMaskRegionUpdate"][];
         };
         /** ProfileCreate */
         ProfileCreate: {
@@ -54379,7 +54678,7 @@ export interface components {
          */
         RecordingScheduleResponse: {
             /** Days */
-            days?: components["schemas"]["ScheduleDay"][];
+            days?: components["schemas"]["ScheduleDayOut"][];
             /**
              * Enabled
              * @default false
@@ -54441,8 +54740,11 @@ export interface components {
          * @description Set recording schedule on a channel.
          */
         RecordingScheduleUpdateRequest: {
-            /** Days */
-            days?: components["schemas"]["ScheduleDay"][];
+            /**
+             * Days
+             * @description A day left out: kept
+             */
+            days?: components["schemas"]["ScheduleDayUpdate"][];
             /** Enabled */
             enabled: boolean;
         };
@@ -56440,10 +56742,10 @@ export interface components {
             labels?: string[];
         };
         /**
-         * ScheduleDay
+         * ScheduleDayOut
          * @description Single day schedule (NVR returns id 1=Mon … 7=Sun).
          */
-        ScheduleDay: {
+        ScheduleDayOut: {
             /**
              * Action Type
              * @default record
@@ -56457,6 +56759,27 @@ export interface components {
             id: number;
             /** Time Blocks */
             time_blocks?: components["schemas"]["ScheduleTimeBlock"][];
+        };
+        /**
+         * ScheduleDayUpdate
+         * @description One day in a save. The recorder keeps what is left out.
+         */
+        ScheduleDayUpdate: {
+            /**
+             * Action Type
+             * @description Not written: the recorder keeps its own
+             */
+            action_type?: string | null;
+            /**
+             * Id
+             * @description Day index from NVR (1=Mon … 7=Sun). Left out: refused
+             */
+            id?: number | null;
+            /**
+             * Time Blocks
+             * @description All blocks of the day. Left out: kept. Empty: none
+             */
+            time_blocks?: components["schemas"]["ScheduleTimeBlock"][] | null;
         };
         /**
          * ScheduleListResponse
@@ -57267,6 +57590,30 @@ export interface components {
              */
             violation_action: "restrict" | "shutdown" | "drop";
         };
+        /** SecurityConfigOut */
+        SecurityConfigOut: {
+            /** Dot1X Enabled */
+            dot1x_enabled?: boolean | null;
+            /**
+             * Dot1X Mode
+             * @default auto
+             * @enum {string}
+             */
+            dot1x_mode: "auto" | "force_auth" | "force_unauth" | "disable";
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** Mac Limit */
+            mac_limit?: number | null;
+            /**
+             * Violation Action
+             * @default restrict
+             * @enum {string}
+             */
+            violation_action: "restrict" | "shutdown" | "drop";
+        };
         /**
          * SecurityEventListResponse
          * @description Paginated security event list.
@@ -57773,7 +58120,8 @@ export interface components {
         };
         /**
          * SiteResponse
-         * @description Site response schema.
+         * @description Site response schema, without the limits of ``SiteBase``: what is stored is shown,
+         *     or one site an import wrote takes the whole list away (E1081).
          */
         SiteResponse: {
             /** Address */
@@ -57817,7 +58165,7 @@ export interface components {
             /** Slug */
             slug: string;
             /** Subnets */
-            subnets?: components["schemas"]["SiteSubnet"][];
+            subnets?: components["schemas"]["SiteSubnetOut"][];
             /**
              * Time Format
              * @default 24h
@@ -57914,6 +58262,33 @@ export interface components {
          * @description A subnet definition for a site.
          */
         SiteSubnet: {
+            /**
+             * Cidr
+             * @description CIDR notation, e.g. 192.168.1.0/24
+             */
+            cidr: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Name
+             * @description Friendly name, e.g. 'Management'
+             * @default
+             */
+            name: string;
+            /**
+             * Vlan Id
+             * @description Optional VLAN tag
+             */
+            vlan_id?: number | null;
+        };
+        /**
+         * SiteSubnetOut
+         * @description A subnet of a site as it is stored.
+         */
+        SiteSubnetOut: {
             /**
              * Cidr
              * @description CIDR notation, e.g. 192.168.1.0/24
@@ -58352,7 +58727,7 @@ export interface components {
             /** Slug */
             slug: string;
             /** Subnets */
-            subnets?: components["schemas"]["SiteSubnet"][];
+            subnets?: components["schemas"]["SiteSubnetOut"][];
             /**
              * Time Format
              * @default 24h
@@ -59027,6 +59402,8 @@ export interface components {
          * @description Field definition for a storage type.
          */
         StorageTypeField: {
+            /** Controller Type */
+            controller_type?: string | null;
             /** Default */
             default?: string | null;
             /** Label */
@@ -59399,7 +59776,7 @@ export interface components {
              * @default
              */
             name: string;
-            poe_config?: components["schemas"]["PoeConfig"] | null;
+            poe_config?: components["schemas"]["PoeConfigOut"] | null;
             /** Port Index */
             port_index: number;
             /**
@@ -59407,7 +59784,7 @@ export interface components {
              * @default ethernet
              */
             port_type: string;
-            security_config?: components["schemas"]["SecurityConfig"] | null;
+            security_config?: components["schemas"]["SecurityConfigOut"] | null;
             /** Speed */
             speed?: string | null;
             status?: components["schemas"]["PortStatusOut"];
@@ -60725,11 +61102,18 @@ export interface components {
              * Format: date-time
              */
             generated_at: string;
+            /** Max Nodes */
+            max_nodes?: number | null;
             /** Nodes */
             nodes: components["schemas"]["TopologyNode"][];
             /** Site Id */
             site_id?: string | null;
             stats: components["schemas"]["TopologyStats"];
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
         };
         /** TopologyLayoutResponse */
         TopologyLayoutResponse: {
@@ -61668,15 +62052,23 @@ export interface components {
         };
         /**
          * UserMfaResetRequest
-         * @description The administrator's own password, to confirm an MFA reset.
+         * @description What confirms an MFA reset: the administrator's own password, or in ``code`` a
+         *     current TOTP or an unused recovery code of an administrator who has no password (it
+         *     signs in through SSO).
          */
         UserMfaResetRequest: {
+            /** Code */
+            code?: string | null;
             /** Password */
-            password: string;
+            password?: string | null;
         };
         /**
          * UserResponse
          * @description User response schema.
+         *
+         *     With its own email and names: the limits of ``UserBase`` are for what is typed. One
+         *     stored name of two letters, or an address such as ``jo@corp.local``, failed the whole
+         *     list of users, and that person's own page (E1049).
          */
         UserResponse: {
             /**
@@ -61684,10 +62076,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
-            /**
-             * Email
-             * Format: email
-             */
+            /** Email */
             email: string;
             /** Full Name */
             full_name?: string | null;
@@ -61835,6 +62224,11 @@ export interface components {
              * @description ISO language code (e.g., 'en', 'fr', 'zh')
              */
             language?: string | null;
+            /**
+             * Organization Id
+             * @description Gives an account without an organization one (an unrestricted super administrator only). An account that has one keeps it.
+             */
+            organization_id?: string | null;
             role?: components["schemas"]["UserRole"] | null;
             /** Username */
             username?: string | null;
@@ -63675,6 +64069,7 @@ export interface components {
         WifiNetworkOut: {
             /**
              * Band
+             * @description The bands: "2.4ghz", "5ghz", "6ghz", "both" (2.4 and 5 GHz), "all", or "unknown" for a setting of the controller FreeSDN has no name for.
              * @default both
              */
             band: string;
@@ -63756,6 +64151,11 @@ export interface components {
             ssid: string;
             /** Vlan Id */
             vlan_id?: number | null;
+            /**
+             * Vlan In Force
+             * @description The VLANs of a network that vlan_id cannot say as one number, in the controller's own text: several ("10,20"), a range ("10-12") or those of a network chosen on the controller. Null when vlan_id has the VLAN, when there is none, and when the controller gives no such text. Beside a vlan_id, the controller has not taken that one, and these are still in force. Read-only.
+             */
+            vlan_in_force?: string | null;
             /** Wlan Group Id */
             wlan_group_id?: string | null;
             /** Wlan Group Name */
@@ -64976,6 +65376,12 @@ export interface components {
             source: string | null;
             /** Status */
             status: string;
+            /**
+             * Still To Settle
+             * @description The alert is resolved, but not by a person who may settle it: what it is about still counts, and POST /alerts/{id}/resolve by a person who may change the firewall (firewall:write at its site) ends that. False while the alert is open.
+             * @default false
+             */
+            still_to_settle: boolean;
             /** Suppressed */
             suppressed: boolean;
             /** Suppressed Until */
@@ -76036,6 +76442,38 @@ export interface operations {
             };
         };
     };
+    list_access_people_api_v1_cameras_access_people_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaginatedResponse_CameraAccessPerson_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     scan_for_cameras_api_v1_cameras_discovery_scan_post: {
         parameters: {
             query?: {
@@ -80597,7 +81035,10 @@ export interface operations {
     };
     probe_remote_sites_api_v1_controllers_probe_remote_sites_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -80632,7 +81073,10 @@ export interface operations {
     };
     test_connection_precreation_api_v1_controllers_test_connection_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -84076,7 +84520,10 @@ export interface operations {
     };
     test_credentials_api_v1_discovery_test_credentials_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -87145,7 +87592,7 @@ export interface operations {
     restart_service_api_v1_firewall_diagnostics_restart_service_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -87772,7 +88219,10 @@ export interface operations {
     };
     create_gateway_api_v1_firewall_gateways_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -87836,7 +88286,10 @@ export interface operations {
     };
     test_gateway_connection_api_v1_firewall_gateways_test_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -87929,7 +88382,10 @@ export interface operations {
     };
     update_gateway_api_v1_firewall_gateways__gateway_id__patch: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -88060,6 +88516,8 @@ export interface operations {
             query?: {
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -88095,7 +88553,10 @@ export interface operations {
     };
     update_alias_api_v1_firewall_gateways__gateway_id__aliases__vendor_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -88134,6 +88595,8 @@ export interface operations {
             query?: {
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -88853,7 +89316,7 @@ export interface operations {
     create_dhcp_static_mapping_api_v1_firewall_gateways__gateway_id__dhcp_static_mappings_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -88891,7 +89354,7 @@ export interface operations {
     update_dhcp_static_mapping_api_v1_firewall_gateways__gateway_id__dhcp_static_mappings__vendor_id__put: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -88930,7 +89393,7 @@ export interface operations {
     delete_dhcp_static_mapping_api_v1_firewall_gateways__gateway_id__dhcp_static_mappings__vendor_id__delete: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -89526,6 +89989,8 @@ export interface operations {
             query?: {
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -89564,6 +90029,8 @@ export interface operations {
             query?: {
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -89603,6 +90070,8 @@ export interface operations {
             query?: {
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -89640,6 +90109,8 @@ export interface operations {
                 enabled?: boolean;
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -90448,7 +90919,7 @@ export interface operations {
     apply_ipsec_changes_api_v1_firewall_gateways__gateway_id__ipsec_apply_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -91142,7 +91613,7 @@ export interface operations {
     create_openvpn_instance_api_v1_firewall_gateways__gateway_id__openvpn_instances_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -91180,7 +91651,7 @@ export interface operations {
     update_openvpn_instance_api_v1_firewall_gateways__gateway_id__openvpn_instances__vendor_id__put: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -91219,7 +91690,7 @@ export interface operations {
     delete_openvpn_instance_api_v1_firewall_gateways__gateway_id__openvpn_instances__vendor_id__delete: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -91677,7 +92148,7 @@ export interface operations {
     create_static_route_api_v1_firewall_gateways__gateway_id__routes_static_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -91715,7 +92186,7 @@ export interface operations {
     update_static_route_api_v1_firewall_gateways__gateway_id__routes_static__vendor_id__put: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -91754,7 +92225,7 @@ export interface operations {
     delete_static_route_api_v1_firewall_gateways__gateway_id__routes_static__vendor_id__delete: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -91822,6 +92293,8 @@ export interface operations {
             query?: {
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -91889,7 +92362,7 @@ export interface operations {
     control_service_api_v1_firewall_gateways__gateway_id__services__service_name__control_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -92329,7 +92802,10 @@ export interface operations {
     };
     create_source_nat_rule_api_v1_firewall_gateways__gateway_id__source_nat_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92364,7 +92840,10 @@ export interface operations {
     };
     update_source_nat_rule_api_v1_firewall_gateways__gateway_id__source_nat__vendor_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92400,7 +92879,10 @@ export interface operations {
     };
     delete_source_nat_rule_api_v1_firewall_gateways__gateway_id__source_nat__vendor_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92846,7 +93328,7 @@ export interface operations {
     create_wireguard_peer_api_v1_firewall_gateways__gateway_id__wireguard_peers_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -92884,7 +93366,7 @@ export interface operations {
     update_wireguard_peer_api_v1_firewall_gateways__gateway_id__wireguard_peers__vendor_id__put: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -92923,7 +93405,7 @@ export interface operations {
     delete_wireguard_peer_api_v1_firewall_gateways__gateway_id__wireguard_peers__vendor_id__delete: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -92958,7 +93440,7 @@ export interface operations {
     create_wireguard_server_api_v1_firewall_gateways__gateway_id__wireguard_servers_post: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -92996,7 +93478,7 @@ export interface operations {
     update_wireguard_server_api_v1_firewall_gateways__gateway_id__wireguard_servers__vendor_id__put: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -93035,7 +93517,7 @@ export interface operations {
     delete_wireguard_server_api_v1_firewall_gateways__gateway_id__wireguard_servers__vendor_id__delete: {
         parameters: {
             query?: {
-                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
                 confirm_cut_off?: boolean;
             };
             header?: never;
@@ -122067,7 +122549,10 @@ export interface operations {
     };
     add_controller_api_v1_setup_controllers_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: this controller's host is a PUBLIC address and its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -122100,7 +122585,10 @@ export interface operations {
     };
     test_controller_api_v1_setup_controllers_test_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: this controller's host is a PUBLIC address and its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -127321,7 +127809,10 @@ export interface operations {
     };
     bulk_connect_phones_api_v1_voip_fleet_bulk_connect_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -127586,7 +128077,10 @@ export interface operations {
     };
     create_pbx_api_v1_voip_pbx__post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -127619,7 +128113,10 @@ export interface operations {
     };
     test_pbx_connection_api_v1_voip_pbx_test_connection_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -127712,7 +128209,10 @@ export interface operations {
     };
     update_pbx_api_v1_voip_pbx__pbx_id__patch: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path: {
                 pbx_id: string;
@@ -129043,7 +129543,10 @@ export interface operations {
     };
     test_phone_connection_adhoc_api_v1_voip_phones_test_connection_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -129536,7 +130039,10 @@ export interface operations {
     };
     test_phone_connection_api_v1_voip_phones__phone_id__test_connection_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Acknowledge that the host is a PUBLIC address and that its credentials may be sent there. */
+                confirm_public_host?: boolean;
+            };
             header?: never;
             path: {
                 phone_id: string;
@@ -131259,7 +131765,10 @@ export interface operations {
     };
     test_site_vpn_api_v1_vpn_sites__site_id__test_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The configuration to test; the primary one if absent */
+                config_id?: string | null;
+            };
             header?: never;
             path: {
                 site_id: string;

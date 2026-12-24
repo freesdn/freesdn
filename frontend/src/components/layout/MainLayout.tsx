@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -184,7 +184,7 @@ export function MainLayout({ children }: MainLayoutProps) {
                     // Keyed on the page, not the raw pathname: a URL-driven
                     // tab (/sites/:id/network, /switches/:id/ports) must not
                     // remount the page and throw away its filters and scroll.
-                    key={routeTransitionKey(location.pathname)}
+                    key={pageKey}
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -4 }}
@@ -194,7 +194,8 @@ export function MainLayout({ children }: MainLayoutProps) {
                   </motion.div>
                 </AnimatePresence>
               ) : (
-                content
+                // The same key: without it a form opened on one site stayed open on the next one, and saved there.
+                <Fragment key={pageKey}>{content}</Fragment>
               )}
             </Suspense>
           </ErrorBoundary>

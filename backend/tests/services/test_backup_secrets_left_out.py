@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from botocore.exceptions import ClientError
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from sqlalchemy import delete, select
@@ -1070,7 +1071,9 @@ async def test_only_a_whole_file_stands_in_for_an_older_full_backup(
                 raise FileNotFoundError
             return {"ContentLength": there}
 
-    monkeypatch.setattr("boto3.client", lambda *_, **__: Bucket())
+    monkeypatch.setattr(
+        "boto3.session.Session", lambda: SimpleNamespace(client=lambda *_, **__: Bucket())
+    )
     monkeypatch.setattr(backups.TrueNASStorageBackend, "exists", stat)
     monkeypatch.setattr(backups.TrueNASStorageBackend, "get_size", stat)
     storage = StorageLocation(
@@ -1145,7 +1148,9 @@ async def test_the_cleanup_asks_once_for_each_newer_full_backup(
             raise ConnectionRefusedError
         return False
 
-    monkeypatch.setattr("boto3.client", lambda *_, **__: None)
+    monkeypatch.setattr(
+        "boto3.session.Session", lambda: SimpleNamespace(client=lambda *_, **__: None)
+    )
     monkeypatch.setattr(backups.S3StorageBackend, "exists", exists)
     config = {"bucket": "owned", "region": "us-east-1"}
     storage = StorageLocation(
@@ -1188,6 +1193,190 @@ async def test_the_cleanup_asks_once_for_each_newer_full_backup(
 
     newest_first = ["newest.fsdnvault", "newer.fsdnvault"]
     assert asked == (newest_first[:1] if answer == "refused" else newest_first)
+
+
+@pytest.mark.parametrize("reads", [True, False], ids=["reads the others", "reads nothing"])
+async def test_the_reader_learns_why_an_expired_full_backup_is_kept(
+    source, monkeypatch, reads
+) -> None:
+    """E1041: S3 refuses the look-up of the newer full backup (403). The older one stayed for
+    ever and nothing said why. A key that can look up another file there may only not list the
+    bucket: then the newer file is missing. One that can look up none tells nothing."""
+    f = source
+    readable = {"beside.fsdn"} if reads else set()
+    asked: list[str] = []
+
+    class Bucket:
+        def head_object(self, Key: str, **_: Any) -> dict[str, Any]:  # noqa: N803
+            asked.append(Key)
+            if Key not in readable:
+                raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject")
+            return {"ContentLength": 5}
+
+        def put_object(self, **_: Any) -> None:
+            asked.append("test object written")
+
+        def delete_object(self, **_: Any) -> None:
+            asked.append("test object deleted")
+
+    monkeypatch.setattr(
+        "boto3.session.Session", lambda: SimpleNamespace(client=lambda *_, **__: Bucket())
+    )
+    config = {"bucket": "owned", "region": "us-east-1"}
+    storage = StorageLocation(
+        name="newer", organization_id=f.org_id, storage_type="s3", config=config
+    )
+    old, _, _ = await _old_and_newer(f, storage, file_size=5)
+    f.db.add(
+        Backup(
+            organization_id=f.org_id,
+            name="beside",
+            storage_path="beside.fsdn",
+            storage_type="s3",
+            storage_location_id=storage.id,
+            status="completed",
+            omitted_contributors=[],
+            created_at=datetime.now(UTC) - timedelta(days=2),
+        )
+    )
+    (await f.db.get(Backup, old)).error_message = "One login could not be opened."
+    await f.db.commit()
+
+    for _ in range(2):
+        await BackupService(f.db).cleanup_expired_backups()
+
+    row = await f.db.get(Backup, old, populate_existing=True)
+    place = await f.db.get(StorageLocation, storage.id, populate_existing=True)
+    asked = [key for key in asked if not key.endswith("_look_up_test.txt")]
+    test = ["test object deleted", "test object written", "test object deleted"]
+    test = [] if reads else test
+    assert asked == ["newer.fsdnvault", "beside.fsdn", *test] * 2, "once in each cleanup"
+    notes = row.error_message.split("\n")
+    assert notes[0] == "One login could not be opened."
+    if reads:
+        assert len(notes) == 2 and "the newer full backup from" in notes[1]
+        assert place.last_test_status is None
+    else:
+        assert len(notes) == 1, "said once, at the location"
+        assert place.last_test_status == "failed"
+        assert "cannot confirm what is stored" in place.last_test_message
+    assert reply_text(row.error_message) == row.error_message
+
+    readable.add("newer.fsdnvault")
+    assert await BackupService(f.db).cleanup_expired_backups() == 1
+    assert await f.db.get(Backup, old, populate_existing=True) is None
+
+
+async def test_the_note_stays_while_the_storage_does_not_answer(source, monkeypatch) -> None:
+    """E1041: a night without an answer took the note away, though nothing new was known."""
+    f = source
+    folder = f.root / "newer"
+    folder.mkdir()
+    storage = StorageLocation(
+        name="newer", organization_id=f.org_id, storage_type="local", config={"path": str(folder)}
+    )
+    old, _, _ = await _old_and_newer(f, storage)
+    await BackupService(f.db).cleanup_expired_backups()
+    note = (await f.db.get(Backup, old, populate_existing=True)).error_message
+    assert "was not found whole" in note
+    exists = backups.BackupFiles.exists
+
+    def silent(self: Any, path: str) -> bool:
+        if self.root == folder:
+            raise OSError("the server of this folder is down")
+        return exists(self, path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(backups.BackupFiles, "exists", silent)
+        await BackupService(f.db).cleanup_expired_backups()
+    assert (await f.db.get(Backup, old, populate_existing=True)).error_message == note
+
+    await BackupService(f.db).cleanup_expired_backups()
+    assert (await f.db.get(Backup, old, populate_existing=True)).error_message == note
+
+
+async def _one_more_that_is_silent(f: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The newest full backup of all, on a storage that gives no answer."""
+    folder = f.root / "silent"
+    folder.mkdir()
+    storage = StorageLocation(
+        name="silent", organization_id=f.org_id, storage_type="local", config={"path": str(folder)}
+    )
+    f.db.add(storage)
+    await f.db.flush()
+    f.db.add(
+        Backup(
+            organization_id=f.org_id,
+            name="newest",
+            storage_path="newest.fsdnvault",
+            storage_type="local",
+            storage_location_id=storage.id,
+            status="completed",
+            omitted_contributors=[],
+            include_secrets=True,
+            created_at=datetime.now(UTC) - timedelta(hours=2),
+        )
+    )
+    await f.db.commit()
+    exists = backups.BackupFiles.exists
+
+    def silent(self: Any, path: str) -> bool:
+        if self.root == folder:
+            raise OSError("the server of this folder is down")
+        return exists(self, path)
+
+    monkeypatch.setattr(backups.BackupFiles, "exists", silent)
+
+
+@pytest.mark.parametrize("forgotten", [False, True], ids=["still listed", "forgotten"])
+async def test_a_silent_storage_does_not_decide_about_the_note_of_another(
+    source, monkeypatch, forgotten
+) -> None:
+    """E1041: beside a storage that never answers, nobody learned of the newer backup that is
+    missing; and once its record was forgotten the note about it stayed for good."""
+    f = source
+    folder = f.root / "newer"
+    folder.mkdir()
+    storage = StorageLocation(
+        name="newer", organization_id=f.org_id, storage_type="local", config={"path": str(folder)}
+    )
+    old, _, missing = await _old_and_newer(f, storage)
+    if forgotten:
+        await BackupService(f.db).cleanup_expired_backups()
+        row = await f.db.get(Backup, old, populate_existing=True)
+        assert "was not found whole" in row.error_message
+        await f.db.execute(delete(Backup).where(Backup.id == missing))
+        await f.db.commit()
+    await _one_more_that_is_silent(f, monkeypatch)
+
+    await BackupService(f.db).cleanup_expired_backups()
+
+    row = await f.db.get(Backup, old, populate_existing=True)
+    assert row is not None, "kept: nothing newer is known to be whole"
+    if forgotten:
+        assert row.error_message is None
+    else:
+        assert "was not found whole" in row.error_message
+
+
+async def test_the_note_goes_with_the_newer_full_backup(source) -> None:
+    """E1041: once the record of the missing one is forgotten, this one is the newest."""
+    f = source
+    folder = f.root / "newer"
+    folder.mkdir()
+    storage = StorageLocation(
+        name="newer", organization_id=f.org_id, storage_type="local", config={"path": str(folder)}
+    )
+    old, _, newer = await _old_and_newer(f, storage)
+    await BackupService(f.db).cleanup_expired_backups()
+    row = await f.db.get(Backup, old, populate_existing=True)
+    assert "was not found whole" in row.error_message
+
+    await f.db.execute(delete(Backup).where(Backup.id == newer))
+    await f.db.commit()
+    await BackupService(f.db).cleanup_expired_backups()
+    row = await f.db.get(Backup, old, populate_existing=True)
+    assert row.error_message is None
 
 
 def test_every_text_reaches_the_reader_whole() -> None:

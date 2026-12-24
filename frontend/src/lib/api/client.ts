@@ -12,6 +12,7 @@
 import axios from 'axios';
 import { useAuthStore } from '../../stores/authStore';
 import { isDemoMode } from '@/demo/mode';
+import { isSessionUnknown } from './errors';
 
 // Default to the current origin so the SPA uses the same-origin /api
 // proxy (Vite's dev proxy in dev, nginx in prod). The previous dev
@@ -173,6 +174,9 @@ api.interceptors.response.use(
       return api(originalRequest);
     } catch (refreshError) {
       processQueue(refreshError, false);
+
+      // The server is busy or restarting and did not say no: the session may be good, so nobody is signed out.
+      if (isSessionUnknown(refreshError)) return Promise.reject(refreshError);
 
       // Refresh failed · clear auth state and redirect to login
       useAuthStore.setState({

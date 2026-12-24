@@ -12,7 +12,7 @@ export interface NamedCamera { id: string; name: string; site_id?: string | null
  * cameras, on whatever page of the list they are.
  */
 export function useAllCameras(enabled = true) {
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['cameras', 'all-for-events'],
     queryFn: () => readAllCameras({}),
     enabled,
@@ -22,5 +22,5 @@ export function useAllCameras(enabled = true) {
   // Ids in lower case, so a difference in case between the two reads does not hide a name.
   const byId = useMemo(() => new Map(cameras.map((c) => [String(c.id).trim().toLowerCase(), c])), [cameras]);
   const find = useMemo(() => (id: unknown) => byId.get(String(id).trim().toLowerCase()), [byId]);
-  return { cameras, find, isLoading, isError, isRead: !!data, refetch };
+  return { cameras, find, isLoading, isError, error, isRead: !!data, refetch };
 }

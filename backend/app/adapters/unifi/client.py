@@ -194,41 +194,24 @@ class UniFiClient:
         self._timeout = timeout
 
         scheme = "https" if use_ssl else "http"
-        # DNS-rebind defense: PIN the connection to a validated IP literal so httpx
-        # cannot silently re-resolve the hostname to loopback / cloud-metadata between
-        # validate-time and request-time (validate_controller_host only *checks* +
-        # returns the host; httpx re-resolves per new connection). resolve_and_pin_host
-        # is a NO-OP for an IP host (returns it unchanged — so the live IP/Tailscale
-        # controllers are untouched); for a hostname it resolves + validates ONCE and
-        # returns the safe IP, and we carry the original host as the Host header (+ TLS
-        # SNI when verifying) so vhost routing / cert checks still work. Fails CLOSED
-        # on a resolve/validation error: a hostname that resolves to a blocked
-        # (loopback/link-local/metadata) address — or that cannot be resolved — must
-        # NOT fall back to the raw hostname (that would let httpx DNS-rebind straight
-        # to it), so we refuse to build the client. A reachable controller either is
-        # an IP (resolve_and_pin_host is a no-op) or resolves to a safe IP; a transient
-        # DNS failure would fail the request at httpx time anyway.
-        from app.core.security_utils import resolve_and_pin_host
+        # The name is looked up at each new connection by the shared client, which connects
+        # to a checked address only (never loopback, link-local or metadata) and keeps the
+        # name for the Host header, TLS and an overlay's proxy. Looked up here, in the event
+        # loop, a name server without an answer held up every other request (E908).
+        from app.adapters.base import validate_host
+        from app.core.device_address import split_address
 
-        self._req_extensions: dict[str, Any] | None = None
-        default_headers: dict[str, str] | None = None
         try:
-            pinned = resolve_and_pin_host(host)
-        except Exception as exc:
+            # Without a path: "10.0.0.5/" made "https://10.0.0.5/:8443", another port.
+            name = split_address(validate_host(host, resolve=False)).host.strip("[]")
+        except ValueError as exc:
             from app.adapters.unifi.exceptions import UniFiConnectionError
 
             raise UniFiConnectionError(
-                f"UniFi controller host {host!r} failed SSRF pin validation — "
-                "refusing to connect to an unvalidated / rebinding host.",
+                f"UniFi controller host {host!r} is not one FreeSDN connects to.",
                 adapter_id="unifi",
             ) from exc
-        if pinned != host:
-            default_headers = {
-                "Host": url_host(host) if port in (80, 443) else f"{url_host(host)}:{port}"
-            }
-            if verify_ssl:
-                self._req_extensions = {"sni_hostname": host}
-        self.base_url = f"{scheme}://{url_host(pinned)}:{port}"
+        self.base_url = f"{scheme}://{url_host(name)}:{port}"
         # The login backoff follows the controller as configured, not the address its
         # name resolved to this time (``_login_backoff_key``).
         self._login_address = f"{scheme}://{url_host(host)}:{port}"
@@ -236,7 +219,6 @@ class UniFiClient:
         self._client = build_async_client(
             base_url=self.base_url,
             verify=verify_ssl,
-            headers=default_headers,
             # Cap the connect phase so an unreachable controller fails fast
             # (~8s) instead of hanging — UniFi compounds it by probing both the
             # Classic and UniFi-OS login paths during mode auto-detect.
@@ -505,7 +487,6 @@ class UniFiClient:
                     "password": self.password,
                     "remember": True,
                 },
-                extensions=self._req_extensions,
             )
         except httpx.TimeoutException as exc:
             self._breaker.record_failure()
@@ -699,7 +680,6 @@ class UniFiClient:
                 json=json,
                 params=params,
                 headers=headers or None,
-                extensions=self._req_extensions,
             )
         except httpx.TimeoutException as exc:
             self._breaker.record_failure()
@@ -862,8 +842,9 @@ class UniFiClient:
             )
 
         # v2 DELETE (and a few commands) answer 204 No Content / empty body.
-        # Calling resp.json() on that raises; short-circuit to an ok envelope.
-        if resp.status_code == 204 or not (resp.content or b"").strip():
+        # Calling resp.json() on that raises; short-circuit to an ok envelope. Not for a read:
+        # taken for a list with nothing in it, it had the sync remove every SSID (E242).
+        if writes and (resp.status_code == 204 or not (resp.content or b"").strip()):
             return {"meta": {"rc": "ok"}, "data": []}
 
         try:

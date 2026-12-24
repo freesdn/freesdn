@@ -44,6 +44,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { voipApi } from '@/lib/api';
 import { pbxListQuery } from './voipQueries';
+import { refreshPbxLists } from './refreshAfterPbxSync';
 import { cn } from '@/lib/utils';
 import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
@@ -52,6 +53,7 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { SearchBar } from '@/components/ui/search-bar';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useAdapterMaturity } from '@/hooks/useAdapterMaturity';
@@ -64,6 +66,8 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { summariseBulkDelete } from '@/lib/bulk-result';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useTestResult } from '@/hooks/useTestResult';
+import { useLoginToHost } from '@/hooks/useLoginToHost';
 import { Checkbox } from '@/components/ui/checkbox';
 import { localDate } from '@/lib/localInput';
 
@@ -91,7 +95,7 @@ export default function PBXPage() {
   // A row goes by its own site; deleting removes a record, which takes an "admin" level there.
   const mayWriteAt = useMayWriteAt();
   const [showAddDialog, setShowAddDialog] = useState(false);
-  const [testResult, setTestResult] = useState<any>(null);
+  const test = useTestResult<any>();
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useRememberedState<string>('enabledFilter', 'all');
   const [selected, setSelected] = useState<PBXSystem[]>([]);
@@ -133,10 +137,13 @@ export default function PBXPage() {
 
   // ── Mutations ──
 
+  // One yes to a public address counts for the test and for adding it.
+  const login = useLoginToHost();
   const createMutation = useMutation({
-    mutationFn: (data: any) => voipApi.createPBX(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
+    mutationFn: (data: any) => login.send(data.ip_address, (confirmed) => voipApi.createPBX(data, confirmed)),
+    onSuccess: (saved) => {
+      if (!saved) return;
+      void refreshPbxLists(queryClient);
       setShowAddDialog(false);
       resetForm();
       toast({ title: t('PBXPage.toasts.added.title'), description: t('PBXPage.toasts.added.description', { name: form.name }) });
@@ -148,12 +155,13 @@ export default function PBXPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => voipApi.deletePBX(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['voip-pbx'] }),
+    onSuccess: () => refreshPbxLists(queryClient),
     onError: (err: any) => {
       toast({ title: t('PBXPage.toasts.error.title'), description: getApiErrorMessage(err, t('PBXPage.toasts.error.deleteFailed')), variant: 'destructive' });
     },
   });
 
+  const bulkRun = useBulkRun();
   const syncMutation = useMutation({
     mutationFn: (id: string) => voipApi.syncPBX(id),
     onSuccess: () => {
@@ -168,12 +176,24 @@ export default function PBXPage() {
   });
 
   const testMutation = useMutation({
-    mutationFn: (data: any) => voipApi.testPBXConnection(data),
-    onSuccess: (res) => setTestResult(res?.data ?? { status: 'success', message: t('PBXPage.test.connected') }),
-    onError: (err) => setTestResult({ status: 'error', message: getApiErrorMessage(err, t('PBXPage.test.connectionFailed')) }),
+    mutationFn: (data: any) => login.send(data.ip_address, (confirmed) => voipApi.testPBXConnection(data, confirmed)),
+    onSuccess: (res, connection) => {
+      if (res) test.set(connection, res.data ?? { status: 'success', message: t('PBXPage.test.connected') });
+    },
+    onError: (err, connection) => test.set(connection, { status: 'error', message: getApiErrorMessage(err, t('PBXPage.test.connectionFailed')) }),
   });
 
   // ── Helpers ──
+
+  const connection = {
+    pbx_type: form.pbx_type, ip_address: form.ip_address, api_port: form.api_port,
+    api_username: form.api_username || undefined, api_password: form.api_password || undefined,
+    api_key: form.api_key || undefined,
+    api_client_id: form.api_client_id || undefined,
+    api_client_secret: form.api_client_secret || undefined,
+    verify_ssl: !form.tls_verify_disabled_acknowledged,
+  };
+  const testResult = test.of(connection);
 
   function resetForm() {
     setForm({
@@ -183,7 +203,8 @@ export default function PBXPage() {
       api_client_id: '', api_client_secret: '',
       tls_verify_disabled_acknowledged: false,
     });
-    setTestResult(null);
+    test.clear();
+    login.forget();
   }
 
   function handleTypeChange(type: string) {
@@ -192,15 +213,8 @@ export default function PBXPage() {
   }
 
   function handleTest() {
-    setTestResult(null);
-    testMutation.mutate({
-      pbx_type: form.pbx_type, ip_address: form.ip_address, api_port: form.api_port,
-      api_username: form.api_username || undefined, api_password: form.api_password || undefined,
-      api_key: form.api_key || undefined,
-      api_client_id: form.api_client_id || undefined,
-      api_client_secret: form.api_client_secret || undefined,
-      verify_ssl: !form.tls_verify_disabled_acknowledged,
-    });
+    test.clear();
+    testMutation.mutate(connection);
   }
 
   function handleSubmit() {
@@ -347,7 +361,7 @@ export default function PBXPage() {
     if (!confirmed) return;
     const results = await Promise.allSettled(selected.map((s) => voipApi.deletePBX(s.id)));
     const summary = summariseBulkDelete(results, t);
-    queryClient.invalidateQueries({ queryKey: ['voip-pbx'] });
+    void refreshPbxLists(queryClient);
     setSelected([]);
     toast({
       title: t('PBXPage.bulk.deleteToast.title'),
@@ -430,7 +444,7 @@ export default function PBXPage() {
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('PBXPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -493,7 +507,9 @@ export default function PBXPage() {
             icon: RefreshCw,
             disabled: !selected.every((s) => mayWriteAt('voip.manage_phones', s.site_id)),
             onClick: () => {
-              selected.forEach((s) => syncMutation.mutate(s.id));
+              void bulkRun(selected, (s) => s.name, (s) => voipApi.syncPBX(s.id),
+                () => queryClient.invalidateQueries({ queryKey: ['voip-pbx'] }),
+                { title: t('PBXPage.toasts.syncStarted'), description: t('PBXPage.toasts.syncStartedDesc') });
               setSelected([]);
             },
           },

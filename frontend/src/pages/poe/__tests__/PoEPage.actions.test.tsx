@@ -10,7 +10,7 @@ import { act, configure, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 
 import PoEPage from '../PoEPage';
-import { poeApi } from '@/lib/api';
+import { deviceControlApi, poeApi } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
@@ -63,6 +63,16 @@ async function openPort(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole('dialog');
 }
 
+it('lets go of the ports the switch page read, after PoE was switched', async () => {
+  const user = userEvent.setup();
+  const { queryClient } = open('ports');
+  const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+  await user.click(within(await row('Port 1')).getByRole('button', { name: 'More actions' }));
+  await user.click(await screen.findByRole('menuitem', { name: /Disable PoE|Turn PoE off|Turn off/i }));
+  await waitFor(() => expect(poe.updatePort).toHaveBeenCalledWith('p-1', { poe_enabled: false }));
+  await waitFor(() => expect(invalidate.mock.calls.map(([filter]) => filter?.queryKey?.[0]).sort()).toEqual(['poe-ports', 'poe-switches', 'switch-ports']));
+}, 20_000);
+
 describe('PoE port dialog', { timeout: 20_000 }, () => {
   it('sends only what was changed', async () => {
     const user = userEvent.setup();
@@ -103,6 +113,7 @@ describe('PoE bulk change', { timeout: 20_000 }, () => {
     await user.click(screen.getByRole('button', { name: 'Bulk select' }));
     for (const box of screen.getAllByRole('checkbox')) await user.click(box);
     await user.click(screen.getByRole('button', { name: /Disable/ }));
+    await user.click(await screen.findByRole('button', { name: 'Turn off' }));
   }
 
   it('names what failed and keeps the selection', async () => {
@@ -117,6 +128,24 @@ describe('PoE bulk change', { timeout: 20_000 }, () => {
     await turnOff();
     expect(await screen.findByText('2 ports changed')).toBeInTheDocument();
     expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('turns off only the ticked ports the search leaves showing, after a question', async () => {
+    poe.bulkUpdate.mockResolvedValue({ data: { success: true, ports_updated: 1 } } as never);
+    const user = userEvent.setup();
+    open('ports');
+    await row('Port 1');
+    await user.click(screen.getByRole('button', { name: 'Bulk select' }));
+    for (const box of screen.getAllByRole('checkbox')) await user.click(box);
+    expect(screen.getByRole('button', { name: 'Disable (2)' })).toBeInTheDocument();
+    await user.type(screen.getByRole('textbox'), 'Port 2');
+    await user.click(await screen.findByRole('button', { name: 'Disable (1)' }));
+    const question = await screen.findByRole('alertdialog');
+    expect(question).toHaveTextContent('Core · Port 2');
+    expect(question).not.toHaveTextContent('Port 1');
+    expect(poe.bulkUpdate).not.toHaveBeenCalled();
+    await user.click(within(question).getByRole('button', { name: 'Turn off' }));
+    await waitFor(() => expect(poe.bulkUpdate).toHaveBeenCalledWith({ port_ids: ['p-2'], poe_enabled: false }));
   });
 });
 
@@ -187,3 +216,25 @@ it('offers no change to an account that is no organization admin', async () => {
     act(() => useAuthStore.setState({ user: before }));
   }
 }, 20_000);
+
+describe('PoE support of the chosen switch', { timeout: 20_000 }, () => {
+  const choose = async () => {
+    const user = userEvent.setup();
+    open('ports');
+    await user.click(await screen.findByRole('combobox', { name: 'Device' }));
+    await user.click(await screen.findByRole('option', { name: /Core/ }));
+  };
+
+  it('a failed read is not "does not support PoE control"', async () => {
+    vi.spyOn(deviceControlApi, 'getCapabilities').mockRejectedValue(new Error('503'));
+    await choose();
+    expect(await screen.findByText(/Could not check whether this device supports PoE control/)).toBeInTheDocument();
+    expect(screen.queryByText('This device does not support PoE control.')).not.toBeInTheDocument();
+  });
+
+  it('says so when the switch really has none', async () => {
+    vi.spyOn(deviceControlApi, 'getCapabilities').mockResolvedValue({ data: { can_poe_control: false, effective_caps: {}, profile_restrictions: {} } } as never);
+    await choose();
+    expect(await screen.findByText('This device does not support PoE control.')).toBeInTheDocument();
+  });
+});

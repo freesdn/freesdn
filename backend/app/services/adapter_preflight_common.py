@@ -2,11 +2,16 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Shared helpers for the per-vendor catastrophic-op preflight gates."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
+
+if TYPE_CHECKING:
+    from app.adapters.exceptions import ConfirmWith
 
 
 class ConfirmationRequiredError(HTTPException):
@@ -17,14 +22,21 @@ class ConfirmationRequiredError(HTTPException):
     asks the operator and sends the same request again, confirmed.
     """
 
+    def __init__(self, text: str, confirm_with: ConfirmWith | None = None) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, detail=text)
+        self.confirm_with = confirm_with
 
-def confirmation_required(text: str) -> HTTPException:
-    """The answer of a check that asks for ``confirmed=true``; ``text`` is what it asks.
+
+def confirmation_required(text: str, *, confirm_with: ConfirmWith | None = None) -> HTTPException:
+    """The answer of a check that asks for ``confirmed=true``, or for the flag ``text``
+    names; ``text`` is what it asks. ``confirm_with`` is that flag, by which the page
+    answers this question: a route can take two. Every caller names it (a test holds them
+    to it), but where no single parameter answers.
 
     For a staged change, raise it before the change is claimed: refused there it stays
     pending and is applied again, refused in its applier it has failed.
     """
-    return ConfirmationRequiredError(status.HTTP_409_CONFLICT, detail=text)
+    return ConfirmationRequiredError(text, confirm_with)
 
 
 def payload_confirmed(payload: dict[str, Any] | None) -> bool:

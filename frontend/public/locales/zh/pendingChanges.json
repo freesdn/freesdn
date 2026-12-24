@@ -28,9 +28,10 @@
       },
       "noneWaiting": "没有等待应用的更改。",
       "noneInReadSources": "可读取的来源中没有变更",
-      "offline": "离线：连接恢复后将加载待处理的变更"
+      "offline": "离线：连接恢复后将加载待处理更改"
     },
     "list": {
+      "noSite": "未选择站点：仅列出控制器本身的更改。选择站点即可同时查看该站点的更改。",
       "countOne": "{{count}} 项更改",
       "countOther": "{{count}} 项更改",
       "gateNote": "只读模式开启时，应用会被拒绝。只读模式在“设置”中切换；服务器环境中的 ADAPTER_READ_ONLY=true 始终优先，无法在那里解除。",

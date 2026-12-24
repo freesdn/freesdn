@@ -13,6 +13,7 @@ storage, and monitoring operations.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 import re
@@ -86,6 +87,21 @@ CHANGED_SINCE_READ = (
     "read it. Read it again and review the change again."
 )
 MISSING_PRIVILEGE = "Proxmox refused this: the user or API token FreeSDN uses lacks "
+# A VM whose guest agent cannot be asked, by the result's ``error_code`` (E732: it said
+# only "ProxmoxApiError", as any failure does).
+GUEST_AGENT_REFUSED = {
+    "GUEST_AGENT_NOT_RUNNING": (
+        "The QEMU guest agent is not running in this VM. Install qemu-guest-agent inside "
+        "the VM and start it."
+    ),
+    "GUEST_AGENT_NOT_ENABLED": (
+        "The QEMU guest agent is off in this VM's options. Turn it on in Proxmox, then stop "
+        "the VM and start it again."
+    ),
+    "GUEST_AGENT_VM_STOPPED": (
+        "This VM is not running, so its guest agent cannot be asked. Start the VM first."
+    ),
+}
 CEPH_NOT_INSTALLED = "Ceph is not installed on node "
 CEPH_NOT_SET_UP = "Ceph is installed but not set up on node "
 # What a node reports about a replication job's runs, next to its configuration.
@@ -160,6 +176,9 @@ def _api_failure(exc: BaseException) -> AdapterResult:
     """
     if getattr(exc, "digest_mismatch", False) is True:
         return AdapterResult.fail(CHANGED_SINCE_READ)
+    agent = getattr(exc, "guest_agent", None)
+    if isinstance(agent, str) and agent in GUEST_AGENT_REFUSED:
+        return AdapterResult.fail(GUEST_AGENT_REFUSED[agent], error_code=agent)
     privilege = getattr(exc, "missing_privilege", None)
     if isinstance(privilege, str) and privilege:
         acl_path = getattr(exc, "acl_path", None)
@@ -168,7 +187,9 @@ def _api_failure(exc: BaseException) -> AdapterResult:
         return AdapterResult.fail(
             f"{MISSING_PRIVILEGE}{names}{where}. Grant it in Proxmox under Datacenter, Permissions."
         )
-    return AdapterResult.fail(failure_name(exc))
+    # Only a read is told so: ``ProxmoxApiError.not_found``.
+    missing = getattr(exc, "not_found", False) is True
+    return AdapterResult.fail(failure_name(exc), error_code="NOT_FOUND" if missing else None)
 
 
 def cloudinit_values(rows: Any) -> dict[str, Any]:
@@ -205,6 +226,77 @@ def cloudinit_update_form(config: dict[str, Any]) -> dict[str, Any]:
     if cleared:
         form["delete"] = ",".join(dict.fromkeys(cleared))
     return form
+
+
+def _ip_parts(value: Any) -> dict[str, str] | None:
+    """The parts of an ``ipconfigN`` value (``ip=...,gw=...``); None for another form.
+
+    An empty part is none: a stray comma made the whole value another form, and the gateway
+    and the IPv6 part went off the guest again (E1090).
+    """
+    pairs = [item.partition("=") for item in str(value).split(",") if item.strip()]
+    parts = {name.strip(): part.strip() for name, _, part in pairs}
+    return parts if len(parts) == len(pairs) and all(eq for _, eq, _ in pairs) else None
+
+
+def _outside(gateway: str, address: str) -> bool:
+    try:
+        return ipaddress.ip_address(gateway) not in ipaddress.ip_interface(address).network
+    except ValueError:
+        return False  # Proxmox says what is wrong with it
+
+
+def completed_ip_config(key: str, given: str, held: Any) -> str:
+    """``given`` with the parts of the guest's own value (``held``) it does not name.
+
+    Proxmox keeps an ``ipconfigN`` as one text, so a new address alone took the gateway
+    and the IPv6 part off the guest, and nobody saw it: the value is masked in every reply
+    (E1067). A part named empty (``gw=``) is removed. A gateway is not kept without a fixed
+    address: Proxmox refuses it beside ``ip=dhcp`` and ``ip6=auto``. ValueError for one the
+    new address cannot reach, unless it was outside the old network too (a routed address).
+    """
+    new, old = _ip_parts(given), _ip_parts(held) or {}
+    if not new:
+        return given
+    parts = {**old, **new}
+    for address, gateway, name in (("ip", "gw", "gateway"), ("ip6", "gw6", "IPv6 gateway")):
+        if gateway in new or gateway not in old:
+            continue
+        routed = _outside(old[gateway], old.get(address, ""))
+        if "/" not in parts.get(address, ""):
+            del parts[gateway]
+        elif _outside(old[gateway], parts[address]) and not routed:
+            # The key's name stands last: before an "=" it has the reply hide the text.
+            raise ValueError(
+                f"The guest's {name} is not in the network of the new address. Write the "
+                f"new address with its gateway ({address}=...,{gateway}=...), or with "
+                f"{gateway}= to remove it. Nothing was changed ({key} was refused)."
+            )
+    return ",".join(f"{name}={part}" for name, part in parts.items() if part)
+
+
+#: Text settings a guest can be without. A disk, a mount point or a network card is not here:
+#: ``delete`` takes the device away, and for an ``unused`` disk its data too.
+_CLEARABLE_GUEST_SETTING = re.compile(
+    r"name|hostname|description|tags|startup|nameserver|searchdomain"
+    r"|ciuser|cipassword|sshkeys|cicustom|ipconfig[0-9]+"
+)
+
+
+def guest_update_form(config: dict[str, Any]) -> dict[str, Any]:
+    """:func:`cloudinit_update_form` for a guest's whole configuration.
+
+    Tags or a description emptied in "Edit config" were sent as ``tags=``: the guest kept
+    them, and the change ended as unknown and held every later one (E912). An empty value of
+    any other setting is sent as given.
+    """
+    kept = {
+        k: v
+        for k, v in config.items()
+        if k != "delete" and v == "" and not _CLEARABLE_GUEST_SETTING.fullmatch(k)
+    }
+    form = cloudinit_update_form({k: v for k, v in config.items() if k not in kept})
+    return {**form, **kept}
 
 
 def _ceph_osd_rows(data: Any) -> list[dict[str, Any]]:
@@ -449,7 +541,11 @@ class ProxmoxAdapter(BaseAdapter):
     async def connect(self) -> bool:
         """Connect and authenticate to Proxmox."""
         try:
-            self._client = ProxmoxClient(self._config, transport=self._transport)
+            # Kept when connected again: the hypervisor pages enter (``async with``) an
+            # adapter handed over connected, and a second client took the place of the
+            # one that had logged in, which was never closed (E717).
+            if self._client is None:
+                self._client = ProxmoxClient(self._config, transport=self._transport)
             await self._client.connect()
             # Mark connected so gateway services can short-circuit
             # redundant connect() calls. Failure leaves the flag False so
@@ -796,6 +892,19 @@ class ProxmoxAdapter(BaseAdapter):
         except ProxmoxApiError as e:
             return _api_failure(e)
 
+    async def _node_failure(self, node: str, exc: ProxmoxApiError) -> AdapterResult:
+        """:func:`_api_failure` of a read of ``node`` itself: NOT_FOUND when the cluster's own
+        list is without it (E945).
+
+        Proxmox does not say so itself. It looks an unknown name up as a host and answers 500
+        when that fails, which a node of the cluster that is down can end in too.
+        """
+        if exc.status_code == 500:
+            listed = await self.get_nodes()
+            if listed.success and listed.data and all(n.node != node for n in listed.data):
+                return AdapterResult.fail(failure_name(exc), error_code="NOT_FOUND")
+        return _api_failure(exc)
+
     async def get_node_status(self, node: str) -> AdapterResult:
         """Get detailed node status."""
         self._ensure_connected()
@@ -820,7 +929,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
             return AdapterResult.ok(info)
         except ProxmoxApiError as e:
-            return _api_failure(e)
+            return await self._node_failure(node, e)
 
     async def reboot_node(
         self, node: str, *, confirmed: bool = False, force: bool = False
@@ -841,6 +950,7 @@ class ProxmoxAdapter(BaseAdapter):
                 "Rebooting a node is catastrophic (takes the whole node and its "
                 "guests offline) — resubmit with confirmed=true to proceed.",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         self._ensure_connected()
         try:
@@ -872,6 +982,7 @@ class ProxmoxAdapter(BaseAdapter):
                 "Shutting a node down is catastrophic (no auto-recovery; needs "
                 "physical/IPMI power-on) — resubmit with confirmed=true to proceed.",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         self._ensure_connected()
         try:
@@ -1062,11 +1173,69 @@ class ProxmoxAdapter(BaseAdapter):
         self._ensure_connected()
         try:
             data = await self._client.put(  # type: ignore[union-attr]
-                C.QEMU_CONFIG.format(node=node, vmid=vmid), data=config, force=force
+                C.QEMU_CONFIG.format(node=node, vmid=vmid),
+                data=guest_update_form(config),
+                force=force,
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
             return _api_failure(e)
+
+    async def update_vm_settings(
+        self, node: str, vmid: int, config: dict[str, Any], *, force: bool = False
+    ) -> AdapterResult:
+        """:meth:`update_vm_config` for what an operator saves: see
+        :meth:`_with_whole_addresses` (E1088)."""
+        whole = await self._with_whole_addresses(node, vmid, config)
+        if not whole.success or whole.data is None:
+            return whole
+        return await self.update_vm_config(node, vmid, whole.data, force=force)
+
+    async def _with_whole_addresses(
+        self, node: str, vmid: int, config: dict[str, Any]
+    ) -> AdapterResult:
+        """The settings to send for ``config``: each ``ipconfigN`` with the parts it does not
+        name, as the guest has them. One that comes out as the guest has it is left out, and
+        with nothing left there is nothing to send (no data).
+
+        Only a config with an address is read for. The digest of that read goes with the
+        write: Proxmox refuses it when the guest's config changed in between, where the
+        parts of the older one were written over the change (E1090).
+        """
+        addresses = [k for k, v in config.items() if v and re.fullmatch(r"ipconfig[0-9]+", k)]
+        if not addresses:
+            return AdapterResult.ok(config)
+        for key in addresses:
+            parts = _ip_parts(config[key])
+            if parts is not None and not any(parts):
+                # Only commas or blanks: sent as typed, it can take off all that the guest
+                # has, which nobody asked for. An empty value asks for that.
+                return AdapterResult.fail(
+                    "The IP configuration names no part, such as ip=... or gw=.... Leave it "
+                    "out to keep what the guest has, or name a part empty (gw=) to remove "
+                    f"it. Nothing was changed ({key} was refused)."
+                )
+        read = await self.get_vm_config(node, vmid)
+        if not read.success:
+            return read
+        if not read.data:
+            return AdapterResult.fail(
+                "Proxmox did not show the guest's configuration. Nothing was changed."
+            )
+        whole = dict(config)
+        for key in addresses:
+            held = read.data.get(key)
+            try:
+                whole[key] = completed_ip_config(key, str(whole[key]), held)
+            except ValueError as e:
+                return AdapterResult.fail(exception_text(e))
+            if held and _ip_parts(whole[key]) == _ip_parts(held):
+                del whole[key]
+        if not whole:
+            return AdapterResult.ok()
+        if read.data.get("digest"):
+            whole["digest"] = read.data["digest"]
+        return AdapterResult.ok(whole)
 
     async def start_vm(self, node: str, vmid: int, *, force: bool = False) -> AdapterResult:
         """Start a VM."""
@@ -1416,6 +1585,7 @@ class ProxmoxAdapter(BaseAdapter):
                 "Destroying a VM/container is irreversible — resubmit with "
                 "confirmed=true to proceed.",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         self._ensure_connected()
         try:
@@ -1722,7 +1892,7 @@ class ProxmoxAdapter(BaseAdapter):
         try:
             data = await self._client.put(  # type: ignore[union-attr]
                 C.LXC_CONFIG.format(node=node, vmid=vmid),
-                data=config,
+                data=guest_update_form(config),
                 force=force,
             )
             return AdapterResult.ok(data)
@@ -2218,13 +2388,13 @@ class ProxmoxAdapter(BaseAdapter):
     # TASKS
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def get_tasks(self, node: str, limit: int = 50) -> AdapterResult:
-        """Get recent tasks for a node."""
+    async def get_tasks(self, node: str, limit: int = 50, source: str = "all") -> AdapterResult:
+        """Get recent tasks for a node; ``source="active"`` leaves out the archived ones."""
         self._ensure_connected()
         try:
             data = await self._client.get(  # type: ignore[union-attr]
                 C.NODE_TASKS.format(node=node),
-                params={"limit": min(limit, 200), "source": "all"},
+                params={"limit": min(limit, 200), "source": source},
             )
             if not isinstance(data, list) or any(not isinstance(t, dict) for t in data):
                 return AdapterResult.fail("Task inventory unavailable or malformed")
@@ -2413,7 +2583,11 @@ class ProxmoxAdapter(BaseAdapter):
         force: bool = False,
     ) -> AdapterResult:
         """Trigger a manual backup (vzdump). ``force`` propagates to
-        the read-only gate."""
+        the read-only gate.
+
+        ``compress`` "none" is Proxmox's ``0``, as in a backup job: it refused the word, so
+        a backup without compression never ran (E913).
+        """
         self._ensure_connected()
         try:
             data = await self._client.post(  # type: ignore[union-attr]
@@ -2422,7 +2596,7 @@ class ProxmoxAdapter(BaseAdapter):
                     "vmid": str(vmid),
                     "storage": storage,
                     "mode": mode,
-                    "compress": compress,
+                    "compress": "0" if compress == "none" else compress,
                 },
                 force=force,
             )
@@ -3178,7 +3352,7 @@ class ProxmoxAdapter(BaseAdapter):
 
             return AdapterResult.ok(sensors)
         except ProxmoxApiError as e:
-            return _api_failure(e)
+            return await self._node_failure(node, e)
         except Exception:
             return AdapterResult.fail("Failed to read sensor data")
 
@@ -3532,6 +3706,7 @@ class ProxmoxAdapter(BaseAdapter):
                 "Guest-agent exec runs arbitrary code inside the guest — resubmit "
                 "with confirmed=true to proceed.",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         self._ensure_connected()
         try:
@@ -3597,8 +3772,17 @@ class ProxmoxAdapter(BaseAdapter):
                 "Guest-agent file-write modifies the guest filesystem — resubmit "
                 "with confirmed=true to proceed.",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         self._ensure_connected()
+        # Asked first (E779): Proxmox opens the file, which empties it, before it writes, and
+        # says "not running" the same before each step, so its answer to the write itself
+        # does not tell that the file was left alone. Any other failure decides nothing (a
+        # token may be allowed to write a file and not to read this).
+        if not self._client.refuses_writes():  # type: ignore[union-attr]
+            asked = await self.get_guest_agent_info(node, vmid)
+            if asked.error_code in GUEST_AGENT_REFUSED:
+                return asked
         try:
             data = await self._client.post(  # type: ignore[union-attr]
                 C.QEMU_AGENT_FILE_WRITE.format(node=node, vmid=vmid),
@@ -3962,6 +4146,21 @@ class ProxmoxAdapter(BaseAdapter):
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
             return _api_failure(e)
+
+    async def update_cloudinit_settings(
+        self,
+        node: str,
+        vmid: int,
+        config: dict[str, Any],
+        *,
+        force: bool = False,
+    ) -> AdapterResult:
+        """:meth:`update_guest_cloudinit` for what an operator saves: see
+        :meth:`_with_whole_addresses`."""
+        whole = await self._with_whole_addresses(node, vmid, config)
+        if not whole.success or whole.data is None:
+            return whole
+        return await self.update_guest_cloudinit(node, vmid, whole.data, force=force)
 
     async def regenerate_cloudinit(
         self,

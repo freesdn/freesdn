@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { AlertTriangle } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -43,11 +44,12 @@ function componentBadgeColor(score: number | null, name: string | null): string 
 
 export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
   const { t } = useTranslation('enterprise');
-  const { data, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['health', 'top-issues', { siteId }],
     queryFn: () => enterpriseApi.getTopIssues({ site_id: siteId, limit: 10 }).then((r) => r.data),
     refetchInterval: 60_000,
   });
+  const { data, isLoading, isError } = read;
 
   // The server lists the ten lowest scores, also when every device is healthy (90 and up).
   const issues = (data?.issues ?? []).filter((issue) => issue.health_score < 90);
@@ -61,17 +63,14 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
         </CardTitle>
       </CardHeader>
       <CardContent>
+        <ReadProblem read={read} message={t('TopIssuesPanel.error')} className="mb-3" />
         {isLoading ? (
           <div className="space-y-3">
             {Array.from({ length: 5 }).map((_, i) => (
               <Skeleton key={i} className="h-12" />
             ))}
           </div>
-        ) : isError ? (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('TopIssuesPanel.error')}
-          </div>
-        ) : !issues.length ? (
+        ) : isError && !data ? null : !issues.length ? (
           <div className="flex flex-col items-center py-8 text-muted-foreground text-sm">
             <AlertTriangle className="h-8 w-8 mb-2 opacity-30" />
             {t('TopIssuesPanel.empty')}

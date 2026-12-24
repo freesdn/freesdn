@@ -13,10 +13,9 @@ Celery tasks for system maintenance:
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select
 
 from app.core.celery_app import celery_app
 from app.core.config import settings
@@ -148,8 +147,14 @@ def cleanup_stale_progress(self: Any, hours: int = 24) -> dict[str, Any]:
     }
 
 
+#: An export, import or bulk operation no worker took within this long is not waiting any
+#: more.
+_QUEUE_LIMIT = timedelta(days=1)
+
+
 async def _fail_abandoned_bulk_operations() -> int:
-    """Fail running bulk operations untouched for longer than a live one can be.
+    """Fail running bulk operations untouched for longer than a live one can be, and those
+    that no worker took.
 
     A run touches its job at every device and every step of a pause. The longest gap is a
     message held by a worker that died: the broker delivers it again only after its
@@ -160,15 +165,11 @@ async def _fail_abandoned_bulk_operations() -> int:
     redelivery = int(options.get("visibility_timeout") or 3600)
     async with AsyncSessionLocal() as session:
         failed: int = await BulkOperationService(session).fail_abandoned(
-            timedelta(seconds=redelivery + 1800)
+            timedelta(seconds=redelivery + 1800), not_started_for=_QUEUE_LIMIT
         )
     if failed:
-        logger.warning("Failed %d bulk operation(s) whose worker went away", failed)
+        logger.warning("Failed %d bulk operation(s) no worker works on any more", failed)
     return failed
-
-
-#: An export or import no worker took within this long is not waiting any more.
-_DATA_JOB_QUEUE_LIMIT = timedelta(days=1)
 
 
 async def _fail_abandoned_data_jobs() -> int:
@@ -189,9 +190,7 @@ async def _fail_abandoned_data_jobs() -> int:
                 model.status.in_((JobStatus.VALIDATING, JobStatus.IN_PROGRESS)),
                 model.updated_at < now - timedelta(seconds=JOB_TIME_LIMIT + 180),
             )
-            queued = and_(
-                model.status == JobStatus.PENDING, model.created_at < now - _DATA_JOB_QUEUE_LIMIT
-            )
+            queued = and_(model.status == JobStatus.PENDING, model.created_at < now - _QUEUE_LIMIT)
             jobs = await session.execute(
                 select(model).where(or_(started, queued)).with_for_update(skip_locked=True)
             )
@@ -430,104 +429,12 @@ def prune_collector_logs(self: Any) -> dict[str, Any]:
     """Prune old collector logs and flow records per CollectorConfig retention.
 
     NOTE(C5): Without this task ``collector.collector_logs`` and
-    ``collector.flow_records`` grow forever — both tables receive UDP
-    ingest with no built-in TTL. We read each org's retention policy
-    from ``CollectorConfig`` and DELETE rows older than the configured
-    horizon. Defaults (30d logs / 7d flows) apply when no config row
-    exists.
+    ``collector.flow_records`` grow forever: both tables receive UDP ingest with no
+    built-in TTL. Defaults (30d logs / 7d flows) apply when no config row exists.
     """
+    from app.modules.collector.services.retention import prune_collector_history
 
-    async def _run() -> dict[str, Any]:
-        from app.modules.collector.models import CollectorConfig
-
-        results: dict[str, Any] = {"orgs": {}, "logs_deleted": 0, "flows_deleted": 0}
-
-        async with AsyncSessionLocal() as session:
-            cfg_result = await session.execute(select(CollectorConfig))
-            configs = cfg_result.scalars().all()
-
-            # Always run at least the default-retention sweep if no
-            # org-level config exists, so orphaned (org_id IS NULL) rows
-            # don't accumulate either.
-            if not configs:
-                configs = []  # falls through to the orphan sweep below
-
-            for cfg in configs:
-                org_id = cfg.organization_id
-                # Clamp to at least one day. The schema now rejects <1, but a
-                # row written before that constraint existed would still be read
-                # here -- and this builds `NOW() - make_interval(days => :days)`,
-                # so a negative value yields a FUTURE cutoff and
-                # `timestamp < cutoff` matches every row the org has, including
-                # ones written seconds ago. Zero is equally fatal. The prune
-                # would report a perfectly ordinary success while emptying the
-                # org's entire log and flow history.
-                log_days = max(1, int(cfg.log_retention_days or 30))
-                flow_days = max(1, int(cfg.flow_retention_days or 7))
-
-                # Bind parameters for the interval — never interpolate
-                # user-derived integers into SQL.
-                logs_res = await session.execute(
-                    text(
-                        "DELETE FROM collector.collector_logs "
-                        "WHERE organization_id = :org "
-                        "AND timestamp < NOW() - make_interval(days => :days)"
-                    ),
-                    {"org": org_id, "days": log_days},
-                )
-                flows_res = await session.execute(
-                    text(
-                        "DELETE FROM collector.flow_records "
-                        "WHERE organization_id = :org "
-                        "AND bucket_time < NOW() - make_interval(days => :days)"
-                    ),
-                    {"org": org_id, "days": flow_days},
-                )
-                logs_deleted = int(cast(CursorResult[Any], logs_res).rowcount or 0)
-                flows_deleted = int(cast(CursorResult[Any], flows_res).rowcount or 0)
-                results["orgs"][str(org_id)] = {
-                    "logs_deleted": logs_deleted,
-                    "flows_deleted": flows_deleted,
-                    "log_retention_days": log_days,
-                    "flow_retention_days": flow_days,
-                }
-                results["logs_deleted"] += logs_deleted
-                results["flows_deleted"] += flows_deleted
-
-            # Default sweep: rows with NULL organization_id (e.g. legacy
-            # rows from the pre-fix era when receivers weren't tagging
-            # org_id), and rows of an organization without a config row. That
-            # row exists only once somebody saves the collector settings, while
-            # edge agents store their logs without it: those grew forever (E338).
-            orphan_logs = await session.execute(
-                text(
-                    "DELETE FROM collector.collector_logs "
-                    "WHERE (organization_id IS NULL OR organization_id NOT IN "
-                    "(SELECT organization_id FROM collector.collector_configs)) "
-                    "AND timestamp < NOW() - INTERVAL '30 days'"
-                )
-            )
-            orphan_flows = await session.execute(
-                text(
-                    "DELETE FROM collector.flow_records "
-                    "WHERE (organization_id IS NULL OR organization_id NOT IN "
-                    "(SELECT organization_id FROM collector.collector_configs)) "
-                    "AND bucket_time < NOW() - INTERVAL '7 days'"
-                )
-            )
-            results["orphan_logs_deleted"] = int(cast(CursorResult[Any], orphan_logs).rowcount or 0)
-            results["orphan_flows_deleted"] = int(
-                cast(CursorResult[Any], orphan_flows).rowcount or 0
-            )
-            results["logs_deleted"] += results["orphan_logs_deleted"]
-            results["flows_deleted"] += results["orphan_flows_deleted"]
-
-            await session.commit()
-
-        results["success"] = True
-        return results
-
-    return asyncio.run(_run())
+    return asyncio.run(prune_collector_history(AsyncSessionLocal))
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]

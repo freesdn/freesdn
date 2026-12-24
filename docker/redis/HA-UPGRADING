@@ -78,14 +78,22 @@ and backups and restore separately. Do not reset the Sentinel quorum.
 
 Durability and partition limits
 ------------------------------
-Replication is asynchronous; AOF uses appendfsync everysec. Acknowledged writes
-can be lost during faults. A partitioned old primary may accept writes until
-clients reconnect to the elected one, and those writes can later be discarded.
-This two-data-node preset favors continued writes after one node fails; it
-does not enforce min-replicas-to-write=1, which would prevent writes on the
-survivor until the other node returns. Do not use it as a consensus store for
-irreversible operations or claim partition fencing/zero-RPO. Durable operation
-records and idempotency must live in the primary database.
+Replication is asynchronous. Each data node hands a write to the operating
+system before it confirms it (appendfsync no), and the entrypoint has the
+system put the log on the disk every second. So a crash or a kill of a node
+keeps what it confirmed; a power cut can lose the last second or, on a slow
+disk, a little more. Existing nodes get this at their next start, without a
+change to their saved files. Acknowledged writes can still be lost in a
+failover, before the replica has them. An appendfsync of your own in the
+mounted configuration stays in force.
+
+A partitioned old primary may accept writes until clients reconnect to the
+elected one, and those writes can later be discarded. This two-data-node preset
+favors continued writes after one node fails; it does not enforce
+min-replicas-to-write=1, which would prevent writes on the survivor until the
+other node returns. Do not use it as a consensus store for irreversible
+operations or claim partition fencing/zero-RPO. Durable operation records and
+idempotency must live in the primary database.
 
 Qualification
 -------------

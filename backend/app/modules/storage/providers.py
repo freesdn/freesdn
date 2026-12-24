@@ -26,6 +26,7 @@ that rather than the summariser growing a branch per vendor.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -39,6 +40,10 @@ __all__ = [
     "StorageReading",
     "storage_controller_types",
 ]
+
+
+# The datasets of every pool are one answer, and all appliances share one round's time.
+_DATASETS_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,9 @@ class StorageReading:
     #: None when the appliance did not give them: not the same as none active.
     alerts: list[dict[str, Any]] | None
     disk_temps: dict[str, Any] | None
+    #: The usable space was not read: the pools have the raw size of their disks, which
+    #: says less about how full they are than an earlier reading.
+    raw_capacity: bool = False
 
 
 class StorageProvider(Protocol):
@@ -75,15 +83,40 @@ class StorageProvider(Protocol):
 class _TrueNASProvider:
     """ZFS appliances. The original behaviour, unchanged in substance."""
 
+    async def _usable(self, adapter: Any, pools: list[Any]) -> bool:
+        """Give the pools the space the page shows: the warning counted from the raw size of
+        the disks, and named another percentage than the page (E979). False when the
+        datasets were not read; the raw numbers stand then."""
+        from app.modules.storage.health import pool_space
+
+        if not pools:
+            return True
+        try:
+            async with asyncio.timeout(_DATASETS_SECONDS):
+                datasets = await adapter.get_datasets([pool.name for pool in pools])
+        except Exception as exc:
+            logger.info("Storage: datasets not read, capacity from the raw sizes: %s", exc)
+            return False
+        for pool in pools:
+            size, used, free = pool_space(pool, datasets)
+            pool.usage = pool.usage.model_copy(
+                update={"size": size, "allocated": used, "free": free}
+            )
+        return True
+
     async def read(self, controller: Any) -> StorageReading:
         from app.services.adapter_truenas_storage import build_truenas_adapter
 
         adapter = await build_truenas_adapter(controller)
         try:
+            pools: list[Any] = await adapter.get_pools()
+            alerts = await adapter.get_alerts()
+            temps = await adapter.get_disk_temperatures()
+            # Last: an answer that is too large closes the connection, and the alerts were
+            # not read after it.
+            usable = await self._usable(adapter, pools)
             return StorageReading(
-                pools=await adapter.get_pools(),
-                alerts=await adapter.get_alerts(),
-                disk_temps=await adapter.get_disk_temperatures(),
+                pools=pools, alerts=alerts, disk_temps=temps, raw_capacity=not usable
             )
         finally:
             import contextlib

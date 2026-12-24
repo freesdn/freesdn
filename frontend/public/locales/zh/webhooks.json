@@ -43,7 +43,7 @@
       "updateFailed": "更新 Webhook 失败：{{detail}}",
       "deleteFailed": "删除 Webhook 失败：{{detail}}",
       "testDelivered": "测试 Webhook 已投递！响应：{{status}}，耗时：{{time}}ms",
-      "testFailed": "测试 Webhook {{status}}：{{error}}",
+      "testFailed": "测试 Webhook 未送达：{{error}}",
       "testRequestFailed": "测试 Webhook 失败：{{detail}}"
     },
     "columns": {

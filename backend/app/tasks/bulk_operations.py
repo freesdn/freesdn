@@ -51,6 +51,7 @@ from app.models.enterprise import (
 )
 from app.services.box_row import NotTheBoxError, RestartHeldError, refuse_another_box
 from app.services.enterprise import (
+    MAY_HAVE_BEEN_REACHED,
     RUN_STATE,
     BulkOperationService,
     TemplateResolver,
@@ -258,8 +259,7 @@ async def _fail_after_crash(job_id: str, error_type: str) -> None:
                 job,
                 BulkOperationStatus.FAILED,
                 error_message=(
-                    f"Stopped by an internal error ({error_type}). "
-                    "The devices without a result were not reached"
+                    f"Stopped by an internal error ({error_type}). " + MAY_HAVE_BEEN_REACHED
                 ),
             )
 

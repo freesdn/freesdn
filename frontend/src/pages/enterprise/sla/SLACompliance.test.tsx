@@ -8,14 +8,16 @@ describe('SLA measurement presentation', () => {
     render(<ComplianceGauge value={value} unavailable="Not measured" />);
     expect(screen.getByText('Not measured')).toBeInTheDocument();
     expect(screen.queryByText('0.0%')).not.toBeInTheDocument();
-    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { hidden: true })).not.toBeInTheDocument();
     expect(complianceVariant(value)).toBe('default');
   });
 
   it('keeps measured zero visible and does not color it as success', () => {
     render(<ComplianceGauge value={0} unavailable="Not measured" />);
     expect(screen.getByText('0.0%')).toHaveClass('text-destructive');
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+    // The number is printed beside it, so a screen reader skips the bar.
+    expect(screen.getByRole('progressbar', { hidden: true })).toHaveAttribute('aria-valuenow', '0');
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(complianceVariant(0)).toBe('destructive');
     expect(formatCompliance(0, 'Not measured')).toBe('0.0%');
   });

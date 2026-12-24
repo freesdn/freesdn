@@ -18,6 +18,7 @@ import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import { NvrDeleteText } from './NvrDeleteText';
+import { forgetAfterSync, takenOver } from './nvrSync';
 import {
   HardDrive,
   Plus,
@@ -186,7 +187,7 @@ function NVRCard({
   isSyncing,
 }: {
   nvr: NVRDevice;
-  onSync: (id: string) => void;
+  onSync: () => void;
   onNavigate: (id: string) => void;
   onDelete: (nvr: NVRDevice) => void;
   isSyncing: boolean;
@@ -213,7 +214,7 @@ function NVRCard({
               <Server className={cn('h-5 w-5', nvr.status === 'online' ? 'text-success' : 'text-muted-foreground')} />
             </div>
             <div className="min-w-0">
-              <h2 title={nvr.name} className="font-semibold text-sm truncate">{nvr.name}</h2>
+              <h2 title={nvr.name} className="font-semibold text-sm line-clamp-2 [overflow-wrap:anywhere]">{nvr.name}</h2>
               <p className="text-xs text-muted-foreground truncate" title={hostPort(nvr.ip_address, nvr.port)}>{hostPort(nvr.ip_address, nvr.port)}</p>
             </div>
           </div>
@@ -227,7 +228,7 @@ function NVRCard({
               <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onNavigate(nvr.id); }}>
                 <Settings className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.viewDetails')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onSync(nvr.id); }} disabled={!mayWrite || isSyncing}>
+              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onSync(); }} disabled={!mayWrite || isSyncing}>
                 <RefreshCw className={cn('h-4 w-4 mr-2', isSyncing && 'animate-spin')} /> {t('NVRListPage.actions.syncChannels')}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -321,7 +322,7 @@ export default function NVRListPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // ── Data Queries ──
-  const { data: nvrsData, isLoading, isError, refetch } = useQuery({
+  const { data: nvrsData, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['nvrs', { siteId: selectedSiteId }],
     queryFn: async () => (await nvrApi.getAll({ limit: 200, site_id: selectedSiteId || undefined })).data,
     refetchInterval: pollUntilFinal(30_000),
@@ -350,22 +351,22 @@ export default function NVRListPage() {
 
   // ── Mutations ──
   const syncMut = useMutation({
-    mutationFn: (id: string) => nvrApi.sync(id),
-    onMutate: (id) => setSyncingId(id),
-    onSuccess: (res) => {
+    mutationFn: ({ id }: NVRDevice) => nvrApi.sync(id),
+    onMutate: ({ id }) => setSyncingId(id),
+    // Several can run at once: each message names its recorder.
+    onSuccess: (res, { name }) => {
       const synced = (res.data?.added ?? 0) + (res.data?.updated ?? 0);
-      toast({ title: t('NVRListPage.toasts.syncSuccess', { count: synced }) });
+      toast({ title: t('NVRListPage.toasts.syncSuccess', { count: synced }), description: [name, takenOver(res.data, t)].filter(Boolean).join('. ') });
     },
-    onError: (err) =>
+    onError: (err, { name }) =>
       toast({
         title: t('NVRListPage.toasts.syncFailed'),
-        description: getApiErrorMessage(err),
+        description: `${name}: ${getApiErrorMessage(err)}`,
         variant: 'destructive',
       }),
     onSettled: () => {
       setSyncingId(null);
-      queryClient.invalidateQueries({ queryKey: ['nvrs'] });
-      queryClient.invalidateQueries({ queryKey: ['nvr-stats'] });
+      forgetAfterSync(queryClient);
     },
   });
 
@@ -533,7 +534,7 @@ export default function NVRListPage() {
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('NVRListPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -542,6 +543,8 @@ export default function NVRListPage() {
             <SelectItem value="offline">{t('NVRListPage.status.offline')}</SelectItem>
             <SelectItem value="recording">{t('NVRListPage.status.recording')}</SelectItem>
             <SelectItem value="error">{t('NVRListPage.status.error')}</SelectItem>
+            <SelectItem value="unknown">{t('NVRListPage.status.unknown')}</SelectItem>
+            <SelectItem value="maintenance">{t('common:statusValues.maintenance')}</SelectItem>
           </SelectContent>
         </Select>
         {hasActiveFilters && (
@@ -583,7 +586,7 @@ export default function NVRListPage() {
       <ListCapNote shown={nvrsData?.items?.length ?? 0} total={nvrsData?.total} />
 
       {isError && (
-        <ErrorState message={t('NVRListPage.error.loadFailed')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('NVRListPage.error.loadFailed')} onRetry={() => refetch()} />
       )}
 
       {/* Empty State */}
@@ -611,7 +614,7 @@ export default function NVRListPage() {
             <NVRCard
               key={nvr.id}
               nvr={nvr}
-              onSync={(id) => syncMut.mutate(id)}
+              onSync={() => syncMut.mutate(nvr)}
               onNavigate={(id) => navigate(`/cameras/nvrs/${id}`)}
               onDelete={(n) => setDeleteTarget(n)}
               isSyncing={syncingId === nvr.id}
@@ -721,7 +724,7 @@ export default function NVRListPage() {
                       <DropdownMenuItem onClick={() => navigate(`/cameras/nvrs/${nvr.id}`)}>
                         <Settings className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.viewDetails')}
                       </DropdownMenuItem>
-                      <DropdownMenuItem disabled={!mayWriteAt('cameras.nvr', nvr.site_id) || syncMut.isPending} onClick={() => syncMut.mutate(nvr.id)}>
+                      <DropdownMenuItem disabled={!mayWriteAt('cameras.nvr', nvr.site_id) || syncMut.isPending} onClick={() => syncMut.mutate(nvr)}>
                         <RefreshCw className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.syncChannels')}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
@@ -758,7 +761,7 @@ export default function NVRListPage() {
             icon: RefreshCw,
             disabled: !selected.every((n) => mayWriteAt('cameras.nvr', n.site_id)),
             onClick: () => {
-              selected.forEach((n) => syncMut.mutate(n.id));
+              selected.forEach((n) => syncMut.mutate(n));
               setSelected([]);
             },
           },

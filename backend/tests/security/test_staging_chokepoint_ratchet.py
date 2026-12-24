@@ -149,6 +149,9 @@ MUTATING_PREFIXES = (
     "remote_migrate",
     "agent_exec",
     "agent_file_write",
+    # Added 2026-12-23 (E943): the hypervisor's package list refresh ran on the node
+    # straight from the request, with no record.
+    "refresh",
 )
 
 #: Names that match a mutating prefix but change nothing on a device. Each needs

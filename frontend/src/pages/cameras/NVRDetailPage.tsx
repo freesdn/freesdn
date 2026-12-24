@@ -77,7 +77,7 @@ import { PageHeader } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { EmptyState, ErrorState, InlineErrorBanner, StaleReadBanner } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, InlineErrorBanner, StaleReadBanner, ReadProblem } from '@/components/ui/empty-state';
 import { isNotFoundError } from '@/lib/api/errors';
 import { Input } from '@/components/ui/input';
 import { IntegerInput } from '@/components/ui/integer-input';
@@ -149,9 +149,11 @@ import { opensPage } from '@/lib/pressable';
 import { toLocalInput } from '@/lib/localInput';
 import { clockOffset, timeModeLabel } from './recorderClock';
 import { NvrDeleteText } from './NvrDeleteText';
+import { forgetAfterSync, takenOver } from './nvrSync';
 import { diskHealth, diskState, type DiskState } from './diskHealth';
 import { Checkbox } from '@/components/ui/checkbox';
 
+import { CameraNotOffered } from '@/components/cameras/CameraNotOffered';
 import { isNotSupportedError, pollUntilFinal } from '@/lib/api/liveRead';
 import type { TFunction } from 'i18next';
 const VALID_NVR_TABS = new Set(['overview', 'channels', 'storage', 'network', 'playback', 'ch-status', 'holidays']);
@@ -599,6 +601,7 @@ export default function NVRDetailPage() {
     data: channelsRes,
     isLoading: channelsLoading,
     isError: channelsError,
+    error: channelsFailure,
     refetch: refetchChannels,
   } = useQuery({
     queryKey: ['nvr-channels', id],
@@ -611,13 +614,15 @@ export default function NVRDetailPage() {
   // be masked as "No channels".
   const channelsFetched = !!channelsRes && !channelsError;
 
-  const { data: storageRes, refetch: refetchStorage, isLoading: storageLoading, isFetching: storageFetching, isError: storageError } = useQuery({
+  const { data: storageRes, refetch: refetchStorage, isLoading: storageLoading, isFetching: storageFetching, isError: storageError, error: storageFailure } = useQuery({
     queryKey: ['nvr-storage', id],
     queryFn: () => nvrApi.getStorage(id!),
     enabled: !!id && isOnline,
     staleTime: 60_000,
   });
   const storage: StorageData | null = storageRes?.data ?? null;
+  // The recorder's answer, not a failure: ONVIF has no storage read. Asking again cannot change it.
+  const storageNotOffered = !storage && isNotSupportedError(storageFailure);
   const diskSummary = diskHealth(storage ?? {});
 
   const { data: sysInfoRes, isLoading: _sysInfoLoading, isError: sysInfoError, refetch: refetchSysInfo } = useQuery({
@@ -628,7 +633,7 @@ export default function NVRDetailPage() {
   });
   const sysInfo: SystemInfo | null = sysInfoRes?.data?.data ?? null;
 
-  const { data: networkRes, isLoading: networkLoading, isError: networkError, refetch: refetchNetwork } = useQuery({
+  const { data: networkRes, isLoading: networkLoading, isError: networkError, error: networkFailure, refetch: refetchNetwork } = useQuery({
     queryKey: ['nvr-network', id],
     queryFn: () => nvrApi.getNetwork(id!),
     enabled: !!id && isOnline && activeTab === 'network',
@@ -671,10 +676,9 @@ export default function NVRDetailPage() {
 
   const syncMut = useMutation({
     mutationFn: () => nvrApi.sync(id!),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['nvr-detail', id] });
-      qc.invalidateQueries({ queryKey: ['nvr-channels', id] });
-      toast({ title: t('NVRDetailPage.toasts.syncSuccess') });
+    onSuccess: (res) => {
+      forgetAfterSync(qc);
+      toast({ title: t('NVRDetailPage.toasts.syncSuccess'), description: takenOver(res.data, t) });
     },
     onError: (err) => { toast({ title: t('NVRDetailPage.toasts.syncFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
   });
@@ -784,7 +788,8 @@ export default function NVRDetailPage() {
     return <ErrorState error={nvrLoadError} onRetry={() => void refetchNvr()} />;
   }
 
-  if (isError || !nvr) {
+  // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
+  if (!nvr || isNotFoundError(nvrLoadError)) {
     return (
       <Card className="border-destructive">
         <EmptyState
@@ -1190,7 +1195,10 @@ export default function NVRDetailPage() {
         </TabsContent>
         <TabsContent value="channels" className="space-y-4 mt-4">
           {/* Live status failed: the cards show the last synced status, and say so. */}
-          {!channelsLoading && !channelsError && chStatusError && (
+          {!channelsLoading && !channelsError && channels.length > 0 && isNotSupportedError(chStatusLoadError) && (
+            <p role="status" className="text-sm text-muted-foreground">{t('NVRDetailPage.channels.lastSynced')}</p>
+          )}
+          {!channelsLoading && !channelsError && chStatusError && !isNotSupportedError(chStatusLoadError) && (
             <InlineErrorBanner onRetry={() => void refetchChStatus()}>
               {t('NVRDetailPage.readFailed.channelStatus')} {getApiErrorMessage(chStatusLoadError)}
             </InlineErrorBanner>
@@ -1209,7 +1217,7 @@ export default function NVRDetailPage() {
             </div>
           ) : channelsError ? (
             <Card>
-              <ErrorState message={t('NVRDetailPage.channels.loadError')} onRetry={() => refetchChannels()} />
+              <ErrorState error={channelsFailure} message={t('NVRDetailPage.channels.loadError')} onRetry={() => refetchChannels()} />
             </Card>
           ) : enrichedChannels.length === 0 ? (
             <Card>
@@ -1320,9 +1328,7 @@ export default function NVRDetailPage() {
                   <TableBody>
                     {enrichedChannels.map(ch => (
                       <TableRow key={ch.id} className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                        role="button"
-                        aria-label={t('NVRDetailPage.aria.openChannel', { name: ch.name })}
-                        {...opensPage(`/cameras/${ch.id}`, navigate)}>
+                        {...opensPage(`/cameras/${ch.id}`, navigate, { role: null })}>
                         <TableCell onClick={e => e.stopPropagation()}>
                           <Checkbox
                             aria-label={t('NVRDetailPage.channels.selectRowAria', { name: ch.name })}
@@ -1404,13 +1410,15 @@ export default function NVRDetailPage() {
                 </p>
               )}
             </div>
-            <Button variant="outline" size="sm" onClick={() => refetchStorage()} disabled={storageFetching}>
-              <RefreshCw className={cn('h-4 w-4 mr-2', storageFetching && 'animate-spin')} /> {t('NVRDetailPage.storage.refresh')}
-            </Button>
+            {!storageNotOffered && (
+              <Button variant="outline" size="sm" onClick={() => refetchStorage()} disabled={storageFetching}>
+                <RefreshCw className={cn('h-4 w-4 mr-2', storageFetching && 'animate-spin')} /> {t('NVRDetailPage.storage.refresh')}
+              </Button>
+            )}
           </div>
 
           {/* Live storage fetch failed, explain why the cached numbers below may be stale */}
-          {isOnline && storageError && (
+          {isOnline && storageError && !storageNotOffered && (
             <InlineErrorBanner onRetry={() => refetchStorage()}>
               {t('NVRDetailPage.storage.liveError')}
             </InlineErrorBanner>
@@ -1512,7 +1520,7 @@ export default function NVRDetailPage() {
               ) : (
                 <div className="text-center py-6">
                   <Database className="h-10 w-10 text-muted-foreground/30 mx-auto mb-3" />
-                  <p className="text-sm text-muted-foreground">{t('NVRDetailPage.storage.unavailableOffline')}</p>
+                  <p className="text-sm text-muted-foreground">{t(storageNotOffered ? 'NVRDetailPage.storage.notOffered' : 'NVRDetailPage.storage.unavailableOffline')}</p>
                 </div>
               )}
             </CardContent>
@@ -1851,7 +1859,7 @@ export default function NVRDetailPage() {
             </Card>
           ) : networkError ? (
             <Card>
-              <ErrorState message={t('NVRDetailPage.network.loadError')} onRetry={() => refetchNetwork()} />
+              <ErrorState error={networkFailure} message={t('NVRDetailPage.network.loadError')} onRetry={() => refetchNetwork()} />
             </Card>
           ) : !netData ? (
             <Card>
@@ -2180,7 +2188,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
           {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
             <Select value={selectedChannel} onValueChange={handleChannelChange}>
-              <SelectTrigger aria-label={t('NVRDetailPage.playback.selectChannel')} className="h-8 w-56 text-xs">
+              <SelectTrigger aria-label={t('NVRDetailPage.playback.selectChannel')} className="h-8 w-auto min-w-[224px] max-w-[280px] text-xs">
                 <SelectValue placeholder={t('NVRDetailPage.playback.selectChannel')} />
               </SelectTrigger>
               <SelectContent>
@@ -2456,11 +2464,12 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
 
 function ChannelStatusPanel({ nvrId }: { nvrId: string }) {
   const { t } = useTranslation('cameras');
-  const { data, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['nvr', nvrId, 'channel-status'],
     queryFn: () => nvrApi.getChannelStatus(nvrId).then(r => r.data),
     refetchInterval: pollUntilFinal(15_000),
   });
+  const { data, isLoading } = read;
 
   if (isLoading) {
     return (
@@ -2474,18 +2483,16 @@ function ChannelStatusPanel({ nvrId }: { nvrId: string }) {
     );
   }
 
-  if (isError) {
-    return (
-      <div className="rounded-md border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
-        {t('NVRDetailPage.channelStatus.error')}
-      </div>
-    );
-  }
+  if (!data && isNotSupportedError(read.error)) return <CameraNotOffered recorder error={read.error} />;
+
+  const problem = <ReadProblem read={read} message={t('NVRDetailPage.channelStatus.error')} />;
+  if (read.isError && !data) return problem;
 
   const channels = data?.channels ?? [];
 
   return (
     <div className="space-y-4">
+      {problem}
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">{t('NVRDetailPage.channelStatus.title', { count: channels.length, n: channels.length })}</h2>
         <div className="flex items-center gap-4 text-xs text-muted-foreground">
@@ -2535,7 +2542,7 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isLoadingError, isRefetchError, error: readFailure, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['nvr-holidays', nvrId],
     queryFn: () => nvrApi.getHolidays(nvrId).then(r => r.data),
     enabled: !!nvrId && isOnline && active,
@@ -2596,10 +2603,12 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
     );
   }
 
-  if (isError) {
+  if (isLoadingError && isNotSupportedError(readFailure)) return <CameraNotOffered recorder error={readFailure} />;
+
+  if (isLoadingError) {
     return (
       <Card>
-        <ErrorState message={t('NVRDetailPage.holidays.loadError')} onRetry={() => refetch()} />
+        <ErrorState error={readFailure} message={t('NVRDetailPage.holidays.loadError')} onRetry={() => refetch()} />
       </Card>
     );
   }
@@ -2628,6 +2637,7 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
           )}
         </div>
       </CardHeader>
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} className="mx-4 mb-3" />
       {!data?.holidays?.length ? (
         <CardContent>
           <EmptyState

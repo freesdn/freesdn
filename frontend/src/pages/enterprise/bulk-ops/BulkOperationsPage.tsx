@@ -49,7 +49,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { TypeBadge } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type BulkOperation } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
@@ -155,7 +155,7 @@ export default function BulkOperationsPage() {
   // was misleading, it split the cache per site but the data was
   // identical. Removed so what the user sees matches what the cache
   // holds.
-  const { data: operations, isLoading, isError, refetch } = useQuery({
+  const { data: operations, isLoading, error: readFailure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['enterprise', 'bulk-operations', filterStatus],
     queryFn: () => enterpriseApi.listBulkOperations({
       limit: JOB_LIMIT,
@@ -208,7 +208,7 @@ export default function BulkOperationsPage() {
   // Fetch full job detail (including error_message + timestamps) when
   // the row dialog is open. List rows used to *be* the detail source,
   // which left the existing GET endpoint orphaned and hid error_message.
-  const { data: jobDetail, isError: detailFailed, refetch: refetchDetail } = useQuery({
+  const { data: jobDetail, isError: detailFailed, error: detailFailure, refetch: refetchDetail } = useQuery({
     queryKey: ['enterprise', 'bulk-operations', 'detail', selectedJob?.job_id],
     queryFn: () => enterpriseApi.getBulkOperation(selectedJob!.job_id).then(r => r.data),
     enabled: !!selectedJob?.job_id,
@@ -310,7 +310,7 @@ export default function BulkOperationsPage() {
         const pct = r.devices_total > 0 ? Math.round((r.devices_completed / r.devices_total) * 100) : 0;
         return (
           <div className="flex items-center gap-3 min-w-[180px]">
-            <Progress value={pct} className="flex-1" />
+            <Progress value={pct} className="flex-1" aria-label={t('BulkOperationsPage.columns.progress')} />
             <span className="text-xs text-muted-foreground whitespace-nowrap">
               {r.devices_completed}/{r.devices_total}
               {r.devices_failed > 0 && <span className="text-destructive ml-1">({t('BulkOperationsPage.table.failedCount', { count: r.devices_failed })})</span>}
@@ -345,11 +345,11 @@ export default function BulkOperationsPage() {
     },
   ];
 
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader icon={PlayCircle} title={t('BulkOperationsPage.title')} description={t('BulkOperationsPage.description')} />
-        <ErrorState message={t('BulkOperationsPage.errorState.message')} onRetry={() => refetch()} />
+        <ErrorState error={readFailure} message={t('BulkOperationsPage.errorState.message')} onRetry={() => refetch()} />
       </div>
     );
   }
@@ -364,6 +364,7 @@ export default function BulkOperationsPage() {
         refreshing={isLoading}
         primaryAction={{ label: t('BulkOperationsPage.actions.newOperation'), icon: Plus, onClick: openCreate, disabled: !mayRunAny }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayRunAny} />
 
@@ -388,7 +389,7 @@ export default function BulkOperationsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={filterStatus} onValueChange={setFilterStatus}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[180px]"><SelectValue placeholder={t('BulkOperationsPage.filters.allStatuses')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]"><SelectValue placeholder={t('BulkOperationsPage.filters.allStatuses')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('BulkOperationsPage.filters.allStatuses')}</SelectItem>
             {JOB_STATUSES.map((k) => <SelectItem key={k} value={k}>{STATUS_LABEL[k]}</SelectItem>)}
@@ -566,7 +567,7 @@ export default function BulkOperationsPage() {
               <CardContent className="space-y-4">
                 <div className="flex flex-wrap items-center gap-4">
                   <Select value={form.strategy} onValueChange={v => setForm(p => ({ ...p, strategy: v }))}>
-                    <SelectTrigger aria-label={t('BulkOperationsPage.rollout.title')} className="w-40"><SelectValue /></SelectTrigger>
+                    <SelectTrigger aria-label={t('BulkOperationsPage.rollout.title')} className="w-auto min-w-[160px] max-w-[280px]"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="immediate">{t('BulkOperationsPage.strategies.immediate')}</SelectItem>
                       <SelectItem value="staged">{t('BulkOperationsPage.strategies.staged')}</SelectItem>
@@ -653,7 +654,7 @@ export default function BulkOperationsPage() {
                 <div>
                   <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.progress')}</Label>
                   <div className="flex items-center gap-3 mt-2">
-                    <Progress value={job.devices_total > 0 ? (job.devices_completed / job.devices_total) * 100 : 0} className="flex-1" />
+                    <Progress value={job.devices_total > 0 ? (job.devices_completed / job.devices_total) * 100 : 0} className="flex-1" aria-label={t('BulkOperationsPage.detailsDialog.progress')} />
                     <span className="text-sm">{job.devices_completed} / {job.devices_total}</span>
                   </div>
                   {(job.devices_failed > 0 || (job.devices_skipped ?? 0) > 0) && (
@@ -693,7 +694,7 @@ export default function BulkOperationsPage() {
                   </div>
                 )}
                 {detailFailed && !jobDetail && (
-                  <ErrorState variant="compact" message={t('BulkOperationsPage.detailsDialog.loadFailed')} onRetry={() => void refetchDetail()} />
+                  <ErrorState variant="compact" error={detailFailure} message={t('BulkOperationsPage.detailsDialog.loadFailed')} onRetry={() => void refetchDetail()} />
                 )}
                 {notDone.length > 0 && (
                   <div>

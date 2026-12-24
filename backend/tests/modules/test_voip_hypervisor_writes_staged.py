@@ -341,6 +341,17 @@ async def test_a_sip_push_is_staged_and_the_secret_never_reaches_the_ledger(
     assert row.payload["P35"] == "201"
 
 
+async def test_the_record_of_a_sip_push_names_its_site(db_session, voip, mode) -> None:
+    """E1210: with a site chosen, the Logs page left it out: the record had no site."""
+    voip.box.answer = True
+    await voip.svc.push_sip_config_to_phone(voip.phone.id, sip_password="x")
+    record = (
+        await db_session.scalars(select(AuditLogRecord).where(AuditLogRecord.action == "provision"))
+    ).one()
+    assert record.resource_id == str(voip.phone.id)
+    assert (record.organization_id, record.site_id) == (voip.org.id, voip.site.id)
+
+
 async def test_a_sip_push_without_a_secret_sends_the_one_freepbx_made(
     db_session, voip, mode
 ) -> None:
@@ -465,7 +476,7 @@ async def test_a_cloudinit_update_is_staged_with_its_secrets_masked(
         proxmox.ctrl, "pve1", 101, {"ciuser": "ops", "cipassword": "guest-root-pw"}
     )
 
-    assert [c[0] for c in proxmox.box.calls] == ["update_guest_cloudinit"]
+    assert [c[0] for c in proxmox.box.calls] == ["update_cloudinit_settings"]
     (row,) = await _ledger(db_session)
     assert row.feature == "direct.hypervisor.cloudinit"
     assert row.controller_id == proxmox.ctrl.id

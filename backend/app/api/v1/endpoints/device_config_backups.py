@@ -13,14 +13,15 @@ OpenWrt), compare versions, and ask for one gentle manual export.
   from, through the vendor's own UI) needs ``controller:write`` AND the
   ``super_admin`` role, and is audit-logged BEFORE it is decrypted, exactly like
   the live ``config-download`` endpoints.
-* Manual capture / schedule changes need ``firewall.manage_rules``.
+* Manual capture / schedule changes need ``firewall.manage_rules``, and at the
+  device's site a grant that allows changes.
 
 There is no restore endpoint: this module never writes to a device.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -31,6 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_min_role, require_permissions
+from app.core.site_access import assert_can_access_site
 from app.core.tenancy import tenant_filter
 from app.core.url_secrets import reply_text
 from app.db import get_session
@@ -113,6 +115,8 @@ class ConfigCaptureAccepted(BaseModel):
 async def _target(
     session: AsyncSession, user: CurrentUser, target_id: UUID
 ) -> DeviceConfigBackupTarget:
+    """The target, when the caller's grant at its site allows this request: a grant that
+    only reads switched the export off, or had the older versions deleted (E1171)."""
     target = (
         await session.execute(
             select(DeviceConfigBackupTarget).where(
@@ -123,6 +127,7 @@ async def _target(
     ).scalar_one_or_none()
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Config backup target not found")
+    assert_can_access_site(user, target.site_id, detail="Config backup target not found")
     return target
 
 
@@ -226,9 +231,13 @@ async def update_config_backup_target(
             "unsupported",
         )
     ):
-        from datetime import UTC, timedelta
-
         target.next_due_at = datetime.now(UTC) + timedelta(minutes=10)
+    elif "interval_hours" in changes and target.next_due_at and target.last_success_at:
+        # A shorter interval counts from the last export: the next one stayed on the date
+        # of the old interval, up to a week away (E895).
+        due = target.last_success_at + timedelta(hours=target.interval_hours)
+        soonest = datetime.now(UTC) + timedelta(minutes=10)
+        target.next_due_at = min(target.next_due_at, max(due, soonest))
     await session.commit()
     latest = await DeviceConfigBackupService(session).latest_versions([target.id])
     return _target_response(target, latest.get(target.id))

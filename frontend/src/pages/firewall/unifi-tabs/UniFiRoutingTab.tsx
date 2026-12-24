@@ -41,10 +41,10 @@ const enc = encodeURIComponent;
 interface UniFiRoute {
   _id: string;
   name?: string;
-  static_route_network?: string;
-  static_route_nexthop?: string;
-  static_route_distance?: number;
-  static_route_type?: string;
+  // The controller's own names, with a hyphen. With an underscore no route showed where it goes.
+  'static-route_network'?: string;
+  'static-route_nexthop'?: string;
+  'static-route_type'?: string;
   gateway_type?: string;
   enabled?: boolean;
 }
@@ -279,7 +279,10 @@ export function UniFiRoutingTab({
         ) : (
           <ul className="space-y-2">
             {routes.map((r) => {
-              const label = r.name || r.static_route_network || r._id;
+              const network = r['static-route_network'];
+              const nextHop = r['static-route_nexthop'];
+              const type = r['static-route_type'];
+              const label = r.name || network || r._id;
               return (
                 <li
                   key={r._id}
@@ -289,13 +292,9 @@ export function UniFiRoutingTab({
                     <div className="text-sm font-medium">{label}</div>
                     <div className="text-xs text-muted-foreground font-mono">
                       {r._id}
-                      {r.static_route_network
-                        ? ` · ${r.static_route_network}`
-                        : ''}
-                      {r.static_route_nexthop
-                        ? ` → ${r.static_route_nexthop}`
-                        : ''}
-                      {r.static_route_type ? ` · ${r.static_route_type}` : ''}
+                      {network ? ` · ${network}` : ''}
+                      {nextHop ? ` → ${nextHop}` : ''}
+                      {type ? ` · ${type}` : ''}
                       {r.enabled === false
                         ? ` · ${t('UniFiRoutingTab.status.disabled')}`
                         : ''}
@@ -337,15 +336,9 @@ export function UniFiRoutingTab({
                 : t('UniFiRoutingTab.dialog.createTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiRoutingTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.routing.{confirm?.kind === 'delete' ? 'delete' : 'create'}
-              </code>{' '}
-              {t('UniFiRoutingTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.kind === 'delete' ? confirm.label : confirm?.form.name}
-              </code>
-              {t('UniFiRoutingTab.dialog.suffix')}
+              {confirm?.kind === 'delete'
+                ? t('UniFiStage.delete', { name: confirm.label })
+                : t('UniFiStage.create', { name: confirm?.form.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

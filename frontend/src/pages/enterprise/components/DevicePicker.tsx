@@ -15,17 +15,27 @@ interface PickableDevice {
   name: string | null;
   ip_address?: string | null;
   lifecycle_state?: string;
+  status?: string;
+  is_active?: boolean;
+  is_managed?: boolean;
 }
 
 /** The largest page GET /devices/ takes. */
 const PAGE = 500;
 
-const nameOf = (device: PickableDevice) => device.name || device.ip_address || device.id;
+const NOT_NOW = new Set(['adopting', 'provisioning', 'adoption_failed', 'maintenance']);
 
 /**
- * Picks the devices of a bulk job by name. A job runs on managed devices only (it leaves the others out without a
- * word), so only those are offered.
+ * The server's rule (services/managed_devices.py), as far as the list tells: a device a controller reports or that was
+ * adopted here stays "discovered" and is managed all the same (E1250). A job names the ones it leaves out, and why.
  */
+const isManaged = (d: PickableDevice) =>
+  (d.lifecycle_state === 'managed' || d.lifecycle_state === 'discovered') &&
+  d.is_active !== false && d.is_managed !== false && !NOT_NOW.has(d.status ?? '');
+
+const nameOf = (device: PickableDevice) => device.name || device.ip_address || device.id;
+
+/** Picks the devices of a bulk job by name. A job runs on managed devices only, so only those are offered. */
 export function DevicePicker({
   value,
   onChange,
@@ -49,7 +59,7 @@ export function DevicePicker({
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (data ?? [])
-      .filter((d) => d.lifecycle_state === 'managed')
+      .filter(isManaged)
       .filter((d) => !q || nameOf(d).toLowerCase().includes(q) || (d.ip_address ?? '').includes(q))
       .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
   }, [data, search]);

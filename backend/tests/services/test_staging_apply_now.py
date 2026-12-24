@@ -331,3 +331,47 @@ def test_ledger_secrets_takes_what_the_ledger_hides_and_never_a_flag() -> None:
     }
 
     assert ledger_secrets(sent) == {"correct horse", "tok-0123456789", "x7"}
+
+
+@pytest.mark.parametrize("feature", ["unifi.wlans.password", "direct.controller.hotspot"])
+async def test_a_hidden_value_sent_back_is_not_written(
+    db_session, scope, writable, feature
+) -> None:
+    """E1071, a write made in its own request: ``***`` became the network's password, and
+    the ledger's copy, masked itself, did not show it."""
+
+    async def _perform() -> None:
+        raise AssertionError("the device must not be contacted")
+
+    payload = {"site": "default", "servers": [{"new_psk": "***"}]}
+    with pytest.raises(HTTPException) as refused:
+        await AdapterStagingService(db_session).apply_now(
+            **_kwargs(scope, feature=feature, payload=payload), perform=_perform
+        )
+
+    assert refused.value.status_code == 422
+    assert "servers[0].new_psk was sent as the sign for a hidden value" in refused.value.detail
+    assert await _rows(db_session) == []
+
+
+@pytest.mark.parametrize(
+    ("operation", "feature", "payload"),
+    [
+        ("delete", "unifi.wlans", {"name": "guest", "new_psk": "***"}),
+        ("update", "system.smtp", {"server": "192.0.2.9", "password": "***redacted***"}),
+        ("update", "monitoring.snmp", {"communityString": "***redacted***"}),
+        ("update", "phone.sip_config", {"P34": "********"}),
+    ],
+    ids=["delete", "mail", "snmp", "a-masked-record"],
+)
+async def test_a_mark_that_is_not_written_is_let_through(
+    db_session, scope, writable, operation, feature, payload
+) -> None:
+    async def _perform() -> str:
+        return "ok"
+
+    out = await AdapterStagingService(db_session).apply_now(
+        **_kwargs(scope, operation=operation, feature=feature, payload=payload), perform=_perform
+    )
+
+    assert out == "ok"

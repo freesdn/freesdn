@@ -21,6 +21,7 @@
       "traffic": "Traffic"
     },
     "common": {
+      "bandUnknown": "Band unknown",
       "noData": "No data",
       "noDataAvailable": "No data available",
       "wired": "Wired",
@@ -29,6 +30,7 @@
       "total": "Total"
     },
     "overview": {
+      "otherStatus": "Other status",
       "organizationHealth": "Organization health",
       "acrossSitesDevices": "Across {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
       "unit": {
@@ -48,11 +50,12 @@
       "memoryLabel": "Memory",
       "memoryBarName": "Memory %",
       "stats": {
+        "portHealthDescNoCount": "{{down}} down · errors not counted",
         "healthScore": "Health score",
         "devices": "Devices",
         "devicesDesc": "{{online}} online · {{offline}} offline",
-        "networkClients": "Network clients",
-        "networkClientsDesc": "{{online}} online",
+        "networkClients": "Clients seen",
+        "networkClientsDesc": "In the chosen period · {{online}} online now",
         "activeIncidents": "Active incidents",
         "activeIncidentsDesc": "{{total}} incidents in total",
         "activeIncidentsDesc_one": "{{total}} incident in total",
@@ -125,6 +128,7 @@
         "lastHours": "Last {{hours}}h"
       },
       "incidentStatus": {
+        "mitigating": "Mitigating",
         "open": "Open",
         "investigating": "Investigating",
         "resolved": "Resolved",
@@ -151,12 +155,11 @@
       "radar": {
         "signalStrength": "Signal strength",
         "signalQuality": "Signal quality",
-        "bandDiversity": "Band diversity",
-        "connectivity": "Connectivity"
+        "bandDiversity": "Band diversity"
       },
       "stats": {
         "wirelessClients": "Wireless clients",
-        "ofTotal": "of {{total}} total",
+        "ofTotal": "of {{total}} online now",
         "avgSignal": "Avg signal",
         "clientUpload": "Client upload",
         "clientDownload": "Client download"
@@ -191,9 +194,10 @@
         "poor": "Poor"
       },
       "stats": {
-        "totalClients": "Total clients",
-        "online": "Online",
-        "reachable": "{{pct}}% reachable"
+        "inPeriod": "In the chosen period",
+        "totalClients": "Clients seen",
+        "online": "Online now",
+        "reachable": "{{pct}}% of the clients seen"
       },
       "connectionType": {
         "title": "Connection type",
@@ -222,7 +226,7 @@
       },
       "avgSignalStrength": {
         "title": "Average signal strength",
-        "description": "Across all wireless clients",
+        "description": "Across the wireless clients online now",
         "empty": "No signal data",
         "dbmAverage": "dBm average"
       }
@@ -276,6 +280,7 @@
         "wattsConsumed": "Watts consumed"
       },
       "portErrors": {
+        "noCount": "No port says how many errors it had",
         "title": "Port errors",
         "recentDetected": "Counted by the ports since their last reset",
         "healthy": "Healthy · no errors",

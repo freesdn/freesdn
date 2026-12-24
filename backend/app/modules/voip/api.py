@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
+from app.core.device_slot import normalize_host
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import exception_text, reply_text
 
@@ -73,6 +74,7 @@ from app.modules.voip.schemas import (
     RingGroupCreate,
     TransferCallRequest,
     VoicemailUpdate,
+    _validate_firmware_url_ssrf,
 )
 from app.modules.voip.service import (
     CrossTenantError,
@@ -87,6 +89,11 @@ from app.modules.voip.service import (
     VoIPService,
     _sanitize_pbx_settings,
     merge_settings,
+)
+from app.services.public_host import (
+    CONFIRM_PUBLIC_HOST,
+    ask_about_a_public_host,
+    refuse_a_blocked_name,
 )
 
 
@@ -970,12 +977,19 @@ async def preview_phone_config(
 # =============================================================================
 
 
+def _phone_addresses(*typed: str | None) -> list[str]:
+    """Where a login typed for phones goes: the addresses alone, as the probe reads them.
+    It refuses a name, so none is looked up here."""
+    return [normalize_host(address) or "" for address in typed]
+
+
 @phones_router.post("/{phone_id}/test-connection", response_model=PhoneConnectionTestResult)
 async def test_phone_connection(
     phone_id: UUID,
     data: PhoneConnectionTestRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Test connectivity and login to a phone.
 
@@ -1000,6 +1014,14 @@ async def test_phone_connection(
     if not ip:
         raise HTTPException(status_code=400, detail="No IP address available")
 
+    # Before the typed login is sent, as for a PBX (E828).
+    ask_about_a_public_host(
+        "phone",
+        _phone_addresses(ip),
+        purpose=f"connection test of {phone_id}",
+        confirmed=confirm_public_host,
+        current_user=current_user,
+    )
     result = await _test_conn(
         ip=ip,
         username=data.username,
@@ -1072,6 +1094,7 @@ async def test_phone_connection(
 async def test_phone_connection_adhoc(
     data: PhoneConnectionTestRequest,
     current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("voip.manage_phones"))],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Test connectivity to a phone by IP (without a phone record)."""
     from app.modules.voip.discovery import test_phone_connection as _test_conn
@@ -1081,6 +1104,13 @@ async def test_phone_connection_adhoc(
     if not data.ip_address:
         raise HTTPException(status_code=400, detail="ip_address is required")
 
+    ask_about_a_public_host(  # E828
+        "phone",
+        _phone_addresses(data.ip_address),
+        purpose="connection test",
+        confirmed=confirm_public_host,
+        current_user=current_user,
+    )
     result = await _test_conn(
         ip=data.ip_address,
         username=data.username,
@@ -1918,6 +1948,7 @@ async def bulk_connect_phones(
     data: BulkConnectRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Bulk connect — set credentials and fully connect selected phones.
 
@@ -1936,6 +1967,21 @@ async def bulk_connect_phones(
     # accessible_site_ids is unset, which would let a site-limited caller probe
     # or write a SIBLING-site phone. _set_org binds both org and grant.
     svc = _set_org(VoIPService(db=session), current_user)
+    # Asked once, for all of them, before the login goes to any (E828). Each phone is then
+    # tried at the address judged here.
+    judged: dict[UUID, str | None] = {}
+    for phone_id in data.phone_ids:
+        with contextlib.suppress(PhoneNotFoundError, HTTPException):
+            judged[phone_id] = (await svc.get_phone_for_write(phone_id)).ip_address
+    ask_about_a_public_host(
+        "phone",
+        sorted(_phone_addresses(*judged.values())),
+        purpose="bulk connect",
+        confirmed=confirm_public_host,
+        current_user=current_user,
+        several=True,
+    )
+
     succeeded = 0
     failed = 0
     skipped = 0
@@ -1954,7 +2000,7 @@ async def bulk_connect_phones(
             errors.append({"phone_id": str(phone_id), "error": "Read-only access to its site"})
             continue
 
-        ip = getattr(phone, "ip_address", None)
+        ip = judged.get(phone_id)
         if not ip:
             skipped += 1
             errors.append({"phone_id": str(phone_id), "error": "No IP address"})
@@ -2097,6 +2143,7 @@ async def create_firmware_track(
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Register a firmware version for tracking."""
+    await refuse_a_blocked_name("download_url", _validate_firmware_url_ssrf, data.download_url)
     _set_org(service, current_user)
     return await service.create_firmware_track(data.model_dump())
 
@@ -2259,11 +2306,18 @@ async def create_pbx(
     pbx_data: PBXCreate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
     service: Annotated[VoIPService, Depends(get_voip_service)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Create a new PBX connection."""
     _set_org(service, current_user)
     try:
-        return _sanitize_pbx_response(await service.create_pbx(pbx_data.model_dump()))
+        return _sanitize_pbx_response(
+            await service.create_pbx(
+                pbx_data.model_dump(),
+                confirm_public_host=confirm_public_host,
+                current_user=current_user,
+            )
+        )
     except CrossTenantError:
         # supplied site_id is outside the caller's org or per-user
         # site grant. 404 (not 403) avoids leaking the existence of a foreign
@@ -2285,6 +2339,7 @@ async def update_pbx(
     pbx_data: PBXUpdate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
     service: Annotated[VoIPService, Depends(get_voip_service)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Update a PBX connection."""
     _set_org(service, current_user)
@@ -2292,7 +2347,12 @@ async def update_pbx(
         # The sanitized view, as the reads return: the raw row carried the
         # encrypted credentials, which a caller could send back (26.11.3).
         return _sanitize_pbx_response(
-            await service.update_pbx(pbx_id, pbx_data.model_dump(exclude_unset=True))
+            await service.update_pbx(
+                pbx_id,
+                pbx_data.model_dump(exclude_unset=True),
+                confirm_public_host=confirm_public_host,
+                current_user=current_user,
+            )
         )
     except PBXNotFoundError:
         raise HTTPException(
@@ -2328,6 +2388,7 @@ async def test_pbx_connection(
     test_data: PBXTestConnection,
     current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("voip.manage_phones"))],
     service: Annotated[VoIPService, Depends(get_voip_service)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ):
     """Test connectivity to a PBX system."""
     assert_can_probe_unsaved(current_user)
@@ -2342,6 +2403,8 @@ async def test_pbx_connection(
         verify_ssl=test_data.verify_ssl,
         api_client_id=test_data.api_client_id,
         api_client_secret=test_data.api_client_secret,
+        confirm_public_host=confirm_public_host,
+        current_user=current_user,
     )
 
 

@@ -588,6 +588,61 @@ async def test_a_saved_description_is_recognised(guest, vm_type, sent, kept, sta
     assert guest.guest.writes[0][1]["description"] == [sent]
 
 
+@pytest.mark.parametrize("vm_type", ["qemu", "lxc"])
+async def test_emptied_tags_and_description_are_removed(guest, vm_type):
+    """E912: Proxmox keeps a value it is sent as ``tags=``. The change ended as unknown and
+    held every later one of that guest."""
+    plain = guest.handler
+    guest.guest.config |= {"tags": "prod;web", "description": "Web server"}
+
+    async def proxmox(request):
+        if request.method == "GET":
+            return await plain(request)
+        form = parse_qs(request.content.decode(), keep_blank_values=True)
+        guest.guest.writes.append((request.url.path, form))
+        for key in form.pop("delete", [""])[0].split(","):
+            guest.guest.config.pop(key, None)
+        guest.guest.config |= {k: v[0] for k, v in form.items() if v[0]}
+        return httpx.Response(200, json={"data": None})
+
+    guest.handler = proxmox
+    receipt = await submit(guest, "config", vm_type, tags="", description="")
+    assert (receipt.status, receipt.provider_task.status) == ("applied", "succeeded")
+    assert not {"tags", "description"} & set(guest.guest.config)
+    assert guest.guest.config["cores"] == "4"
+    # The record says what was asked for.
+    (row,) = await rows(guest)
+    assert (row.payload["config"]["tags"], row.payload["config"]["description"]) == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept", "status"),
+    [
+        ("web,db", "db;web", "applied"),
+        ("web db", "db;web", "applied"),
+        ("web; db,", "db;web", "applied"),
+        ("web,db", "web", "reconciliation_required"),
+        ("Prod,DB", "db;prod", "applied"),
+        ("Prod", "Prod", "applied"),
+        ("Prod", "test", "reconciliation_required"),
+    ],
+)
+async def test_saved_tags_are_recognised_however_proxmox_keeps_them(guest, sent, kept, status):
+    """E912: "web,db" was saved, listed as "db;web" and reported as not verified, and so was
+    "Prod", which a cluster without the case-sensitive tag style saves as "prod". That is from
+    Proxmox's source (PVE::GuestHelpers); the PUTs on the lab cluster confirm it later."""
+    plain = guest.handler
+
+    async def proxmox(request):
+        answer = await plain(request)
+        if request.method != "GET":
+            guest.guest.config["tags"] = kept
+        return answer
+
+    guest.handler = proxmox
+    assert (await submit(guest, "config", tags=sent)).status == status
+
+
 async def test_only_a_description_may_differ_in_trailing_whitespace(guest):
     """E149: any other value has to come back as it was sent."""
     plain = guest.handler

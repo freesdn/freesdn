@@ -16,6 +16,7 @@ import { FormDialog } from '@/components/ui/form-dialog';
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { controllersApi } from '@/lib/api';
+import { forgetControllerLists } from '@/lib/api/deviceLists';
 
 interface Controller {
   id: string;
@@ -42,7 +43,7 @@ export function DeleteControllerDialog({
   const deleteMutation = useMutation({
     mutationFn: (id: string) => controllersApi.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['controllers'] });
+      forgetControllerLists(queryClient);
       onOpenChange(false);
       onSuccess?.();
     },

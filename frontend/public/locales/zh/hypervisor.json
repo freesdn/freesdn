@@ -39,6 +39,9 @@
       "noBackups": "未找到符合所选条件的备份。"
     },
     "errors": {
+      "notRead": "无法读取：{{places}}",
+      "storageOnNode": "{{node}} 上的 {{storage}}",
+      "nodeList": "节点列表",
       "loadBanner": "无法加载备份时长报告。下方数据可能已过期或为空。",
       "loadReport": "无法加载备份时长报告",
       "selectNodeStorage": "请选择节点和存储",
@@ -408,7 +411,7 @@
       "title": "批量操作结果",
       "close": "关闭",
       "tracked": "已记录到待处理更改",
-      "description": "每个所选虚拟机的结果。"
+      "description": "每个所选客户机的结果。"
     },
     "migrate": {
       "title": "批量迁移 {{count}} 个 VM/CT",
@@ -446,11 +449,12 @@
       "guestAgent": "客户机代理"
     },
     "fields": {
+      "coresNotSet": "未设置：容器可以使用节点的所有核心。",
       "cpuCores": "CPU 核心数",
       "memory": "内存 (MB)",
       "memoryGb": "{{gb}} GB",
       "balloon": "气球内存 (MB)",
-      "balloonHelp": "0 = 禁用。KSM/气球技术允许动态内存分配。",
+      "balloonHelp": "节点内存不足时虚拟机保留的最少内存。0 表示关闭气球设备。留空：未设置，虚拟机保留全部内存。",
       "tags": "标签",
       "tagsHelp": "以分号分隔的标签",
       "description": "描述",
@@ -468,6 +472,7 @@
       "configuration": "配置"
     },
     "agent": {
+      "notEnabled": "此 VM 的选项中已关闭客户机代理。请在 Proxmox 中将其开启，然后关闭 VM 并重新启动。",
       "unavailable": "客户机代理不可用。请在 VM 内安装 qemu-guest-agent。",
       "hostname": "主机名",
       "os": "操作系统",
@@ -549,7 +554,7 @@
       "osOther": "其他"
     },
     "firewall": {
-      "heading": "客机防火墙规则",
+      "heading": "客户机防火墙规则",
       "addRule": "添加规则",
       "cancel": "取消",
       "action": "动作",
@@ -563,7 +568,7 @@
       "commentPlaceholder": "允许 HTTP",
       "createRule": "创建规则",
       "loadError": "无法加载防火墙规则。",
-      "empty": "此客机未配置防火墙规则。",
+      "empty": "此客户机未配置防火墙规则。",
       "colDir": "方向",
       "colAction": "动作",
       "colProto": "协议",
@@ -580,6 +585,7 @@
       "pending": "待处理"
     },
     "cloudInit": {
+      "ipConfigHint": "未写出的部分保持不变，例如网关。写 gw=（不带值）可将其移除。",
       "heading": "Cloud-Init 配置",
       "loadError": "无法加载 Cloud-Init 配置。",
       "user": "用户",
@@ -782,7 +788,7 @@
       "type": "类型",
       "source": "源",
       "target": "目标",
-      "guest": "虚拟机",
+      "guest": "客户机",
       "schedule": "计划",
       "rate": "速率",
       "status": "状态",
@@ -1094,6 +1100,44 @@
       "inactive": "非活动",
       "unknown": "未知"
     },
+    "taskTypes": {
+      "start": "启动",
+      "stop": "停止",
+      "shutdown": "关机",
+      "reboot": "重启",
+      "reset": "重置",
+      "suspend": "挂起",
+      "resume": "恢复运行",
+      "create": "创建",
+      "clone": "克隆",
+      "migrate": "迁移",
+      "destroy": "删除",
+      "restore": "从备份恢复",
+      "snapshot": "创建快照",
+      "deleteSnapshot": "删除快照",
+      "rollback": "回滚到快照",
+      "config": "更改设置",
+      "template": "转换为模板",
+      "moveDisk": "移动磁盘",
+      "resizeDisk": "调整磁盘大小",
+      "backup": "备份",
+      "copyImage": "复制文件到存储",
+      "deleteImage": "从存储中删除文件",
+      "download": "下载到存储",
+      "updatePackages": "更新软件包列表",
+      "console": "控制台",
+      "shell": "Shell",
+      "startAll": "启动所有客户机",
+      "stopAll": "停止所有客户机",
+      "migrateAll": "迁移所有客户机",
+      "suspendAll": "挂起所有客户机",
+      "serviceStart": "启动服务",
+      "serviceStop": "停止服务",
+      "serviceRestart": "重启服务",
+      "serviceReload": "重新加载服务",
+      "orderCertificate": "申请证书",
+      "renewCertificate": "续订证书"
+    },
     "taskStatus": {
       "completed": "已完成",
       "running": "运行中",
@@ -1374,7 +1418,7 @@
         "negative": "保持分开"
       },
       "groupsLoadError": "无法加载 HA 组和规则",
-      "rulesIntro": "Proxmox VE 9 用 HA 规则取代了 HA 组。规则只能包含 HA 资源，因此请先将虚拟机加入 HA。",
+      "rulesIntro": "Proxmox VE 9 用 HA 规则取代了 HA 组。规则只能包含 HA 资源，因此请先将客户机加入 HA。",
       "addRule": "添加 HA 规则",
       "nodeAffinities": {
         "positive": "在这些节点上运行",
@@ -1475,7 +1519,7 @@
       "created": "创建时间",
       "rollbackConfirm": {
         "title": "回滚到快照 {{name}}",
-        "description": "将节点 {{node}} 上的 {{kind}} {{vmid}} 还原到快照“{{name}}”所捕获的状态。当前运行状态--包括自拍摄此快照以来的所有更改--将被丢弃。操作员应先停止 VM 以避免文件系统损坏。Proxmox 会保留虚拟机当前的描述；其余配置都会恢复为快照时的状态。"
+        "description": "将节点 {{node}} 上的 {{kind}} {{vmid}} 还原到快照“{{name}}”所捕获的状态。当前运行状态--包括自拍摄此快照以来的所有更改--将被丢弃。操作员应先停止 VM 以避免文件系统损坏。Proxmox 会保留客户机当前的描述；其余配置都会恢复为快照时的状态。"
       },
       "deleteConfirm": {
         "title": "删除快照 {{name}}",
@@ -1595,21 +1639,21 @@
     "haRuleDialog": {
       "createTitle": "添加 HA 规则",
       "editTitle": "编辑 HA 规则 {{name}}",
-      "description": "设置 HA 将这些虚拟机放在何处。审核会先读取集群；在您确认之前不会发送任何内容。",
+      "description": "设置 HA 将这些客户机放在何处。审核会先读取集群；在您确认之前不会发送任何内容。",
       "name": "规则名称",
       "nameHint": "以字母开头；可含字母、数字、- 和 _；2 到 63 个字符。",
       "nameTaken": "已存在同名规则。",
       "typeFixed": "规则类型无法更改。如需更改，请删除该规则并新建一条。",
-      "nodeAffinityHint": "将虚拟机与您选择的节点绑定。",
-      "resourceAffinityHint": "让这些虚拟机运行在同一节点或不同节点上。",
-      "noResources": "尚无虚拟机加入 HA。请先在 HA 资源中添加。",
+      "nodeAffinityHint": "将客户机与您选择的节点绑定。",
+      "resourceAffinityHint": "让这些客户机运行在同一节点或不同节点上。",
+      "noResources": "尚无客户机加入 HA。请先在 HA 资源中添加。",
       "resourcesHint": "只能选择 HA 资源。",
       "twoResourcesHint": "至少选择两个 HA 资源。",
       "affinity": "亲和性",
       "priorityFor": "{{node}} 上的优先级",
       "priorityPlaceholder": "优先级",
       "priorityHint": "可选，0 到 {{max}}；数值越大优先。",
-      "strict": "严格：绝不在其他节点上运行这些虚拟机",
+      "strict": "严格：绝不在其他节点上运行这些客户机",
       "disabled": "禁用：Proxmox 保留该规则但不应用"
     }
   },
@@ -1629,7 +1673,7 @@
     "unclear": "结果未知。请在“待处理更改”中查看。"
   },
   "CreateGuestDialog": {
-    "title": "审核虚拟机或容器创建",
+    "title": "审核客户机创建",
     "warning": "请选择 VMID。建议的 ID 不会被预留：如果先被占用，本次请求将停止。",
     "vmid": "VMID",
     "suggest": "建议可用 ID",
@@ -1662,7 +1706,7 @@
     "options": "本次请求的设置，已无法更改",
     "quorum": "当前仲裁",
     "retry": "响应丢失或被拒绝。请检查待处理更改。在此手动重试会复用相同请求 ID 和已审核参数。",
-    "ruleMoves": "启用的规则会立即生效：Proxmox 可能会迁移正在运行的虚拟机以符合该规则。",
+    "ruleMoves": "启用的规则会立即生效：Proxmox 可能会迁移正在运行的客户机以符合该规则。",
     "actions": {
       "node": {
         "reboot": "重启节点",
@@ -1715,7 +1759,7 @@
     "upload": "审核存储上传",
     "delete": "审核卷删除",
     "warning": "删除不可撤销。上传必须使用新文件名。请求已记录不代表操作完成。",
-    "limits": "不支持在此删除虚拟机磁盘。ISO 引用使用控制器凭据检查；外部更改和权限覆盖仍可能使审核失效。完成状态需要匹配的任务和存储回读，并不证明安全擦除或独立验证已存储字节的哈希。",
+    "limits": "不支持在此删除客户机磁盘。ISO 引用使用控制器凭据检查；外部更改和权限覆盖仍可能使审核失效。完成状态需要匹配的任务和存储回读，并不证明安全擦除或独立验证已存储字节的哈希。",
     "filePolicy": "最大 4 GiB。使用 ASCII 文件名：.iso、.tar.gz、.tar.xz 或 .tar.zst。不得包含路径、空格或连续句点。",
     "review": "审核存储状态",
     "reviewFailed": "存储审核不可用或不安全。重试前请检查存储状态、权限和引用。",

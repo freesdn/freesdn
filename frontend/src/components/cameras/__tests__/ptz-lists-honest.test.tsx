@@ -6,7 +6,7 @@
  * configured" and "0 tours", and a viewer, who may not read presets, got the
  * same text.
  */
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderWithProviders } from '@/test-utils';
 import CameraDetailPage from '@/pages/cameras/CameraDetailPage';
@@ -60,13 +60,14 @@ it('an offline camera: no claim about presets or tours, on the tab and in the li
   expect(await screen.findByText('Presets cannot be used while the camera is offline.')).toBeInTheDocument();
 });
 
-it('a viewer is not asked to read presets on the PTZ tab, and sees no empty list', async () => {
+it('a viewer is not asked to read presets or tours on the PTZ tab, and sees no empty list', async () => {
   signIn('viewer', ['cameras.view', 'cameras.playback']);
-  const { sent } = stubApi({ [`/cameras/${ID}`]: camera, [`/cameras/${ID}/ptz/tours`]: { patrols: [] } });
+  const { sent } = stubApi({ [`/cameras/${ID}`]: camera });
   ptzTab();
-  await screen.findAllByText(/cameras\.ptz|PTZ/);
-  await waitFor(() => expect(sent.some((s) => s.url.includes('tours') || s.url.includes('patrol'))).toBe(true));
-  expect(sent.filter((s) => s.url.endsWith('/ptz/presets'))).toEqual([]);
+  expect((await screen.findAllByRole('button', { name: 'Pan left' }))[0]).toBeDisabled();
+  await new Promise((done) => setTimeout(done, 300));
+  // The server gives both reads with cameras.ptz only.
+  expect(sent.filter((s) => s.url.includes('/ptz/'))).toEqual([]);
   expect(screen.queryByText(NONE)).toBeNull();
 });
 

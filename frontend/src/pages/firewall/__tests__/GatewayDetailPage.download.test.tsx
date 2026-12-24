@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import GatewayDetailPage from '../GatewayDetailPage';
 import { gatewayApi } from '@/lib/api';
 import { renderWithProviders } from '@/test-utils';
+import { signInAs } from '@/pages/voip/__tests__/viewOnly';
 
 const state = vi.hoisted(() => ({ toast: vi.fn(), download: vi.fn() }));
 const ID = '12345678-1234-4123-8123-123456789abc';
@@ -35,6 +36,8 @@ let revoked: ReturnType<typeof vi.fn>;
 let clicks: { href: string; filename: string }[];
 
 beforeEach(() => {
+  // The export and the comparison are for super admins.
+  signInAs('super_admin', ['*']);
   vi.clearAllMocks();
   state.download.mockReset();
   state.download.mockResolvedValue({ data: { gateway_id: ID, vendor: 'opnsense', config: { config_xml: XML } } });

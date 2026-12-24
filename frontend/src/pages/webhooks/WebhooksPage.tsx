@@ -23,7 +23,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import {
   Dialog,
@@ -206,19 +206,21 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
             <FormItem>
               <FormLabel>{t('WebhooksPage.fields.eventTypes.label')}</FormLabel>
               <div className="flex space-x-2">
-                <Input verbatim
-                  aria-label={t('WebhooksPage.fields.eventTypes.label')}
-                  value={eventInput}
-                  onChange={(e) => setEventInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addEventType();
-                    }
-                  }}
-                  placeholder="device.status.changed"
-                  className="flex-1"
-                />
+                <FormControl>
+                  <Input verbatim
+                    aria-label={t('WebhooksPage.fields.eventTypes.label')}
+                    value={eventInput}
+                    onChange={(e) => setEventInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addEventType();
+                      }
+                    }}
+                    placeholder="device.status.changed"
+                    className="flex-1"
+                  />
+                </FormControl>
                 <Button type="button" variant="secondary" onClick={addEventType}>
                   {t('WebhooksPage.fields.eventTypes.add')}
                 </Button>
@@ -399,7 +401,7 @@ export default function WebhooksPage() {
   // 100, see backend/app/api/v1/endpoints/webhooks.py) so search/filter/stats
   // operate over the full set instead of silently truncating at the default
   // 20-row first page.
-  const { data, isLoading, error, refetch, isFetching } = useQuery({
+  const { data, isLoading, error, isLoadingError, isRefetchError, dataUpdatedAt, refetch, isFetching } = useQuery({
     queryKey: ['webhooks'],
     queryFn: async () => {
       const response = await webhooksApi.list({ per_page: 100 });
@@ -467,7 +469,7 @@ export default function WebhooksPage() {
       if (result.status === 'delivered') {
         toast({ title: t('WebhooksPage.toast.success'), description: t('WebhooksPage.toast.testDelivered', { status: result.response_status ?? '?', time: result.response_time_ms ?? '?' }) });
       } else {
-        toast({ title: t('WebhooksPage.toast.error'), description: t('WebhooksPage.toast.testFailed', { status: result.status, error: result.error || t('WebhooksPage.toast.unknownError') }), variant: 'destructive' });
+        toast({ title: t('WebhooksPage.toast.error'), description: t('WebhooksPage.toast.testFailed', { error: result.error || t('WebhooksPage.toast.unknownError') }), variant: 'destructive' });
       }
       queryClient.invalidateQueries({ queryKey: ['webhooks'] });
     },
@@ -758,7 +760,7 @@ export default function WebhooksPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -792,6 +794,7 @@ export default function WebhooksPage() {
           onClick: () => setShowCreateModal(true),
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       {/* Stats */}
       <StatsGrid

@@ -148,6 +148,7 @@
       "managedUnmanaged": "{{managed}} gestionados · {{unmanaged}} no gestionados"
     },
     "cards": {
+      "otherVendors": "Otros fabricantes",
       "healthOverview": "Resumen de estado",
       "byType": "Por tipo",
       "byVendor": "Por fabricante"
@@ -291,6 +292,8 @@
       "retry": "Reintentar"
     },
     "toast": {
+      "adoptSent": "Adopción enviada",
+      "adoptSentDescription": "El dispositivo se conectará cuando una sincronización posterior de su controlador lo confirme.",
       "credentialUpdated": "Credencial actualizada",
       "updateFailed": "Error al actualizar",
       "rebootSent": "Reinicio enviado",
@@ -300,6 +303,7 @@
       "unmanaged": "No gestionado"
     },
     "actions": {
+      "adopt": "Adoptar",
       "reboot": "Reiniciar",
       "back": "Volver a dispositivos",
       "more": "Más acciones"
@@ -311,6 +315,11 @@
       "removeDevice": "Eliminar dispositivo"
     },
     "banner": {
+      "canBeAdopted": {
+        "waiting": "Sin adoptar",
+        "failed": "Adopción fallida",
+        "description": "Su controlador puede adoptarlo. A partir de entonces lo gestiona y le aplica los ajustes de su sitio."
+      },
       "adoptionInProgress": {
         "title": "Adopción en curso",
         "withController": "Esperando a que el controlador valide este dispositivo. Se conectará una vez que la próxima sincronización del controlador lo confirme.",

@@ -152,8 +152,8 @@ export function PageHeader({
         )}
         <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
           {Icon && <Icon className="h-5 w-5 sm:h-6 sm:w-6 text-primary flex-shrink-0" aria-hidden="true" />}
-          {/* A long title truncates; the full text stays available on hover. */}
-          <span className="truncate" title={title}>{title}</span>
+          {/* A long title takes a second line before it is cut: a touch screen has no hover to show the rest. */}
+          <span className="min-w-0 line-clamp-2 [overflow-wrap:anywhere]" title={title}>{title}</span>
           {titleBadge && <span className="flex-shrink-0">{titleBadge}</span>}
         </h1>
         {descriptionText && (

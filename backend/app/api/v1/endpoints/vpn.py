@@ -57,7 +57,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -120,6 +120,7 @@ from app.services.vpn_integration import (
     openvpn_connection_name,
     wireguard_interface_name,
 )
+from app.services.vpn_preflight import forget_old_test
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -444,6 +445,14 @@ async def get_vpn_runtime(
     }
 
 
+async def _overlay_in_use(session: AsyncSession, user: CurrentUser, provider: str) -> bool:
+    """Whether a mesh that could not be read is one of ours. The daemon of one that nobody
+    set up is simply not there: a connection is saved for it, or its daemon runs."""
+    if await _org_vpn_type_count(session, _org_id(user), provider):
+        return True
+    return provider == "tailscale" and await _tailscaled_answers()
+
+
 @router.get("/discovery")
 async def discover_overlay(
     session: AsyncSession = Depends(get_session),
@@ -457,15 +466,27 @@ async def discover_overlay(
     cross-referenced against the org's managed devices (by overlay address or
     hostname) so the inbox flags ones you already manage. See
     docs.freesdn.org.
+
+    ``mode`` is "off" only when there is no overlay to read here and no connection to one is
+    saved. ``unread`` names the meshes in use whose daemon did not answer: their peers are
+    missing from the list.
     """
     from app.models import Device
     from app.services.overlay_discovery import (
         annotate_already_adopted,
-        discover_overlay_devices,
         emit_overlay_discovery,
+        overlay_off,
+        read_overlay,
     )
 
-    devices = await discover_overlay_devices()
+    devices, not_read, _disconnected = await read_overlay()
+    # The setting alone said "off" for the shipped stack, whose Tailscale runs in a
+    # container of its own, and a mesh that did not answer looked empty: that container
+    # stopped, too, when a connection is saved (E867).
+    unread = [p for p in sorted(not_read) if await _overlay_in_use(session, user, p)]
+    mode = settings.resolved_vpn_mode
+    if mode == "off" and (unread or not await overlay_off()):
+        mode = "sidecar"
     if devices:
         rows = (
             await session.execute(
@@ -485,7 +506,8 @@ async def discover_overlay(
     return {
         "devices": devices,
         "count": len(devices),
-        "mode": settings.resolved_vpn_mode,
+        "mode": mode,
+        "unread": unread,
     }
 
 
@@ -722,9 +744,19 @@ async def update_connection(
         if _secret_field in update_data:
             val = update_data[_secret_field]
             update_data[_secret_field] = encrypt_credential(val) if val else None
+    moved = any(
+        key in update_data and (update_data[key] or None) != (getattr(record, key) or None)
+        for key in ("endpoint", "remote_ip")
+    )
     for key, value in update_data.items():
         if key in _VPN_UPDATE_ALLOWED:
             setattr(record, key, value)
+    if moved:
+        # What the health check remembers of the old address: the new one, which may never
+        # have answered, was reported as lost.
+        record.latency_ms = None
+        extra = record.extra_data or {}
+        record.extra_data = {k: v for k, v in extra.items() if k != "endpoint_missed"}
 
     if hasattr(record, "updated_by"):
         record.updated_by = user.id
@@ -1504,16 +1536,33 @@ async def update_site_vpn_config(
 @router.post("/sites/{site_id}/test")
 async def test_site_vpn(
     site_id: UUID,
+    config_id: Annotated[
+        UUID | None, Query(description="The configuration to test; the primary one if absent")
+    ] = None,
     session: AsyncSession = Depends(get_session),
     user: CurrentUser = Depends(require_permissions("vpn:read")),
 ) -> Any:
-    """Test VPN connectivity for a site.
+    """Test VPN connectivity for a site: its primary configuration, or the one of ``config_id``.
+
+    A configuration saved by hand is ``not_configured`` until its first test.
 
     ``checked`` is false when there was nothing to look at: ``vpn_connected`` then says
     nothing about the tunnel, and ``error`` says why and what to do about it.
     """
     await _verify_site_org(session, site_id, user)
-    config = await svc.get_site_config(session, site_id)
+    if config_id is None:
+        config = await svc.get_site_config(session, site_id)
+    else:
+        # Only the primary one could be tested: any other kept its first status (E857).
+        from app.models.vpn import SiteVPNConfiguration
+
+        found = await session.execute(
+            select(SiteVPNConfiguration).where(
+                SiteVPNConfiguration.id == config_id,
+                SiteVPNConfiguration.site_id == site_id,
+            )
+        )
+        config = found.scalar_one_or_none()
     if not config:
         raise HTTPException(status_code=404, detail="No VPN config for this site")
 
@@ -1531,11 +1580,14 @@ async def test_site_vpn(
     from app.core.security_utils import is_ssrf_blocked_ip
     from app.services.vpn_preflight import (
         VPNPreflightService,
+        held_as_tested,
         not_checked_reason,
         site_health_address,
+        what_is_tested,
     )
 
     probed = False
+    tested = what_is_tested(config)
     address = site_health_address(config)
     if not address:
         # Nothing to ping: the tunnel's own state, when it can be seen from here
@@ -1573,7 +1625,10 @@ async def test_site_vpn(
             result["latency_ms"] = latency
 
     # Update status. A tunnel that was not probed is not known to be down.
-    if probed:
+    if probed and not await held_as_tested(session, config, tested):
+        result.update(checked=False, vpn_connected=False, latency_ms=None)
+        result["error"] = "The configuration was changed while it was tested. Test it again."
+    elif probed:
         config.status = "connected" if result["vpn_connected"] else "disconnected"
         config.last_health_check = datetime.now(UTC)
         await session.flush()
@@ -1771,6 +1826,7 @@ async def provision_agent_wireguard(
         else:
             vpn_config.wireguard_peer_public_key = agent_public_key
             vpn_config.remote_subnets = payload.site_subnets
+            forget_old_test(vpn_config)
 
         await session.flush()
 
@@ -2131,6 +2187,42 @@ async def preflight_device(
 # =============================================================================
 
 
+def _events_of_sites(site_ids: list[UUID]) -> Any:
+    """The events of these sites: those that name one of them, and those of a tunnel that
+    ends at one. A tunnel has two sites and an event has room for one, so its events name
+    none and nobody who had a site selected, or an account limited to sites, saw them
+    (E1169). The tunnel knows both, for the events already stored as well. Who may see
+    them is ``_events_in_reach``."""
+    from app.models.vpn import SiteToSiteTunnel, VPNEvent
+
+    ends_there = select(SiteToSiteTunnel.id).where(
+        or_(SiteToSiteTunnel.site_a_id.in_(site_ids), SiteToSiteTunnel.site_b_id.in_(site_ids))
+    )
+    return or_(VPNEvent.site_id.in_(site_ids), VPNEvent.tunnel_id.in_(ends_there))
+
+
+def _events_in_reach(current_user: CurrentUser) -> Any:
+    """Every event for an account that is not limited to sites, else those of its sites. An
+    event of a connection belongs to no site (nor does the connection), and stays out.
+
+    A tunnel's events name the gateways and addresses of both ends, so they ask for both
+    sites, as the list of tunnels and every route for one tunnel do."""
+    from app.core.site_access import site_ids_for_request
+    from app.models.vpn import SiteToSiteTunnel, VPNEvent
+
+    granted = site_ids_for_request(current_user)
+    if granted is None:
+        return true()
+    site_ids = list(granted)
+    within = select(SiteToSiteTunnel.id).where(
+        SiteToSiteTunnel.site_a_id.in_(site_ids), SiteToSiteTunnel.site_b_id.in_(site_ids)
+    )
+    return or_(
+        and_(VPNEvent.tunnel_id.is_(None), VPNEvent.site_id.in_(site_ids)),
+        VPNEvent.tunnel_id.in_(within),
+    )
+
+
 @router.get(
     "/events",
     summary="List VPN events (audit trail)",
@@ -2148,16 +2240,15 @@ async def list_vpn_events(
     """List VPN events with optional filters."""
     from sqlalchemy import func
 
-    from app.core.site_access import site_scope_filter
     from app.models.vpn import VPNEvent
 
     org_id = _org_id(current_user)
     cutoff = datetime.now(UTC) - timedelta(hours=hours)
 
     # Per-user site grant: a site-limited operator only sees events for sites
-    # they're granted (events with NULL site_id are org-level and excluded by
-    # the IN-filter). No-op for super_admin / org_admin.
-    site_scope = site_scope_filter(current_user, VPNEvent.site_id)
+    # they're granted (events of no site are org-level and excluded).
+    # No-op for super_admin / org_admin.
+    site_scope = _events_in_reach(current_user)
 
     stmt = select(VPNEvent).where(
         VPNEvent.organization_id == org_id,
@@ -2175,8 +2266,8 @@ async def list_vpn_events(
     )
 
     if site_id:
-        stmt = stmt.where(VPNEvent.site_id == site_id)
-        count_stmt = count_stmt.where(VPNEvent.site_id == site_id)
+        stmt = stmt.where(_events_of_sites([site_id]))
+        count_stmt = count_stmt.where(_events_of_sites([site_id]))
     if event_type:
         stmt = stmt.where(VPNEvent.event_type == event_type)
         count_stmt = count_stmt.where(VPNEvent.event_type == event_type)
@@ -2222,7 +2313,6 @@ async def vpn_events_summary(
     """Event counts by type and severity for dashboard widgets."""
     from sqlalchemy import func
 
-    from app.core.site_access import site_scope_filter
     from app.models.vpn import VPNEvent
 
     org_id = _org_id(current_user)
@@ -2230,7 +2320,7 @@ async def vpn_events_summary(
 
     # Per-user site grant: a site-limited operator's summary counts only events
     # for sites they're granted. No-op for super_admin / org_admin.
-    site_scope = site_scope_filter(current_user, VPNEvent.site_id)
+    site_scope = _events_in_reach(current_user)
 
     # By severity
     sev_q = (
@@ -2317,10 +2407,14 @@ async def get_connection_metrics(
     # running totals: a bucket's traffic is what each check added since the one before
     # (a total that went down is a restarted counter, counted from zero). It took MAX -
     # MIN inside the bucket, and with one check per 5 minutes every bucket read 0.
+    #
+    # Every bucket of the period: 30 days of 5 minutes are 8,641 at the most, by the
+    # limits of the two parameters. It kept the newest 500 and did not say so, so 30 days
+    # were 41 hours (E1164).
     rows = await logdb.execute(
         text("""
             WITH samples AS (
-                SELECT time, latency_ms, is_healthy, rx_bytes, tx_bytes,
+                SELECT time, latency_ms, is_healthy, status, rx_bytes, tx_bytes,
                        LAG(rx_bytes) OVER w AS prev_rx,
                        LAG(tx_bytes) OVER w AS prev_tx
                 FROM vpn.vpn_health_checks
@@ -2337,12 +2431,12 @@ async def get_connection_metrics(
                 SUM(CASE WHEN prev_tx IS NULL THEN 0
                          WHEN tx_bytes >= prev_tx THEN tx_bytes - prev_tx
                          ELSE tx_bytes END) AS tx_bytes_delta,
-                AVG(CASE WHEN is_healthy THEN 100.0 ELSE 0.0 END) AS health_pct
+                AVG(CASE WHEN is_healthy THEN 100.0 ELSE 0.0 END)
+                    FILTER (WHERE status <> 'not_configured') AS health_pct
             FROM samples
             WHERE time >= :cutoff
             GROUP BY bucket
             ORDER BY bucket DESC
-            LIMIT 500
         """),
         {
             "interval": pg_interval,
@@ -2357,7 +2451,8 @@ async def get_connection_metrics(
 
 def _metrics_bucket(r: Any) -> dict[str, Any]:
     """One bucket of ``/connections/{id}/metrics``. A bucket where every check failed
-    is 0% healthy: ``health_pct or 100`` made it 100%, and a 0 ms average None."""
+    is 0% healthy: ``health_pct or 100`` made it 100%, and a 0 ms average None. One where
+    no check looked at the tunnel itself has no percentage."""
 
     def _ms(value: Any) -> float | None:
         return round(float(value), 2) if value is not None else None
@@ -2368,7 +2463,7 @@ def _metrics_bucket(r: Any) -> dict[str, Any]:
         "max_latency_ms": _ms(r.max_latency_ms),
         "rx_bytes_delta": max(int(r.rx_bytes_delta or 0), 0),
         "tx_bytes_delta": max(int(r.tx_bytes_delta or 0), 0),
-        "health_pct": round(float(r.health_pct), 1) if r.health_pct is not None else 100.0,
+        "health_pct": round(float(r.health_pct), 1) if r.health_pct is not None else None,
     }
 
 
@@ -2483,6 +2578,7 @@ async def update_health_config(
                     400, detail="health_check_ip must not be loopback, link-local, or reserved"
                 )
         config.health_check_ip = health_check_ip or None
+        forget_old_test(config)
     if latency_threshold_ms is not None:
         config.latency_threshold_ms = latency_threshold_ms
 
@@ -2622,7 +2718,7 @@ async def vpn_dashboard(
                     VPNEvent.organization_id == org_id,
                     VPNEvent.severity.in_(["warning", "error", "critical"]),
                     VPNEvent.created_at >= cutoff,
-                    site_scope_filter(current_user, VPNEvent.site_id),
+                    _events_in_reach(current_user),
                 )
             )
         ).scalar() or 0

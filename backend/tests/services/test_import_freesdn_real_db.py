@@ -227,7 +227,8 @@ async def test_a_refused_row_says_why(
     home = Site(name="HQ", slug="hq-" + uuid4().hex[:8], organization_id=org.id)
     db_session.add(home)
     await db_session.flush()
-    mac = "02:" + ":".join(uuid4().hex[i : i + 2].upper() for i in range(0, 10, 2))
+    # "ca" is the name of a credential too: this address hid the text once (E1239).
+    mac = "02:CA:53:6E:AE:A0"
     db_session.add(Device(name="there", device_type="switch", site_id=home.id, mac_address=mac))
     await db_session.flush()
     real = site_contents.hold_live_sites
@@ -284,3 +285,57 @@ async def test_a_login_in_an_imported_host_is_refused(db_session: AsyncSession) 
     assert "owned-secret" not in json.dumps(result)
     [row] = result["rollback_data"]["controllers"]
     assert (await db_session.get(Controller, row)).host == "192.0.2.14"
+
+
+@pytest.mark.parametrize(
+    ("resolution", "row", "expected"),
+    [
+        (
+            "overwrite",
+            {"name": "New", "address": "2 New Street", "timezone": "Europe/Rome"},
+            ("New", "2 New Street", "Europe/Rome"),
+        ),
+        # Overwritten with nothing is nothing; a site always has a timezone.
+        ("overwrite", {"address": None, "timezone": None}, ("Old", None, "Europe/Paris")),
+        # What the file does not say stays.
+        ("overwrite", {"name": "New"}, ("New", "1 Old Street", "Europe/Paris")),
+        (
+            "merge",
+            {"name": "New", "address": "2 New Street", "timezone": "Europe/Rome"},
+            ("New", "2 New Street", "Europe/Rome"),
+        ),
+        (
+            "merge",
+            {"name": "", "address": None, "timezone": ""},
+            ("Old", "1 Old Street", "Europe/Paris"),
+        ),
+        (
+            "skip",
+            {"name": "New", "address": "2 New Street", "timezone": "Europe/Rome"},
+            ("Old", "1 Old Street", "Europe/Paris"),
+        ),
+    ],
+)
+async def test_a_site_that_exists_gets_all_that_the_file_says(
+    db_session: AsyncSession, resolution: str, row: dict, expected: tuple
+) -> None:
+    """E961: "overwrite" and "merge" took the name alone and counted the site as imported;
+    the address and the timezone of the file were dropped without a word."""
+    org = await _org(db_session)
+    site = Site(
+        name="Old",
+        slug="old-" + uuid4().hex[:8],
+        organization_id=org.id,
+        address="1 Old Street",
+        timezone="Europe/Paris",
+    )
+    db_session.add(site)
+    await db_session.flush()
+
+    result = await DataImportExportService._import_freesdn(
+        db_session, _native(sites=[{"id": str(site.id), **row}]), resolution, org.id
+    )
+
+    assert result["failed"] == 0, result["errors"]
+    await db_session.refresh(site)
+    assert (site.name, site.address, site.timezone) == expected

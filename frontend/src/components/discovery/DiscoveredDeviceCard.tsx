@@ -150,7 +150,7 @@ export default function DiscoveredDeviceCard({
       <CardContent noOffset className="p-4">
         {/* Top row: selection + icon + identity */}
         <div className="flex items-start gap-3 mb-3">
-          {selectionMode && (
+          {selectionMode && !isAdopted && (
             <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: device.hostname || device.ip })}
               checked={selected}
               onCheckedChange={(v) => onSelectionChange?.(device, !!v)}

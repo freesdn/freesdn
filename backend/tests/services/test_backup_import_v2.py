@@ -1445,7 +1445,7 @@ async def test_import_refreshes_preloaded_reference_ownership(dry_run):
     [
         ("settings", {"label": "owned configuration"}, True),
         ("settings", [], False),
-        ("subnets", ["192.0.2.0/24"], True),
+        ("subnets", [{"cidr": "192.0.2.0/24"}], True),
         ("subnets", {"cidr": "192.0.2.0/24"}, False),
     ],
     ids=["settings-object", "settings-array", "subnets-array", "subnets-object"],
@@ -1605,3 +1605,253 @@ async def test_import_never_removes_a_secret_the_export_left_out(import_database
         "reach_mode": "agent",
         "wifi_password": "synthetic-free-secret",
     }
+
+
+def _records(site_id: Any, controller_id: Any, device_id: Any) -> dict[str, Any]:
+    """One of each with values their pages refuse, and a right one next to each."""
+    return {
+        "sites": [
+            {
+                "id": str(site_id),
+                "name": "Odd site",
+                "slug": f"Odd Site {site_id}",
+                "city": "Bern",
+                "time_format": "24",
+                "gateway_ip": "gw.corp.local",
+                "subnets": ["192.0.2.0/24", {"cidr": "169.254.0.0/16"}, {"cidr": "192.0.2.0/24"}],
+            }
+        ],
+        "controllers": [
+            {
+                "id": str(controller_id),
+                "site_id": str(site_id),
+                "name": "Odd controller",
+                "controller_type": "omada",
+                "host": "192.0.2.94",
+                "port": 0,
+                "status": "gone",
+                "description": "d" * 2100,
+            }
+        ],
+        "devices": [
+            {
+                "id": str(device_id),
+                "site_id": str(site_id),
+                "controller_id": str(controller_id),
+                "name": "Odd device",
+                "device_type": "switch",
+                "mac_address": "001122334455",
+                "ip_address": "by dhcp",
+                "connection_type": "carrier pigeon",
+                "model": "S-24",
+            }
+        ],
+    }
+
+
+async def test_import_leaves_out_and_names_what_the_pages_refuse(import_database) -> None:
+    """E1081: such a file came in as it was, and the lists of sites, controllers and devices
+    ended in an error 500 from then on. It still comes in, without those values."""
+    from app.models import Controller, Device, Site
+    from app.schemas.core import ControllerResponse, SiteResponse
+    from app.schemas.devices import DeviceResponse
+
+    session, organization_id = import_database
+    ids = [uuid.uuid4() for _ in range(3)]
+    payload = _fsdn(_records(*ids))
+    preview = await BackupService(session).import_config(
+        payload, dry_run=True, organization_id=organization_id
+    )
+    result = await BackupService(session).import_config(
+        payload, dry_run=False, organization_id=organization_id
+    )
+    assert result["success"] is True, result
+    site, controller, device = [
+        await session.get(model, key, populate_existing=True)
+        for model, key in zip((Site, Controller, Device), ids, strict=True)
+    ]
+    assert (site.city, site.time_format, site.gateway_ip) == ("Bern", "24h", None)
+    assert [subnet["cidr"] for subnet in site.subnets] == ["192.0.2.0/24"]
+    assert (controller.status, controller.description) == ("unknown", None)
+    assert (device.model, device.mac_address, device.ip_address) == ("S-24", None, None)
+    assert device.connection_type is None
+    # A new record cannot be without these, so they stay as they are.
+    assert (site.slug, controller.port) == (f"Odd Site {ids[0]}", 0)
+    for reply, row in (
+        (SiteResponse, site),
+        (ControllerResponse, controller),
+        (DeviceResponse, device),
+    ):
+        assert reply.model_validate(row).id == row.id
+    for said in (preview["message"], result["message"]):
+        assert "does not accept" in said
+        for field in ("time_format", "gateway_ip", "subnets", "status", "mac_address"):
+            assert field in said
+        assert "need a correction" in said and "slug" in said and "port" in said
+        assert "gw.corp.local" not in said, "the names are enough"
+
+
+async def test_import_keeps_what_is_here_for_a_refused_value(import_scope_database) -> None:
+    """E1081: also the fields a new record needs; the others are updated."""
+    from app.models import Controller, Site
+
+    session, organization_id, site, _foreign_site, _controller, _device = import_scope_database
+    slug = site.slug
+    controller = Controller(
+        site_id=site.id, name="Here", controller_type="omada", host="192.0.2.95", port=443
+    )
+    session.add(controller)
+    await session.commit()
+    payload = {
+        "sites": [{"id": str(site.id), "slug": "Not A Slug", "city": "Bern"}],
+        "controllers": [
+            {
+                "id": str(controller.id),
+                "site_id": str(site.id),
+                "name": "Renamed",
+                "controller_type": "abacus",
+                "port": 70000,
+            }
+        ],
+    }
+    result = await BackupService(session).import_config(
+        _fsdn(payload), dry_run=False, overwrite_existing=True, organization_id=organization_id
+    )
+    assert result["success"] is True, result
+    site = await session.get(Site, site.id, populate_existing=True)
+    controller = await session.get(Controller, controller.id, populate_existing=True)
+    assert (site.slug, site.city) == (slug, "Bern")
+    assert (controller.name, controller.controller_type) == ("Renamed", "omada")
+    assert controller.port == 443
+    for field in ("slug", "controller_type", "port"):
+        assert field in result["message"]
+
+
+async def test_import_keeps_the_subnets_here_when_none_in_the_file_is_one(
+    import_scope_database,
+) -> None:
+    """E1081: an empty list replaced them. With one that is right, the file's replace them."""
+    from app.models import Site
+
+    session, organization_id, site, _foreign_site, _controller, _device = import_scope_database
+    here, right = {"cidr": "192.0.2.0/24", "name": "Here"}, {"cidr": "198.51.100.0/24"}
+    site.subnets = [here]
+    await session.commit()
+    for theirs, then, named in (
+        ([{"cidr": "nowhere"}, "192.0.2.0/24"], [here], True),
+        ([{"cidr": "nowhere"}, right], [right], True),
+        ([], [], False),
+    ):
+        result = await BackupService(session).import_config(
+            _fsdn({"sites": [{"id": str(site.id), "city": "Bern", "subnets": theirs}]}),
+            dry_run=False,
+            overwrite_existing=True,
+            organization_id=organization_id,
+        )
+        assert result["success"] is True, result
+        site = await session.get(Site, site.id, populate_existing=True)
+        assert (site.subnets, site.city) == (then, "Bern")
+        assert ("subnets" in result["message"]) is named, result
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["config", "mappings"])
+async def test_import_leaves_out_settings_that_are_none(import_database, whole: bool) -> None:
+    """E1081: a mapping or a mode that is no text went into ``config``, and the list of
+    controllers ended in an error 500."""
+    from app.models import Controller
+    from app.schemas.core import ControllerResponse
+
+    session, organization_id = import_database
+    ids = [uuid.uuid4() for _ in range(3)]
+    payload = _records(*ids)
+    controller = {**payload["controllers"][0], "status": "connected", "port": 8043}
+    mappings = {"up-main": str(ids[0]), "up-odd": 7, "up-list": [str(ids[0])]}
+    wrong = {"connection_mode": ["cloud"], "site_mappings": mappings, "site": "default"}
+    controller |= {"config": wrong} if whole else {"site_mappings": mappings}
+    payload = {"sites": payload["sites"], "controllers": [controller]}
+    result = await BackupService(session).import_config(
+        _fsdn(payload), dry_run=False, organization_id=organization_id
+    )
+    assert result["success"] is True, result
+    row = await session.get(Controller, ids[1], populate_existing=True)
+    assert row.config == {
+        "site_mappings": {"up-main": str(ids[0])},
+        **({"site": "default"} if whole else {}),
+    }
+    assert "site_mappings" in result["message"]
+    assert ("connection_mode" in result["message"]) is whole
+
+    # Over the controller that is here, its own values stay.
+    row.config = {**row.config, "connection_mode": "local"}
+    await session.commit()
+    controller["config"] = {"connection_mode": 5, "site_mappings": "all", "site": "second"}
+    result = await BackupService(session).import_config(
+        _fsdn(payload), dry_run=False, overwrite_existing=True, organization_id=organization_id
+    )
+    assert result["success"] is True, result
+    row = await session.get(Controller, ids[1], populate_existing=True)
+    assert (row.connection_mode, row.site_mappings) == ("local", {"up-main": str(ids[0])})
+    assert ControllerResponse.model_validate(row).config["site"] == "second"
+
+
+@pytest.mark.parametrize(
+    "config", [{"connection_mode": 5}, {"site_mappings": ["x"]}, None], ids=str
+)
+def test_a_controller_with_such_settings_is_shown(config: Any) -> None:
+    """E1081: one that came in before this, or was written to the database, is one line of the
+    list, and not an error for all of it."""
+    from app.models import Controller
+    from app.schemas.core import ControllerResponse
+
+    now = datetime.now(UTC)
+    row = Controller(
+        id=uuid.uuid4(),
+        site_id=uuid.uuid4(),
+        name="Odd",
+        controller_type="omada",
+        host="192.0.2.9",
+        port=443,
+        use_ssl=True,
+        verify_ssl=True,
+        status="connected",
+        sync_enabled=True,
+        sync_interval_seconds=600,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+        config=config if config is not None else {"site_mappings": {"a": 7, "b": "here"}},
+    )
+    shown = ControllerResponse.model_validate(row)
+    assert shown.connection_mode == "local"
+    assert shown.site_mappings == ({"b": "here"} if config is None else {})
+
+
+async def test_import_names_a_controller_of_an_unknown_type(import_database) -> None:
+    """E1081: it came in as it does now, but then the list of controllers did not open, so
+    nobody could remove it."""
+    from app.models import Controller, Device
+    from app.schemas.core import ControllerResponse
+
+    session, organization_id = import_database
+    ids = [uuid.uuid4() for _ in range(3)]
+    payload = _records(*ids)
+    payload["controllers"][0]["controller_type"] = "abacus"
+    result = await BackupService(session).import_config(
+        _fsdn(payload), dry_run=False, organization_id=organization_id
+    )
+    assert result["success"] is True, result
+    controller = await session.get(Controller, ids[1], populate_existing=True)
+    assert ControllerResponse.model_validate(controller).controller_type == "abacus"
+    assert (await session.get(Device, ids[2])).controller_id == ids[1]
+    assert "controller_type" in result["message"]
+
+
+async def test_import_of_right_values_says_nothing_of_them(import_database) -> None:
+    session, organization_id = import_database
+    site = {"id": str(uuid.uuid4()), "name": "HQ", "slug": uuid.uuid4().hex, "city": "Bern"}
+    site |= {"time_format": "12h", "subnets": [{"cidr": "192.0.2.0/24"}], "timezone": "UTC"}
+    result = await BackupService(session).import_config(
+        _fsdn({"sites": [site]}), dry_run=True, organization_id=organization_id
+    )
+    assert result["success"] is True, result
+    assert "accept" not in result["message"] and "correction" not in result["message"]

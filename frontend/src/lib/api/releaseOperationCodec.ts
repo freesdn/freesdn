@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /** PRIVATE runtime contracts, not generated OpenAPI types or authority grants. */
+import { sha256 as sha256Bytes } from '@noble/hashes/sha2.js';
 import { z } from 'zod';
 import type { ReleaseCommandAction } from './releaseOperationTransport';
 
@@ -156,8 +157,10 @@ export function decodeReleaseIntent(raw: string): ReleaseIntentDocument {
   return freeze(parse(intentSchema, parseWire(raw, 307200)));
 }
 async function sha256(raw: string): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', encoder.encode(raw));
-  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  const bytes = encoder.encode(raw);
+  // The browser has crypto.subtle only over HTTPS and on localhost; a default install is opened over plain http.
+  const hash = crypto.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)) : sha256Bytes(bytes);
+  return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 export async function releaseIntentCommitment(document: ReleaseIntentDocument): Promise<string> {
   // Revalidate even structurally forged TypeScript values; no caller can pass a

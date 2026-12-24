@@ -31,6 +31,7 @@
       "offline": "Offline: pending changes load once the connection is back"
     },
     "list": {
+      "noSite": "No site is picked: only the changes of the controller itself are listed. Pick a site to see its changes too.",
       "countOne": "{{count}} change",
       "countOther": "{{count}} changes",
       "gateNote": "Apply is refused while read-only mode is on. Read-only mode is switched in Settings; ADAPTER_READ_ONLY=true in the server environment always wins and cannot be lifted there.",

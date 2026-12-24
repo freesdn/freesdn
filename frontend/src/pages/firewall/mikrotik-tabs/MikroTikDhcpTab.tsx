@@ -54,6 +54,9 @@ import { IpInput, MacInput, isValidIp, isValidMac } from './_shared';
 import { flagOn } from '@/lib/vendorFlag';
 import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 
+import { formatUnit } from '@/lib/duration';
+import { ListCut } from './_shared/ListCut';
+import { RowStepsFoot, useRowSteps } from './_shared/RowSteps';
 import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikDhcpTabProps {
   controllerId: string;
@@ -145,6 +148,9 @@ function asStr(value: unknown): string {
 type DeleteTarget =
   | { kind: 'server'; row: MikroTikDHCPServer }
   | { kind: 'static'; row: MikroTikDHCPLease };
+
+/** RouterOS's default is "after-2sec-delay": the server does answer for the whole network, a little later. */
+const authoritativeAfter = (value: unknown) => Number(/^after-(\d+)sec-delay$/.exec(String(value ?? ''))?.[1] ?? 0);
 
 export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTikDhcpTabProps) {
   const { t } = useTranslation('firewall');
@@ -406,6 +412,9 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
     else deleteStaticMut.mutate(id);
   }
 
+  const dynamicSteps = useRowSteps(dynamicLeases);
+  const staticSteps = useRowSteps(staticLeases);
+
   if (servers.isLoading && leases.isLoading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -509,10 +518,12 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                         <td className="px-3 py-2">{asStr(row['address-pool'])}</td>
                         <td className="px-3 py-2">{asStr(row['lease-time'])}</td>
                         <td className="px-3 py-2">
-                          <Badge variant={flagOn(row.authoritative) ? 'default' : 'secondary'}>
-                            {flagOn(row.authoritative)
-                              ? t('MikroTikDhcpTab.common.yes')
-                              : t('MikroTikDhcpTab.common.no')}
+                          <Badge variant={flagOn(row.authoritative) || authoritativeAfter(row.authoritative) ? 'default' : 'secondary'}>
+                            {authoritativeAfter(row.authoritative)
+                              ? t('MikroTikDhcpTab.common.after', { time: formatUnit(authoritativeAfter(row.authoritative), 'second') })
+                              : flagOn(row.authoritative)
+                                ? t('MikroTikDhcpTab.common.yes')
+                                : t('MikroTikDhcpTab.common.no')}
                           </Badge>
                         </td>
                         <td className="px-3 py-2">
@@ -564,6 +575,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <ListCut list={leases.data?.data} />
           {leases.isError ? (
             <ErrorState
               message={getApiErrorMessage(leases.error, t('MikroTikDhcpTab.leases.loadError'))}
@@ -590,7 +602,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                   </tr>
                 </thead>
                 <tbody>
-                  {dynamicLeases.map((row) => {
+                  {dynamicSteps.rows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
                     return (
                       <tr key={id || Math.random()} className="border-b last:border-0">
@@ -629,6 +641,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={dynamicSteps} />
               </table>
             </div>
           )}
@@ -672,7 +685,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                   </tr>
                 </thead>
                 <tbody>
-                  {staticLeases.map((row) => {
+                  {staticSteps.rows.map((row) => {
                     const id = (row['.id'] as string | undefined) ?? '';
                     const staticLabel =
                       asStr(row.address) !== '-'
@@ -715,6 +728,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={staticSteps} />
               </table>
             </div>
           )}

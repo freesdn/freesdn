@@ -26,7 +26,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.apply_context import (
@@ -46,6 +46,7 @@ from app.core.device_slot import host_slot_key, normalize_host
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
 from app.core.owned_child import owned_child_command
 from app.core.url_host import url_host
+from app.modules.cameras.host_guard import CameraHostRefused, refuse_a_public_camera_host
 from app.services.site_contents import hold_live_site
 
 logger = logging.getLogger(__name__)
@@ -753,6 +754,39 @@ def camera_web_port(camera: Any, nvr: Any | None, vendor: str | None = None) -> 
     return int(getattr(camera, "port", None) or 80)
 
 
+def recorder_adapter_vendor(nvr: Any | None) -> str | None:
+    """The vendor whose adapter a recorder is asked with; None when its row names none.
+
+    Any spelling with Hikvision's name in it is Hikvision's (E1198). The device type is not
+    looked at: "hikvision" is also the type of every recorder saved without one, so a
+    recorder without a vendor may well be an ONVIF one.
+    """
+    vendor = str(getattr(nvr, "vendor", None) or "").strip()
+    return "hikvision" if "hikvision" in vendor.lower() else vendor or None
+
+
+#: Makers under whose name Hikvision's recorders are sold as well.
+_ALSO_HIKVISION = frozenset({"hikvision", "annke", "honeywell", "lorex"})
+
+
+def polled_over_isapi(nvr: Any) -> bool:
+    """Whether the periodic tasks read a recorder, which they do over Hikvision's API only.
+
+    Its type says so, or says nothing. "hikvision" is also the type of a recorder saved
+    without one, so one that names a maker FreeSDN knows for another API is left out. Any
+    other name is read: many recorders under another name are Hikvision's (E1198).
+    """
+    from app.adapters.onvif.discovery import _KNOWN_VENDORS
+
+    if str(getattr(nvr, "device_type", None) or "hikvision").strip().lower() != "hikvision":
+        return False
+    others = ({maker.lower() for maker in _KNOWN_VENDORS} - _ALSO_HIKVISION) | {"unifi"}
+    vendor = str(getattr(nvr, "vendor", None) or "").lower()
+    return not any(
+        re.search(rf"(?<![a-z0-9]){re.escape(maker)}(?![a-z0-9])", vendor) for maker in others
+    )
+
+
 # =============================================================================
 # Stream Service
 # =============================================================================
@@ -931,7 +965,7 @@ class StreamService:
         password = decrypt_credential(password_enc)
         channel = camera.channel_id or 1
 
-        vendor = getattr(nvr, "vendor", None) or getattr(camera, "vendor", None) or "onvif"
+        vendor = recorder_adapter_vendor(nvr) or getattr(camera, "vendor", None) or "onvif"
         adapter = self._create_camera_adapter(
             host=host,
             port=port,
@@ -1283,7 +1317,7 @@ class RecordingService:
 
         password = decrypt_credential(password_enc)
         channel = camera.channel_id or 1
-        vendor = getattr(nvr, "vendor", None) or getattr(camera, "vendor", None) or "onvif"
+        vendor = recorder_adapter_vendor(nvr) or getattr(camera, "vendor", None) or "onvif"
 
         adapter = StreamService._create_camera_adapter(
             host=host,
@@ -1506,7 +1540,7 @@ class NVRService:
                     )
 
                     try:
-                        _validate_host_not_ssrf(str(value))
+                        await asyncio.to_thread(_validate_host_not_ssrf, str(value))
                     except ValueError as exc:
                         raise CameraError(str(exc)) from exc
                 setattr(nvr, key, value)
@@ -2384,14 +2418,16 @@ class NVRDiscoveryService:
         ``update_nvr`` PATCH path uses BEFORE any outbound connect. Private
         RFC1918 ranges stay allowed by design (cameras/NVRs live on the LAN);
         only loopback/metadata/link-local are blocked, so legitimate device
-        connections are unaffected.
+        connections are unaffected. A public address is refused too
+        (CameraHostRefused): the login is sent to none, typed or stored (E791).
         """
         from app.modules.cameras.schemas import _validate_host_not_ssrf
 
         try:
-            _validate_host_not_ssrf(str(host))
+            await asyncio.to_thread(_validate_host_not_ssrf, str(host))
         except ValueError as exc:
             raise CameraError(str(exc)) from exc
+        await asyncio.to_thread(refuse_a_public_camera_host, host)
 
         v = (vendor or "").lower().strip()
         if v == "hikvision":
@@ -2403,7 +2439,10 @@ class NVRDiscoveryService:
 
         last_exc: Exception | None = None
         for vend in order:
-            adapter = self._create_adapter(host, port, username, password, vendor=vend)
+            # In a thread: every adapter looks the name it is made for up (E830).
+            adapter = await asyncio.to_thread(
+                self._create_adapter, host, port, username, password, vendor=vend
+            )
             if not ask_addresses:
                 adapter.asks_addresses = False
             try:
@@ -2474,6 +2513,8 @@ class NVRDiscoveryService:
             return {"success": False, "error": "Authentication failed — check username/password"}
         except AdapterConnectionError:
             return {"success": False, "error": "Cannot reach device — check host and port"}
+        except CameraHostRefused:
+            raise
         except Exception as exc:
             logger.error("NVR test connection failed: %s", exc)
             return {"success": False, "error": "Connection failed"}
@@ -2588,6 +2629,7 @@ class NVRDiscoveryService:
             storage = await adapter.get_storage_info()
             if not isinstance(storage, dict):
                 storage = {}
+            storage.pop("unsupported", None)  # for the storage read's own 501
 
             # Determine device type: if no NVR device found and we have
             # camera devices, the target is a standalone camera, not an NVR.
@@ -3301,6 +3343,41 @@ async def group_cameras(session: AsyncSession, group_id: UUID) -> dict[UUID, UUI
     return covered
 
 
+async def group_members(session: AsyncSession, group_id: UUID) -> dict[UUID, UUID]:
+    """Every camera in a group and its site, the deleted ones too: the group's grants go on
+    deciding who sees what those recorded, so who deletes the group answers for them as
+    well (E852). One that was deleted on a recorder is at the recorder's site."""
+    from app.modules.cameras.models import NVR, Camera, CameraGroupMember
+
+    site = case(
+        (Camera.deleted_at.is_(None), Camera.site_id),
+        else_=func.coalesce(NVR.site_id, Camera.site_id),
+    )
+    rows = await session.execute(
+        select(Camera.id, site)
+        .join(CameraGroupMember, CameraGroupMember.camera_id == Camera.id)
+        .outerjoin(NVR, and_(NVR.id == Camera.nvr_id, NVR.deleted_at.is_(None)))
+        .where(CameraGroupMember.group_id == group_id)
+    )
+    return dict(rows.tuples().all())
+
+
+async def group_sites(session: AsyncSession, group_id: UUID) -> set[UUID]:
+    """The sites of the cameras in a group now, or of its last ones when all are deleted:
+    who has them takes a grant on the group away. A camera that may come back at another
+    site does not keep it."""
+    from app.modules.cameras.models import Camera, CameraGroupMember
+
+    rows = await session.execute(
+        select(Camera.site_id, Camera.deleted_at)
+        .join(CameraGroupMember, CameraGroupMember.camera_id == Camera.id)
+        .where(CameraGroupMember.group_id == group_id)
+    )
+    members = rows.tuples().all()
+    now = {site for site, deleted_at in members if deleted_at is None}
+    return now or {site for site, _ in members}
+
+
 class CameraAccessService:
     """
     Per-camera / per-group access grant management.
@@ -3321,10 +3398,14 @@ class CameraAccessService:
         *,
         camera_id: UUID | None = None,
         user_id: UUID | None = None,
+        accessible_site_ids: set[UUID] | list[UUID] | None = None,
     ) -> list[Any]:
-        """List access grants, optionally filtered by camera or user."""
+        """List access grants, optionally filtered by camera or user.
+
+        ``accessible_site_ids``: when non-None (site-limited caller), only the grants on a
+        camera in these sites, or on a group with one: they say who sees those cameras."""
         from app.models.core import User
-        from app.modules.cameras.models import CameraAccessGrant
+        from app.modules.cameras.models import Camera, CameraAccessGrant, CameraGroupMember
 
         q = (
             select(CameraAccessGrant, User.email, User.full_name)
@@ -3335,6 +3416,23 @@ class CameraAccessService:
             q = q.where(CameraAccessGrant.camera_id == camera_id)
         if user_id:
             q = q.where(CameraAccessGrant.user_id == user_id)
+        if accessible_site_ids is not None:
+            # A deleted camera counts for its own grants: they go on deciding who sees its
+            # recordings. Not for a group's: the group shows this caller nothing of it.
+            # freesdn:include-deleted
+            reached = select(Camera.id).where(Camera.site_id.in_(list(accessible_site_ids)))
+            q = q.where(
+                or_(
+                    CameraAccessGrant.camera_id.in_(reached),
+                    CameraAccessGrant.group_id.in_(
+                        select(CameraGroupMember.group_id).where(
+                            CameraGroupMember.camera_id.in_(
+                                reached.where(Camera.deleted_at.is_(None))
+                            )
+                        )
+                    ),
+                )
+            )
         q = q.order_by(CameraAccessGrant.created_at.desc()).limit(500)
 
         result = await self.db.execute(q)
@@ -3412,25 +3510,14 @@ class CameraAccessService:
         review of 26.11.3: group grants were allowed outright). ``None``
         means a caller who is not site-limited.
 
-        ``to_revoke``: a grant is taken away by who has the sites of the
-        cameras in the group now, or of its last ones when all are deleted.
-        A camera that may come back at another site does not keep it.
+        ``to_revoke``: a grant is taken away by who has its ``group_sites``.
         """
         if accessible_site_ids is None:
             return True
         if group_id is None:
             return False
-        from app.modules.cameras.models import Camera, CameraGroupMember
-
         if to_revoke:
-            rows = await self.db.execute(
-                select(Camera.site_id, Camera.deleted_at)
-                .join(CameraGroupMember, CameraGroupMember.camera_id == Camera.id)
-                .where(CameraGroupMember.group_id == group_id)
-            )
-            members = rows.tuples().all()
-            now = {site for site, deleted_at in members if deleted_at is None}
-            sites = now or {site for site, _ in members}
+            sites = await group_sites(self.db, group_id)
         else:
             sites = set((await group_cameras(self.db, group_id)).values())
         return bool(sites) and sites <= set(accessible_site_ids)
@@ -4478,11 +4565,11 @@ class AudioService:
         channel = camera.channel_id or 1
 
         adapter = StreamService._create_camera_adapter(
-            host=host,
+            host=await _checked_camera_address(host),
             port=port,
             username=username,
             password=password,
-            vendor=getattr(nvr, "vendor", None) or getattr(camera, "vendor", None),
+            vendor=recorder_adapter_vendor(nvr) or getattr(camera, "vendor", None),
         )
         await adapter.connect()
         return camera, adapter, channel
@@ -4650,11 +4737,11 @@ class ThermalService:
         channel = camera.channel_id or 1
 
         adapter = StreamService._create_camera_adapter(
-            host=host,
+            host=await _checked_camera_address(host),
             port=port,
             username=username,
             password=password,
-            vendor=getattr(nvr, "vendor", None) or getattr(camera, "vendor", None),
+            vendor=recorder_adapter_vendor(nvr) or getattr(camera, "vendor", None),
         )
         try:
             await adapter.connect()
@@ -4735,11 +4822,11 @@ class ThermalService:
         channel = camera.channel_id or 1
 
         adapter = StreamService._create_camera_adapter(
-            host=host,
+            host=await _checked_camera_address(host),
             port=port,
             username=username,
             password=password,
-            vendor=getattr(nvr, "vendor", None) or getattr(camera, "vendor", None),
+            vendor=recorder_adapter_vendor(nvr) or getattr(camera, "vendor", None),
         )
         try:
             await adapter.connect()

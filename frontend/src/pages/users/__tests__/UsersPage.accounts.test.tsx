@@ -49,7 +49,7 @@ beforeEach(() => {
       const items = USERS.slice((page - 1) * per_page, page * per_page);
       return reply({ items, total: USERS.length, page, per_page, pages: Math.ceil(USERS.length / per_page) });
     }
-    if (path === '/organizations') return reply({ items: [{ id: ORG, name: 'Acme' }], total: 1 });
+    if (path === '/organizations') return reply({ items: [{ id: ORG, name: 'Acme' }, { id: 'closed', name: 'Closed', is_active: false }], total: 2 });
     return reply({ items: [], total: 0 });
   };
 });
@@ -89,6 +89,37 @@ describe('edit user', () => {
     await user.click(within(dialog).getByRole('button', { name: /^Save/ }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(writes).toEqual([]);
+  });
+});
+
+describe('an account without an organization', () => {
+  beforeEach(() => USERS.push(account('eve', 'Eve New', { organization_id: null, role: 'viewer' }), account('root', 'Root', { organization_id: null, role: 'super_admin' })));
+
+  it('is marked, and a super admin gives it one that is not switched off', async () => {
+    signIn('me', 'super_admin');
+    const user = userEvent.setup();
+    renderWithProviders(<UsersPage />);
+    // A super admin works for all organizations: not marked.
+    expect(await screen.findAllByText('No organization, sees nothing')).toHaveLength(1);
+    const dialog = await editFormOf(user, 'eve');
+    expect(within(dialog).getByText(/belongs to no organization yet/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('combobox', { name: 'Organization' }));
+    const acme = await screen.findByRole('option', { name: 'Acme' });
+    expect(screen.queryByRole('option', { name: 'Closed' })).toBeNull();
+    await user.click(acme);
+    await user.click(within(dialog).getByRole('button', { name: /^Save/ }));
+    await waitFor(() => expect(writes).toEqual([{ method: 'patch', path: '/users/eve', body: { organization_id: ORG } }]));
+  });
+
+  it('has the choice only while it has none, and only for a super admin', async () => {
+    signIn('me', 'super_admin');
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<UsersPage />);
+    expect(within(await editFormOf(user, 'ana')).queryByRole('combobox', { name: 'Organization' })).toBeNull();
+    unmount();
+    signIn('me', 'org_admin');
+    renderWithProviders(<UsersPage />);
+    expect(within(await editFormOf(user, 'eve')).queryByRole('combobox', { name: 'Organization' })).toBeNull();
   });
 });
 

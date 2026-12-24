@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { PortForwardFormDialog, SourceNATFormDialog, StaticRouteFormDialog } from '../GatewayResourceDialogs';
 import { routeEnabled, rowWriteId, sourceNatChanges, sourceNatFormFromRow, staticRouteChanges, staticRouteFormFromRow } from '../gateway-tabs/gatewayRowForms';
 import { renderWithProviders } from '@/test-utils';
@@ -80,9 +81,23 @@ describe('edit dialogs', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'NAT target (IP)' }), { target: { value: '203.0.113.11' } });
     fireEvent.click(update);
     await waitFor(() => expect(api.updateSourceNATRule).toHaveBeenCalledTimes(1));
-    expect(api.updateSourceNATRule).toHaveBeenCalledWith(GW, opnSnat.uuid, { target: '203.0.113.11', opened: opnSnat });
+    expect(api.updateSourceNATRule).toHaveBeenCalledWith(GW, opnSnat.uuid, { target: '203.0.113.11', opened: opnSnat }, false);
     expect(vi.mocked(api.updateSourceNATRule).mock.calls[0][2].opened).toBe(opnSnat);
     expect(api.createSourceNATRule).not.toHaveBeenCalled();
+  });
+
+  it('asks when nothing could put the source NAT change back, and sends it again after a yes', async () => {
+    vi.mocked(api.updateSourceNATRule).mockRejectedValueOnce(new AxiosError('x', 'ERR_BAD_REQUEST', undefined, {}, {
+      status: 409, statusText: 'Conflict', headers: {}, config: {} as InternalAxiosRequestConfig,
+      data: { error: { code: 409, type: 'confirmation_required', message: 'Nothing could put this change back.' } },
+    }));
+    renderWithProviders(<SourceNATFormDialog open onOpenChange={close} gatewayId={GW} item={opnSnat} />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'NAT target (IP)' }), { target: { value: '203.0.113.11' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('Nothing could put this change back.');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await waitFor(() => expect(api.updateSourceNATRule).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.updateSourceNATRule).mock.calls.map((call) => call[3])).toEqual([false, true]);
   });
 
   it('turns off an OPNsense static route', async () => {

@@ -101,7 +101,7 @@ def _adapter(rows: list[dict[str, Any]], *, ok: bool = True, **extra: Any) -> An
     return SimpleNamespace(
         get_vpn_status=AsyncMock(return_value=SimpleNamespace(success=True, data={})),
         get_wireguard_servers=AsyncMock(return_value=servers),
-        close=AsyncMock(),
+        disconnect=AsyncMock(),
         **extra,
     )
 

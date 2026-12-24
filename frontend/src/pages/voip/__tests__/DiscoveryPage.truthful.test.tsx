@@ -108,3 +108,16 @@ describe('the results of a scan', () => {
     expect(within(dialog).queryByText('Onboard')).not.toBeInTheDocument();
   });
 });
+
+it('shows what a scan found by its end, when its results were opened while it ran', async () => {
+  const user = userEvent.setup();
+  const found = (n: number) => ({ ip: `10.10.30.${n}`, mac: `02:0b:82:00:00:${n}`, vendor: 'grandstream', model: 'GRP2614', methods: ['http'], is_new: true });
+  list = [scan({ status: 'running', completed_at: null })];
+  detail = () => scan({ status: 'running', completed_at: null, results: [found(77)] });
+  renderWithProviders(<DiscoveryPage />);
+  await user.click(await screen.findByRole('button', { name: 'Results' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText('10.10.30.77')).toBeInTheDocument();
+  detail = () => scan({ results: [found(77), found(78)] });
+  expect(await within(dialog).findByText('10.10.30.78', undefined, { timeout: 9_000 })).toBeInTheDocument();
+}, 30_000);

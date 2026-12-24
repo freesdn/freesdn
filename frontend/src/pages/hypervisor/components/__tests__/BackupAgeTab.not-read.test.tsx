@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * One backup storage that does not answer leaves every guest without a recent backup at "Unknown". The server names it;
+ * the page only said that "some" storage could not be read.
+ */
+import { beforeEach, expect, it, vi } from 'vitest';
+import { screen } from '@testing-library/react';
+import { renderWithProviders } from '@/test-utils';
+import { BackupAgeTab } from '../BackupAgeTab';
+
+const api = vi.hoisted(() => ({ getBackupAgeReport: vi.fn(), getStorage: vi.fn() }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<object>()), hypervisorApi: api }));
+
+const report = (over: object) => ({
+  data: {
+    threshold_hours: 24, total_vms: 1, backed_up: 0, fresh: 0, stale: 0, never_backed_up: 0, unknown: 1,
+    vms: [{ vmid: 101, name: 'web', node: 'pve1', last_backup_time: null, age_hours: null, is_stale: null, status: 'unknown' }],
+    ...over,
+  },
+});
+const REASON = 'Backup inventory read failed';
+beforeEach(() => { api.getStorage.mockResolvedValue({ data: [] }); });
+const page = () => renderWithProviders(<BackupAgeTab controllerId="c1" nodes={[{ node: 'pve1' }] as never} />);
+
+it('names the storage and nodes that could not be read, each once', async () => {
+  api.getBackupAgeReport.mockResolvedValue(report({
+    complete: false,
+    read_failures: [
+      { node: 'pve1', storage: 'nas-backup', reason: REASON }, { node: 'pve1', storage: 'nas-backup', reason: REASON },
+      { node: 'pve2', storage: null, reason: REASON }, { node: 'cluster', storage: null, reason: REASON },
+    ],
+  }));
+  page();
+  expect(await screen.findByText('Could not be read: nas-backup on pve1, pve2, the list of nodes')).toBeInTheDocument();
+});
+
+it('says nothing of it when everything was read', async () => {
+  api.getBackupAgeReport.mockResolvedValue(report({ complete: true, read_failures: [] }));
+  page();
+  expect(await screen.findByText('web')).toBeInTheDocument();
+  expect(screen.queryByText(/could not be read/i)).not.toBeInTheDocument();
+});

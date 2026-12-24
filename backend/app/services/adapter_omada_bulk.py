@@ -16,12 +16,11 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import update
 
 from app.core.site_access import assert_site_access_for_request
 from app.models.devices import Device, device_mac, device_mac_column
 from app.services.adapter_base import GatewayServiceBase
-from app.services.ztp import note_forgotten
+from app.services.ztp import note_adopted, note_forgotten
 
 # (feature, operation) → client method name
 _APPLY: dict[tuple[str, str], str] = {
@@ -108,11 +107,7 @@ class GatewayBulkService(GatewayServiceBase):
                     await note_forgotten(self.db, *named)
                 elif c.feature == "bulk.device.adopt":
                     # A user's word on them, after which a rule may, too (``unwanted_since``).
-                    await self.db.execute(
-                        update(Device)
-                        .where(Device.deleted_at.is_(None), *named)
-                        .values(adopted_at=datetime.now(UTC))
-                    )
+                    await note_adopted(self.db, *named)
                 return result
 
             if c.feature == "bulk.device.locate":

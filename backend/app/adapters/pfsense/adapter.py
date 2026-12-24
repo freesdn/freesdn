@@ -42,23 +42,37 @@ from app.adapters.pfsense import gateway_reads, refs
 from app.adapters.pfsense.client import (
     PfSenseAPIError,
     PfSenseClient,
+    PfSenseOtherObjectError,
     PfSenseUnreadableWriteError,
 )
 from app.adapters.pfsense.gateway_health import gateway_health
 from app.adapters.validation import validate_id
 from app.adapters.vlan_tag import vlan_tag
+from app.adapters.wireguard_in_place import (
+    HalfWrittenError,
+    HeldSide,
+    OwnSideError,
+    SideBefore,
+    SideInPlace,
+    key_before,
+    networks,
+    one_tunnel,
+    own_peer,
+)
 from app.adapters.wireguard_link import (
+    KEY_LOST,
     UNSETTLED_SIDE,
     TunnelSide,
     TunnelSideError,
     is_tunnel_side,
+    peer_elsewhere,
     push_unsettled,
     removal_unsettled,
     replaced_note,
     side_name,
     tunnel_side,
 )
-from app.core.redaction import redact_secrets
+from app.core.redaction import note_sent_secret, redact_secrets
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import exception_text
 
@@ -288,6 +302,14 @@ def _ping_figures(output: str) -> dict[str, Any]:
     }
 
 
+def _tunnels_of(rows: dict[str, list[dict[str, Any]]], name: str) -> list[str]:
+    """The WireGuard tunnels that the peers described ``name`` are on. A peer stays on the
+    tunnel's device (``tun``) when the tunnel is renamed."""
+    tuns = {row.get("tun") for row in rows["peer"] if row["descr"] == name}
+    there = [row for row in rows["tunnel"] if row.get("name") and row["name"] in tuns]
+    return [f"{row['name']} {row['descr']}".strip() for row in there]
+
+
 def _described(rows: list[dict[str, Any]], what: str) -> list[dict[str, Any]]:
     """A WireGuard listing a removal relies on: each row with the name (``descr``)
     it is recognised by."""
@@ -326,7 +348,32 @@ def _removed_as_read(kind: str, answer: Any, row: dict[str, Any]) -> None:
     )
 
 
-class PfSenseAdapter(BaseAdapter):
+def _side_peer_body(side: TunnelSide, device: str) -> dict[str, Any]:
+    """The other side of a site-to-site tunnel as a peer on the tunnel ``device``."""
+    return {
+        "enabled": True,
+        "tun": device,
+        "descr": side.name,
+        "publickey": side.peer_public_key,
+        "endpoint": side.peer_host or None,
+        "port": side.peer_port or None,
+        "persistentkeepalive": side.keepalive,
+        "allowedips": [
+            {"address": net.split("/")[0], "mask": int(net.split("/")[1])} for net in side.networks
+        ],
+    }
+
+
+#: The port pfSense gives a peer's endpoint without one.
+_WG_PORT = "51820"
+
+
+def _allowed_ips(rows: Any) -> list[dict[str, Any]]:
+    """A peer's allowed addresses as pfREST takes them back, without its list positions."""
+    return [{k: row[k] for k in ("address", "mask", "descr") if k in row} for row in rows or []]
+
+
+class PfSenseAdapter(SideInPlace, BaseAdapter):
     """
     Adapter for pfSense firewalls and routers (REST API package v2).
 
@@ -431,6 +478,7 @@ class PfSenseAdapter(BaseAdapter):
         # is unaffected. Default False = direct routes refused. The diagnostic
         # read-POST (ping) keeps force=True (it is a read).
         self._direct_write_force = bool(kwargs.pop("direct_write_force", False))
+        self._sides_before: dict[str, SideBefore] = {}
         # Credential selectors are consumed here, never kept in self.config.
         api_key = kwargs.pop("api_key", None)
         kwargs.pop("api_secret", None)  # v2 keys have no secret
@@ -1392,7 +1440,10 @@ class PfSenseAdapter(BaseAdapter):
     async def push_vpn_config(self, device_id: str, config: dict[str, Any]) -> AdapterResult:
         """One side of a site-to-site WireGuard tunnel (``app.adapters.wireguard_link``)
         as a tunnel and a peer on it, both described ``s2s-<mark>`` so
-        ``remove_vpn_config`` finds them; a refused peer removes its tunnel again.
+        ``remove_vpn_config`` finds them; a refused peer removes its tunnel again. A side
+        an earlier push made for the same tunnel (new keys from generate-keys, or a retry)
+        is changed in place (:meth:`_change_side`): it was deleted and made new at every
+        push, and an interface assigned to the tunnel lost it (E1065).
 
         The ``pfSense-pkg-WireGuard`` package must be installed and switched on (VPN >
         WireGuard > Settings): FreeSDN installs and switches nothing. The tunnel comes
@@ -1413,6 +1464,7 @@ class PfSenseAdapter(BaseAdapter):
                 f"{exception_text(exc)}, so nothing was pushed", error_code="INVALID_CONFIG"
             )
         force = self._direct_write_force
+        self._sides_before.pop(side.name, None)
         replaced: list[str] = []
         replace_done = False  # the earlier side, if any, is gone in full
         made = False  # part of this side is on the box and was not removed again
@@ -1433,9 +1485,14 @@ class PfSenseAdapter(BaseAdapter):
                     "VPN > WireGuard > Settings in pfSense first.",
                     error_code="WIREGUARD_PUSH_FAILED",
                 )
-            # An earlier push of this tunnel side (new keys from generate-keys, or a
-            # retry) goes first: its tunnel would hold the same listen port.
-            await self._remove_wireguard_side(side.name, force, replaced)
+            rows = await self._side_rows()
+            held = await self._held_side(side, rows)
+            if held is not None:
+                return await self._change_side(held, side)
+            if any(row["descr"] == side.name for row in rows["peer"]):
+                # An earlier push's peer left without its tunnel: pfSense gives it to the
+                # next tunnel made under the same device name.
+                await self._remove_wireguard_side(side.name, force, replaced)
             replace_done = True
             tunnel = await self._api.add_wireguard_tunnel(
                 {
@@ -1460,22 +1517,7 @@ class PfSenseAdapter(BaseAdapter):
                     "be on the box, check this pfSense"
                 )
             try:
-                await self._api.add_wireguard_peer(
-                    {
-                        "enabled": True,
-                        "tun": device,
-                        "descr": side.name,
-                        "publickey": side.peer_public_key,
-                        "endpoint": side.peer_host or None,
-                        "port": side.peer_port or None,
-                        "persistentkeepalive": side.keepalive,
-                        "allowedips": [
-                            {"address": net.split("/")[0], "mask": int(net.split("/")[1])}
-                            for net in side.networks
-                        ],
-                    },
-                    force=force,
-                )
+                await self._api.add_wireguard_peer(_side_peer_body(side, device), force=force)
             except Exception:
                 try:
                     # The tunnel this push made goes again, by the name the box gave
@@ -1495,6 +1537,8 @@ class PfSenseAdapter(BaseAdapter):
             await self._api.apply_wireguard_changes(force=force)
         except AdapterReadOnlyError as exc:
             return _failure(exc)
+        except OwnSideError as exc:
+            return AdapterResult.fail(exception_text(exc), error_code="CONFLICT")
         except Exception as exc:
             logger.exception("pfSense %s: WireGuard tunnel push failed", self.host)
             failure = f"pfSense did not take the tunnel ({failure_name(exc)})"
@@ -1523,16 +1567,179 @@ class PfSenseAdapter(BaseAdapter):
             if unsure or lost:
                 return AdapterResult.fail(failure + UNSETTLED_SIDE, error_code=OUTCOME_UNKNOWN)
             return _failure(exc, failure)
+        self._sides_before[side.name] = SideBefore(side, device, side.peer_public_key, made=True)
+        done = f"configured on {device}" + (
+            ", replacing the side pushed before" if replaced else ""
+        )
+        return self._side_pushed(side, device, side.peer_public_key, done, replaced)
+
+    # How pfSense holds a side, for :class:`SideInPlace`: the tunnel by its device
+    # (``tun_wg0``) and a peer on it by its public key, as pfREST's ids are list
+    # positions; each write finds its row in a fresh list and checks the row pfSense
+    # says it changed. pfREST lists no private and no preshared key: a push that changed
+    # the side's own key cannot be undone, and its undo says so.
+
+    _side_box = "pfSense"
+    _side_key = "privatekey"
+
+    async def _side_rows(self) -> dict[str, list[dict[str, Any]]]:
+        """Every WireGuard peer and tunnel pfSense lists."""
+        return {
+            kind: _described(await getattr(self._api, f"get_wireguard_{kind}s")(strict=True), kind)
+            for kind in ("peer", "tunnel")
+        }
+
+    async def _held_side(
+        self, side: TunnelSide, rows: dict[str, list[dict[str, Any]]] | None = None
+    ) -> HeldSide | None:
+        rows = rows or await self._side_rows()
+        tunnel = one_tunnel("pfSense", rows["tunnel"], side, label="descr")
+        if tunnel is None:
+            if places := _tunnels_of(rows, side.name):
+                raise OwnSideError(peer_elsewhere("pfSense", side.name, places))
+            return None
+        device = str(tunnel.get("name") or "")
+        if not device.strip():
+            raise PfSenseAPIError("pfSense listed a WireGuard tunnel without its device name")
+        on_it = [row for row in rows["peer"] if row.get("tun") == device]
+        key = side.peer_public_key
+        mine = [r for r in on_it if r["descr"] == side.name or r.get("publickey") == key]
+        if not mine and (places := _tunnels_of(rows, side.name)):
+            # Moved there by hand: pfREST refuses a second peer with its key, at every push.
+            raise OwnSideError(peer_elsewhere("pfSense", side.name, places, moved=True))
+        peer = own_peer("pfSense", on_it, side, label="descr", key="publickey")
+        return HeldSide(
+            device,
+            None if peer is None else str(peer.get("publickey") or ""),
+            tunnel,
+            peer or {},
+            frozenset(str(row.get("publickey") or "") for row in on_it),
+        )
+
+    def _tunnel_change(self, held: HeldSide, side: TunnelSide) -> dict[str, Any]:
+        row = held.tunnel_row
+        wanted = {"enabled": True, "listenport": str(side.listen_port), "mtu": side.mtu or 1420}
+        change = {key: value for key, value in wanted.items() if str(row.get(key)) != str(value)}
+        if row.get("publickey") != side.public_key:
+            change["privatekey"] = side.private_key
+        return change
+
+    def _peer_change(self, held: HeldSide, side: TunnelSide) -> dict[str, Any]:
+        body = _side_peer_body(side, held.tunnel)
+        if held.peer is None:
+            return body
+        row = held.peer_row
+        keys = ("enabled", "descr", "publickey", "endpoint", "persistentkeepalive")
+        change = {key: body[key] for key in keys if (row.get(key) or None) != (body[key] or None)}
+        if body["endpoint"]:
+            port = body["port"] or _WG_PORT
+            if str(row.get("port") or "") != port:
+                change["port"] = port
+        elif "endpoint" in change:
+            change["port"] = None
+        notes = {
+            net: ip.get("descr")
+            for ip in _allowed_ips(row.get("allowedips"))
+            for net in networks([f"{ip.get('address')}/{ip.get('mask')}"])
+        }
+        if notes.keys() != set(side.networks):
+            change["allowedips"] = [
+                ip | ({"descr": notes[net]} if notes.get(net) else {})
+                for net, ip in zip(side.networks, body["allowedips"], strict=True)
+            ]
+        return change
+
+    def _values_before(self, row: dict[str, Any], change: dict[str, Any]) -> dict[str, Any]:
+        before = {key: row.get(key) for key in change}
+        if "endpoint" in before:
+            before["endpoint"] = before["endpoint"] or None
+        if "port" in before:
+            before["port"] = (row.get("port") or _WG_PORT) if row.get("endpoint") else None
+        if "allowedips" in before:
+            before["allowedips"] = _allowed_ips(before["allowedips"])
+        if "privatekey" in before:
+            before["privatekey"] = key_before(row.get("privatekey"), row.get("publickey"))
+        return before
+
+    async def _wireguard_item(
+        self, write: str, kind: str, key: dict[str, Any], *body: dict[str, Any]
+    ) -> None:
+        """Change or delete a row found by ``key`` in a fresh list."""
+        try:
+            await getattr(self._api, f"{write}_wireguard_item")(
+                kind, key, *body, force=self._direct_write_force
+            )
+        except PfSenseOtherObjectError as exc:
+            raise HalfWrittenError(exception_text(exc)) from exc
+
+    async def _save_tunnel(self, tunnel: str, values: dict[str, Any]) -> None:
+        await self._wireguard_item("update", "tunnel", {"name": tunnel}, values)
+
+    async def _save_peer(
+        self, tunnel: str, peer: str | None, values: dict[str, Any], lost: list[str]
+    ) -> str:
+        if peer is None:
+            await self._api.add_wireguard_peer(values, force=self._direct_write_force)
+            return str(values["publickey"])
+        key = {"tun": tunnel, "publickey": peer}
+        if values.get("endpoint", "") is None or values.get("port", "") is None:
+            await self._peer_made_new(key, values, lost)
+        else:
+            await self._wireguard_item("update", "peer", key, values)
+        return str(values.get("publickey", peer))
+
+    async def _peer_made_new(
+        self, key: dict[str, str], values: dict[str, Any], lost: list[str]
+    ) -> None:
+        """Take its endpoint from a peer: pfREST refuses an empty one and ignores none, so
+        the peer is deleted and added without it. (A keepalive of none it takes.) pfREST
+        2.11 lists no preshared key, so one set by hand goes with the old peer; ``lost``
+        says so. One that is listed stays."""
+        rows = _described(await self._api.get_wireguard_peers(strict=True), "peer")
+        row = next((r for r in rows if all(r.get(k) == v for k, v in key.items())), None)
+        if row is None:
+            raise PfSenseAPIError("pfSense does not list the WireGuard peer any more")
+        keep = ("enabled", "descr", "endpoint", "port", "persistentkeepalive")
+        body = {**key, **{k: row.get(k) for k in keep}}
+        body["allowedips"] = _allowed_ips(row.get("allowedips"))
+        listed = "presharedkey" in row
+        if row.get("presharedkey"):
+            note_sent_secret(row["presharedkey"])
+            body["presharedkey"] = row["presharedkey"]
+        await self._wireguard_item("delete", "peer", key)
+        try:
+            await self._api.add_wireguard_peer({**body, **values}, force=self._direct_write_force)
+        except Exception as exc:
+            raise HalfWrittenError(
+                f"pfSense removed the side's peer to add it changed, then did not add it "
+                f"({failure_name(exc)})"
+                + ("" if listed else ", so a preshared key set on it by hand is gone too")
+            ) from exc
+        if not listed:
+            lost.append(KEY_LOST)
+
+    async def _drop_peer(self, tunnel: str, peer: str) -> None:
+        await self._wireguard_item("delete", "peer", {"tun": tunnel, "publickey": peer})
+
+    async def _apply_side(self) -> None:
+        await self._api.apply_wireguard_changes(force=self._direct_write_force)
+
+    async def _remove_pushed(
+        self, device_id: str, tunnel_id: str, before: SideBefore
+    ) -> AdapterResult:
+        return await self.remove_vpn_config(device_id, tunnel_id)
+
+    def _side_pushed(
+        self, side: TunnelSide, tunnel: str, peer: str, done: str, replaced: list[str]
+    ) -> AdapterResult:
         return AdapterResult.ok(
             data={
-                "tunnel": device,
+                "tunnel": tunnel,
                 "name": side.name,
                 "public_key": side.public_key,
                 "replaced": replaced,
             },
-            message=f"WireGuard tunnel {side.name} configured on {device}"
-            + (", replacing the side pushed before" if replaced else "")
-            + f": listening on {side.listen_port}",
+            message=f"WireGuard tunnel {side.name} {done}: listening on {side.listen_port}",
         )
 
     async def _remove_made_side(self, device: str, side: TunnelSide, force: bool) -> None:
@@ -1612,6 +1819,21 @@ class PfSenseAdapter(BaseAdapter):
                 return True
             unnamed = unnamed or any(not r["descr"].strip() for r in rows)
         return None if unnamed else False
+
+    async def side_renamed(self, tunnel_id: str) -> str | None:
+        """Why ``remove_vpn_config`` is not to be asked: the tunnel was renamed by hand. The
+        removal would take its peer off it and leave it there, running (E1102)."""
+        name = side_name(tunnel_id)
+        if not name or (
+            await self._api.get_wireguard_settings() is None
+            and not await self._api.wireguard_package_installed()
+        ):
+            return None
+        rows = await self._side_rows()
+        if any(row["descr"] == name for row in rows["tunnel"]):
+            return None
+        places = _tunnels_of(rows, name)
+        return peer_elsewhere("pfSense", name, places, done="removed") if places else None
 
     async def remove_vpn_config(
         self, device_id: str, tunnel_id: str, vpn_type: str | None = None

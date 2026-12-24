@@ -51,7 +51,7 @@ export function SiteSelector() {
 
   // Fetch sites list
   const { data: sitesData, isError, error, refetch } = useQuery({
-    queryKey: ['sites-selector'],
+    queryKey: ['sites', 'selector'],
     queryFn: everySite,
     enabled: isAuthenticated,
     staleTime: 30_000,

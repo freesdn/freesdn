@@ -16,12 +16,13 @@ import os
 import secrets
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
 PROBE = r"""
 import hashlib, json, os, socket, sys, threading, time
-import redis
+import redis, redis.backoff, redis.retry
 
 def resolve(name, seconds=60):
     # Docker's embedded DNS can answer EAI_AGAIN ("Try again") for a moment
@@ -46,6 +47,22 @@ def digest_queue():
             digest.update(value)
     return digest.hexdigest()
 
+if sys.argv[1] == "confirm":
+    # Add jobs until Valkey is killed, and say how many it confirmed. No second try: it
+    # would wait for a host that is gone.
+    once = redis.retry.Retry(redis.backoff.NoBackoff(), 0)
+    writer = redis.Redis(
+        host=host, password=os.environ["REDIS_PASSWORD"], db=1, socket_timeout=5, retry=once
+    )
+    confirmed = 0
+    try:
+        while True:
+            writer.rpush("qualification:kill", confirmed); confirmed += 1
+    except redis.RedisError: print(confirmed)
+    sys.exit(0)
+if sys.argv[1] == "count":
+    print(queue.llen("qualification:kill"))
+    sys.exit(0)
 if sys.argv[1] == "verify":
     state = json.load(open(state_path))
     assert queue.get("qualification:marker") == b"persistent"
@@ -63,6 +80,8 @@ limit = int(os.environ["CONTAINER_MEMORY_LIMIT"])
 assert 0 < budget < limit, "maxmemory must leave headroom below the container limit"
 assert r.config_get("maxmemory-policy")["maxmemory-policy"] == "volatile-lru"
 assert r.config_get("appendonly")["appendonly"] == "yes"
+# everysec keeps confirmed writes in memory while a slow disk syncs.
+assert r.config_get("appendfsync")["appendfsync"] == "no"
 queue.set("qualification:marker", "persistent")
 payload = os.urandom(16384)  # incompressible RDB/AOF contents
 for i in range(100): queue.rpush("qualification:queue", str(i).encode()+payload[:1024])
@@ -412,6 +431,39 @@ def main():
                     case(
                         "container recreation restores queue digest/order; drain restores writes"
                     )
+                    writer = subprocess.Popen(
+                        [args.docker, "exec", "-i", probe, "python", "-", "confirm"],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        text=True,
+                    )
+                    writer.stdin.write(PROBE)
+                    writer.stdin.close()
+                    writer.stdin = None
+                    time.sleep(5)
+                    command("kill", "--signal", "KILL", prefix + "-redis")
+                    confirmed = int(writer.communicate(timeout=60)[0])
+                    command(*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "60")
+                    kept = int(
+                        command("exec", "-i", probe, "python", "-", "count", data=PROBE).stdout
+                    )
+                    result["hard_kill"] = {"confirmed": confirmed, "kept": kept}
+                    # One more than confirmed is right: written, and killed before the answer.
+                    assert 0 < confirmed <= kept <= confirmed + 1, result["hard_kill"]
+                    case("a hard kill loses no confirmed job")
+                    # The entrypoint's loop: it waits between two syncs, and its sync works here.
+                    seen = command("exec", prefix + "-redis", "ps", "-o", "args").stdout
+                    assert "sleep 1" in [line.strip() for line in seen.splitlines()], seen
+                    command(
+                        "exec",
+                        "--user",
+                        "valkey",
+                        prefix + "-redis",
+                        "sh",
+                        "-c",
+                        "sync -d /data/*/*.incr.aof",
+                    )
+                    case("the log is synced from outside, as its owner")
                     result["passed"] = True
                 finally:
                     if started:
@@ -422,6 +474,13 @@ def main():
                                 key: observed["State"].get(key)
                                 for key in ("Status", "ExitCode", "OOMKilled")
                             }
+                            if observed["State"].get("OOMKilled"):
+                                # Without this the probe only says that the host is gone.
+                                print(
+                                    tier,
+                                    "FAIL Valkey was killed for lack of memory",
+                                    flush=True,
+                                )
                         log = command(
                             *compose, "logs", "--no-color", check=False
                         ).stdout.replace(password, "[REDACTED]")

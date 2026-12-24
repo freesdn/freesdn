@@ -57,7 +57,7 @@ import {
   Loader2,
   Search,
 } from 'lucide-react';
-import { useMayWrite, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayRead, useMayWrite, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -125,6 +125,7 @@ import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { vpnTypeLabel } from '@/lib/vpnType';
 import { formatPercent } from '@/lib/number';
+import { ruleVerdict } from '@/lib/ruleAction';
 import { Checkbox } from '@/components/ui/checkbox';
 import { readBrainImport, readLimbDistribution } from './limbDistribution';
 
@@ -244,6 +245,9 @@ function EnabledIcon({ on }: { on: boolean }) {
 // Main Page
 // =============================================================================
 
+/** A distribution that is waiting or still being made. */
+const isUnderWay = (run?: { status?: string }) => run?.status === 'pending' || run?.status === 'executing';
+
 export default function GatewayPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
@@ -253,6 +257,8 @@ export default function GatewayPage() {
   const mayDistribute = useMayWrite('gateway.distribute');
   const mayImport = useMayWrite('gateway.import');
   const mayDrift = useMayWrite('gateway.drift');
+  // Its reads ask for the same right, which a viewer does not hold: then the page has no drift part.
+  const mayReadDrift = useMayRead('gateway.drift');
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -277,7 +283,8 @@ export default function GatewayPage() {
   const [driftNotChecked, setDriftNotChecked] = useState<{ siteId: string; rows: DriftNotCheckedRow[] } | null>(null);
 
   // Derive active tab from URL
-  const activeTab = resolveTabFromPath(location.pathname);
+  const pathTab = resolveTabFromPath(location.pathname);
+  const activeTab = pathTab === 'drift' && !mayReadDrift ? 'dashboard' : pathTab;
   const handleTabChange = useCallback(
     (tab: string) => navigate(TAB_PATHS[tab] || BASE_PATH),
     [navigate],
@@ -312,7 +319,7 @@ export default function GatewayPage() {
   const { data: driftSummaryRes, isError: driftSummaryError } = useQuery({
     queryKey: ['gateway', 'drift-summary', siteParam],
     queryFn: () => gatewayOrchApi.getDriftSummary({ site_id: siteParam }),
-    enabled: activeTab === 'dashboard' || activeTab === 'drift',
+    enabled: mayReadDrift && (activeTab === 'dashboard' || activeTab === 'drift'),
   });
   // Until the summary has answered (and after a failed read), its counters read "-", not six zeros that say "no drift".
   const driftSummaryKnown = !!driftSummaryRes?.data;
@@ -336,6 +343,7 @@ export default function GatewayPage() {
     queryKey: ['gateway', 'distribution', siteParam],
     queryFn: () => gatewayOrchApi.getDistributions({ site_id: siteParam, limit: LIST_LIMIT.distributions }),
     enabled: activeTab === 'distribution',
+    refetchInterval: (query) => (query.state.data?.data?.items?.some(isUnderWay) ? 5_000 : false),
   });
   const distributions: DistributionResponse[] = distRes?.data?.items ?? [];
 
@@ -349,6 +357,7 @@ export default function GatewayPage() {
     queryKey: ['gateway', 'distribution-detail', expandedDistId],
     queryFn: () => gatewayOrchApi.getDistribution(expandedDistId as string),
     enabled: !!expandedDistId,
+    refetchInterval: (query) => (isUnderWay(query.state.data?.data) ? 5_000 : false),
   });
 
   // ── Drift Events ─────────────────────────────────────────────────────
@@ -406,7 +415,7 @@ export default function GatewayPage() {
   // The gateways the imported rows come from: a lease names its gateway by id. The other rows do since E448; on an
   // older server they do not, and those tabs only say how many gateways they cover.
   const { data: gatewaysRes } = useQuery({
-    queryKey: ['gateway', 'gateways', siteParam],
+    queryKey: ['fw-gateways', 'names', siteParam],
     queryFn: () => gatewayApi.getAll({ limit: 200, ...(siteParam ? { site_id: siteParam } : {}) }),
     enabled: ['firewall-rules', 'nat', 'vpn', 'interfaces', 'dhcp'].includes(activeTab),
   });
@@ -558,12 +567,16 @@ export default function GatewayPage() {
     }
   };
 
+  /** Whatever the answer was: a run that failed or outlived its request is in the list too, and a rolled back one has
+   *  another state in its details. */
+  const readRunsAgain = () => void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+
   const triggerDistMutation = useMutation({
     mutationFn: (data: { vlan_id: string; site_id: string }) =>
       ask((confirmed) => gatewayOrchApi.triggerDistribution(data, confirmed)),
+    onSettled: readRunsAgain,
     onSuccess: (res) => {
       if (res === undefined) return;
-      queryClient.invalidateQueries({ queryKey: ['gateway', 'distribution'] });
       distributionOutcome(res?.data);
     },
     onError: (err) => toast({ title: t('GatewayPage.toast.error'), description: getApiErrorMessage(err, t('GatewayPage.toast.triggerDistributionFailed')), variant: 'destructive' }),
@@ -681,9 +694,9 @@ export default function GatewayPage() {
   // site answers 409: the toast shows that sentence, not a generic failure.
   const retryDistMutation = useMutation({
     mutationFn: (id: string) => ask((confirmed) => gatewayOrchApi.retryDistribution(id, confirmed)),
+    onSettled: readRunsAgain,
     onSuccess: (res) => {
       if (res === undefined) return;
-      queryClient.invalidateQueries({ queryKey: ['gateway', 'distribution'] });
       distributionOutcome(res?.data);
       if (res?.data?.id) setExpandedDistId(res.data.id);
     },
@@ -694,9 +707,9 @@ export default function GatewayPage() {
   // there stays, and the removal is a new record of its own.
   const rollbackDistMutation = useMutation({
     mutationFn: (id: string) => ask((confirmed) => gatewayOrchApi.rollbackDistribution(id, confirmed)),
+    onSettled: readRunsAgain,
     onSuccess: (res) => {
       if (res === undefined) return;
-      queryClient.invalidateQueries({ queryKey: ['gateway', 'distribution'] });
       // The removal runs inline and answers with its own record. A completed one can still have left things in
       // place, and the reply has no steps, so "finished" points to them.
       if (res?.data?.status === 'failed') {
@@ -764,29 +777,31 @@ export default function GatewayPage() {
         />
 
         {/* Drift Summary */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">{t('GatewayPage.dashboard.driftSummary.title')}</CardTitle>
-            <CardDescription>{t('GatewayPage.dashboard.driftSummary.description')}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-              {([
-                [t('GatewayPage.driftSummary.total'), driftSummary.total, 'text-foreground'],
-                [t('GatewayPage.driftSummary.critical'), driftSummary.critical, 'text-destructive'],
-                [t('GatewayPage.driftSummary.warning'), driftSummary.warning, 'text-warning'],
-                [t('GatewayPage.driftSummary.info'), driftSummary.info, 'text-info'],
-                [t('GatewayPage.driftSummary.pending'), driftSummary.pending, 'text-warning'],
-                [t('GatewayPage.driftSummary.resolved'), driftSummary.resolved, 'text-success'],
-              ] as const).map(([label, val, color]) => (
-                <div key={label} className="text-center">
-                  <p className={cn('text-2xl font-bold', driftSummaryKnown ? color : 'text-muted-foreground')}>{driftSummaryKnown ? val : '-'}</p>
-                  <p className="text-xs text-muted-foreground">{label}</p>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+        {mayReadDrift && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-lg">{t('GatewayPage.dashboard.driftSummary.title')}</CardTitle>
+              <CardDescription>{t('GatewayPage.dashboard.driftSummary.description')}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+                {([
+                  [t('GatewayPage.driftSummary.total'), driftSummary.total, 'text-foreground'],
+                  [t('GatewayPage.driftSummary.critical'), driftSummary.critical, 'text-destructive'],
+                  [t('GatewayPage.driftSummary.warning'), driftSummary.warning, 'text-warning'],
+                  [t('GatewayPage.driftSummary.info'), driftSummary.info, 'text-info'],
+                  [t('GatewayPage.driftSummary.pending'), driftSummary.pending, 'text-warning'],
+                  [t('GatewayPage.driftSummary.resolved'), driftSummary.resolved, 'text-success'],
+                ] as const).map(([label, val, color]) => (
+                  <div key={label} className="text-center">
+                    <p className={cn('text-2xl font-bold', driftSummaryKnown ? color : 'text-muted-foreground')}>{driftSummaryKnown ? val : '-'}</p>
+                    <p className="text-xs text-muted-foreground">{label}</p>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {/* Quick Actions */}
         <Card>
@@ -809,10 +824,12 @@ export default function GatewayPage() {
                 <FileStack className="h-4 w-4 mr-2" />
                 {t('GatewayPage.dashboard.quickActions.vlanTemplates')}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => handleTabChange('drift')}>
-                <AlertTriangle className="h-4 w-4 mr-2" />
-                {t('GatewayPage.dashboard.quickActions.driftEvents')}
-              </Button>
+              {mayReadDrift && (
+                <Button variant="outline" size="sm" onClick={() => handleTabChange('drift')}>
+                  <AlertTriangle className="h-4 w-4 mr-2" />
+                  {t('GatewayPage.dashboard.quickActions.driftEvents')}
+                </Button>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -1275,7 +1292,7 @@ export default function GatewayPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Select value={driftSeverityFilter} onValueChange={setDriftSeverityFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-[130px]">
+              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-auto min-w-[130px] max-w-[280px]">
                 <SelectValue placeholder={t('GatewayPage.drift.severityPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -1286,7 +1303,7 @@ export default function GatewayPage() {
               </SelectContent>
             </Select>
             <Select value={driftResolutionFilter} onValueChange={setDriftResolutionFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-[130px]">
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-auto min-w-[130px] max-w-[280px]">
                 <SelectValue placeholder={t('GatewayPage.drift.resolutionPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -1501,11 +1518,7 @@ export default function GatewayPage() {
         id: 'action',
         header: t('GatewayPage.fwRuleColumns.action'),
         cell: (row: ImportedFirewallRuleResponse) => {
-          const color = row.action === 'pass' || row.action === 'allow'
-            ? 'bg-success/10 text-success'
-            : row.action === 'block' || row.action === 'deny'
-              ? 'bg-destructive/10 text-destructive'
-              : 'bg-muted text-muted-foreground';
+          const color = { allow: 'bg-success/10 text-success', deny: 'bg-destructive/10 text-destructive', other: 'bg-muted text-muted-foreground' }[ruleVerdict(row.action)];
           return <Badge variant="outline" className={cn('text-xs', color)}>{enumLabel(t, 'ruleAction', row.action)}</Badge>;
         },
       },
@@ -2017,15 +2030,17 @@ export default function GatewayPage() {
             <ArrowRightLeft className="h-4 w-4" />
             {t('GatewayPage.tabs.distribution')}
           </TabsTrigger>
-          <TabsTrigger value="drift" className="gap-1.5">
-            <AlertTriangle className="h-4 w-4" />
-            {t('GatewayPage.tabs.drift')}
-            {driftSummary.pending > 0 && (
-              <Badge variant="destructive" className="ml-1 h-5 min-w-5 p-0 flex items-center justify-center text-xs">
-                {driftSummary.pending > 99 ? '99+' : driftSummary.pending}
-              </Badge>
-            )}
-          </TabsTrigger>
+          {mayReadDrift && (
+            <TabsTrigger value="drift" className="gap-1.5">
+              <AlertTriangle className="h-4 w-4" />
+              {t('GatewayPage.tabs.drift')}
+              {driftSummary.pending > 0 && (
+                <Badge variant="destructive" className="ml-1 h-5 min-w-5 p-0 flex items-center justify-center text-xs">
+                  {driftSummary.pending > 99 ? '99+' : driftSummary.pending}
+                </Badge>
+              )}
+            </TabsTrigger>
+          )}
           <TabsTrigger value="templates" className="gap-1.5">
             <FileStack className="h-4 w-4" />
             {t('GatewayPage.tabs.templates')}

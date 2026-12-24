@@ -125,6 +125,16 @@ async def test_preview_failure_removes_only_its_own_file(
         (b"{", "freesdn"),
         (b"\xff", "freesdn"),
         (b"", "generic_csv"),
+        # E962: read without an error, and no export: each was a 500.
+        (b"[]", "freesdn"),
+        (b"null", "freesdn"),
+        (b"7", "generic_json"),
+        (b"", "yaml"),
+        (b"just a line", "yaml"),
+        (b'{"entities": []}', "freesdn"),
+        (b'{"entities": null}', "freesdn"),
+        (b'{"entities": {"sites": ["Branch"]}}', "freesdn"),
+        (b'{"entities": {"sites": [{}, {}, {}, {}, null]}}', "freesdn"),
     ],
 )
 async def test_invalid_import_preview_is_a_validation_result_not_server_error(

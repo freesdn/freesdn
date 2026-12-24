@@ -97,16 +97,42 @@ _MAX_PARSE_BYTES = 8192
 # for twenty seconds by one unauthenticated UDP datagram from any allowlisted
 # source. The allowlist is the only thing standing in front of it.
 #
-# The bounds below are the real protocol limits, so they cost nothing on valid
-# input: RFC 3164 caps TAG at 32 characters, and a hostname at 255. Bounding
+# The bounds below are at or above the real protocol limits, so they cost nothing on
+# valid input: RFC 3164 caps TAG at 32 characters, and a hostname at 255. Bounding
 # the runs removes the combinatorial explosion at its source.
+#
+# The parts are told apart by what they may hold, so a line is never cut in its text
+# (E1151). The tag used to be "anything up to the next colon", spaces included, and a
+# line without a tag was cut at the first colon of its text or of its timestamp:
+# "assigned 10.0.0.5 for AA" was the program of a DHCP lease, "Dec" the hostname.
+#
+# - A tag is one word with a colon and then a space or the end. The colon of an
+#   address, a MAC or a number ("3:") ends no tag.
+# - A hostname is one word that does not end in a colon: pfSense sends none, and its
+#   program follows the timestamp. A UniFi access point names itself with a colon,
+#   "788a20aabbcc,UAP-AC-Pro-6.6.77:"; the comma tells it from a program.
+# - Whatever is left is the message, line breaks included.
+# - Without a timestamp a first word is a hostname only in front of a tag, and only if
+#   it looks like one ("firewall,info input: ..." has none). Without a timestamp and a
+#   tag this is no RFC 3164 line, and ``_parse_priority`` keeps the text whole.
 _RFC3164 = re.compile(
-    r"^<(?P<pri>\d+)>"
-    r"(?P<timestamp>\w{3}\s+\d+\s+\d+:\d+:\d+)?[ 	]{0,64}"
-    r"(?P<hostname>\S{1,255})?[ 	]{1,64}"
-    r"(?P<tag>[^:]{1,64}):[ 	]{0,64}"
-    r"(?P<message>.*)$"
+    r"^<(?P<pri>\d{1,3})>[ \t]{0,64}"
+    # "Oct 11 22:14:15", with a year or fractions as some devices write it, or ISO 8601
+    # as rsyslog and RouterOS can.
+    r"(?:(?P<timestamp>"
+    r"\w{3}[ \t]{1,4}\d{1,2}[ \t]{1,4}(?:\d{4}[ \t]{1,4})?\d{1,2}:\d{2}:\d{2}(?:[.,]\d{1,9})?"
+    r"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"):?[ \t]{1,64})?"
+    r"(?:(?(timestamp)(?:(?=[^\s:,]{1,64},[^\s:]{1,190}:[ \t])(?P<colon>))?)"
+    r"(?P<hostname>(?(timestamp)\S{0,254}[^\s:]|[\w.-]{1,255}))(?(colon):)[ \t]{1,64})?"
+    r"(?:(?!\d{1,100}:)(?P<tag>[^\s:]{1,100}):(?=\s|$)[ \t]{0,64})?"
+    r"(?(timestamp)|(?(tag)|(?!)))"
+    r"(?P<message>.*)",
+    re.DOTALL,
 )
+
+# What every syslog line starts with, whatever its format is after that.
+_PRIORITY = re.compile(r"^<(?P<pri>\d{1,3})>[ \t]{0,64}(?P<message>\S.*)", re.DOTALL)
 
 # RFC 5424 pattern
 _RFC5424 = re.compile(
@@ -184,6 +210,10 @@ class SyslogReceiver:
         # NOTE(C2): rows dropped because source IP could not be mapped
         # to a known device → org.
         self._dropped_unknown_source: int = 0
+        # Rows dropped because devices of several sites have the source IP.
+        self._dropped_ambiguous_source: int = 0
+        # Rows dropped because the database did not say whose the source IP is.
+        self._dropped_lookup_failed: int = 0
 
     def admit(self, source_ip: str) -> bool:
         """Whether this datagram is worth spending a task on.
@@ -277,6 +307,26 @@ class SyslogReceiver:
             "message": m.group("message"),
         }
 
+    def _parse_priority(self, line: str) -> dict[str, Any] | None:
+        """A line of neither format that starts with a priority: its severity, and the
+        rest as it came. The priority was thrown away with the format (E1151), so the
+        line was missing from every severity filter, and an unread severity passes the
+        event publisher's floor: chatter of such a device reached the automation rules."""
+        m = _PRIORITY.match(line)
+        if not m:
+            return None
+        pri = int(m.group("pri"))
+        facility = pri >> 3
+        severity = pri & 0x07
+        return {
+            "source_type": "syslog",
+            "facility": FACILITY_NAMES.get(facility, str(facility)),
+            "severity": SEVERITY_NAMES.get(severity, str(severity)),
+            "hostname": None,
+            "app_name": None,
+            "message": m.group("message"),
+        }
+
     async def _process(self, line: str, source_ip: str) -> None:
         # NOTE(C3): allowlist enforced BEFORE regex parsing.
         from app.modules.collector.services.manager import ip_allowed
@@ -294,7 +344,9 @@ class SyslogReceiver:
         from app.services.discovered_hosts import plain_from_agent
 
         line = plain_from_agent(line).strip()
-        parsed = self._parse_rfc5424(line) or self._parse_rfc3164(line)
+        parsed = (
+            self._parse_rfc5424(line) or self._parse_rfc3164(line) or self._parse_priority(line)
+        )
         if not parsed:
             parsed = {
                 "source_type": "syslog",
@@ -315,7 +367,12 @@ class SyslogReceiver:
         if self._resolver is not None:
             resolved = await self._resolver.resolve(source_ip)
             if resolved is None:
-                self._dropped_unknown_source += 1
+                if source_ip in getattr(self._resolver, "ambiguous", ()):
+                    self._dropped_ambiguous_source += 1
+                elif source_ip in getattr(self._resolver, "unanswered", ()):
+                    self._dropped_lookup_failed += 1
+                else:
+                    self._dropped_unknown_source += 1
                 logger.info(
                     "collector.syslog.dropped source_ip=%s reason=unknown_source",
                     source_ip,

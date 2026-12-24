@@ -35,6 +35,21 @@ def _cfg(**kw: object) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
+def test_the_runner_logs_as_the_server_does(monkeypatch, capsys) -> None:
+    """It set up plain logging of its own, without the masking of secrets."""
+
+    async def fails() -> None:
+        logging.getLogger("probe").error("Illegal header value b'Token made-up'")
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(collector_run, "_run", fails)
+
+    collector_run.main()
+
+    shown = "".join(capsys.readouterr())
+    assert "Illegal header value [REDACTED]" in shown and "made-up" not in shown
+
+
 # --------------------------------------------------------------------------- #
 # _profile_key — change detection
 # --------------------------------------------------------------------------- #

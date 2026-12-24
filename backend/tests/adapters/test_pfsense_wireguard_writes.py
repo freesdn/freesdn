@@ -260,6 +260,39 @@ async def test_a_peer_edit_reaches_its_peer_after_an_earlier_one_is_gone(
     assert (peer["publickey"], peer["persistentkeepalive"]) == (PEER_KEY, None)
 
 
+async def test_an_edit_keeps_the_descriptions_of_the_addresses_that_stay(writes_on: None) -> None:
+    """E1074: adding one network to a peer, or one address to a tunnel, wrote every row
+    without its description, and pfREST emptied them all."""
+    box = _Patchable()
+    adapter = make_adapter(box)
+    await adapter.create_wireguard_server({"descr": "x"})
+    await adapter.create_wireguard_peer(vendor_body("pfsense", "wireguard_peer", _peer()))
+    box.peers[0]["allowedips"] = [
+        {"id": 0, "address": "10.9.0.2", "mask": 32, "descr": "laptop"},
+        {"id": 1, "address": "10.8.0.0", "mask": 24, "descr": "goes"},
+    ]
+    box.tunnels[0]["addresses"] = [{"id": 0, "address": "fd00::1", "mask": 64, "descr": "six"}]
+
+    peer = {"tunnel_address": "10.9.0.2/32, 10.9.0.0/24"}
+    done = await adapter.update_wireguard_peer(
+        _ref("tun_wg0", PEER_KEY), vendor_body("pfsense", "wireguard_peer", peer, partial=True)
+    )
+    assert done.success, done.error
+    assert box.peers[0]["allowedips"] == [
+        {"address": "10.9.0.2", "mask": 32, "descr": "laptop"},
+        {"address": "10.9.0.0", "mask": 24},
+    ]
+    tunnel = {"tunnel_address": "10.9.0.1/24, FD00::1/64"}
+    done = await adapter.update_wireguard_server(
+        "tun_wg0", vendor_body("pfsense", "wireguard_server", tunnel, partial=True)
+    )
+    assert done.success, done.error
+    assert box.tunnels[0]["addresses"] == [
+        {"address": "10.9.0.1", "mask": 24},
+        {"address": "FD00::1", "mask": 64, "descr": "six"},
+    ]
+
+
 async def test_a_stale_peer_reference_changes_nothing(writes_on: None) -> None:
     box = _Patchable()
     adapter = make_adapter(box)

@@ -9,6 +9,7 @@ import contextlib
 import ftplib
 import hashlib
 import hmac
+import ipaddress
 import posixpath
 import re
 import socket
@@ -17,6 +18,8 @@ from collections.abc import Iterator, Mapping
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
+
+from app.core.security_utils import validate_target_host
 
 TIMEOUT = 30
 
@@ -149,13 +152,45 @@ def validate_policy(storage_type: str, config: dict[str, Any], *, creating: bool
         require_host_key(config.get("host_key_sha256"))
 
 
-def remote_path(path: str, root: str, hostname: str, pinned_ip: str, port: int) -> str:
-    """Accept legacy stored URLs but never let them select a different server/root."""
+def may_be_an_earlier_host(host: str | None) -> bool:
+    """Whether a storage location may have had ``host`` when it wrote a stored URL.
+
+    The server of a location gets another address, in DNS or because the operator edits
+    the location, and the URLs of its backups keep the old one (E919). The host of a
+    stored URL never decides where FreeSDN connects, so another one is no danger. An
+    address that no location was ever allowed to have is not from FreeSDN.
+    """
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return True  # a name
+    try:
+        validate_target_host(host, allow_private=False)
+    except ValueError:
+        return False
+    return True
+
+
+def remote_path(
+    path: str, root: str, hostname: str, pinned_ip: str, port: int, *, scheme: str | None = None
+) -> str:
+    """Accept stored URLs but never let them select a different server/root.
+
+    With ``scheme``, that of the location, a URL may name another host as long as it has
+    this scheme and this port: see ``may_be_an_earlier_host``. Only its path is used.
+    """
     if "://" in path:
         parsed = urlsplit(path)
+        same_host = parsed.hostname in {hostname.lower(), pinned_ip} or (
+            parsed.scheme == scheme
+            and parsed.port == port
+            and may_be_an_earlier_host(parsed.hostname)
+        )
         if (
             parsed.scheme not in {"ftp", "ftps", "sftp"}
-            or parsed.hostname not in {hostname.lower(), pinned_ip}
+            or not same_host
             or parsed.username is not None
             or parsed.password is not None
             or parsed.port not in {None, port}

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -122,7 +123,7 @@ export default function HealthDashboardPage() {
   const { toast } = useToast();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
-  const { data: orgHealth, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['enterprise', 'health', 'org', selectedSiteId],
     queryFn: () =>
       enterpriseApi
@@ -130,6 +131,7 @@ export default function HealthDashboardPage() {
         .then((r) => r.data),
     refetchInterval: 60000,
   });
+  const { data: orgHealth, isLoading, isError } = read;
 
   // Health rows exist only for managed (or updating) devices, written every few minutes; the device total also counts
   // discovered, adopting, offline, error and other devices, and ones adopted minutes ago. The lab showed "8 devices" here and 9 everywhere else with no word why (SORT E91).
@@ -219,11 +221,7 @@ export default function HealthDashboardPage() {
 
       <ViewOnlyNote show={!mayWrite} />
 
-      {isError && (
-        <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-          {t('HealthDashboardPage.error.loadFailed')}
-        </div>
-      )}
+      <ReadProblem read={read} message={t('HealthDashboardPage.error.loadFailed')} />
 
       <StatsGrid stats={stats} isLoading={isLoading} unavailable={isError && !orgHealth} />
 

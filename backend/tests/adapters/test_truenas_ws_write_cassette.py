@@ -213,7 +213,7 @@ async def test_a_backup_destination_and_the_fabric_upload(
             image = await adapter.get_data_file(
                 dataset_path=f"/mnt/{BACKUPS}", filename="fsdn-cam.jpg"
             )
-            datasets = {d.id for d in await adapter.get_datasets()}
+            left = await adapter.backup_datasets(base_dataset_path=BACKUPS)
         finally:
             await adapter.disconnect()
 
@@ -222,7 +222,7 @@ async def test_a_backup_destination_and_the_fabric_upload(
     assert loaded == BLOB, "the backup came back changed"
     assert loaded_again == BLOB_AGAIN, "a second save under the same id did not replace it"
     assert pruned and not exists_after
-    assert f"{BACKUPS}/fsdn-b1" not in datasets and BACKUPS in datasets
+    assert left == {}, "the pruned backup is gone, and its base dataset is there to say so"
     assert uploaded["state"] == "SUCCESS" and uploaded["size"] == len(IMAGE)
     assert image_stat and image_stat.get("size") == len(IMAGE)
     assert image == IMAGE

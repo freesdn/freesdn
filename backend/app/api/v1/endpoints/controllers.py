@@ -10,6 +10,7 @@ Full CRUD operations for controllers with:
 - Sync management
 """
 
+import asyncio
 import copy
 import logging
 import time
@@ -29,7 +30,7 @@ from fastapi import (
     status,
 )
 
-from app.adapters.exceptions import AdapterOutcomeUnknownError
+from app.adapters.exceptions import AdapterConnectionError, AdapterOutcomeUnknownError
 from app.core.tls_errors import tls_verify_failure
 from app.core.url_secrets import exception_text, reply_text
 
@@ -58,6 +59,7 @@ from app.core.dependencies import (
 from app.core.device_address import (
     Address,
     edited_address,
+    in_the_vendors_cloud,
     reached_address,
     saved_address,
 )
@@ -95,6 +97,12 @@ from app.services.device_writes import (
     write_controller_config,
 )
 from app.services.discovered_hosts import free_hosts_of
+from app.services.public_host import (
+    CONFIRM_PUBLIC_HOST,
+    ask_about_a_public_host,
+    look_up,
+    tested_address,
+)
 
 router = APIRouter()
 
@@ -143,31 +151,6 @@ def _decrypt_if_needed(value: str | None) -> str:
             500,
             detail="controller credential could not be decrypted (key rotated?)",
         ) from exc
-
-
-def _local_controller_public_host(host: str | None, connection_mode: str | None) -> str | None:
-    """F1: a LOCAL-mode controller stores admin credentials (password /
-    client_secret / token_secret) that every later test/sync/op replays to its
-    ``host``. If an operator points the host at a PUBLIC address, that stored
-    secret egresses there. This returns the resolved public IP when ``host`` is a
-    public address (so the WRITE path can gate it behind an explicit confirmation),
-    or ``None`` when it is private/on-prem or the controller is cloud-mode (cloud
-    legitimately reaches the vendor endpoint, gated separately by
-    cloud_region/omada_id). We enforce at the host-SETTING point (create/update)
-    rather than at every read so the 28 shared controller operations are not
-    constrained; the host is vetted once when it is chosen. ``validate_target_host``
-    already rejected loopback/link-local/metadata before this runs.
-    """
-    if (connection_mode or "").lower() == "cloud":
-        return None
-    from app.core.security_utils import is_private_ip, resolve_and_pin_host
-
-    try:
-        pinned = resolve_and_pin_host(host or "", allow_private=True)
-    except ValueError:
-        # unresolved / blocked host — validate_target_host surfaces that separately
-        return None
-    return None if is_private_ip(pinned) else pinned
 
 
 def _scope_freesdn_sites_list(current_user: CurrentUser, sites: list[Any]) -> list[Any]:
@@ -494,7 +477,7 @@ async def _get_controller_and_adapter(
     # Belt-and-suspenders SSRF gate: reject controller hosts that
     # target the FreeSDN host's loopback or cloud metadata endpoints
     # (matches the central GatewayServiceBase enforcement).
-    GatewayServiceBase._validate_controller_host(controller.host or "")
+    await GatewayServiceBase.allowed_addresses(controller.host)
 
     # UniFi: one shared session per console, taken after the device's turn below
     # (a UniFi OS console limits logins, and a login per route ran into that limit
@@ -991,7 +974,8 @@ async def create_controller(
         controller_data = controller_data.model_copy(
             update={k: v for k, v in address._asdict().items() if v is not None}
         )
-        validate_target_host(controller_data.host)
+        addresses = await look_up(controller_data.host)
+        validate_target_host(controller_data.host, addresses=addresses)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1003,31 +987,21 @@ async def create_controller(
     if (controller_data.connection_mode or "").lower() != "cloud":
         from app.services.same_box import refuse_another_spelling
 
-        await refuse_another_spelling(session, controller_data.host, org_id=site.organization_id)
+        await refuse_another_spelling(
+            session, controller_data.host, org_id=site.organization_id, addresses=addresses
+        )
 
     # F1: a local-mode controller's stored credentials are replayed to its host on
     # every later test/sync/op. Allow a PUBLIC host (e.g. a remote-site controller
     # reachable over the internet) only with an explicit confirmation, and audit it.
     # Private/on-prem and cloud-mode controllers are unaffected (no friction).
-    _public_ip = _local_controller_public_host(
-        controller_data.host, controller_data.connection_mode
-    )
-    if _public_ip and not confirm_public_host:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "This controller's host resolves to a PUBLIC address; its stored "
-                "credentials would be sent there. Resubmit with confirm_public_host=true "
-                "to allow a public-internet controller."
-            ),
-        )
-    if _public_ip:
-        logger.warning(
-            "AUDIT: controller %r created with stored-credential egress to PUBLIC "
-            "host %s (confirmed by %s)",
-            controller_data.name,
-            _public_ip,
-            getattr(current_user.user, "email", "?"),
+    if not in_the_vendors_cloud(controller_data.controller_type, controller_data.connection_mode):
+        ask_about_a_public_host(
+            "controller",
+            addresses,
+            purpose=f"{controller_data.name!r} added",
+            confirmed=confirm_public_host,
+            current_user=current_user,
         )
 
     # Atomic tier-quota check (SELECT FOR UPDATE on org row, close TOCTOU).
@@ -1241,8 +1215,6 @@ async def create_controller(
         # add_done_callback so any uncaught exception in the connect-test
         # task surfaces in logs rather than being silently swallowed
         # (orphan-task hygiene).
-        import asyncio
-
         def _on_done(task: asyncio.Task[Any]) -> None:
             if task.cancelled():
                 return
@@ -1414,6 +1386,7 @@ async def update_controller(
         )
 
     # SECURITY: validate host against SSRF before updating
+    addresses: list[str] | None = None
     if model_updates.keys() & set(_ENDPOINT_FIELDS):
         from app.core.security_utils import validate_target_host
 
@@ -1434,7 +1407,8 @@ async def update_controller(
                 {k: v for k, v in address._asdict().items() if v is not None and v != ""}
             )
             if model_updates.get("host"):
-                validate_target_host(model_updates["host"])
+                addresses = await look_up(model_updates["host"])
+                validate_target_host(model_updates["host"], addresses=addresses)
         except ValueError as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1446,7 +1420,8 @@ async def update_controller(
     # host or a change of mode re-points them: the edit form sends the unchanged host on
     # every save, and a rename of a controller on a public address asked for the
     # confirmation again. A save that only switches the mode is checked against the
-    # stored host (S4 review, Medium: it skipped the check).
+    # stored host (S4 review, Medium: it skipped the check), and so is the first
+    # secret of a controller that had none: a file import saves it without one, unasked.
     _new_mode = config_updates.get("connection_mode") or controller.connection_mode
     _new_host = model_updates.get("host") or controller.host
     _repointed = (
@@ -1454,6 +1429,12 @@ async def update_controller(
         and not _same_host(model_updates["host"], _endpoint(controller, {}).host)
         and not _same_host(model_updates["host"], controller.host)
     ) or _new_mode != controller.connection_mode
+    _stored = controller.config or {}
+    _first_secret = any(config_updates.get(k) for k in CONTROLLER_SECRET_CONFIG_KEYS) and not any(
+        _stored.get(k) for k in CONTROLLER_SECRET_CONFIG_KEYS
+    )
+    if addresses is None and (_repointed or _first_secret):
+        addresses = await look_up(_new_host)
     if _repointed and (_new_mode or "").lower() != "cloud":
         # One box, one spelling of its address (G10-19).
         from app.services.same_box import refuse_another_spelling
@@ -1463,24 +1444,17 @@ async def update_controller(
             _new_host,
             org_id=controller.site.organization_id if controller.site else None,
             saving=controller.id,
+            addresses=addresses,
         )
-    _public_ip = _local_controller_public_host(_new_host, _new_mode) if _repointed else None
-    if _public_ip and not confirm_public_host:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Changing this controller's host to a PUBLIC address would send its "
-                "stored credentials there. Resubmit with confirm_public_host=true "
-                "to allow a public-internet controller."
-            ),
-        )
-    if _public_ip:
-        logger.warning(
-            "AUDIT: controller %s host changed to PUBLIC %s with stored-credential "
-            "egress (confirmed by %s)",
-            controller.id,
-            _public_ip,
-            getattr(current_user.user, "email", "?"),
+    if (_repointed or _first_secret) and not in_the_vendors_cloud(
+        controller.controller_type, _new_mode
+    ):
+        ask_about_a_public_host(
+            "controller",
+            addresses or [],
+            purpose=f"{controller.id} changed",
+            confirmed=confirm_public_host,
+            current_user=current_user,
         )
 
     dropped = _hold_secrets_to_their_address(controller, model_updates, config_updates)
@@ -2108,6 +2082,16 @@ async def get_controller_capabilities(
     }
 
 
+def _uptime_seconds(*readings: Any) -> int | None:
+    """The first of ``readings`` that is a number, in whole seconds. TrueNAS, Omada and
+    RouterOS also give their uptime as a text of their own ("15 days, 9:39:29"), and the
+    page counts days and hours out of this field (E867)."""
+    for value in readings:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(value)
+    return None
+
+
 @router.get("/{controller_id}/metadata")
 async def get_controller_metadata(
     controller_id: UUID,
@@ -2155,38 +2139,38 @@ async def get_controller_metadata(
 
     # Client count (via DeviceClient records, fallback to device_metadata)
     device_ids = [d.id for d in devices]
-    client_count = 0
+    known, connected = 0, 0
     if device_ids:
-        client_count = (
-            await session.scalar(
-                select(func.count(DeviceClient.id)).where(
-                    DeviceClient.device_id.in_(device_ids),
-                    DeviceClient.is_online.is_(True),
-                )
+        known, connected = (
+            await session.execute(
+                select(
+                    func.count(DeviceClient.id),
+                    func.count(DeviceClient.id).filter(DeviceClient.is_online.is_(True)),
+                ).where(DeviceClient.device_id.in_(device_ids))
             )
-            or 0
-        )
+        ).one()
     # Fallback: sum client_count from device_metadata (set by Omada clientNum)
-    if not client_count:
-        client_count = sum((d.device_metadata or {}).get("client_count", 0) or 0 for d in devices)
+    counts = [(d.device_metadata or {}).get("client_count") for d in devices]
+    told = [count for count in counts if count is not None]
+    # None: neither says anything of clients. That was "0 clients" (E861).
+    client_count = connected or (sum(told) if told or known else None)
 
-    # PoE budget aggregate from device_metadata
-    poe_budget_total = 0.0
-    poe_consumed_total = 0.0
-    poe_switches = 0
+    # PoE budget aggregate from device_metadata. A total is one only when each switch with a
+    # budget says its part: None otherwise, not 0 W (E861).
+    budgets: list[float] = []
+    consumed: list[float] = []
     for d in devices:
         meta = d.device_metadata or {}
         budget = meta.get("poe_budget_watts") or meta.get("poeTotalPower")
         if budget:
-            poe_budget_total += float(budget)
-            consumed = (
-                meta.get("poe_consumed_watts")
-                or meta.get("poeConsumedPower")
-                or meta.get("poeConsumption")
-                or 0
+            budgets.append(float(budget))
+            draws = (
+                meta.get(k) for k in ("poe_consumed_watts", "poeConsumedPower", "poeConsumption")
             )
-            poe_consumed_total += float(consumed)
-            poe_switches += 1
+            if (draw := next((w for w in draws if w is not None), None)) is not None:
+                consumed.append(float(draw))
+    poe_budget = round(sum(budgets), 1) if budgets else None
+    poe_consumed = round(sum(consumed), 1) if budgets and len(consumed) == len(budgets) else None
 
     # Firmware status
     fw_up_to_date = 0
@@ -2238,7 +2222,9 @@ async def get_controller_metadata(
                 "firmware_version": meta.get("firmware_version") or d.firmware_version,
                 "cpu_usage": meta.get("cpu_usage"),
                 "memory_usage": meta.get("memory_usage"),
-                "uptime": meta.get("uptime"),
+                "uptime": _uptime_seconds(
+                    meta.get("uptime"), d.uptime_seconds, meta.get("uptime_seconds")
+                ),
                 "poe_budget_watts": meta.get("poe_budget_watts") or meta.get("poeTotalPower"),
                 "poe_consumed_watts": meta.get("poe_consumed_watts")
                 or meta.get("poeConsumedPower"),
@@ -2248,13 +2234,16 @@ async def get_controller_metadata(
         )
 
     config = controller.config or {}
+    runtime = dict(config.get("runtime_status") or {})
+    if "uptime" in runtime and (uptime := _uptime_seconds(runtime.pop("uptime"))) is not None:
+        runtime["uptime"] = uptime
 
     return {
         "controller_id": str(controller_id),
         "controller_name": controller.name,
         "controller_type": controller.controller_type,
         "status": controller.status,
-        "runtime_status": config.get("runtime_status", {}),
+        "runtime_status": runtime,
         "device_counts": {
             "total": total,
             "online": online,
@@ -2266,10 +2255,12 @@ async def get_controller_metadata(
         },
         "client_count": client_count,
         "poe_budget": {
-            "total_budget_watts": round(poe_budget_total, 1),
-            "total_consumed_watts": round(poe_consumed_total, 1),
-            "total_remaining_watts": round(poe_budget_total - poe_consumed_total, 1),
-            "switches_with_poe": poe_switches,
+            "total_budget_watts": poe_budget,
+            "total_consumed_watts": poe_consumed,
+            "total_remaining_watts": None
+            if poe_budget is None or poe_consumed is None
+            else round(poe_budget - poe_consumed, 1),
+            "switches_with_poe": len(budgets),
         },
         "firmware": {
             "total_devices": len(fw_devices),
@@ -2341,7 +2332,7 @@ async def get_controller_remote_sites(
     # The same host gate and connection settings as every other live read of a
     # saved controller (this route used to build its own, without the Proxmox
     # API token).
-    GatewayServiceBase._validate_controller_host(controller.host or "")
+    await GatewayServiceBase.allowed_addresses(controller.host)
     kwargs = _controller_adapter_kwargs(controller)
 
     await take_device_turn(controller_slot_key(controller))
@@ -2508,11 +2499,37 @@ def _probed_host(
     return address.host
 
 
+async def _probed_address(
+    adapter_id: str,
+    host: str,
+    addresses: list[str],
+    kwargs: dict[str, Any],
+    purpose: str,
+    confirm_public_host: bool,
+    current_user: CurrentUser,
+) -> str:
+    """Where the typed login goes before the controller is saved, asked about when it is a
+    public address: the dialogs test and the wizard probes first, so the question of the
+    save came too late (E778, E789)."""
+    if in_the_vendors_cloud(adapter_id, kwargs["mode"]):
+        return host
+    return await tested_address(
+        "controller",
+        host,
+        confirmed=confirm_public_host,
+        purpose=purpose,
+        current_user=current_user,
+        addresses=addresses,
+        verified=bool(kwargs["use_ssl"] and kwargs["verify_ssl"]),
+    )
+
+
 @router.post("/probe-remote-sites")
 async def probe_remote_sites(
     probe_data: ControllerProbe,
     current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("controller:create"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ) -> dict[str, Any]:
     """
     Probe a controller for its sites before the controller is saved.
@@ -2569,12 +2586,24 @@ async def probe_remote_sites(
 
     try:
         host = _probed_host(probe_data, adapter_id, host, kwargs)
-        validate_target_host(host)
+        addresses = await look_up(host)
+        validate_target_host(host, addresses=addresses)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=reply_text(e))
+    try:
+        host = await _probed_address(
+            adapter_id, host, addresses, kwargs, "site lookup", confirm_public_host, current_user
+        )
+    except AdapterConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=reply_text(_build_error_hint(exc, mode)),
+        ) from None
 
     try:
-        adapter = adapter_registry.create_adapter(
+        # In a thread: every adapter looks the name it is made for up (E830).
+        adapter = await asyncio.to_thread(
+            adapter_registry.create_adapter,
             adapter_id=adapter_id,
             host=host,
             username=username,
@@ -2631,6 +2660,7 @@ async def probe_remote_sites(
 async def test_connection_precreation(
     probe_data: ControllerProbe,
     current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("controller:create"))],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ) -> dict[str, Any]:
     """
     Test connectivity to a controller before saving it.
@@ -2685,12 +2715,32 @@ async def test_connection_precreation(
 
     try:
         host = _probed_host(probe_data, adapter_id, host, kwargs)
-        validate_target_host(host)
+        addresses = await look_up(host)
+        validate_target_host(host, addresses=addresses)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=reply_text(e))
+    try:
+        host = await _probed_address(
+            adapter_id,
+            host,
+            addresses,
+            kwargs,
+            "connection test",
+            confirm_public_host,
+            current_user,
+        )
+    except AdapterConnectionError as exc:
+        return {
+            "success": False,
+            "message": "Connection test failed",
+            "error": reply_text(_build_error_hint(exc, mode)),
+            "details": {"mode": mode},
+        }
 
     try:
-        adapter = adapter_registry.create_adapter(
+        # In a thread: every adapter looks the name it is made for up (E830).
+        adapter = await asyncio.to_thread(
+            adapter_registry.create_adapter,
             adapter_id=adapter_id,
             host=host,
             username=username,
@@ -3774,7 +3824,9 @@ async def get_controller_topology(
         async with adapter:
             result = await adapter.get_topology_data()
         _raise_for_adapter_result(result, controller.type)
-        return getattr(result, "value", result) or {}
+        topology = getattr(result, "value", result) or {}
+        # ``not_read`` is for the sync, which keeps those devices' links.
+        return {key: value for key, value in topology.items() if key != "not_read"}
     except HTTPException:
         raise
     except (AttributeError, NotImplementedError):
@@ -3792,22 +3844,35 @@ async def get_controller_topology(
 # ===========================================
 
 
+def _vdev_shape(vdev: dict[str, Any]) -> tuple[int, str, int]:
+    """How many disks a vdev can lose, its type and its width. A disk that is being
+    replaced, or that a spare stands in for, is still one disk of the pool."""
+    vtype = str(vdev.get("type") or "").upper()
+    if vtype in ("", "DISK", "STRIPE", "REPLACING", "SPARE"):
+        return 0, "STRIPE", 1
+    width = len(vdev.get("children") or []) or 1
+    if vtype == "MIRROR":
+        return width - 1, vtype, width
+    # RAIDZ1 to 3; a type without a number (an unknown layout) counts as losing one.
+    return int(vtype[-1]) if vtype[-1].isdigit() else 1, vtype, width
+
+
 def _pool_redundancy(topology: dict[str, Any]) -> dict[str, Any]:
     """Derive a human redundancy summary from a pool's data vdevs.
 
     Reports the data vdev type (RAIDZ1/2/3, MIRROR, STRIPE), how many
-    data vdevs there are, and the width of the first one. ZFS fault
-    tolerance is per-vdev, so the type is what matters for "can I lose a
-    disk".
+    data vdevs there are, and the vdev's width. ZFS fault tolerance is
+    per-vdev and the pool is lost with any one of them, so the type is
+    that of the weakest: a single disk added to a RAIDZ2 pool still read
+    as RAIDZ2 (E906). A special or dedup vdev counts among them, since what
+    it holds is nowhere else; a log or a cache can be lost.
     """
-    data = (topology or {}).get("data") or []
+    topology = topology or {}
+    data = topology.get("data") or []
     if not data:
         return {"type": "UNKNOWN", "vdevs": 0, "width": 0}
-    first = data[0]
-    vtype = str(first.get("type") or "STRIPE").upper()
-    if vtype in ("DISK", ""):
-        vtype = "STRIPE"
-    width = len(first.get("children") or []) or 1
+    needed = [*data, *(topology.get("special") or []), *(topology.get("dedup") or [])]
+    _, vtype, width = min(map(_vdev_shape, needed), key=lambda shape: shape[0])
     return {"type": vtype, "vdevs": len(data), "width": width}
 
 
@@ -3826,6 +3891,13 @@ def _scrub_summary(scan: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _vdev_disks(vdev: dict[str, Any]) -> list[dict[str, Any]]:
+    """The disks of a vdev, those inside a nested one (``replacing``, ``spare``) too:
+    the disk being replaced and the one taking its place had no state (E906)."""
+    children = vdev.get("children") or []
+    return [disk for child in children for disk in _vdev_disks(child)] if children else [vdev]
+
+
 def _disk_topology_map(pools: list[Any]) -> dict[str, dict[str, Any]]:
     """Map device-name → {pool, vdev, vdev_type, status, errors} from the
     pools' vdev trees, so the disk inventory can show membership + ZFS
@@ -3836,10 +3908,13 @@ def _disk_topology_map(pools: list[Any]) -> dict[str, dict[str, Any]]:
         for grp in ("data", "special", "dedup", "log", "cache", "spare"):
             for vd in topo.get(grp) or []:
                 vdtype = str(vd.get("type") or "").upper()
-                leaves = vd.get("children") or [vd]
-                for leaf in leaves:
+                for leaf in _vdev_disks(vd):
                     dname = leaf.get("disk")
                     if not dname:
+                        continue
+                    if grp == "spare" and out.get(str(dname), {}).get("vdev", grp) != grp:
+                        # A spare in use is listed twice; where it stands in, its state
+                        # and error counts are the disk's own.
                         continue
                     stats = leaf.get("stats") or {}
                     out[str(dname)] = {
@@ -3888,6 +3963,7 @@ async def get_controller_storage(
     from app.modules.storage.health import (
         CRITICAL_ALERT_LEVELS,
         is_critical_alert,
+        pool_space,
         pool_state,
         with_alerts_read,
     )
@@ -3940,6 +4016,7 @@ async def get_controller_storage(
     worst, worst_reason = with_alerts_read(worst, alerts)
 
     disk_map = _disk_topology_map(pools)
+    space = {p.name: pool_space(p, datasets) for p in pools}
 
     # What the appliance did not give (the REST fallback has none of these, or the read
     # failed): it was answered as no alerts, stopped services and no tasks (E265).
@@ -3987,18 +4064,17 @@ async def get_controller_storage(
                 "name": p.name,
                 "status": p.status,
                 "healthy": p.healthy,
-                "size": p.usage.size,
-                "allocated": p.usage.allocated,
-                "free": p.usage.free,
+                "size": size,
+                "allocated": used,
+                "free": free,
                 "fragmentation": p.usage.fragmentation,
-                "usage_percent": (
-                    round(p.usage.allocated / p.usage.size * 100, 1) if p.usage.size else 0.0
-                ),
+                "usage_percent": round(used / size * 100, 1) if size else 0.0,
                 "is_decrypted": p.is_decrypted,
                 "redundancy": _pool_redundancy(p.topology),
                 "scrub": _scrub_summary(p.scan),
             }
             for p in pools
+            for size, used, free in (space[p.name],)
         ],
         "disks": [
             {

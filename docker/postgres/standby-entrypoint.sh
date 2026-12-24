@@ -27,6 +27,8 @@
 set -euo pipefail
 
 DATA_DIR="${PGDATA:-/var/lib/postgresql/data}"
+# There while the first copy runs. Beside the data dir: pg_basebackup wants that empty.
+COPYING="${DATA_DIR}.copying"
 
 # The limit to start with: a hot standby with fewer connections than its primary
 # stops replaying, and an ALTER SYSTEM made on the primary after this standby was
@@ -59,6 +61,15 @@ start_limit() {
     printf '%s' "$limit"
 }
 
+# A first copy that was cut short (the host restarted, the container was stopped) leaves a
+# PG_VERSION, one of the first files, and nothing PostgreSQL can start from: the standby
+# restarted for ever. A copy from before the mark lacks the control file, which comes last.
+if [ -e "$COPYING" ] || { [ -s "${DATA_DIR}/PG_VERSION" ] && [ ! -s "${DATA_DIR}/global/pg_control" ]; }; then
+    echo "[standby-entrypoint] the first copy was cut short - removing it and copying again"
+    mkdir -p "${DATA_DIR}"
+    find "${DATA_DIR}" -mindepth 1 -delete
+fi
+
 # If the data dir already has a PG_VERSION file the standby has been seeded.
 if [ -s "${DATA_DIR}/PG_VERSION" ]; then
     echo "[standby-entrypoint] data dir already seeded - starting postgres"
@@ -88,6 +99,7 @@ chmod 700 "${DATA_DIR}"
 # pg_basebackup as the replication user. -X stream pulls WAL during the backup
 # so we don't need an archive on the primary for the initial sync.
 echo "[standby-entrypoint] running pg_basebackup from ${PRIMARY_HOST}:${PRIMARY_PORT}"
+touch "$COPYING"
 export PGPASSWORD="${REPL_PASSWORD}"
 gosu postgres pg_basebackup \
     --host="${PRIMARY_HOST}" \
@@ -107,6 +119,7 @@ if [ ! -f "${DATA_DIR}/standby.signal" ]; then
     touch "${DATA_DIR}/standby.signal"
     chown postgres:postgres "${DATA_DIR}/standby.signal"
 fi
+rm -f "$COPYING"
 
 echo "[standby-entrypoint] bootstrap complete - starting postgres"
 limit=$(start_limit)

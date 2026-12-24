@@ -36,7 +36,7 @@ beforeEach(() => {
     data: {
       controller_id: 'c1',
       fetched_at: '',
-      item: { enabled: 'true', contact: 'noc@example.com', location: 'DC rack 4', 'trap-community': 'public' },
+      item: { enabled: 'true', contact: 'noc@example.com', location: 'DC rack 4', 'trap-community': '***' },
     },
   });
 });
@@ -51,7 +51,10 @@ it('opens with what the router has', async () => {
   const contact = await openDialog();
   await waitFor(() => expect(contact.value).toBe('noc@example.com'));
   expect((screen.getByLabelText('Location') as HTMLInputElement).value).toBe('DC rack 4');
-  expect((screen.getByLabelText('Trap community') as HTMLInputElement).value).toBe('public');
+  // The server masks the community: the box said "***" as if that were its value.
+  const community = screen.getByLabelText('Trap community') as HTMLInputElement;
+  expect(community.value).toBe('');
+  expect(community.placeholder).toBe('(leave empty to keep existing)');
   expect(screen.getByRole('checkbox')).toHaveAttribute('data-state', 'checked');
 });
 

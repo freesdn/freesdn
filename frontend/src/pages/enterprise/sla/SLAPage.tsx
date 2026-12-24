@@ -41,6 +41,7 @@ import {
   Settings,
   Check,
 } from 'lucide-react';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -48,6 +49,7 @@ import { formatDateTime } from '@/lib/formatLocale';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
+import { useModuleOff } from '@/hooks/useModules';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { keyLabel, statusText } from '@/lib/statusText';
 import { ListCapNote } from '@/components/ui/list-cap-note';
@@ -86,6 +88,8 @@ const UPTIME = { field: 'uptime_min', key: 'uptime_percent_min', label: 'SLAPage
 /** The one threshold sla.py measures per scope (MEASURED_THRESHOLDS); it answers 422 to any other scope or threshold. */
 const MEASURED: Record<string, typeof HEALTH | typeof UPTIME> = { organization: HEALTH, site: HEALTH, camera: UPTIME, nvr: UPTIME };
 const POLICY_SCOPES = ['organization', 'site', 'camera', 'nvr'] as const;
+/** The longest window the server takes: a day. */
+const MAX_EVAL_MINUTES = 1440;
 
 export default function SLAPage() {
   const { t } = useTranslation('enterprise');
@@ -144,7 +148,11 @@ export default function SLAPage() {
     ['organization', 'site_group', 'ssid'].includes(row.scope)
       ? mayWrite && !siteLimited
       : mayWriteAt('config:write', row.scope === 'site' ? row.scope_id : null);
-  const policyScopes = siteLimited ? POLICY_SCOPES.filter((value) => value !== 'organization') : POLICY_SCOPES;
+  // Without the camera module there is no camera or recorder to choose: its list is refused.
+  const camerasOff = useModuleOff('cameras');
+  const policyScopes = POLICY_SCOPES.filter(
+    (value) => !(siteLimited && value === 'organization') && !(camerasOff && (value === 'camera' || value === 'nvr')),
+  );
 
   const summaryQuery = useQuery({
     queryKey: ['sla-summary', { siteId: selectedSiteId }],
@@ -235,6 +243,7 @@ export default function SLAPage() {
     });
   };
 
+  const bulkRun = useBulkRun();
   const acknowledgeBreachMutation = useMutation({
     mutationFn: (breachId: string) => slaApi.acknowledgeBreach(breachId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sla-breaches'] }),
@@ -272,7 +281,7 @@ export default function SLAPage() {
     scope: z.string(),
     scope_id: z.string(),
     scope_name: z.string(),
-    window: z.coerce.number().int().positive(),
+    window: z.coerce.number().int().min(1).max(MAX_EVAL_MINUTES),
     health_min: z.string(),
     uptime_min: z.string(),
   }).superRefine((data, ctx) => {
@@ -303,7 +312,7 @@ export default function SLAPage() {
     .map(([key]) => metricLabel(key));
   const slaThresholdsSchema = z.object({
     name: z.string().min(1, t('SLAPage.form.nameRequired')),
-    window: z.coerce.number().int().positive(),
+    window: z.coerce.number().int().min(1).max(MAX_EVAL_MINUTES),
     health_min: z.string(),
     uptime_min: z.string(),
   }).superRefine((data, ctx) => {
@@ -323,6 +332,7 @@ export default function SLAPage() {
 
   const summary = summaryQuery.data?.data;
   const allPolicies = useMemo(() => policiesQuery.data?.data?.policies || [], [policiesQuery.data]);
+  const activePolicies = allPolicies.filter((p) => p.status === 'active');
   const allBreaches = useMemo(() => breachesQuery.data?.data?.breaches || [], [breachesQuery.data]);
 
   const policies = useMemo(() => {
@@ -479,6 +489,7 @@ export default function SLAPage() {
           description={t('SLAPage.header.description')}
         />
         <ErrorState
+          error={summaryQuery.error ?? policiesQuery.error}
           message={t('SLAPage.errorState.message')}
           onRetry={() => { summaryQuery.refetch(); policiesQuery.refetch(); breachesQuery.refetch(); }}
         />
@@ -548,7 +559,7 @@ export default function SLAPage() {
             </div>
           )}
           {policiesQuery.isError && !policiesQuery.data && (
-            <ErrorState variant="card" message={t('SLAPage.policies.failed')} onRetry={() => void policiesQuery.refetch()} />
+            <ErrorState variant="card" error={policiesQuery.error} message={t('SLAPage.policies.failed')} onRetry={() => void policiesQuery.refetch()} />
           )}
           {/* The server names the lowest one, also when every policy meets its targets (100%). */}
           {summary?.worst_policy?.current_compliance_percent != null && summary.worst_policy.current_compliance_percent < 100 && (
@@ -570,7 +581,7 @@ export default function SLAPage() {
             </Card>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {allPolicies.filter(p => p.status === 'active').slice(0, 6).map(policy => (
+            {activePolicies.slice(0, 6).map(policy => (
               <Card key={policy.id} className={cn('cursor-pointer hover:border-primary/50 transition-colors', PRESSABLE_FOCUS)} onClick={() => setSelectedPolicy(policy)} {...pressable(() => setSelectedPolicy(policy), { role: null })}>
                 <CardContent noOffset>
                   <div className="flex justify-between items-start mb-2">
@@ -585,6 +596,9 @@ export default function SLAPage() {
               </Card>
             ))}
           </div>
+          {activePolicies.length > 6 && (
+            <Button variant="link" size="sm" onClick={() => setActiveTab('policies')}>{t('common:ConfirmDialog.moreItems', { count: activePolicies.length - 6 })}</Button>
+          )}
         </TabsContent>
 
         <TabsContent value="policies" className="space-y-4">
@@ -604,7 +618,7 @@ export default function SLAPage() {
           </PageToolbar>
           <ListCapNote shown={allPolicies.length} total={policiesQuery.data?.data?.total} />
           {policiesQuery.isError && !policiesQuery.data ? (
-            <ErrorState variant="card" message={t('SLAPage.policies.failed')} onRetry={() => void policiesQuery.refetch()} />
+            <ErrorState variant="card" error={policiesQuery.error} message={t('SLAPage.policies.failed')} onRetry={() => void policiesQuery.refetch()} />
           ) : (
             <DataTable
               columns={policyColumns}
@@ -650,7 +664,7 @@ export default function SLAPage() {
               className="w-full sm:w-auto"
             />
             <Select value={breachStatus} onValueChange={setBreachStatus}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('SLAPage.breaches.allStatuses')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]"><SelectValue placeholder={t('SLAPage.breaches.allStatuses')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('SLAPage.breaches.allStatuses')}</SelectItem>
                 <SelectItem value="active">{t('SLAPage.breaches.statusActive')}</SelectItem>
@@ -666,7 +680,7 @@ export default function SLAPage() {
           </PageToolbar>
           <ListCapNote shown={allBreaches.length} total={breachesQuery.data?.data?.total} />
           {breachesQuery.isError && !breachesQuery.data ? (
-            <ErrorState variant="card" message={t('SLAPage.breaches.failed')} onRetry={() => void breachesQuery.refetch()} />
+            <ErrorState variant="card" error={breachesQuery.error} message={t('SLAPage.breaches.failed')} onRetry={() => void breachesQuery.refetch()} />
           ) : (
             <DataTable
               columns={breachColumns}
@@ -689,7 +703,8 @@ export default function SLAPage() {
                 icon: Check,
                 disabled: !selectedBreaches.every(mayAcknowledge),
                 onClick: () => {
-                  selectedBreaches.forEach((b) => acknowledgeBreachMutation.mutate(b.id));
+                  void bulkRun(selectedBreaches, (b) => `${policyName(b.policy_id)} (${metricLabel(b.violated_metric)})`, (b) => slaApi.acknowledgeBreach(b.id),
+                    () => queryClient.invalidateQueries({ queryKey: ['sla-breaches'] }));
                   setSelectedBreaches([]);
                 },
               },
@@ -827,7 +842,7 @@ export default function SLAPage() {
                     <FormItem>
                       <FormLabel>{t('SLAPage.form.evalWindow')}</FormLabel>
                       <FormControl>
-                        <Input type="number" min={1} {...field} />
+                        <Input type="number" min={1} max={MAX_EVAL_MINUTES} {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -841,17 +856,19 @@ export default function SLAPage() {
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{scopeLabel(scope)}</FormLabel>
-                      <ScopeTargetSelect
-                        key={scope}
-                        kind={scope}
-                        value={field.value}
-                        onChange={(id, name) => {
-                          field.onChange(id);
-                          form.setValue('scope_name', name);
-                          form.clearErrors('scope_id');
-                        }}
-                        label={scopeLabel(scope)}
-                      />
+                      <FormControl>
+                        <ScopeTargetSelect
+                          key={scope}
+                          kind={scope}
+                          value={field.value}
+                          onChange={(id, name) => {
+                            field.onChange(id);
+                            form.setValue('scope_name', name);
+                            form.clearErrors('scope_id');
+                          }}
+                          label={scopeLabel(scope)}
+                        />
+                      </FormControl>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -926,7 +943,7 @@ export default function SLAPage() {
                 <FormItem>
                   <FormLabel>{t('SLAPage.form.evalWindow')}</FormLabel>
                   <FormControl>
-                    <Input type="number" min={1} {...field} />
+                    <Input type="number" min={1} max={MAX_EVAL_MINUTES} {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>

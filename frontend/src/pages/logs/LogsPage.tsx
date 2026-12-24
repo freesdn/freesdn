@@ -13,12 +13,14 @@
  *   /incidents  - Incident lifecycle, correlation rules
  *   /alerts     - Alert triage & acknowledge
  */
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
+import { useFirstPageOf, useStepBack } from '@/hooks/useStepBack';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom';
 import { PageHeader } from '@/components/layout';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -434,19 +436,15 @@ function OverviewTab() {
   // returns org-wide data regardless of the selected site. Keep the global site
   // control out of this queryKey so it doesn't imply per-site filtering it
   // can't do (mirrors the security-events / collector approach).
-  const { data: health, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['logs-health'],
     queryFn: fetchHealth,
     refetchInterval: 30000,
   });
+  const { data: health, isLoading } = read;
 
-  if (isError) {
-    return (
-      <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-        {t('LogsPage.overview.loadError')}
-      </div>
-    );
-  }
+  const problem = <ReadProblem read={read} message={t('LogsPage.overview.loadError')} />;
+  if (read.isError && !health) return problem;
 
   if (isLoading || !health) {
     return (
@@ -475,6 +473,7 @@ function OverviewTab() {
 
   return (
     <div className="space-y-6">
+      {problem}
       {/* System Pulse · top KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <MetricCard title={t('LogsPage.overview.kpi.events24h')} value={health.total_events_24h} icon={Activity}
@@ -793,7 +792,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     return d.toISOString();
   }, [hours]);
 
-  const { data: logs, isLoading: logsLoading, isError: logsError } = useQuery({
+  const logsRead = useQuery({
     queryKey: ['logs-list', page, levelFilter, sourceFilter, search, startDate, { siteId: selectedSiteId }],
     queryFn: () => fetchLogs({
       page, per_page: 50,
@@ -805,6 +804,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     }),
     refetchInterval: liveMode ? 5000 : false,
   });
+  const { data: logs, isLoading: logsLoading, isError: logsError } = logsRead;
 
   const { data: stats } = useQuery({
     queryKey: ['logs-stats', hours, { siteId: selectedSiteId }],
@@ -814,16 +814,9 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
   const days = dayBars(stats?.by_hour);
   const activity = days ? 'eachDay' : hoursInOrder(stats?.by_hour) ? 'eachHour' : 'hourlyActivity';
 
-  // Reset to page 1 whenever the level filter or search query changes (not on mount: a page remembered for Back
-  // or reload must hold).
-  const firstFilterRun = useRef(true);
-  useEffect(() => {
-    if (firstFilterRun.current) {
-      firstFilterRun.current = false;
-      return;
-    }
-    setPage(1);
-  }, [levelFilter, search, setPage]);
+  useFirstPageOf([selectedSiteId, levelFilter, search].join('|'), () => setPage(1));
+  // A shorter time range, or a page remembered for a longer log, read "No log entries found".
+  useStepBack(page, logs?.pages, setPage);
 
   const handleExport = useCallback(async (fmt: string) => {
     // Mirror the same filter shape the log list sends, so the export
@@ -871,11 +864,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
 
   return (
     <div className="space-y-4">
-      {logsError && (
-        <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-          {t('LogsPage.allLogs.loadError')}
-        </div>
-      )}
+      <ReadProblem read={logsRead} message={t('LogsPage.allLogs.loadError')} />
 
       {/* Stats row */}
       {stats && (

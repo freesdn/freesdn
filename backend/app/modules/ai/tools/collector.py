@@ -67,7 +67,11 @@ async def _search_logs(
     if source_type:
         q = q.where(CollectorLog.source_type == source_type)
     if severity:
-        q = q.where(CollectorLog.severity == severity)
+        # The names an assistant or a person says ("info", "warn", "err") are not the ones
+        # the receivers store: the search found nothing for them (E1160).
+        from app.modules.collector.api import _canonical_severity
+
+        q = q.where(CollectorLog.severity == _canonical_severity(severity))
     if device_id:
         from uuid import UUID
 
@@ -76,7 +80,8 @@ async def _search_logs(
         except ValueError:
             return {"error": f"Invalid device_id format: {device_id}", "logs": []}
     # Time filter
-    since = datetime.now(UTC) - timedelta(hours=min(hours, 720))
+    hours = max(1, min(hours, 720))
+    since = datetime.now(UTC) - timedelta(hours=hours)
     q = q.where(CollectorLog.timestamp >= since)
     # Text search — escape LIKE special characters to prevent pattern injection
     if query:
@@ -126,7 +131,8 @@ async def _get_top_talkers(
     except ImportError:
         return {"error": "Collector module not available", "top_talkers": []}
 
-    since = datetime.now(UTC) - timedelta(hours=min(hours, 720))
+    hours = max(1, min(hours, 720))
+    since = datetime.now(UTC) - timedelta(hours=hours)
 
     # REQUIRE organization_id to prevent cross-tenant data leakage
     if not getattr(user, "organization_id", None):
@@ -159,7 +165,7 @@ async def _get_top_talkers(
     q = (
         q.group_by(FlowRecord.source_ip)
         .order_by(func.sum(FlowRecord.bytes_in + FlowRecord.bytes_out).desc())
-        .limit(min(limit, 50))
+        .limit(max(1, min(limit, 50)))
     )
 
     result = await db.execute(q)

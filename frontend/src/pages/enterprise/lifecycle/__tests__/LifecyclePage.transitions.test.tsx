@@ -123,6 +123,17 @@ describe('LifecyclePage reads', () => {
     expect(screen.getByText(/^Showing 3 of 720\./)).toBeInTheDocument();
   });
 
+  it('gives the whole reason of a failed adoption', async () => {
+    const error = 'The device refused the sign-in: the user "admin" is locked for 300 seconds after five wrong passwords';
+    vi.mocked(enterpriseApi.getLifecycleHistory).mockResolvedValue({ data: [
+      { id: 'h1', device_id: 'd-1', from_state: 'discovered', to_state: 'managed', trigger: 'ztp', created_at: '2026-12-01T00:00:00Z', details: { error, adopted_by_hand: true } },
+    ] } as never);
+    const user = renderPage();
+    await screen.findByText('Core switch');
+    await user.click(within(rowOf('Core switch')).getByRole('button', { name: /History/ }));
+    expect(await screen.findByText(`Error: ${error} · Adopted by hand: true`)).toBeInTheDocument();
+  });
+
   it('shows a history that failed to load as an error, not as an empty one', async () => {
     vi.mocked(enterpriseApi.getLifecycleHistory).mockRejectedValue(new Error('503'));
     const user = renderPage();

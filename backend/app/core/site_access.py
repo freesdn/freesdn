@@ -287,8 +287,16 @@ def site_ids_for_request(current_user: CurrentUser | Any | None = None) -> Any:
     return reachable_site_ids(current_user)
 
 
-async def resolve_actor_site_grants(db: Any, actor_id: UUID | None) -> set[UUID] | None:
+async def resolve_actor_site_grants(
+    db: Any, actor_id: UUID | None, *, need: str = "read"
+) -> set[UUID] | None:
     """Site grants for a STORED actor id, or ``None`` for unrestricted.
+
+    ``need`` is what the operation does at a site, as in :func:`reachable_site_ids`: a
+    read grant let its holder's rule or connection change the site, which the same
+    operation through the API refused (E956). An author whose grants all only read gets
+    an EMPTY set for a write, which every reader of the set takes as no site at all.
+    Never turn it into ``None``: that is every site.
 
     The request-scoped helpers above take a ``CurrentUser``, which only exists
     while a request is in flight. Event-driven paths -- a Fabric Connection
@@ -335,8 +343,18 @@ async def resolve_actor_site_grants(db: Any, actor_id: UUID | None) -> set[UUID]
         # Mirrors CurrentUser.is_org_admin / is_superuser.
         if (user.role or "") in ("super_admin", "admin", "org_admin"):
             return None
-        granted = {sa.site_id for sa in (user.site_access or []) if sa.site_id}
-        return granted or None
+        levels = {
+            sa.site_id: getattr(sa, "access_level", None)
+            for sa in (user.site_access or [])
+            if sa.site_id
+        }
+        if not levels:
+            return None
+        # The levels are judged where a request's are.
+        from app.core.dependencies import CurrentUser
+
+        author = CurrentUser(user, [], accessible_site_ids=set(levels), site_access_levels=levels)
+        return reachable_site_ids(author, need=need)
     except Exception:
         logger.warning(
             "Could not verify site grants for actor %s; refusing operation",

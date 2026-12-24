@@ -31,6 +31,7 @@ import {
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import {
   Sheet,
   SheetContent,
@@ -188,7 +189,7 @@ export function ControllerDetailsSheet({
   const [showDeviceList, setShowDeviceList] = useState(false);
 
   // Fetch enriched metadata
-  const { data: meta, isLoading: metaLoading } = useQuery({
+  const metaRead = useQuery({
     queryKey: ['controller-metadata', controller?.id],
     queryFn: async () => {
       if (!controller) return null;
@@ -198,6 +199,7 @@ export function ControllerDetailsSheet({
     enabled: !!controller && open,
     staleTime: 30000,
   });
+  const { data: meta, isLoading: metaLoading } = metaRead;
 
   // Test connection mutation
   const testMutation = useMutation({
@@ -227,6 +229,8 @@ export function ControllerDetailsSheet({
   const runtime = meta?.runtime_status || {};
   const dc = meta?.device_counts;
   const poe = meta?.poe_budget;
+  // No bar without a total: an empty green one said that nothing is drawn.
+  const share = poe?.total_consumed_watts != null && poe.total_budget_watts ? poe.total_consumed_watts / poe.total_budget_watts : null;
   const fw = meta?.firmware;
   // Devices whose version was never compared with a newer one are neither up to date nor behind.
   const fwStates = (fw?.devices ?? []).map((d) => firmwareState(d, controller.controller_type));
@@ -379,6 +383,7 @@ export function ControllerDetailsSheet({
           {/* Device Breakdown */}
           <div>
             <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.devices.title')}</h3>
+            <ReadProblem read={metaRead} message={t('controllers:ControllerDetailPage.devices.loadError')} className="mb-3" />
             {metaLoading ? (
               <Skeleton className="h-20 w-full" />
             ) : dc ? (
@@ -447,21 +452,23 @@ export function ControllerDetailsSheet({
                     {formatWatts(poe.total_consumed_watts)} / {formatWatts(poe.total_budget_watts)}
                   </span>
                 </div>
-                <div className="h-2 rounded-full bg-muted overflow-hidden">
-                  <div
-                    className={cn(
-                      'h-full rounded-full transition-all',
-                      poe.total_budget_watts > 0 && (poe.total_consumed_watts / poe.total_budget_watts) > 0.85
-                        ? 'bg-destructive'
-                        : 'bg-success'
-                    )}
-                    style={{
-                      width: `${poe.total_budget_watts > 0 ? Math.min(100, (poe.total_consumed_watts / poe.total_budget_watts) * 100) : 0}%`,
-                    }}
-                  />
-                </div>
+                {share != null && (
+                  <div className="h-2 rounded-full bg-muted overflow-hidden">
+                    <div
+                      className={cn(
+                        'h-full rounded-full transition-all',
+                        share > 0.85
+                          ? 'bg-destructive'
+                          : 'bg-success'
+                      )}
+                      style={{
+                        width: `${Math.min(100, share * 100)}%`,
+                      }}
+                    />
+                  </div>
+                )}
                 <div className="text-xs text-muted-foreground">
-                  {t('ControllerDetailsSheet.poe.remaining', {
+                  {poe.total_remaining_watts == null ? t('ControllerDetailsSheet.poe.noTotal') : t('ControllerDetailsSheet.poe.remaining', {
                     watts: formatWatts(poe.total_remaining_watts),
                     count: poe.switches_with_poe,
                   })}

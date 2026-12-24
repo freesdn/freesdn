@@ -128,7 +128,7 @@ export interface DataTableColumn<T> {
   hideable?: boolean;
   /** With `enableColumnVisibility`, start hidden until the user shows it. */
   defaultHidden?: boolean;
-  /** Plain-text name for the column picker when `header` is not a string. */
+  /** Plain-text name for the column picker, and for a screen reader, when `header` is empty or not a string. */
   menuLabel?: string;
   /**
    * Horizontal alignment of the header and every cell. Right-align numeric
@@ -932,6 +932,11 @@ export function DataTable<T extends Record<string, any>>({
                       <th
                         key={header.id}
                         scope="col"
+                        aria-label={
+                          columnMeta.get(header.id)?.header === ''
+                            ? columnMeta.get(header.id)?.menuLabel ?? (header.id === 'actions' ? t('actions') : undefined)
+                            : undefined
+                        }
                         aria-sort={
                           header.column.getCanSort() ? ariaSort(header.column.getIsSorted()) : undefined
                         }

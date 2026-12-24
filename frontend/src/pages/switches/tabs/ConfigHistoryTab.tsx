@@ -9,6 +9,7 @@
  */
 import { History, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { statusText } from '@/lib/statusText';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -107,7 +108,7 @@ export function ConfigHistoryTab({
                     return (
                       <TableRow key={v.id}>
                         <TableCell>v{v.version}</TableCell>
-                        <TableCell><Badge variant="outline">{v.change_type}</Badge></TableCell>
+                        <TableCell><Badge variant="outline">{statusText(t, v.change_type)}</Badge></TableCell>
                         <TableCell>{v.initiated_by}</TableCell>
                         <TableCell className="text-xs">{v.device_firmware || '-'}</TableCell>
                         <TableCell className="text-xs">{formatDateTime(new Date(v.created_at))}</TableCell>

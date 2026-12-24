@@ -64,7 +64,7 @@ async def home(db_session) -> Any:
         **options: Any,
     ) -> int:
         """How many rows it says have kept their address and login, where the snapshot has
-        another. Unless ``moved``, that is none."""
+        another, or have lost a password. Unless ``moved``, that is none."""
         for row in rows:
             for column in ("settings", "raw_overrides", "sip_settings", "feature_settings"):
                 if getattr(row, column, None) is not None:
@@ -80,7 +80,9 @@ async def home(db_session) -> Any:
         assert not result.errors
         assert moved or not result.warnings, result.warnings
         assert all(
-            "kept its present address and login" in said or "the default port is used" in said
+            "kept its present address and login" in said
+            or "the default port is used" in said
+            or "was taken out" in said
             for said in result.warnings
         )
         for row in rows:
@@ -727,13 +729,14 @@ async def test_a_vaults_template_password_waits_with_the_server(home: Any) -> No
 
 
 async def test_an_account_set_on_the_phone_since_goes_like_any_setting(home: Any) -> None:
-    """The snapshot has no P-values at all, not an emptied part: none were set then."""
+    """The snapshot has no P-values at all, not an emptied part: none were set then. E712: the
+    report says that the password was taken out."""
     phone = await home.add(Phone(site_id=home.site.id, name="p", settings={"theme": "dark"}))
     contributor = VoipBackupContributor()
     data = await home.snapshot(contributor)
     phone.settings = {"p_values": {"P47": "now.example", "P34": "Q"}}
 
-    await home.restore(contributor, data, phone)
+    assert await home.restore(contributor, data, phone, moved=True) == 1
 
     assert phone.settings == {"theme": "dark"}
 

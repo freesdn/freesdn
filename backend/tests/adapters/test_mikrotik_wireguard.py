@@ -7,6 +7,7 @@ RouterOS 7 field names and value forms as the lab CHR 7.25.2 answers them."""
 from __future__ import annotations
 
 import base64
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +23,7 @@ from app.adapters.wireguard_link import side_name, wireguard_public_key
 TUNNEL = "5d2c0c55-e7e0-4c5a-9b1d-2a7e0c55e7e3"
 NAME = side_name(TUNNEL)
 PEER_KEY = base64.b64encode(bytes([3]) * 32).decode()
+HAND_KEY = base64.b64encode(bytes([7]) * 32).decode()
 NOW = 1_800_000_000.0
 
 
@@ -181,6 +183,8 @@ class _RouterOS:
     read_only: bool = False
     next_id: int = 0x20
     writes: list[str] = field(default_factory=list)
+    #: What each update sent, by the menu.
+    sent: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def _id(self) -> str:
         self.next_id += 1
@@ -192,8 +196,9 @@ class _RouterOS:
         self.writes.append(what)
 
     async def get(self, path: str) -> list[dict[str, Any]]:
+        """A login that may write reads the private keys too (RouterOS 7.25.3, lab CHR)."""
         rows = {"/interface/wireguard": self.interfaces, "/interface/wireguard/peers": self.peers}
-        return [{k: v for k, v in r.items() if k != "private-key"} for r in rows[path]]
+        return [dict(row) for row in rows[path]]
 
     async def get_ip_addresses(self) -> list[dict[str, Any]]:
         return []
@@ -215,6 +220,28 @@ class _RouterOS:
             raise MikroTikAPIError("input does not match any value of interface", 400)
         self.peers.append({**data, ".id": self._id()})
         return self.peers[-1]
+
+    async def update_wireguard_interface(
+        self, iid: str, data: dict[str, Any], *, force: bool = False
+    ) -> Any:
+        self._write(f"update interface {iid}")
+        [row] = [i for i in self.interfaces if i[".id"] == iid]
+        self.sent.append(("interface", dict(data)))
+        row.update(data)
+        if "private-key" in data:
+            row["public-key"] = wireguard_public_key(data["private-key"])
+
+    async def update_wireguard_peer(
+        self, pid: str, data: dict[str, Any], *, force: bool = False
+    ) -> Any:
+        self._write(f"update peer {pid}")
+        if self.refuse_peer:
+            raise MikroTikAPIError("invalid public key", 400)
+        if data.get("endpoint-port") == "":
+            raise MikroTikAPIError("an integer required", 400)
+        [row] = [p for p in self.peers if p[".id"] == pid]
+        self.sent.append(("peer", dict(data)))
+        row.update(data)
 
     async def delete_wireguard_peer(self, pid: str, *, force: bool = False) -> Any:
         self._write(f"delete peer {pid}")
@@ -284,22 +311,30 @@ async def test_a_side_behind_nat_names_no_endpoint_and_no_keepalive() -> None:
     assert not {"endpoint-address", "endpoint-port", "persistent-keepalive"} & set(box.peers[0])
 
 
-async def test_a_push_replaces_the_side_pushed_before() -> None:
+async def test_a_push_changes_the_side_pushed_before() -> None:
+    """E762: the side pushed before was deleted and made new under the same name."""
     box = _RouterOS()
     box.interfaces.append({".id": "*1", "name": "wg-office", "listen-port": "13231"})
     box.peers.append({".id": "*2", "interface": "wg-office", "public-key": PEER_KEY})
     adapter = _adapter(box)
     assert (await adapter.push_vpn_config("aa:bb", _side())).success
     old_peer, old_iface = box.peers[1][".id"], box.interfaces[1][".id"]
-    side = _side()  # new keys
+    side = _side(peer_public_key=HAND_KEY)  # new keys for both sides
     result = await adapter.push_vpn_config("aa:bb", side)
     assert result.success, result.error
-    assert result.data["replaced"] == [f"wg_peer:{old_peer}", f"wg_interface:{NAME}"]
-    assert "replacing the side pushed before" in result.message
-    assert [i["name"] for i in box.interfaces] == ["wg-office", NAME]
+    assert result.data["replaced"] == []
+    assert "changed in place" in result.message
+    assert [(i[".id"], i["name"]) for i in box.interfaces] == [
+        ("*1", "wg-office"),
+        (old_iface, NAME),
+    ]
     assert box.interfaces[1]["private-key"] == side["private_key"]
-    assert [p["interface"] for p in box.peers] == ["wg-office", NAME]
-    assert box.writes[2:4] == [f"delete peer {old_peer}", f"delete interface {old_iface}"]
+    assert [(p[".id"], p["interface"]) for p in box.peers] == [
+        ("*2", "wg-office"),
+        (old_peer, NAME),
+    ]
+    assert box.peers[1]["public-key"] == HAND_KEY
+    assert box.writes[2:] == [f"update peer {old_peer}", f"update interface {old_iface}"]
 
 
 async def test_a_refused_peer_removes_its_interface_again() -> None:
@@ -379,15 +414,27 @@ async def test_the_cleanup_leaves_an_interface_of_another_name_alone() -> None:
     assert not [w for w in box.writes if w.startswith("delete")]
 
 
-async def test_a_refused_replacement_says_the_side_before_is_gone() -> None:
+async def test_a_refused_change_leaves_the_side_before_as_it_was() -> None:
+    """E762: the refused push had taken the side before off, so the router had none."""
     box = _RouterOS()
     adapter = _adapter(box)
     assert (await adapter.push_vpn_config("aa:bb", _side())).success
+    before = copy.deepcopy((box.interfaces, box.peers))
     box.refuse_peer = True
-    result = await adapter.push_vpn_config("aa:bb", _side())
-    assert not result.success
-    assert result.error.endswith("was removed, so this router has none now")
-    assert box.interfaces == box.peers == []
+    result = await adapter.push_vpn_config("aa:bb", _side(peer_public_key=HAND_KEY))
+    assert not result.success and result.error_code == "WIREGUARD_PUSH_FAILED"
+    assert result.error.endswith("; the side pushed before is as it was")
+    assert (box.interfaces, box.peers) == before
+
+
+async def test_a_side_made_new_says_what_was_left_of_the_one_before() -> None:
+    """The peers of a side whose interface somebody deleted go before it is made new."""
+    box = _RouterOS(peers=[{".id": "*2", "interface": "*7", "comment": NAME}])
+    result = await _adapter(box).push_vpn_config("aa:bb", _side())
+    assert result.success, result.error
+    assert result.data["replaced"] == ["wg_peer:*2"]
+    assert "replacing the side pushed before" in result.message
+    assert [p["public-key"] for p in box.peers] == [PEER_KEY]
 
 
 async def test_remove_takes_away_only_what_the_push_made() -> None:
@@ -422,11 +469,23 @@ async def test_a_template_config_is_not_routeros() -> None:
     assert box.writes == []
 
 
-async def test_a_side_that_cannot_work_is_refused_before_any_write() -> None:
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"allowed_ips": []},
+        # E870: RouterOS stored 99999 as 34463, and the push said done.
+        {"peer_endpoint": "198.51.100.11:99999"},
+        {"peer_endpoint": "[fd00::1]:0"},
+    ],
+)
+async def test_a_side_that_cannot_work_is_refused_before_any_write(changes: dict[str, Any]) -> None:
     box = _RouterOS()
-    result = await _adapter(box).push_vpn_config("aa:bb", _side(allowed_ips=[]))
+    result = await _adapter(box).push_vpn_config("aa:bb", _side(**changes))
     assert not result.success and result.error_code == "INVALID_CONFIG"
     assert box.writes == []
+    assert ("(peer_endpoint) is not one from 1 to 65535" in result.error) is (
+        "peer_endpoint" in changes
+    )
 
 
 async def test_read_only_mode_refuses_the_write() -> None:
@@ -459,15 +518,18 @@ def test_mikrotik_can_receive_a_tunnel_now() -> None:
 
 LAB_TUNNEL = "5d2c0c55-e7e0-4c5a-9b1d-2a7e0c55e7e4"
 LAB_PORT = 51895
+#: Of a tunnel that is there for the recording only. The same in the replay: what a push and
+#: its undo do hangs on the public keys the router lists.
+LAB_KEYS = [base64.b64encode(bytes([n]) * 32).decode() for n in (0x51, 0x52)]
 
 
 async def test_a_tunnel_side_on_the_lab_chr_replays() -> None:
-    """One side pushed to the lab CHR (RouterOS 7.25.2), read back through the
+    """One side pushed to the lab CHR (RouterOS 7.25.3), read back through the
     gateway page's view (the interface with its peer, the peer's handshake row),
-    pushed again with new keys (the first push's side replaced: one interface by the
-    name) and removed by its mark. TEST-NET-2 networks and endpoint, a listen port
-    nothing answers on; the key pairs are new on every run and the private keys are
-    stored redacted."""
+    pushed again with new keys for both sides (E762: the same rows, changed in place),
+    once more with another port, networks and no endpoint, which is undone, and removed
+    by its mark. TEST-NET-2 networks and endpoint, a port nothing answers on; the private
+    keys are stored redacted, so an undo that puts one back cannot be replayed."""
     from app.adapters.apply_context import apply_window
     from tests.adapters._cassette_adapter import cassette_adapter, require_lab_write_target
     from tests.fixtures_harness import use_cassette
@@ -475,6 +537,7 @@ async def test_a_tunnel_side_on_the_lab_chr_replays() -> None:
     require_lab_write_target()
     side = _side(
         tunnel_id=LAB_TUNNEL,
+        private_key=LAB_KEYS[0],
         listen_port=LAB_PORT,
         peer_endpoint="198.51.100.7:51820",
         allowed_ips=["198.51.100.0/24"],
@@ -498,10 +561,24 @@ async def test_a_tunnel_side_on_the_lab_chr_replays() -> None:
                     servers = await adapter.get_wireguard_servers()
                     peers = await adapter.get_wireguard_peers()
                     shakes = await adapter.get_wireguard_handshakes()
-                    again = await adapter.push_vpn_config(
-                        "lab", {**side, "private_key": _private_key()}
-                    )
+                    new = {**side, "private_key": LAB_KEYS[1], "peer_public_key": HAND_KEY}
+                    again = await adapter.push_vpn_config("lab", new)
                     assert again.success, again.error
+                    changed = await adapter.get_wireguard_peers()
+                    moved = await adapter.push_vpn_config(
+                        "lab",
+                        {
+                            **new,
+                            "listen_port": LAB_PORT + 1,
+                            "allowed_ips": ["203.0.113.0/24"],
+                            "peer_endpoint": None,
+                            "persistent_keepalive": None,
+                        },
+                    )
+                    assert moved.success, moved.error
+                    undone = await adapter.undo_vpn_push("lab", LAB_TUNNEL)
+                    assert undone.success, undone.error
+                    undone_peers = await adapter.get_wireguard_peers()
                     named = [
                         s
                         for s in (await adapter.get_wireguard_servers()).data["servers"]
@@ -531,9 +608,17 @@ async def test_a_tunnel_side_on_the_lab_chr_replays() -> None:
     )
     [live] = [h for h in shakes.data["handshakes"] if h["interface"] == name]
     assert (live["latest_handshake"], live["status"]) == (0, "offline")
-    [old_peer, old_iface] = again.data["replaced"]
-    assert old_peer.startswith("wg_peer:*") and old_iface == f"wg_interface:{name}"
-    assert len(named) == 1
+    assert again.data["replaced"] == moved.data["replaced"] == []
+    assert "changed in place" in again.message and "changed in place" in moved.message
+    [after_undo] = named
+    assert (after_undo["listen_port"], after_undo["public_key"]) == (
+        LAB_PORT,
+        wireguard_public_key(LAB_KEYS[1]),
+    )
+    first = {key: peer[key] for key in peer if not key.startswith("transfer_")}
+    for listed in (changed, undone_peers):
+        [now] = [p for p in listed.data["peers"] if p["tunnel"] == name]
+        assert {key: now[key] for key in first} == {**first, "public_key": HAND_KEY}
     assert removed.data["removed"][1:] == [f"wg_interface:{name}"]
     assert not [s for s in left.data["servers"] if s["name"] == name]
 
@@ -692,7 +777,6 @@ async def test_a_cleanup_whose_turn_was_lost_removes_nothing(monkeypatch) -> Non
 
 # ── E50: a peer someone adds by hand on the interface a refused push made ─────
 
-HAND_KEY = base64.b64encode(bytes([7]) * 32).decode()
 HAND_PEER = {"interface": NAME, "public-key": HAND_KEY, "comment": "by hand"}
 
 

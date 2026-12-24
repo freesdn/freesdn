@@ -231,9 +231,11 @@
       "empty": "No memory telemetry yet"
     },
     "manufacturer": {
+      "other": "Other",
       "empty": "No manufacturer data"
     },
     "wifiBands": {
+      "unknown": "Band unknown",
       "empty": "No wireless clients"
     },
     "ssids": {
@@ -260,6 +262,7 @@
       "totalEvents": "total events"
     },
     "incidents": {
+      "mitigating": "Mitigating",
       "allClear": "All clear",
       "none": "No incidents",
       "open": "Open",

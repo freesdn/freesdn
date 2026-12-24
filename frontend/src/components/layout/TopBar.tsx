@@ -55,6 +55,9 @@ import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { ThemeToggle } from '../ui/theme-toggle';
 import { LanguageSwitcher } from '../ui/language-switcher';
+import { PasswordRulesLeft } from '@/components/auth/PasswordRulesLeft';
+import { endedByWrongProof, useSignInAgain } from '@/components/auth/useSignInAgain';
+import { passwordRulesLeft } from '@/lib/passwordRules';
 import { useAuthStore } from '../../stores/authStore';
 import { api, notificationApi } from '../../lib/api';
 import { SiteSelector } from './SiteSelector';
@@ -130,6 +133,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user, logout, hasPermission } = useAuthStore();
+  const signInAgain = useSignInAgain();
   // Without it only the account page of the settings opens.
   const maySeeSettings = hasPermission('settings:read');
   const toggleSidebarMobile = useUIStore((s) => s.toggleSidebarMobile);
@@ -303,8 +307,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
       return;
     }
 
-    if (newPassword.length < 8) {
-      setError(t('TopBar.errors.passwordTooShort'));
+    if (passwordRulesLeft(newPassword).length > 0) {
+      setError(t('UserProfile.passwordRules.notMet'));
       return;
     }
     
@@ -323,8 +327,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
       // The server has ended every session of this account, this one included.
       setTimeout(() => void handleLogout(), 2000);
     } catch (err: unknown) {
-      const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
-      setError(getApiErrorMessage(axiosErr, t('TopBar.errors.changePasswordFailed')));
+      if (await endedByWrongProof(err)) return signInAgain('tooManyWrong');
+      setError(getApiErrorMessage(err, t('TopBar.errors.changePasswordFailed')));
     } finally {
       setIsLoading(false);
     }
@@ -645,10 +649,13 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                 <User className="mr-2 h-4 w-4" />
                 <span>{t('TopBar.userMenu.profile')}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => { resetDialogState(); setShowChangePasswordDialog(true); }}>
-                <Key className="mr-2 h-4 w-4" />
-                <span>{t('TopBar.userMenu.changePassword')}</span>
-              </DropdownMenuItem>
+              {/* An account that signs in only through SSO has no password here. */}
+              {user?.has_local_password !== false && (
+                <DropdownMenuItem onClick={() => { resetDialogState(); setShowChangePasswordDialog(true); }}>
+                  <Key className="mr-2 h-4 w-4" />
+                  <span>{t('TopBar.userMenu.changePassword')}</span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={() => navigate(maySeeSettings ? '/settings' : '/settings/security')}>
                 <Settings className="mr-2 h-4 w-4" />
                 <span>{t('TopBar.userMenu.settings')}</span>
@@ -823,6 +830,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
+              <PasswordRulesLeft password={newPassword} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="confirmPassword">{t('TopBar.passwordDialog.confirmPassword')}</Label>

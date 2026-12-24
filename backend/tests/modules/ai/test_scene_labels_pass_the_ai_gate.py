@@ -29,6 +29,7 @@ from app.models.core import User
 from app.models.notification import InAppNotification
 from app.models.notification_outbox import InAppNotificationEvent
 from app.models.platform_settings import PlatformSetting
+from app.modules.ai import api as ai_api
 from app.modules.ai.governance import LLMBudgetExceededError, LLMOperation, governance
 from app.modules.ai.models import AIProviderConfig, LLMCallLog, OrgLLMPolicy
 from app.modules.ai.service import AIChatService
@@ -435,6 +436,79 @@ async def test_last_months_tokens_do_not_count(world, monkeypatch, counted) -> N
     await _set(world, budget_reset_at=last_month)
     async with CelerySessionLocal() as db:
         await governance.check_token_budget(db, world.org, estimated_tokens=100)
+
+
+async def _shown(world: Any) -> set[int]:
+    """The month's tokens as the settings pages show them."""
+    user = User(id=uuid4(), email="a@example.com", organization_id=world.org, role="super_admin")
+    admin = CurrentUser(user=user, permissions=["*"])
+    async with CelerySessionLocal() as db:
+        usage = await ai_api.get_governance_usage(admin, db)
+        providers = await ai_api.list_providers(admin, db)
+    return {usage["tokens_used_this_month"], *(p.tokens_used_this_month for p in providers)}
+
+
+async def test_a_new_month_starts_at_zero_and_counts(world) -> None:
+    """E865: the pages showed last month's tokens until the monthly task ran, and what was
+    used before it was added to them."""
+    this_month = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    await _set(world, tokens_used_this_month=950, budget_reset_at=this_month - timedelta(days=2))
+    assert await _shown(world) == {0}
+
+    for used in (30, 12):
+        async with CelerySessionLocal() as db:
+            await governance.record_token_usage(db, world.org, used)
+            await db.commit()
+
+    assert await _shown(world) == {42}
+    async with CelerySessionLocal() as db:
+        # So the monthly task, when it comes, leaves this month's count alone.
+        counted_from = await db.scalar(
+            select(OrgLLMPolicy.budget_reset_at).where(OrgLLMPolicy.organization_id == world.org)
+        )
+    assert counted_from >= this_month
+
+
+async def test_a_policy_without_a_date_gets_one_with_its_next_call(world) -> None:
+    """E865: nothing is earlier than no date, so while the monthly task did not run such a
+    policy added every month to the one before. What it had counts on: its month is not
+    known."""
+    await _set(world, tokens_used_this_month=950, budget_reset_at=None)
+    before = datetime.now(UTC) - timedelta(minutes=1)
+
+    async with CelerySessionLocal() as db:
+        await governance.record_token_usage(db, world.org, 30)
+        await db.commit()
+
+    assert await _shown(world) == {980}
+    async with CelerySessionLocal() as db:
+        counted_from = await db.scalar(
+            select(OrgLLMPolicy.budget_reset_at).where(OrgLLMPolicy.organization_id == world.org)
+        )
+    assert counted_from is not None and counted_from >= before
+
+
+async def test_a_count_from_a_clock_that_was_ahead_still_counts(world, monkeypatch) -> None:
+    """E865: the pages showed 0 and the limit let calls past, while each call was added to
+    the count all the same."""
+    monkeypatch.setattr(event_bus, "_redis", None)
+    ahead = datetime.now(UTC) + timedelta(days=40)
+    await _set(world, monthly_token_budget=1000, tokens_used_this_month=950)
+    await _set(world, budget_reset_at=ahead)
+
+    assert await _shown(world) == {950}
+    async with CelerySessionLocal() as db:
+        with pytest.raises(LLMBudgetExceededError):
+            await governance.check_token_budget(db, world.org, estimated_tokens=100)
+
+
+async def test_a_new_policy_says_since_when_it_counts(world) -> None:
+    """E865: without it, the first month's tokens could not be told from the next one's."""
+    async with CelerySessionLocal() as db:
+        await db.execute(delete(OrgLLMPolicy).where(OrgLLMPolicy.organization_id == world.org))
+        row = await ai_api._get_or_create_org_policy(db, world.org)
+        assert row.budget_reset_at is not None
+        await db.rollback()
 
 
 def test_every_refusal_of_the_gate_is_known() -> None:

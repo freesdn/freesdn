@@ -726,6 +726,34 @@ async def test_an_update_that_says_so_switches_the_rule_off(system):
     assert c.state.rules[0]["enable"] == 0
 
 
+async def test_an_update_that_empties_a_field_is_refused(system):
+    """E917: the rule kept its port and protocol, and the change was reported as verified."""
+    c = system
+    request = FirewallReviewRequest(
+        target=TARGETS[0],
+        action="update",
+        pos=0,
+        rule={"action": "ACCEPT", "dport": "", "proto": "", "comment": "reviewed"},
+    )
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c, request)
+    assert refused.value.status_code == 400
+    assert "dport, proto" in refused.value.detail and "comment" not in refused.value.detail
+    assert not c.state.writes and await rows(c) == []
+
+
+async def test_an_empty_value_for_a_field_the_rule_does_not_have_changes_nothing(system):
+    """E917: such an update did what it said, and still does."""
+    c = system
+    request = FirewallReviewRequest(
+        target=TARGETS[0], action="update", pos=0, rule={"action": "DROP", "source": ""}
+    )
+    assert (await submit(c, await reviewed(c, request))).status == "applied"
+    assert "source" not in parse_qs(c.state.writes[0].content.decode(), keep_blank_values=True)
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
 async def test_a_new_rule_without_a_type_is_an_incoming_one(system):
     c = system
     request = FirewallReviewRequest(target=TARGETS[0], action="create", rule={"action": "DROP"})

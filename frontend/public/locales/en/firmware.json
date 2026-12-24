@@ -164,13 +164,10 @@
       "targetFirmware": "Target firmware",
       "selectFirmwarePlaceholder": "Select firmware version",
       "criticalSuffix": "(Critical)",
-      "scheduleOptional": "Schedule (optional)",
-      "leaveEmptyHint": "Leave empty to start immediately",
       "backupBefore": "Back up before upgrade",
       "backupBeforeHint": "Create config backup before updating",
       "rollbackOnFailure": "Roll back on failure",
       "rollbackOnFailureHint": "Restore previous version if upgrade fails",
-      "scheduleUpgrade": "Schedule upgrade",
       "startUpgrade": "Start upgrade"
     },
     "releaseNotesDialog": {

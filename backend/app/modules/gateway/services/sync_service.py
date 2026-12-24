@@ -85,6 +85,8 @@ def _is_device_failure_exc(exc: BaseException) -> bool:
 
 
 _CONFIG_XML_KEY = "freesdn:gateway:config-xml:{}"
+#: How long a config.xml that did not come is not asked for again, in seconds.
+_CONFIG_XML_RETRY_SECONDS = 1800
 
 
 def _accepts(call: Any, parameter: str) -> bool:
@@ -100,7 +102,9 @@ def _config_xml_due(gateway_id: UUID) -> bool:
     At most once per GATEWAY_CONFIG_XML_REFRESH_SECONDS (6 h by default) per
     gateway. On a box whose rules all live in config.xml the MVC rule API is
     always empty, so the adapter's fallback downloaded the WHOLE configuration
-    on every sync (every 5 minutes on the 2026-11 soak). Redis trouble allows
+    on every sync (every 5 minutes on the 2026-11 soak). One that did not end is the
+    same work for the firewall, so it is not repeated at every sync either, but after
+    a shorter wait: the old page's rules are not read meanwhile. Redis trouble allows
     the download: the sync interval still bounds it.
     """
     try:
@@ -111,7 +115,8 @@ def _config_xml_due(gateway_id: UUID) -> bool:
         return True
 
 
-def _mark_config_xml_fetched(gateway_id: UUID) -> None:
+def _mark_config_xml_fetched(gateway_id: UUID, wait: int | None = None) -> None:
+    """No download for ``wait`` seconds (GATEWAY_CONFIG_XML_REFRESH_SECONDS)."""
     try:
         from app.core.celery_app import _get_solo_redis
         from app.core.config import settings
@@ -119,7 +124,7 @@ def _mark_config_xml_fetched(gateway_id: UUID) -> None:
         _get_solo_redis().set(
             _CONFIG_XML_KEY.format(gateway_id),
             "1",
-            ex=int(settings.GATEWAY_CONFIG_XML_REFRESH_SECONDS),
+            ex=wait or int(settings.GATEWAY_CONFIG_XML_REFRESH_SECONDS),
         )
     except Exception:  # noqa: BLE001
         logger.debug("could not record the config.xml download time", exc_info=True)
@@ -766,14 +771,22 @@ class SyncService:
                         reads.errors[name] = failure_name(exc)
                         logger.warning("Failed to sync %s: %s", name, exc)
                         continue
+                    told = res.data if isinstance(getattr(res, "data", None), dict) else {}
+                    # The firewall answered and only its config.xml did not come: the rules
+                    # are not read, and nothing says that the device is in trouble. That was
+                    # taken for one, at this first section, so nothing else of the gateway
+                    # was read, and the download was tried again at every sync (E1061).
+                    config_unread = told.get("config_xml_unread") is True
+                    if told.get("source") == "config_xml":
+                        _mark_config_xml_fetched(gateway_id)
+                    elif config_unread and not told.get("config_xml_not_asked"):
+                        _mark_config_xml_fetched(gateway_id, _CONFIG_XML_RETRY_SECONDS)
                     if getattr(res, "success", False) and getattr(res, "data", None):
                         reads.data[name] = res.data
-                        if isinstance(res.data, dict) and res.data.get("source") == "config_xml":
-                            _mark_config_xml_fetched(gateway_id)
                     elif not getattr(res, "success", False):
                         error = str(getattr(res, "error", "") or "unavailable")
                         reads.errors[name] = error[:200]
-                        if _is_device_failure_text(error):
+                        if _is_device_failure_text(error) and not config_unread:
                             reads.device_failure = f"{name}: {error[:200]}"
                             reads.failure_kind = "DeviceError"
                             break

@@ -201,6 +201,17 @@ async def test_a_slow_call_is_cut_off_and_counted(sup: PluginSupervisor):
     assert "timed out" in op["last_error"]
 
 
+async def test_a_timeout_of_the_plugins_own_is_told_apart(sup: PluginSupervisor):
+    """E1026: a request of the plugin that timed out at once read as "timed out after 30.0s"."""
+    with pytest.raises(TimeoutError):
+        async with sup.guard("p", "route", timeout=30.0):
+            raise TimeoutError("the licence server did not answer")
+
+    op = sup.health("p").snapshot()["operations"]["route"]
+    assert (op["timeouts"], op["errors"]) == (0, 1)
+    assert op["last_error"] == "TimeoutError: the licence server did not answer"
+
+
 async def test_repeated_timeouts_quarantine_too(sup: PluginSupervisor):
     for _ in range(PluginSupervisor.FAILURE_THRESHOLD):
         with pytest.raises(TimeoutError):

@@ -18,6 +18,7 @@
       "api_key": "API key"
     },
     "status": {
+      "noOrganization": "No organization, sees nothing",
       "active": "Active",
       "inactive": "Inactive",
       "pending": "Pending"
@@ -140,6 +141,7 @@
       }
     },
     "addUser": {
+      "noOrganizationHint": "This account belongs to no organization yet and sees nothing. Once it has one, that cannot be changed.",
       "title": "Add new user",
       "description": "Create a user account. No email is sent: give the user their password yourself.",
       "submit": "Create user",

@@ -40,6 +40,8 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.exceptions import AdapterOutcomeUnknownError, AdapterRefusedError
+from app.adapters.mikrotik.client import MikroTikAPIError
 from app.core.stale_rows import changed_keys
 from app.core.url_secrets import exception_text, reply_text
 from app.services.adapter_base import GatewayServiceBase
@@ -193,7 +195,7 @@ def is_changed_fields_edit(payload: dict[str, Any]) -> bool:
     return payload.get(EDIT_FORMAT_FIELD) == CHANGED_FIELDS
 
 
-# The RouterOS menu each rule feature edits (for ``unset``).
+# The RouterOS menu each rule feature edits (for an edit that clears a match).
 _RULE_MENUS = {
     "mikrotik.firewall.filter_rule": "filter",
     "mikrotik.firewall.nat_rule": "nat",
@@ -204,8 +206,8 @@ _RULE_MENUS = {
 def refuse_unsent_clears(feature: str, operation: str, payload: dict[str, Any]) -> None:
     """Refuse a rule edit that empties a property RouterOS cannot clear.
 
-    An emptied match is unset on the router when the edit is applied
-    (``app.adapters.mikrotik.rule_clears``, checked on RouterOS 7.25.2). The
+    An emptied match is cleared on the router when the edit is applied
+    (``app.adapters.mikrotik.rule_clears``, checked on RouterOS 7.25). The
     chain, the action and ``disabled`` are required by RouterOS: an edit that
     empties one is refused when staged and again when applied, before the
     router is contacted. Whether the rule that is left is one RouterOS takes
@@ -582,27 +584,28 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                     from app.adapters.mikrotik.rule_clears import (
                         apply_rule_edit,
                         edit_problem,
-                        matches_more_midway,
                         split_edit,
                     )
 
                     sets, clears = split_edit(payload)
                     if clears:
-                        # A PATCH cannot empty a match: unset it, after a
-                        # check that RouterOS takes the rule that is left.
+                        # An empty value clears no match: each is cleared by its name,
+                        # after a check that RouterOS takes the rule that is left.
                         problem = edit_problem(current, sets, clears)
                         if problem:
                             raise HTTPException(400, detail=problem)
-                        return await apply_rule_edit(
+                        answer, note = await apply_rule_edit(
                             client,
                             _RULE_MENUS[c.feature],
                             target_id,
                             sets,
                             clears,
-                            off_first=matches_more_midway(current, sets, clears),
                             force=True,
                         )
-                    return await method(target_id, payload, force=True)
+                        # The change keeps the note with its answer.
+                        return {"data": answer, "message": note} if note else answer
+                    # The split's values: an emptied ``log`` is sent as "no".
+                    return await method(target_id, sets, force=True)
                 if c.operation == "delete":
                     return await method(target_id, force=True)
             # Address-list entries: create takes (list_name, address,
@@ -636,4 +639,17 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                     return await method(target_id, force=True)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
-        return _apply
+        async def _apply_or_say_why(c: Any) -> Any:
+            """The router's own words when it refuses the change: a mistyped protocol is
+            found only there. The change keeps those of an ``AdapterRefusedError``, and only
+            the class name of any other device error."""
+            try:
+                return await _apply(c)
+            except MikroTikAPIError as exc:
+                code = exc.error_code or 0
+                refused = 400 <= code < 500 and code not in (408, 429)
+                if not refused or isinstance(exc, AdapterOutcomeUnknownError):
+                    raise
+                raise AdapterRefusedError(exception_text(exc), adapter_id="mikrotik") from exc
+
+        return _apply_or_say_why

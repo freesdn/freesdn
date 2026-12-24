@@ -32,7 +32,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { useMayWriteAt } from '@/components/auth/writeAccess';
+import { useMayRead, useMayWriteAt } from '@/components/auth/writeAccess';
 import { olderChangeFirst } from '@/lib/applyOrder';
 import {
   useMutation,
@@ -181,6 +181,16 @@ const CATASTROPHIC_FEATURE_PREFIXES: readonly string[] = [
  */
 const CLUSTER_CRITICAL_SERVICES: readonly string[] = ['corosync', 'pve-cluster', 'pve-ha-crm', 'pve-ha-lrm'];
 
+/**
+ * What the server adds to a change that was made: "FreeSDN could not look at the rule afterwards: check on the router
+ * that ...". Such an answer holds the device's reply and the note, nothing else; every other answer has more in it.
+ */
+function noteOf(change: PendingChangeResponse): string | undefined {
+  const answer = change.applied_response;
+  if (!answer || Object.keys(answer).sort().join() !== 'data,message') return undefined;
+  return typeof answer.message === 'string' && answer.message ? answer.message : undefined;
+}
+
 export function isCatastrophic(change: PendingChangeResponse): boolean {
   // Since 27.01 the server says it on every change, from the same rules its apply step asks. The lists above are only
   // for an older one. Should its "no" be wrong, the apply is refused with a question and the dialog asks then.
@@ -298,6 +308,7 @@ export function PendingChangesDrawer({
   // ordering and timing decisions are explicit.
   // The server's own rule (adapter_omada_vpn.py): what the change is about decides the permission.
   const mayWriteAt = useMayWriteAt();
+  const maySeeSettings = useMayRead('settings:read');
   const mayChange = (change: PendingChangeResponse) => mayWriteAt(applyPermission(change.feature), change.site_id);
 
   const bulkHasCatastrophic = useMemo(
@@ -364,9 +375,12 @@ export function PendingChangesDrawer({
       applyPendingChange(change.id, { confirmed }),
     onSuccess: (res) => {
       const accepted = !!res.data.provider_task;
+      const note = noteOf(res.data);
+      if (note) setAppliedOpen(true);
       toast({
+        variant: note ? 'warning' : 'default',
         title: t(accepted ? 'PendingChangesDrawer.provider.acceptedTitle' : 'PendingChangesDrawer.toasts.applied.title'),
-        description: t(accepted ? 'PendingChangesDrawer.provider.acceptedDescription' : 'PendingChangesDrawer.toasts.applied.description', {
+        description: note ?? t(accepted ? 'PendingChangesDrawer.provider.acceptedDescription' : 'PendingChangesDrawer.toasts.applied.description', {
           gatewayName,
         }),
       });
@@ -448,6 +462,8 @@ export function PendingChangesDrawer({
         // Bulk is disabled when any catastrophic change is queued, so these are
         // all non-destructive; pass confirmed for parity with the per-row path.
         const response = await applyPendingChange(change.id, { confirmed: isCatastrophic(change) });
+        // The section with what was applied shows the note on its change.
+        if (noteOf(response.data)) setAppliedOpen(true);
         if (response.data.provider_task && response.data.provider_task.status !== 'succeeded') {
           setBulkProgress({ current: i + 1, total: pending.length,
             error: t('PendingChangesDrawer.provider.bulkPaused') });
@@ -631,6 +647,13 @@ export function PendingChangesDrawer({
           </p>
         )}
 
+        {kind === 'applied' && noteOf(change) && (
+          <p className="text-xs text-warning break-words" role="note">
+            <AlertTriangle className="inline h-3 w-3 mr-1" />
+            {noteOf(change)}
+          </p>
+        )}
+
         {kind === 'applied' && change.applied_response && (
           <details className="text-xs">
             <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
@@ -690,9 +713,11 @@ export function PendingChangesDrawer({
                 <p>{readOnlyBanner}</p>
                 <p className="text-xs">
                   {t('PendingChangesDrawer.readOnly.hint')}{' '}
-                  <Link to="/settings/access" className="font-semibold underline underline-offset-2">
-                    {t('PendingChangesDrawer.readOnly.openSettings')}
-                  </Link>
+                  {maySeeSettings && (
+                    <Link to="/settings/access" className="font-semibold underline underline-offset-2">
+                      {t('PendingChangesDrawer.readOnly.openSettings')}
+                    </Link>
+                  )}
                 </p>
               </AlertDescription>
             </Alert>
@@ -794,6 +819,7 @@ export function PendingChangesDrawer({
                     className="flex items-center gap-1 mb-2 cursor-pointer select-none"
                     onClick={() => setReconciliationOpen((v) => !v)}
                     role="button"
+                    aria-expanded={reconciliationOpen}
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -833,6 +859,7 @@ export function PendingChangesDrawer({
                     className="flex items-center gap-1 mb-2 cursor-pointer select-none"
                     onClick={() => setFailedOpen((v) => !v)}
                     role="button"
+                    aria-expanded={failedOpen}
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -874,6 +901,7 @@ export function PendingChangesDrawer({
                     className="flex items-center gap-1 mb-2 cursor-pointer select-none"
                     onClick={() => setAppliedOpen((v) => !v)}
                     role="button"
+                    aria-expanded={appliedOpen}
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {

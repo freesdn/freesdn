@@ -376,7 +376,7 @@ class _UpgradeSession:
 def upgrade_row(monkeypatch):
     row = SimpleNamespace(plugin_id=PLUGIN_ID, version="1.0.0", status="installed", is_active=True, manifest_cache={})
 
-    async def _get(_db, plugin_id):
+    async def _get(_db, plugin_id, **_locked):
         return row if plugin_id == PLUGIN_ID else None
 
     monkeypatch.setattr("app.plugins.loader._get_installed_plugin", _get)

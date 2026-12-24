@@ -1097,14 +1097,19 @@ class PersistentAnalyticsService:
 
         # Map aggregation to SQL function
         agg_map = {
-            "sum": "SUM",
-            "avg": "AVG",
-            "min": "MIN",
-            "max": "MAX",
-            "count": "COUNT",
+            "sum": "SUM(value)",
+            "avg": "AVG(value)",
+            "min": "MIN(value)",
+            "max": "MAX(value)",
+            "count": "COUNT(value)",
             "last": "last",
+            # Offered by /analytics/aggregations and answered with the average (E1162).
+            "p50": "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY value)",
+            "p90": "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY value)",
+            "p95": "PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY value)",
+            "p99": "PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY value)",
         }
-        agg_func = agg_map.get(aggregation, "AVG")
+        agg_func = agg_map.get(aggregation, "AVG(value)")
 
         # Build filter clauses
         extra_where = ""
@@ -1148,7 +1153,7 @@ class PersistentAnalyticsService:
             sql = f"""
                 SELECT
                     time_bucket(:interval, time) AS bucket,
-                    {agg_func}(value) AS agg_value
+                    {agg_func} AS agg_value
                 FROM analytics.metric_data
                 WHERE metric_name = :metric_name
                   AND time >= :start_time
@@ -1391,7 +1396,7 @@ class PersistentAnalyticsService:
         is constrained to those sites so the org-wide summary never leaks
         sibling-site counts. ``None`` = unrestricted (super/org admin).
         """
-        from sqlalchemy import func, select
+        from sqlalchemy import case, func, select
         from sqlalchemy.exc import SQLAlchemyError
 
         from app.models.core import Site
@@ -1580,7 +1585,16 @@ class PersistentAnalyticsService:
             issues_q = (
                 select(AnalyticsAlert)
                 .where(AnalyticsAlert.status == _AS.ACTIVE)
-                .order_by(AnalyticsAlert.severity.desc(), AnalyticsAlert.triggered_at.desc())
+                # By rank: as text "warning" came first and "critical" last, so five
+                # warnings hid a critical one (E1163).
+                .order_by(
+                    case(
+                        (AnalyticsAlert.severity == "critical", 0),
+                        (AnalyticsAlert.severity == "warning", 1),
+                        else_=2,
+                    ),
+                    AnalyticsAlert.triggered_at.desc(),
+                )
                 .limit(5)
             )
             if organization_id:

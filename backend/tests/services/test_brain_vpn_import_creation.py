@@ -33,14 +33,16 @@ async def test_first_import_creates_owned_configuration(origin, monkeypatch):
     )
     session = MagicMock(spec=AsyncSession)
     session.execute = AsyncMock(side_effect=[
-        *([result(controller)] if origin == "brain" else []), result(site), result(None),
+        # The site before the brain is asked, and again after.
+        *([result(controller), result(site)] if origin == "brain" else []),
+        result(site), result(None),
     ])
     session.flush = AsyncMock()
     session.refresh = AsyncMock()
     adapter = SimpleNamespace(
         get_openvpn_instance=AsyncMock(return_value=SimpleNamespace(
             success=True, data={"proto": "udp", "port": 1194, "local_network": "192.0.2.0/24"},
-        )), close=AsyncMock(),
+        )), disconnect=AsyncMock(),
     )
     connect = AsyncMock(return_value=adapter)
     monkeypatch.setattr("app.services.brain_vpn._get_adapter_for_controller", connect)
@@ -56,7 +58,7 @@ async def test_first_import_creates_owned_configuration(origin, monkeypatch):
             controller_id, org_id, VPNType.OPENVPN, "fixture-server"
         )
         adapter.get_openvpn_instance.assert_awaited_once_with("fixture-server")
-        adapter.close.assert_awaited_once()
+        adapter.disconnect.assert_awaited_once()
         assert config.vpn_source == VPNSource.BRAIN_IMPORT
         assert config.controller_id == controller_id
         assert config.remote_subnets == ["192.0.2.0/24"]

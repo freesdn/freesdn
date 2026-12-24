@@ -19,7 +19,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { EnterpriseAnalytics, SiteHealthSummary } from '@/lib/api';
+import { loadFailureText } from '@/lib/api/errors';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { clientsOnlineBy } from '@/lib/clientCounts';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -37,9 +39,9 @@ function utilColor(pct: number): string {
 }
 
 /** In place of a widget whose data could not be read: neither "none" nor a skeleton that never ends. */
-export function WidgetLoadFailed() {
+export function WidgetLoadFailed({ error }: { error?: unknown }) {
   const { t } = useTranslation('dashboard');
-  return <p role="alert" className="py-6 text-center text-sm text-muted-foreground">{t('extraWidgets.loadFailed')}</p>;
+  return <p role="alert" className="py-6 text-center text-sm text-muted-foreground">{loadFailureText(error, t('extraWidgets.loadFailed'))}</p>;
 }
 
 /** Under a widget that the server counts for the whole organization while a site is selected. */
@@ -181,7 +183,9 @@ export function ManufacturerMixWidget({ analytics }: { analytics?: EnterpriseAna
   const { t } = useTranslation('dashboard');
   if (!analytics) return <Skeleton className="h-[200px] w-full rounded-lg" />;
   const items = analytics.fleet?.by_manufacturer?.slice(0, 6) ?? [];
-  const total = items.reduce((sum, m) => sum + m.count, 0);
+  const listed = items.reduce((sum, m) => sum + m.count, 0);
+  // Shares of the whole fleet: worked out from the listed six, they added up to 100% without the others.
+  const total = Math.max(analytics.fleet?.total ?? 0, listed);
   if (total === 0) {
     return (
       <p className="text-sm text-muted-foreground text-center py-6">{t('extraWidgets.manufacturer.empty')}</p>
@@ -189,7 +193,7 @@ export function ManufacturerMixWidget({ analytics }: { analytics?: EnterpriseAna
   }
   return (
     <div className="space-y-2.5">
-      {items.map((m) => {
+      {[...items, ...(total > listed ? [{ name: t('extraWidgets.manufacturer.other'), count: total - listed }] : [])].map((m) => {
         const pct = Math.round((m.count / total) * 100);
         return (
           <MiniBar
@@ -211,7 +215,7 @@ export function WifiBandsWidget({ analytics }: { analytics?: EnterpriseAnalytics
   const { t } = useTranslation('dashboard');
   if (!analytics) return <Skeleton className="h-[160px] w-full rounded-lg" />;
   const c = analytics.clients;
-  const wireless = (c?.band_2g ?? 0) + (c?.band_5g ?? 0) + (c?.band_6g ?? 0);
+  const { wireless, bandUnknown } = clientsOnlineBy(c);
   if (wireless === 0) {
     return (
       <p className="text-sm text-muted-foreground text-center py-6">{t('extraWidgets.wifiBands.empty')}</p>
@@ -221,6 +225,7 @@ export function WifiBandsWidget({ analytics }: { analytics?: EnterpriseAnalytics
     { label: '6 GHz', count: c?.band_6g ?? 0, color: 'bg-info' },
     { label: '5 GHz', count: c?.band_5g ?? 0, color: 'bg-primary' },
     { label: '2.4 GHz', count: c?.band_2g ?? 0, color: 'bg-warning' },
+    ...(bandUnknown > 0 ? [{ label: t('extraWidgets.wifiBands.unknown'), count: bandUnknown, color: 'bg-muted-foreground' }] : []),
   ];
   return (
     <div className="space-y-3">
@@ -423,12 +428,17 @@ export function IncidentOverviewWidget({ analytics }: { analytics?: EnterpriseAn
   }
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2">
         <StatTile label={t('extraWidgets.incidents.open')} value={i.open} tone={i.open > 0 ? 'destructive' : 'success'} />
         <StatTile
           label={t('extraWidgets.incidents.investigating')}
           value={i.investigating}
           tone={i.investigating > 0 ? 'warning' : 'default'}
+        />
+        <StatTile
+          label={t('extraWidgets.incidents.mitigating')}
+          value={i.mitigating ?? 0}
+          tone={i.mitigating ? 'warning' : 'default'}
         />
         <StatTile label={t('extraWidgets.incidents.resolved')} value={i.resolved} tone="success" />
       </div>
@@ -467,7 +477,7 @@ export function PortStatusWidget({ analytics }: { analytics?: EnterpriseAnalytic
       <div className="grid grid-cols-3 gap-2">
         <StatTile label={t('extraWidgets.ports.up')} value={p.up} tone="success" />
         <StatTile label={t('extraWidgets.ports.down')} value={p.down} tone={p.down > 0 ? 'destructive' : 'default'} />
-        <StatTile label={t('extraWidgets.ports.errors')} value={p.total_errors} tone={p.total_errors > 0 ? 'warning' : 'default'} />
+        <StatTile label={t('extraWidgets.ports.errors')} value={p.total_errors ?? '-'} tone={(p.total_errors ?? 0) > 0 ? 'warning' : 'default'} />
       </div>
       <div className="text-center text-[10px] text-muted-foreground">
         {t('extraWidgets.ports.aggregateTraffic', { value: formatBytes(p.total_tx_bytes + p.total_rx_bytes) })}
@@ -521,6 +531,11 @@ export function SiteHealthWidget({ sites }: { sites?: SiteHealthSummary[] }) {
           </Link>
         );
       })}
+      {sites.length > 6 && (
+        <Link to="/health" className="self-center rounded-lg px-3 py-2 text-xs text-muted-foreground hover:text-foreground">
+          {t('common:ConfirmDialog.moreItems', { count: sites.length - 6 })}
+        </Link>
+      )}
     </div>
   );
 }

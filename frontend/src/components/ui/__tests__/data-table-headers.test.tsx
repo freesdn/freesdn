@@ -34,4 +34,14 @@ describe('DataTable headers and compact rows', () => {
     expect(cell.className).toMatch(/\bpx-3\b/);
     expect(cell.className).toMatch(/\bpy-2\b/);
   });
+
+  it('names a column without a heading for a screen reader', () => {
+    const unnamed: DataTableColumn<Row>[] = [
+      { id: 'dot', header: '', menuLabel: 'Status', cell: () => <span>x</span> },
+      ...columns,
+      { id: 'actions', header: '', cell: () => <button type="button">Edit</button> },
+    ];
+    render(<DataTable data={data} columns={unnamed} searchable={false} />);
+    expect(screen.getAllByRole('columnheader').map((th) => th.getAttribute('aria-label') ?? th.textContent)).toEqual(['Status', 'Name', 'Type', 'Actions']);
+  });
 });

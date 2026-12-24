@@ -63,7 +63,7 @@ export function GatewayPendingCard({ title, empty, query, controllerId, siteId }
         {query.isLoading ? (
           <Skeleton className="h-32 w-full" />
         ) : !items ? (
-          <ErrorState message={t('GatewayPendingCard.loadError')} onRetry={() => void query.refetch()} />
+          <ErrorState error={query.error} message={t('GatewayPendingCard.loadError')} onRetry={() => void query.refetch()} />
         ) : items.length === 0 ? (
           <EmptyState icon={CheckCircle} title={empty} />
         ) : (

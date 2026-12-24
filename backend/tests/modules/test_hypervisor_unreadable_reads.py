@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""A Proxmox read that failed is an error, not an empty list (E142), and two reads that
-gave a wrong answer: the resource type filter (E155) and the fleet's task counts (E144)."""
+"""A Proxmox read that failed is an error, not an empty list (E142) or an object that does
+not exist (E945), and two reads that gave a wrong answer: the resource type filter (E155) and
+the fleet's task counts (E144)."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -19,6 +20,7 @@ from app.core.dependencies import CurrentUser, get_current_active_user
 from app.models.core import User
 from app.modules.hypervisor import api
 from app.modules.hypervisor.service import HypervisorService
+from tests.adapters.test_proxmox_write_outcomes import UPID, connected
 
 READS = {
     "/cluster/resources": "get_cluster_resources",
@@ -80,6 +82,139 @@ async def test_a_missing_privilege_is_named(page):
     page.adapter.get_node_network.return_value = AdapterResult.fail(missing)
     reply = await page.client.get("/nodes/pve1/network")
     assert reply.status_code == 502 and "Sys.Audit" in reply.json()["detail"]
+
+
+# The reads of one object, and what each says when Proxmox could not be read.
+ONE = {
+    "/nodes/pve1": "Node status unavailable",
+    "/nodes/pve1/sensors": "Node sensors unavailable",
+    "/nodes/pve1/qemu/101/config": "Guest configuration unavailable",
+    "/nodes/pve1/lxc/101/config": "Guest configuration unavailable",
+    f"/nodes/pve1/tasks/{UPID}/status": "Task status unavailable",
+    "/nodes/pve1/disks/smart?disk=/dev/sda": "SMART data unavailable",
+}
+NODES = httpx.Response(200, json={"data": [{"node": "pve1", "status": "online"}]})
+
+
+def _says(status, reason="", **body):
+    """Proxmox's answer: the reason is in the status line, and in ``message`` where given."""
+    extensions = {"reason_phrase": reason.encode()} if reason else {}
+    return httpx.Response(status, json={"data": None, **body}, extensions=extensions)
+
+
+@pytest.fixture
+def proxmox(page, monkeypatch):
+    """The same routes over the real adapter. ``answers`` holds Proxmox's reply by path end;
+    the list of nodes is there already."""
+    answers = {"/nodes": NODES}
+
+    async def dispatch(request):
+        return next(r for end, r in answers.items() if request.url.path.endswith(end))
+
+    async def get_adapter(controller):
+        return connected(dispatch)[0]
+
+    monkeypatch.setattr(HypervisorService, "_get_adapter", staticmethod(get_adapter))
+    return SimpleNamespace(client=page.client, answers=answers)
+
+
+@pytest.mark.parametrize("path", ONE)
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _says(500, "unable to read the file"),
+        _says(500, message="got timeout"),
+        _says(595, "No route to host"),
+        _says(400, errors={"node": "invalid format"}),
+        _says(404, "Not Found"),
+    ],
+    ids=["500", "500-message", "node-down", "400", "proxy-404"],
+)
+async def test_a_failed_read_is_not_a_missing_object(proxmox, path, answer):
+    """E945: each of these was a 404, as if the guest, task, disk or node were gone."""
+    proxmox.answers[""] = answer
+    reply = await proxmox.client.get(path)
+    assert (reply.status_code, reply.json()["detail"]) == (502, ONE[path])
+
+
+@pytest.mark.parametrize("path", ONE)
+async def test_a_missing_privilege_is_no_missing_object(proxmox, path):
+    """E945: it was named, in a 404."""
+    proxmox.answers[""] = _says(403, "Permission check failed (/vms/101, VM.Audit)")
+    reply = await proxmox.client.get(path)
+    assert reply.status_code == 502
+    assert "lacks VM.Audit on /vms/101" in reply.json()["detail"]
+
+
+NO_CONFIG = "Configuration file 'nodes/pve1/qemu-server/101.conf' does not exist"
+
+
+@pytest.mark.parametrize(
+    ("path", "answer", "detail"),
+    [
+        (
+            "/nodes/pve1/qemu/101/config",
+            _says(500, NO_CONFIG),
+            "Guest 101 not found on node 'pve1'",
+        ),
+        (
+            "/nodes/pve1/lxc/101/config",
+            _says(500, message=NO_CONFIG.replace("qemu-server", "lxc") + "\n"),
+            "Guest 101 not found on node 'pve1'",
+        ),
+        (
+            f"/nodes/pve1/tasks/{UPID}/status",
+            _says(400, "Parameter verification failed.", errors={"upid": "no such task"}),
+            "Task not found",
+        ),
+        (
+            "/nodes/pve1/disks/smart?disk=/dev/sdz",
+            _says(500, "not a valid block device"),
+            "Disk '/dev/sdz' not found on node 'pve1'",
+        ),
+    ],
+)
+async def test_what_proxmox_does_not_have_is_a_404(proxmox, path, answer, detail):
+    """E945: in Proxmox's own words, from its source; the lab cluster confirms them later."""
+    proxmox.answers[""] = answer
+    reply = await proxmox.client.get(path)
+    assert (reply.status_code, reply.json()["detail"]) == (404, detail)
+
+
+@pytest.mark.parametrize(
+    ("end", "message"),
+    [("", "Node status unavailable"), ("/sensors", "Node sensors unavailable")],
+)
+async def test_only_a_node_the_cluster_does_not_list_is_missing(proxmox, end, message):
+    """E945: Proxmox fails on an unknown node's name as on one that it cannot reach."""
+    proxmox.answers["/status"] = _says(500, "hostname lookup failed")
+    reply = await proxmox.client.get(f"/nodes/pve9{end}")
+    assert (reply.status_code, reply.json()["detail"]) == (404, "Node 'pve9' not found")
+
+    reply = await proxmox.client.get(f"/nodes/pve1{end}")
+    assert (reply.status_code, reply.json()["detail"]) == (502, message)
+
+    # Without the list nothing is known of the node.
+    for unread in (_says(500, "got timeout"), httpx.Response(200, json={"data": []})):
+        proxmox.answers["/nodes"] = unread
+        reply = await proxmox.client.get(f"/nodes/pve9{end}")
+        assert (reply.status_code, reply.json()["detail"]) == (502, message)
+
+
+@pytest.mark.parametrize(
+    ("path", "data"),
+    [
+        ("/nodes/pve1", "no object"),
+        ("/nodes/pve1", {"cpu": "no number"}),
+        ("/nodes/pve1/sensors", "no object"),
+        (f"/nodes/pve1/tasks/{UPID}/status", "no object"),
+        (f"/nodes/pve1/tasks/{UPID}/status", {"upid": "UPID:other", "node": "pve1"}),
+    ],
+)
+async def test_an_answer_that_cannot_be_read_is_not_a_missing_object(proxmox, path, data):
+    """E945: the answer to another task, or in another form, was a 404 as well."""
+    proxmox.answers[""] = httpx.Response(200, json={"data": data})
+    assert (await proxmox.client.get(path)).status_code == 502
 
 
 async def test_the_resource_type_filter_knows_guests(page):

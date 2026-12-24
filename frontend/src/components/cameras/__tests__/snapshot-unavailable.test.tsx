@@ -42,6 +42,15 @@ it('the region editor opens on a blank frame when the snapshot cannot be had', a
   expect(screen.getByRole('dialog').querySelector('svg[viewBox="0 0 10000 10000"]')).not.toBeNull();
 });
 
+it.each([[3, true], [4, false]])('a privacy mask needs four points: with %i, Save is disabled: %s', async (n, disabled) => {
+  const points = [{ x: 0, y: 0 }, { x: 5000, y: 0 }, { x: 5000, y: 5000 }, { x: 0, y: 5000 }].slice(0, n);
+  renderWithProviders(
+    <RegionEditDialog cameraId="cam-1" open onOpenChange={() => {}} title="Mask" mode="polygon" minPoints={4} points={points} onSave={() => {}} />,
+  );
+  expect(await screen.findByText(/Points needed: 4 or more/)).toBeInTheDocument();
+  expect((screen.getByRole('button', { name: 'Save area' }) as HTMLButtonElement).disabled).toBe(disabled);
+});
+
 it('the region editor says so when the snapshot image fails', async () => {
   snapshot.fail = false;
   renderWithProviders(

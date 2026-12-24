@@ -4,13 +4,14 @@
  * The caller must dispose on teardown and feed getIntent into retained-file
  * verification/review. A matched historical row grants no deletion authority.
  */
+import { randomUuid } from '@/lib/uuid';
 import { captureReleaseRequest } from './releaseOperationClient';
 import { decodeReleaseIntent, releaseIdentity } from './releaseOperationCodec';
 import { ReleaseTransportError } from './releaseOperationTransport';
 
 export function captureReleaseDeletion(selectedReleaseId: string) {
   const releaseId = releaseIdentity(selectedReleaseId);
-  const operationId = releaseIdentity(crypto.randomUUID());
+  const operationId = releaseIdentity(randomUuid());
   const request = captureReleaseRequest({ kind: 'deletion-review', releaseId, operationId });
   const controller = new AbortController();
   let closed = false;

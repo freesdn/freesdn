@@ -6,6 +6,7 @@ Inactive/wrong-type/unscoped refusal cases state the proposed safe contract;
 their runtime outcome and later assertions are not assumed from source review.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
@@ -80,7 +81,7 @@ async def test_real_controller_lookup_obeys_site_owner_and_availability(
         return adapter
 
     monkeypatch.setattr(
-        sessions, "AsyncSessionLocal", lambda: AsyncSession(f.engine, expire_on_commit=False)
+        sessions, "CelerySessionLocal", lambda: AsyncSession(f.engine, expire_on_commit=False)
     )
     monkeypatch.setattr(adapter_truenas_storage, "build_truenas_adapter", owned_build)
     async with AsyncSession(f.engine) as db:
@@ -133,3 +134,22 @@ async def test_real_controller_lookup_obeys_site_owner_and_availability(
     else:
         assert isinstance(failure, ValueError), type(failure).__name__
         assert calls == []
+
+
+async def test_the_next_task_of_a_worker_can_read_the_controller(operations, monkeypatch):
+    """E701: each task of a Celery worker has an event loop of its own. The storage took a
+    connection from the pool of the web process, so the one after that got a connection of a
+    loop that was closed, and the backup did not reach the NAS."""
+
+    async def owned_build(controller):
+        return controller.id
+
+    monkeypatch.setattr(adapter_truenas_storage, "build_truenas_adapter", owned_build)
+    config = {
+        "controller_id": str(operations.controller),
+        "dataset_path": "tank/owned",
+        "_organization_id": str(operations.org),
+    }
+    for _ in range(2):
+        task = TrueNASStorageBackend(config)._adapter()
+        assert await asyncio.to_thread(asyncio.run, task) == operations.controller

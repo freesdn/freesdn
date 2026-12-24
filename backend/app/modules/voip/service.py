@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import logging
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -22,10 +23,10 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.adapters.exceptions import AdapterError, AdapterReadOnlyError
+from app.adapters.exceptions import AdapterConnectionError, AdapterError, AdapterReadOnlyError
 from app.adapters.freepbx.exceptions import FreePBXApiError
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
-from app.core.device_slot import pbx_slot_key, phone_slot_key
+from app.core.device_slot import normalize_host, pbx_slot_key, phone_slot_key
 from app.core.owned_async import complete_before_stop
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
@@ -37,6 +38,12 @@ from app.modules.voip.schemas import (
     VoicemailBoxResponse,
 )
 from app.services.device_live_read import take_device_turn
+from app.services.public_host import (
+    ask_about_a_public_host,
+    judged_hosts,
+    look_up,
+    tested_address,
+)
 from app.services.site_contents import hold_live_site
 
 logger = logging.getLogger(__name__)
@@ -771,12 +778,16 @@ class VoIPService:
         self,
         *,
         action: Any,
+        site_id: UUID | None,
         resource_id: UUID | None = None,
         resource_name: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
         status: str = "success",
     ) -> None:
         """Write a durable audit-log record for a live VoIP device mutation.
+
+        ``site_id``: the phone's or PBX's, or the Logs page leaves the record out once a
+        site is chosen (E1210).
 
         These device-control operations (extension/ring-group delete, phone
         reboot / factory-reset / SIP push) talk to the vendor adapter directly
@@ -796,6 +807,7 @@ class VoIPService:
                 resource_id=resource_id,
                 resource_name=resource_name,
                 organization_id=self.organization_id,
+                site_id=site_id,
                 status=status,
                 tags=["voip", "device-mutation"],
                 extra_metadata=extra_metadata or {},
@@ -1592,6 +1604,7 @@ class VoIPService:
         else:
             await self._audit_device_mutation(
                 action="reboot",
+                site_id=phone.site_id,
                 resource_id=phone.id,
                 resource_name=f"phone {phone.ip_address}",
                 status="failure",
@@ -1654,6 +1667,7 @@ class VoIPService:
         else:
             await self._audit_device_mutation(
                 action="delete",
+                site_id=phone.site_id,
                 resource_id=phone.id,
                 resource_name=f"phone {phone.ip_address}",
                 status="failure",
@@ -2010,6 +2024,7 @@ class VoIPService:
         # never recorded — only the device, extension and PBX identifiers.
         await self._audit_device_mutation(
             action="provision",
+            site_id=scope.site_id,
             resource_id=phone.id,
             resource_name=f"phone {phone.ip_address}",
             status="success" if ok else "failure",
@@ -2957,7 +2972,13 @@ class VoIPService:
 
         return pbx
 
-    async def create_pbx(self, data: dict[str, Any]) -> Any:
+    async def create_pbx(
+        self,
+        data: dict[str, Any],
+        *,
+        confirm_public_host: bool = False,
+        current_user: Any = None,
+    ) -> Any:
         """Create a new PBX connection."""
         from app.modules.voip.models import PBX
 
@@ -2990,6 +3011,14 @@ class VoIPService:
 
         assert_site_write_for_request(data["site_id"])  # 26.11.3: read-only grants
         _refuse_stored_ciphertext(data)
+        # Its login goes there at every later test, sync and change (E791).
+        ask_about_a_public_host(
+            "PBX",
+            await look_up(data.get("ip_address")),
+            purpose=f"{data.get('name')!r} added",
+            confirmed=confirm_public_host,
+            current_user=current_user,
+        )
 
         # Move credential fields into settings JSONB (encrypted at rest)
         settings = data.pop("settings", {}) or {}
@@ -3016,7 +3045,14 @@ class VoIPService:
         logger.info("Created PBX %s (%s) at %s", pbx.name, pbx.pbx_type, pbx.ip_address)
         return pbx
 
-    async def update_pbx(self, pbx_id: UUID, data: dict[str, Any]) -> Any:
+    async def update_pbx(
+        self,
+        pbx_id: UUID,
+        data: dict[str, Any],
+        *,
+        confirm_public_host: bool = False,
+        current_user: Any = None,
+    ) -> Any:
         """Update a PBX connection."""
         pbx = await self.get_pbx_for_write(pbx_id)
         _refuse_stored_ciphertext(data)
@@ -3035,6 +3071,19 @@ class VoIPService:
         if retarget and not new_secret and _pbx_has_saved_credentials(pbx):
             raise VoIPError(
                 "Enter the PBX credentials again when you change its address, port or type"
+            )
+        # Asked for a new address, and for the first login of a PBX without one; the edit
+        # form sends the unchanged address with every save (E791).
+        address = data.get("ip_address") or pbx.ip_address
+        if normalize_host(address) != normalize_host(pbx.ip_address) or (
+            new_secret and not _pbx_has_saved_credentials(pbx)
+        ):
+            ask_about_a_public_host(
+                "PBX",
+                await look_up(address),
+                purpose=f"{pbx.id} changed",
+                confirmed=confirm_public_host,
+                current_user=current_user,
             )
         if retarget:
             # Every saved credential is forgotten; only those entered with this
@@ -3121,6 +3170,8 @@ class VoIPService:
         verify_ssl: bool = True,
         api_client_id: str | None = None,
         api_client_secret: str | None = None,
+        confirm_public_host: bool = False,
+        current_user: Any = None,
     ) -> dict[str, Any]:
         """Test connectivity to a PBX system using the real adapter.
 
@@ -3148,13 +3199,32 @@ class VoIPService:
         # so legitimate private PBXes still connect.
         from app.core.security_utils import validate_target_host
 
+        addresses = await look_up(ip_address)
         try:
-            validate_target_host(ip_address)
+            validate_target_host(ip_address, addresses=addresses)
         except ValueError as exc:
             logger.warning("PBX connection test refused SSRF-unsafe host %s: %s", ip_address, exc)
             return {
                 "status": "failed",
                 "message": "Connection failed — target host is not permitted",
+                "pbx_version": None,
+                "extensions_found": None,
+                "response_time_ms": round((time.monotonic() - start) * 1000, 1),
+            }
+        try:
+            ip_address = await tested_address(
+                "PBX",
+                ip_address,
+                verified=verify_ssl,
+                purpose="connection test",
+                confirmed=confirm_public_host,
+                current_user=current_user,
+                addresses=addresses,
+            )
+        except AdapterConnectionError:
+            return {
+                "status": "failed",
+                "message": "Connection failed: the host's name has no address.",
                 "pbx_version": None,
                 "extensions_found": None,
                 "response_time_ms": round((time.monotonic() - start) * 1000, 1),
@@ -3176,7 +3246,9 @@ class VoIPService:
         if pbx_type in ("freepbx", "asterisk"):
             adapter = None
             try:
-                adapter = self._create_adapter(
+                # In a thread: every adapter looks the name it is made for up (E830).
+                adapter = await asyncio.to_thread(
+                    self._create_adapter,
                     host=ip_address,
                     username=username_given or DEFAULT_FREEPBX_USERNAME,
                     password=api_password or "",
@@ -3184,6 +3256,9 @@ class VoIPService:
                     verify_ssl=verify_ssl,
                     api_client_id=api_client_id or None,
                     api_client_secret=api_client_secret or None,
+                    # Verified TLS keeps the name; AMI and ARI have no certificate to hold
+                    # it to and looked it up once more (E831).
+                    ami_ari_hosts=judged_hosts(ip_address, addresses),
                 )
                 result = await adapter.test_connection()
                 elapsed = (time.monotonic() - start) * 1000
@@ -3203,9 +3278,13 @@ class VoIPService:
                         "ari": {"connected": data.get("ari", {}).get("connected", False)},
                         "rest": {"connected": data.get("rest", {}).get("connected", False)},
                     }
+                    reached = ", ".join(
+                        f"{name.upper()}: {'✓' if part['connected'] else '✗'}"
+                        for name, part in safe_details.items()
+                    )
                     return {
                         "status": "success",
-                        "message": f"FreePBX connected — AMI: ✓, ARI: {'✓' if data.get('ari', {}).get('connected') else '✗'}, REST: {'✓' if data.get('rest', {}).get('connected') else '✗'}",
+                        "message": f"FreePBX connected: {reached}",
                         "pbx_version": version,
                         "extensions_found": ext_count,
                         "response_time_ms": round(elapsed, 1),
@@ -3289,6 +3368,7 @@ class VoIPService:
         verify_ssl: bool = True,
         api_client_id: str | None = None,
         api_client_secret: str | None = None,
+        ami_ari_hosts: Sequence[str] = (),
     ) -> Any:
         """Create a FreePBX adapter instance.
 
@@ -3312,6 +3392,7 @@ class VoIPService:
             verify_ssl=verify_ssl,
             api_client_id=api_client_id,
             api_client_secret=api_client_secret,
+            ami_ari_hosts=ami_ari_hosts,
         )
 
     def _adapter_from_pbx(self, pbx: Any) -> Any:
@@ -4634,7 +4715,7 @@ class VoIPService:
         from app.modules.voip.models import Extension
         from app.services.adapter_freepbx_base import failed_change
 
-        _pbx, result = await self._pbx_write(
+        pbx, result = await self._pbx_write(
             pbx_id,
             feature="pbx.extension",
             operation="delete",
@@ -4661,6 +4742,7 @@ class VoIPService:
 
         await self._audit_device_mutation(
             action="delete",
+            site_id=pbx.site_id,
             resource_id=ext_db_id,
             resource_name=f"extension {ext_number}",
             extra_metadata={"pbx_id": str(pbx_id), "extension_number": ext_number},
@@ -4709,6 +4791,7 @@ class VoIPService:
             # PTZ/audio actions do.
             await self._audit_device_mutation(
                 action="call_originate",
+                site_id=pbx.site_id,
                 resource_id=pbx_id,
                 resource_name=f"PBX {pbx.name}",
                 extra_metadata={
@@ -4738,6 +4821,7 @@ class VoIPService:
                 raise _pbx_failed("Failed to hang up", result)
             await self._audit_device_mutation(
                 action="call_hangup",
+                site_id=pbx.site_id,
                 resource_id=pbx_id,
                 resource_name=f"PBX {pbx.name}",
                 extra_metadata={"pbx_id": str(pbx_id), "channel": channel},
@@ -4765,6 +4849,7 @@ class VoIPService:
                 raise _pbx_failed("Failed to transfer", result)
             await self._audit_device_mutation(
                 action="call_transfer",
+                site_id=pbx.site_id,
                 resource_id=pbx_id,
                 resource_name=f"PBX {pbx.name}",
                 extra_metadata={
@@ -5120,7 +5205,7 @@ class VoIPService:
         pbx_id = rg.pbx_id
         group_number = rg.group_number
 
-        _pbx, result = await self._pbx_write(
+        pbx, result = await self._pbx_write(
             pbx_id,
             feature="pbx.ring_group",
             operation="delete",
@@ -5135,6 +5220,7 @@ class VoIPService:
 
         await self._audit_device_mutation(
             action="delete",
+            site_id=pbx.site_id,
             resource_id=ring_group_id,
             resource_name=f"ring group {group_number}",
             extra_metadata={"pbx_id": str(pbx_id), "group_number": str(group_number)},

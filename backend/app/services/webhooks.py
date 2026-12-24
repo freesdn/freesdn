@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -78,6 +79,43 @@ def open_url(stored: str) -> str:
     from app.core.security_utils import decrypt_field
 
     return decrypt_field(stored)
+
+
+class WebhookUnreadableError(Exception):
+    """A stored value of a webhook cannot be opened with this installation's key."""
+
+
+def _opened(read: Callable[[str], str], stored: str, what: str) -> str:
+    from cryptography.fernet import InvalidToken
+
+    try:
+        return read(stored)
+    except InvalidToken:
+        raise WebhookUnreadableError(
+            f"The {what} of this webhook was saved with another SECRET_KEY and cannot be read. "
+            "Enter it again on the Webhooks page"
+        ) from None
+
+
+def signed_request(wh: Any, body: str) -> tuple[str, dict[str, str]]:
+    """The address ``body`` goes to, and the headers that sign it (none without a secret).
+
+    Called inside the attempt: a value sealed with another key (a restore onto another
+    installation, a changed SECRET_KEY) then fails the delivery with its reason. The secret
+    was read before the attempt was counted, so such a delivery was queued again for as
+    long as its row was kept, and never failed (E1214).
+
+    The signature binds a timestamp (X-Webhook-Timestamp), so a receiver can reject a
+    replayed delivery outside its skew window."""
+    from app.core.security_utils import decrypt_webhook_secret, sign_webhook_payload
+
+    headers: dict[str, str] = {}
+    if wh.secret:
+        secret = _opened(decrypt_webhook_secret, wh.secret, "signing secret")
+        ts = int(time.time())
+        headers["X-Webhook-Timestamp"] = str(ts)
+        headers["X-Webhook-Signature"] = sign_webhook_payload(secret, body, ts)
+    return _opened(open_url, wh.url, "address"), headers
 
 
 def shown_url(stored: str | None) -> str:
@@ -512,24 +550,14 @@ class PersistentWebhookService:
 
         body = json.dumps(payload, default=str)
 
-        # HMAC Signature — F-2: decrypt secret before signing. The signature now
-        # binds a timestamp (X-Webhook-Timestamp) so a receiver can reject a
-        # replayed delivery outside its skew window (audit: webhook replay).
-        if wh.secret:
-            from app.core.security_utils import decrypt_webhook_secret, sign_webhook_payload
-
-            raw_secret = decrypt_webhook_secret(wh.secret)
-            ts = int(time.time())
-            headers["X-Webhook-Timestamp"] = str(ts)
-            headers["X-Webhook-Signature"] = sign_webhook_payload(raw_secret, body, ts)
-
         start_time = time.monotonic()
         try:
+            url, signature = signed_request(wh, body)
             resp = await safe_http_request(
                 "POST",
-                open_url(wh.url),
+                url,
                 content=body,
-                headers=headers,
+                headers={**headers, **signature},
                 verify_tls=wh.verify_ssl,
                 timeout=timeout,
                 allow_hosts=webhook_allowed_hosts(),

@@ -386,7 +386,9 @@ class Controller(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     @property
     def connection_mode(self) -> str:
         """Get connection mode from config JSONB (local or cloud)."""
-        return self.config.get("connection_mode", "local") if self.config else "local"
+        mode = (self.config or {}).get("connection_mode")
+        # An import could store something else; one such row took the whole list away (E1081).
+        return mode if isinstance(mode, str) else "local"
 
     @property
     def client_id(self) -> str | None:
@@ -417,7 +419,11 @@ class Controller(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     @property
     def site_mappings(self) -> dict[str, str]:
         """Get Omada-site-ID → FreeSdn-site-UUID mappings from config JSONB."""
-        return (self.config or {}).get("site_mappings") or {}
+        stored = (self.config or {}).get("site_mappings")
+        if not isinstance(stored, dict):
+            return {}
+        # Only what is one, for the reason in ``connection_mode``.
+        return {upstream: site for upstream, site in stored.items() if isinstance(site, str)}
 
     @site_mappings.setter
     def site_mappings(self, value: dict[str, str]) -> None:

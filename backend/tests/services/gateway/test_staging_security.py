@@ -464,6 +464,62 @@ class TestApplyChangeAtomicClaim:
         # failure_reason is sanitized to the exception class name.
         assert change.failure_reason == "RuntimeError"
 
+    @pytest.mark.parametrize("ended", ["lost", "answered", "lost after a refused write"])
+    async def test_a_change_that_ended_at_its_first_read_says_so(
+        self, monkeypatch, ended: str
+    ) -> None:
+        """Rest of E1148: Omada reads an object before it changes it. When that answer was
+        lost, the change read "controller rejected the change (OmadaTimeoutError)". And it
+        does not say that nothing was sent when the device refused a write before."""
+        import httpx
+
+        from app.adapters.exceptions import AdapterAuthenticationError, AdapterError
+        from app.adapters.omada.client import OmadaApiClient
+        from app.adapters.omada.exceptions import OmadaTimeoutError
+        from app.services import adapter_staging
+
+        monkeypatch.setattr(
+            adapter_staging.AdapterStagingService,
+            "is_read_only",
+            staticmethod(lambda: False),
+        )
+
+        async def _request(_client, method: str, path: str, **_kw) -> None:
+            if method != "GET":
+                raise AdapterError("the name is in use", adapter_id="omada")
+            if ended == "answered":
+                raise AdapterAuthenticationError("401", adapter_id="omada")
+            try:
+                raise httpx.ReadTimeout("no answer")
+            except httpx.ReadTimeout as exc:
+                raise OmadaTimeoutError("Request timed out", adapter_id="omada") from exc
+
+        monkeypatch.setattr(OmadaApiClient, "_request_uncounted", _request)
+        client = OmadaApiClient.__new__(OmadaApiClient)
+
+        async def applier(_change) -> None:
+            if ended == "lost after a refused write":
+                with pytest.raises(AdapterError):
+                    await client._request("POST", "/sites/s1/setting/wlans")
+            await client._request("GET", "/sites/s1/setting/wlans/w1")
+
+        session = _make_session()
+        change = _make_change(status="pending")
+        session.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=change))
+        with pytest.raises(HTTPException) as exc:
+            await adapter_staging.AdapterStagingService(session).apply_change(
+                change.id, force=True, applier=applier
+            )
+
+        assert (exc.value.status_code, change.status) == (502, "failed")
+        if ended == "lost":
+            said = "the device did not answer; nothing was sent"
+            assert (change.failure_reason, exc.value.detail) == (said, said)
+        else:
+            why = "AdapterAuthenticationError" if ended == "answered" else "OmadaTimeoutError"
+            assert change.failure_reason == why
+            assert f"rejected the change ({why})" in exc.value.detail
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("serialized", [False, True])
     async def test_applier_returns_failed_result_marks_row_failed(

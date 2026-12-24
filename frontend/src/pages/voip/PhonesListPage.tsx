@@ -69,6 +69,7 @@ import { cn, trimFormText } from '@/lib/utils';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useViewPreference } from '@/hooks/useViewPreference';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
 
@@ -130,7 +131,7 @@ export default function PhonesListPage() {
   const phones: VoIPPhone[] = phonesRes?.data?.items ?? [];
 
   const { data: templatesRes, isError: templatesError } = useQuery({
-    queryKey: ['voip-templates-list'],
+    queryKey: ['voip-templates', 'names'],
     queryFn: () => everyPhoneTemplate(),
     staleTime: 60_000,
   });
@@ -218,10 +219,12 @@ export default function PhonesListPage() {
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.bulkProvisionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
+  const ask = useAskedRequest();
   const bulkConnectMutation = useMutation({
     mutationFn: ({ ids, username, password }: { ids: string[]; username: string; password: string }) =>
-      voipApi.bulkConnect(ids, username, password),
+      ask((confirmed) => voipApi.bulkConnect(ids, username, password, confirmed)),
     onSuccess: (res) => {
+      if (!res) return;
       const data = res.data;
       setBulkConnectResults(data);
       refreshPhones(queryClient);
@@ -657,7 +660,7 @@ export default function PhonesListPage() {
           resultCount={phonesRes?.data?.total ?? phones.length} resultsPending={isLoading}
         />
         <Select value={filterLifecycle} onValueChange={setFilterLifecycle}>
-          <SelectTrigger aria-label={t('common:filterLabels.state')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('PhonesListPage.filters.lifecycle.placeholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.state')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]"><SelectValue placeholder={t('PhonesListPage.filters.lifecycle.placeholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('PhonesListPage.filters.lifecycle.all')}</SelectItem>
             <SelectItem value="discovered">{t('PhonesListPage.filters.lifecycle.discovered')}</SelectItem>
@@ -669,7 +672,7 @@ export default function PhonesListPage() {
           </SelectContent>
         </Select>
         <Select value={filterVendor} onValueChange={setFilterVendor}>
-          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('PhonesListPage.filters.vendor.placeholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]"><SelectValue placeholder={t('PhonesListPage.filters.vendor.placeholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('PhonesListPage.filters.vendor.all')}</SelectItem>
             <SelectItem value="grandstream">Grandstream</SelectItem>
@@ -680,7 +683,7 @@ export default function PhonesListPage() {
           </SelectContent>
         </Select>
         <Select value={filterStatus} onValueChange={setFilterStatus}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[140px]"><SelectValue placeholder={t('PhonesListPage.filters.status.placeholder')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[140px] sm:max-w-[280px]"><SelectValue placeholder={t('PhonesListPage.filters.status.placeholder')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('PhonesListPage.filters.status.all')}</SelectItem>
             <SelectItem value="online">{t('PhonesListPage.filters.status.online')}</SelectItem>

@@ -63,6 +63,7 @@ async def oidc_export(owned_export, monkeypatch, owned_oidc_signing_key):
     f.release_token = asyncio.Event()
     f.config_method = "client_secret_post"
     f.expiry = 120
+    f.token_times = {"iat": 0, "exp": 120, "auth_time": 0}
     await mutate(
         f,
         {
@@ -182,9 +183,7 @@ async def oidc_export(owned_export, monkeypatch, owned_oidc_signing_key):
                         "iss": f.issuer,
                         "aud": "owned-client",
                         "sub": "owned-subject",
-                        "iat": now,
-                        "exp": now + 120,
-                        "auth_time": now,
+                        **{name: now + offset for name, offset in f.token_times.items()},
                         "nonce": query["nonce"][0],
                     },
                     owned_oidc_signing_key,
@@ -557,3 +556,24 @@ async def test_actual_expiry_during_claim_wait_retains_tombstone(oidc_export, ex
     request.node.user_properties.append(("expiry_during_real_claim_INSERT_wait", bool(waiting)))
     assert response.status_code == 401, response.text
     assert await claimed(f) == 1 and f.requests.count("/token") == 0
+
+
+@pytest.mark.parametrize(
+    "times,status",
+    [
+        ({"iat": 3, "auth_time": 3}, 200),
+        ({"iat": 60}, 401),
+        ({"iat": 60, "auth_time": 60, "exp": 180}, 401),
+        # Not a second longer than it says, however the clocks differ.
+        ({"iat": -3, "auth_time": -3, "exp": -1}, 401),
+    ],
+)
+async def test_the_providers_clock_may_be_a_few_seconds_ahead(oidc_export, times, status):
+    """E957: a provider one second ahead was refused, as if somebody else had signed. The
+    time of the sign-in itself already had these seconds."""
+    f = oidc_export
+    f.token_times.update(times)
+    raw = await start(f)
+    response = await finish(f, raw)
+    assert response.status_code == status, response.text
+    assert await claimed(f) == 1 and f.requests.count("/jwks") == 1

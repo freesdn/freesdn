@@ -2,7 +2,7 @@
   "LogExplorerPage": {
     "header": {
       "title": "Explorador de registros",
-      "description": "Busca y filtra mensajes de syslog y trampas SNMP recopilados"
+      "description": "Busca y filtra mensajes de syslog y traps SNMP recopilados"
     },
     "errors": {
       "loadFailed": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -14,8 +14,8 @@
       "searchPlaceholder": "Buscar mensajes…",
       "allTypes": "Todos los tipos",
       "typeSyslog": "Syslog",
-      "typeSnmpTrap": "Trampa SNMP",
-      "allSeverities": "Todas las severidades"
+      "typeSnmpTrap": "Trap SNMP",
+      "allSeverities": "Todas las gravedades"
     },
     "presets": {
       "last15min": "Últimos 15 min",
@@ -45,7 +45,7 @@
     "table": {
       "timestamp": "Marca de tiempo",
       "type": "Tipo",
-      "severity": "Severidad",
+      "severity": "Gravedad",
       "sourceIp": "IP de origen",
       "message": "Mensaje",
       "typeSnmpShort": "SNMP",
@@ -59,7 +59,7 @@
       "app": "Aplicación:",
       "facility": "Recurso:",
       "enterpriseOid": "OID de empresa:",
-      "trapType": "Tipo de trampa:",
+      "trapType": "Tipo de trap:",
       "varbinds": "Varbinds:",
       "fullMessage": "Mensaje completo:"
     },
@@ -80,6 +80,14 @@
   },
   "CollectorPage": {
     "status": {
+      "droppedUnknown": "{{n}} paquetes descartados: ningún dispositivo tiene la dirección del remitente",
+      "droppedUnknown_one": "{{n}} paquete descartado: ningún dispositivo tiene la dirección del remitente",
+      "droppedAmbiguous": "{{n}} paquetes descartados: dispositivos de varios sitios tienen la dirección del remitente",
+      "droppedAmbiguous_one": "{{n}} paquete descartado: dispositivos de varios sitios tienen la dirección del remitente",
+      "droppedOverload": "{{n}} paquetes descartados: demasiados a la vez",
+      "droppedOverload_one": "{{n}} paquete descartado: demasiados a la vez",
+      "refusedCommunity": "{{n}} traps rechazados: comunidad incorrecta",
+      "refusedCommunity_one": "{{n}} trap rechazado: comunidad incorrecta",
       "running": "En ejecución",
       "stopped": "Detenido",
       "unknown": "Desconocido",

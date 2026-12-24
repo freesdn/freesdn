@@ -596,7 +596,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
               {(dhcpStaticQ.data?.data?.items || []).map((h: any, i: number) => (
                 <tr key={i} className="hover:bg-muted/30">
                   <Td><span className="font-mono text-xs">{h.hostname || '-'}</span></Td>
-                  <Td><span className="text-xs font-mono">{h.mac_address || '-'}</span></Td>
+                  <Td><span className="text-xs font-mono">{uciText(h.mac_address) || '-'}</span></Td>
                   <Td><span className="text-xs font-mono">{h.ip_address || '-'}</span></Td>
                   <Td>
                     <Button aria-label={t('common:delete')} title={t('common:delete')}

@@ -1,5 +1,11 @@
 {
   "AgentDetailPage": {
+    "troubles": {
+      "clockAhead": "此代理的时钟比服务器快 {{time}}。它发现的设备可能一直显示为离线。请校准两台机器的时间，最好使用 NTP。",
+      "clockBehind": "此代理的时钟比服务器慢 {{time}}。它发现的设备可能一直显示为离线。请校准两台机器的时间，最好使用 NTP。",
+      "listenerDown": "{{name}} 监听器未在运行。",
+      "since": "自 {{time}} 起"
+    },
     "loading": "加载中…",
     "backToAgents": "返回代理列表",
     "defaultDescription": "远程站点代理",
@@ -32,7 +38,7 @@
       "failedCount": "{{n}} 个失败",
       "allSucceeded": "全部成功",
       "discoveries": "发现",
-      "adoptedCount": "已采纳 {{n}} 个",
+      "adoptedCount": "已纳管 {{n}} 个",
       "noRuns": "24 小时内没有运行"
     },
     "tabs": {
@@ -58,7 +64,7 @@
     "alertsDialog": {
       "trigger": "配置离线告警",
       "title": "{{name}} 的离线告警",
-      "description": "当此代理的上次心跳早于下面的阈值时，后端将触发告警。每次离线切换仅发送一次告警（不会每个周期都重复发送）。",
+      "description": "如果超过下面的时间没有收到此代理的消息，FreeSDN 会发送告警。代理每次离线只发送一次告警。",
       "emailLabel": "邮件收件人（用逗号分隔）",
       "slackLabel": "Slack 频道",
       "thresholdLabel": "离线阈值（秒，最小 60，默认 180）",
@@ -100,7 +106,7 @@
         "lastSeen": "上次发现",
         "status": "状态"
       },
-      "adopted": "已采纳",
+      "adopted": "已纳管",
       "new": "新增"
     },
     "topology": {
@@ -277,7 +283,7 @@
       },
       "discoveredHosts": {
         "title": "已发现的主机",
-        "description": "{{count}} 个未采纳"
+        "description": "{{count}} 个未纳管"
       },
       "lastRun": {
         "title": "上次运行",

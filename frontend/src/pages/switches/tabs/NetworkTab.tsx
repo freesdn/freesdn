@@ -11,7 +11,7 @@ import { Globe, Monitor, Network, Router } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useConfigValueFormatter } from '@/lib/format-value';
 import { Badge } from '@/components/ui/badge';
-import { keyLabel } from '@/lib/statusText';
+import { keyLabel, statusText } from '@/lib/statusText';
 import { ReadState, wasRead, type CardRead } from './ReadState';
 import {
   Card,
@@ -48,6 +48,8 @@ export function NetworkTab({ lldp, routes, dhcp, mac }: NetworkTabProps) {
   const dhcpConfig = dhcp.data;
   const macTable = mac.data as MACTableEntry[] | undefined;
   const formatValue = useConfigValueFormatter();
+  // Omada's answer has no address for a neighbour: a column of dashes says nothing.
+  const withIp = !!lldpNeighbors?.some((n) => n.neighbor_ip);
   return (
     <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -69,7 +71,7 @@ export function NetworkTab({ lldp, routes, dhcp, mac }: NetworkTabProps) {
                     <TableHead>{t('NetworkTab.lldp.columns.port')}</TableHead>
                     <TableHead>{t('NetworkTab.lldp.columns.neighborDevice')}</TableHead>
                     <TableHead>{t('NetworkTab.lldp.columns.neighborPort')}</TableHead>
-                    <TableHead>{t('NetworkTab.lldp.columns.ip')}</TableHead>
+                    {withIp && <TableHead>{t('NetworkTab.lldp.columns.ip')}</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -78,7 +80,7 @@ export function NetworkTab({ lldp, routes, dhcp, mac }: NetworkTabProps) {
                       <TableCell className="font-medium">{n.port_name || t('NetworkTab.lldp.portFallback', { index: n.port_index })}</TableCell>
                       <TableCell>{n.system_name || n.neighbor_device || '-'}</TableCell>
                       <TableCell>{n.neighbor_port || '-'}</TableCell>
-                      <TableCell className="font-mono text-xs">{n.neighbor_ip || '-'}</TableCell>
+                      {withIp && <TableCell className="font-mono text-xs">{n.neighbor_ip || '-'}</TableCell>}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -148,8 +150,8 @@ export function NetworkTab({ lldp, routes, dhcp, mac }: NetworkTabProps) {
           <CardContent>
             <ReadState read={dhcp}>
             {dhcpConfig ? (
-              <div className="space-y-2 text-sm">
-                {Object.entries(dhcpConfig as Record<string, unknown>).slice(0, 10).map(([key, val]) => (
+              <div className="max-h-96 space-y-2 overflow-y-auto text-sm">
+                {Object.entries(dhcpConfig as Record<string, unknown>).map(([key, val]) => (
                   <div key={key} className="flex justify-between gap-4">
                     <span className="text-muted-foreground shrink-0">{keyLabel(key)}</span>
                     {/* String(val) printed nested lease lists as "[object Object],..." */}
@@ -196,7 +198,7 @@ export function NetworkTab({ lldp, routes, dhcp, mac }: NetworkTabProps) {
                         <TableCell>{entry.port ?? '-'}</TableCell>
                         <TableCell>
                           <Badge variant={entry.type === 'static' ? 'default' : 'secondary'} className="text-xs">
-                            {entry.type || 'dynamic'}
+                            {statusText(t, entry.type || 'dynamic')}
                           </Badge>
                         </TableCell>
                       </TableRow>

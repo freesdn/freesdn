@@ -110,6 +110,16 @@ it('a run history that could not be read says so', async () => {
   expect(screen.queryByText('No runs yet.')).toBeNull();
 });
 
+it.each([['[redacted]', true], [{ status: 'offline' }, false]])('a run whose details are hidden (%s) says who sees them', async (trigger_payload, hidden) => {
+  runs = [{ id: 'r1', connection_id: 'c1', source_event_type: 'device.offline', trigger_payload, success: false, steps: [], error: null, duration_ms: 12, created_at: null }];
+  const user = userEvent.setup();
+  open();
+  const row = (await screen.findByText('Call the on-call phone')).closest('tr') as HTMLElement;
+  await user.click(within(row).getByRole('button', { name: 'Runs' }));
+  expect(await screen.findByText('Failed')).toBeInTheDocument();
+  expect(!!screen.queryByText(/^Only an organization admin or the person who created this connection sees/)).toBe(hidden);
+});
+
 it('a catalog that could not be read says so, and why nothing can be created', async () => {
   failing = /\/fabric\/catalog$/;
   connections = [];
@@ -126,15 +136,15 @@ it('a catalog search without a match says so', async () => {
   expect(await screen.findAllByText('Nothing matches this search.')).toHaveLength(2);
 });
 
-// The server reads only `conditions` out of the object: any other shape, the page's own example until 2026-12-22
-// included, was an empty group there, and an empty group lets every event through.
+// Any other shape, the page's own example until 2026-12-22 included, was an empty group on a server before beta.3,
+// which let every event through. A later one refuses it.
 it.each([
   ['the old example', '{"all": [{"field": "name", "op": "eq", "value": "n8n_done"}]}'],
   ['an empty group', '{"logic": "and", "conditions": []}'],
   ['a condition without an operator', '{"conditions": [{"field": "name", "op": "eq", "value": "x"}]}'],
   ['a nested group that is empty', '{"conditions": [{"logic": "or", "conditions": []}]}'],
   ['an unknown logic', '{"logic": "not", "conditions": [{"field": "name", "operator": "eq", "value": "x"}]}'],
-])('refuses conditions that would let every event through: %s', async (_name, text) => {
+])('refuses conditions the server cannot read: %s', async (_name, text) => {
   const user = userEvent.setup();
   open();
   await user.click(await screen.findByRole('button', { name: 'Edit' }));
@@ -143,6 +153,20 @@ it.each([
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
   expect(await screen.findByText('These conditions are not complete')).toBeInTheDocument();
   expect(writes).toEqual([]);
+});
+
+it.each([
+  ['exists without a value', { conditions: [{ field: 'ip', operator: 'exists' }] }],
+  ['a nested group without logic', { conditions: [{ conditions: [{ field: 'ip', operator: 'eq', value: '192.0.2.1' }] }] }],
+])('takes what the server takes: %s', async (_name, conditions) => {
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole('button', { name: 'Edit' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'Conditions (optional)' }), { target: { value: JSON.stringify(conditions) } });
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body.conditions).toEqual(conditions);
 });
 
 it('takes its own example, and sends it as typed', async () => {

@@ -12,6 +12,7 @@ default, unlike the direct route and Proxmox. Nothing is contacted here.
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -19,6 +20,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
 from app.adapters.base import AdapterResult
@@ -167,7 +169,6 @@ def test_the_target_may_be_on_the_private_network(
         "fe80::1",
         "0.0.0.0",
         "metadata.google.internal",
-        "loops-back.example.net",
         # not a host alone: Proxmox would misread its endpoint
         "https://192.168.10.20",
         "192.168.10.20:8006",
@@ -184,6 +185,40 @@ def test_an_unsafe_or_malformed_target_stays_refused(
     monkeypatch.setattr("app.core.security_utils._resolve_hostname", lambda _n: ["127.0.0.1"])
     with pytest.raises(ValidationError):
         _asked(host)
+
+
+@pytest.mark.parametrize("kind", ["vm", "container"])
+@pytest.mark.parametrize("leads_to", ["127.0.0.1", "10.1.2.3"])
+async def test_the_route_refuses_a_name_that_leads_to_this_host(
+    monkeypatch: pytest.MonkeyPatch, kind: str, leads_to: str
+) -> None:
+    """E150, E908: the request body looks no name up, as it is read in the event loop; the
+    route does, in a thread, before anything goes to Proxmox."""
+    from app.modules.hypervisor import api
+
+    looked_up_in: list[str] = []
+
+    def resolve(_name: str) -> list[str]:
+        looked_up_in.append(threading.current_thread().name)
+        return [leads_to]
+
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", resolve)
+    monkeypatch.setattr(api, "_get_controller", AsyncMock(return_value=SimpleNamespace()))
+    sent = AsyncMock(return_value=AdapterResult.ok({"task": "UPID:pve1:1"}))
+    monkeypatch.setattr(HypervisorService, f"remote_migrate_{kind}", sent)
+    route = getattr(api, f"remote_migrate_{kind}")
+    body = _asked("other-cluster.example.net")
+    assert looked_up_in == []
+
+    called = route(uuid4(), body, "pve1", 100, session=MagicMock(), current_user=MagicMock())
+    if leads_to == "127.0.0.1":
+        with pytest.raises(RequestValidationError) as refused:
+            await called
+        assert refused.value.errors()[0]["loc"] == ("body", "target_host")
+        sent.assert_not_awaited()
+    else:
+        assert await called == {"task": "UPID:pve1:1"}
+    assert looked_up_in and threading.main_thread().name not in looked_up_in
 
 
 @pytest.mark.parametrize("path", ["direct", "staged"])

@@ -109,15 +109,16 @@ export function GreetingCard({ name, dateOverride, className }: GreetingCardProp
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3 }}
       className={cn(
-        'relative overflow-hidden rounded-xl border bg-card p-4 sm:p-6 shadow-sm',
+        '@container relative overflow-hidden rounded-xl border bg-card p-4 sm:p-6 shadow-sm',
         className,
       )}
     >
-      <div className="relative flex items-start justify-between gap-3">
-        <div className="flex-1 min-w-0">
+      {/* As in StatCard: a narrow tile puts the icon above the text. Beside it, "evening" broke inside the word (E1254). */}
+      <div className="relative flex flex-col-reverse items-start gap-3 @[13rem]:flex-row @[13rem]:justify-between">
+        <div className="w-full min-w-0 @[13rem]:w-auto @[13rem]:flex-1">
           {/* Greeting wraps to 2 lines if needed · NEVER truncate the user's name */}
           <motion.p
-            className="text-lg sm:text-xl font-bold tracking-tight leading-tight break-words"
+            className="text-lg @[13rem]:text-xl font-bold tracking-tight leading-tight break-words"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ delay: 0.1 }}

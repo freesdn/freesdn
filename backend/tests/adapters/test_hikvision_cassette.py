@@ -50,10 +50,14 @@ def _tunnelled_recording_host(
     name = urlparse(host).hostname if "://" in host else host
     check_host, check_name = base.validate_host, hikvision._validate_host_not_ssrf
     monkeypatch.setattr(
-        base, "validate_host", lambda h: h.strip().lower() if h == host else check_host(h)
+        base,
+        "validate_host",
+        lambda h, **kw: h.strip().lower() if h == host else check_host(h, **kw),
     )
     monkeypatch.setattr(
-        hikvision, "_validate_host_not_ssrf", lambda h: h if h == name else check_name(h)
+        hikvision,
+        "_validate_host_not_ssrf",
+        lambda h, **kw: h if h == name else check_name(h, **kw),
     )
 
 

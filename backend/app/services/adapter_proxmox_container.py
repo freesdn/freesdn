@@ -92,8 +92,8 @@ def _validate_disk_size(size: str) -> str:
 
 
 # payload allow-list for container create / clone / config
-# kwargs. Matches the documented Proxmox LXC create grammar — anything
-# else (e.g. ``script``, ``hookscript``) is dropped.
+# kwargs. Matches the documented Proxmox LXC create grammar: a staged change
+# with anything else (e.g. ``script``, ``hookscript``) is refused.
 _CT_CREATE_ALLOWED_KEYS: frozenset[str] = frozenset(
     {
         # Identity / metadata
@@ -153,20 +153,17 @@ _CT_CLONE_KEYS: frozenset[str] = frozenset(
 )
 
 
+def takes_ct_setting(key: str) -> bool:
+    """Whether a staged container change may set ``key`` (as ``takes_vm_setting``)."""
+    return key in _CT_CREATE_ALLOWED_KEYS or any(
+        key.startswith(prefix) and key[len(prefix) :].isdigit()
+        for prefix in _CT_CREATE_ALLOWED_PREFIXES
+    )
+
+
 def _filter_ct_create_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    filtered: dict[str, Any] = {}
-    for k, v in payload.items():
-        if k == "force":
-            continue
-        if k in _CT_CREATE_ALLOWED_KEYS:
-            filtered[k] = v
-            continue
-        if any(
-            k.startswith(prefix) and k[len(prefix) :].isdigit()
-            for prefix in _CT_CREATE_ALLOWED_PREFIXES
-        ):
-            filtered[k] = v
-    return filtered
+    """As ``_filter_vm_create_payload``."""
+    return {k: v for k, v in payload.items() if k != "force" and takes_ct_setting(k)}
 
 
 class GatewayProxmoxContainerService(GatewayServiceBase):

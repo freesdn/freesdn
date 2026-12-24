@@ -12,6 +12,7 @@ import userEvent from '@testing-library/user-event';
 import SLAPage from '../SLAPage';
 import { camerasApi, slaApi, sitesApi } from '@/lib/api';
 import { useAuthStore, type User } from '@/stores/authStore';
+import { useModuleStore } from '@/stores/moduleStore';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
 
@@ -69,6 +70,16 @@ async function openNew() {
 }
 
 describe('SLAPage new policy', () => {
+  it('offers no camera and no recorder while the camera module is off', async () => {
+    const before = useModuleStore.getState();
+    before.setOrgModules([{ module_id: 'network', is_enabled: true, settings: {} }, { module_id: 'cameras', is_enabled: false, settings: {} }]);
+    before.markLoaded();
+    const { user, dialog } = await openNew();
+    await user.click(within(dialog).getByRole('combobox', { name: 'Scope' }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Organization', 'Site']);
+    useModuleStore.setState(before, true);
+  });
+
   it('offers only the scopes the server measures', async () => {
     const { user, dialog } = await openNew();
     await user.click(within(dialog).getByRole('combobox', { name: 'Scope' }));

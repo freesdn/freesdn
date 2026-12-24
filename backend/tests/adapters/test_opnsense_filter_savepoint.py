@@ -4,9 +4,11 @@
 
 FreeSDN reaches the firewall over the network, so a rule that blocks FreeSDN
 used to lock it out for good: the old apply loaded the rules with no way back.
-The apply now takes a savepoint, loads the rules with its revision (OPNsense
-restores the savepoint after 60 seconds unless cancelled), checks that the API
-still answers on a new connection, and only then cancels the rollback.
+The apply now takes a savepoint, loads the rules with the revision of the
+history entry from before the change (OPNsense restores that after 60 seconds
+unless cancelled), checks that the API still answers on a new connection, and
+only then cancels the rollback. A savepoint's own revision names no entry, so
+without one nothing comes back (E802).
 Synthetic HTTP transport only; nothing is contacted.
 """
 
@@ -25,23 +27,33 @@ from app.adapters.exceptions import (
 )
 from app.adapters.opnsense import client as client_module
 from app.adapters.opnsense.client import (
+    LOAD_NOT_PUT_BACK,
+    ConfigRestorePoint,
     FirewallKeepUnknown,
+    FirewallLoadStopped,
+    FirewallRestoreFailed,
     FirewallRollbackPending,
     FirewallSavepointError,
     OPNsenseAPIError,
     OPNsenseClient,
+    OPNsenseUnsettledWriteError,
+    load_guard_code,
 )
 
-REV = "1764835200.1234"
+REV = "1764835200.12"  # a savepoint's: the time in config.xml, in no entry's name
+BEFORE = "1764835100.5306"
+POINT = ConfigRestorePoint(backup_id=f"config-{BEFORE}.xml", revision=BEFORE)
 SAVEPOINT = "/api/firewall/filter/savepoint"
-APPLY = f"/api/firewall/filter/apply/{REV}"
-CANCEL = f"/api/firewall/filter/cancelRollback/{REV}"
+LOAD = "/api/firewall/filter/apply"  # without a revision: no timer
+APPLY = f"/api/firewall/filter/apply/{BEFORE}"
+CANCEL = f"/api/firewall/filter/cancelRollback/{BEFORE}"
 
 
 @pytest.fixture(autouse=True)
 def _writable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module, "_is_adapter_read_only", lambda: False)
     monkeypatch.setattr(client_module, "_PROBE_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(client_module, "_TIMER_ENDS_SECONDS", 0, raising=False)
 
 
 def _client(answers: dict[str, Any], calls: list[str]) -> OPNsenseClient:
@@ -77,7 +89,7 @@ async def test_rules_load_behind_a_savepoint_and_the_rollback_is_cancelled(monke
     calls: list[str] = []
     client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, APPLY: {"status": "OK"}}, calls)
 
-    out = await client.apply_firewall_changes(force=True)
+    out = await client.apply_firewall_changes(force=True, restore_to=POINT)
 
     assert calls == [SAVEPOINT, APPLY, CANCEL]
     assert probes == [1]
@@ -128,10 +140,71 @@ async def test_a_lockout_is_left_for_opnsense_to_roll_back(monkeypatch):
     calls: list[str] = []
     client = _client({SAVEPOINT: {"status": "ok", "revision": REV}}, calls)
 
-    with pytest.raises(AdapterConnectionError, match="within 60 seconds"):
-        await client.apply_firewall_changes(force=True)
+    with pytest.raises(FirewallRollbackPending, match="within 60 seconds"):
+        await client.apply_firewall_changes(force=True, restore_to=POINT)
 
     assert CANCEL not in calls
+
+
+@pytest.mark.parametrize("entry", ["config-1764835100.5306.xml", ""])
+@pytest.mark.parametrize(
+    "answers",
+    [None, httpx.ReadTimeout("no answer"), httpx.Response(502, text="Bad Gateway")],
+    ids=["loaded", "no-answer", "server-error"],
+)
+async def test_a_lockout_with_no_entry_from_before_is_said_to_stay(monkeypatch, answers, entry):
+    """E802: it was said that OPNsense loads the rules again within 60 seconds, and recorded
+    as a rollback that is coming. OPNsense looks for a history file named as the revision,
+    and a savepoint's names none, so it restores nothing. E826: after a server error to the
+    load nobody looked, and nothing was recorded."""
+    _probe(monkeypatch, False)
+    calls: list[str] = []
+    lost = {} if answers is None else dict.fromkeys((LOAD, f"{LOAD}/{REV}"), answers)
+    client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, **lost}, calls)
+    by_hand = ConfigRestorePoint(backup_id=entry, revision=None, by_hand=True)
+
+    with pytest.raises(FirewallRestoreFailed) as cut_off:
+        await client.apply_firewall_changes(force=True, restore_to=by_hand if entry else None)
+
+    said = str(cut_off.value)
+    assert load_guard_code(cut_off.value) == LOAD_NOT_PUT_BACK
+    assert "Nothing puts the previous rules back" in said and "60 seconds" not in said
+    assert ("restore configuration history entry " + entry in said) is bool(entry)
+
+
+async def test_a_load_with_no_entry_that_stops_answering_promises_nothing(monkeypatch):
+    """E802: FreeSDN still gets in, and whether the rules run is not known."""
+    _probe(monkeypatch, True)
+    lost = dict.fromkeys((LOAD, f"{LOAD}/{REV}"), httpx.ReadTimeout("no answer"))
+    client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, **lost}, [])
+
+    with pytest.raises(FirewallLoadStopped, match="not know whether they run") as stopped:
+        await client.apply_firewall_changes(force=True)
+
+    assert "timer" not in str(stopped.value) and "60 seconds" not in str(stopped.value)
+
+
+async def test_a_load_with_no_entry_a_server_error_answered_is_not_known(monkeypatch):
+    """E826: FreeSDN looked, and still gets in: OPNsense's own error says the rest."""
+    probes = _probe(monkeypatch, True)
+    refused = dict.fromkeys((LOAD, f"{LOAD}/{REV}"), httpx.Response(502, text="Bad Gateway"))
+    client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, **refused}, [])
+
+    with pytest.raises(OPNsenseUnsettledWriteError, match="502"):
+        await client.apply_firewall_changes(force=True)
+
+    assert probes == [1]
+
+
+async def test_with_no_entry_the_rules_stay_and_no_timer_is_started(monkeypatch):
+    """E802: rules that run and stay were reported as ones that may come back. E826: the
+    timer that would restore nothing kept the next load from having one."""
+    _probe(monkeypatch, True)
+    calls: list[str] = []
+    client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, LOAD: {"status": "OK"}}, calls)
+
+    assert await client.apply_firewall_changes(force=True) == {"status": "OK"}
+    assert calls == [SAVEPOINT, LOAD]
 
 
 async def test_a_connection_lost_during_the_apply_is_left_to_roll_back(monkeypatch):
@@ -142,7 +215,7 @@ async def test_a_connection_lost_during_the_apply_is_left_to_roll_back(monkeypat
     )
 
     with pytest.raises(AdapterConnectionError, match="restores the previous firewall rules"):
-        await client.apply_firewall_changes(force=True)
+        await client.apply_firewall_changes(force=True, restore_to=POINT)
 
     assert CANCEL not in calls
     assert probes == []
@@ -162,9 +235,9 @@ async def test_a_refused_cancel_says_the_rules_will_be_restored(monkeypatch, ans
     client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, CANCEL: answer}, calls)
 
     with pytest.raises(FirewallRollbackPending, match="refused to cancel") as refused:
-        await client.apply_firewall_changes(force=True)
+        await client.apply_firewall_changes(force=True, restore_to=POINT)
     assert not isinstance(refused.value, FirewallKeepUnknown)
-    assert "restores the previous firewall rules within" in str(refused.value)
+    assert "restores the previous firewall rules" in str(refused.value)
 
 
 @pytest.mark.parametrize("status", ["failed", "error"])
@@ -180,9 +253,9 @@ async def test_a_cancel_not_confirmed_ok_is_not_taken_as_kept(monkeypatch, statu
     )
 
     with pytest.raises(FirewallRollbackPending) as refused:
-        await client.apply_firewall_changes(force=True)
+        await client.apply_firewall_changes(force=True, restore_to=POINT)
     assert not isinstance(refused.value, FirewallKeepUnknown)
-    assert "restores the previous firewall rules within" in str(refused.value)
+    assert "restores the previous firewall rules" in str(refused.value)
     assert "did not confirm" in str(refused.value) or "refused to cancel" in str(refused.value)
 
 
@@ -194,7 +267,7 @@ async def test_a_cancel_answered_ok_with_newlines_keeps_the_rules(monkeypatch):
         {SAVEPOINT: {"status": "ok", "revision": REV}, CANCEL: {"status": "OK\n\n"}}, calls
     )
 
-    await client.apply_firewall_changes(force=True)
+    await client.apply_firewall_changes(force=True, restore_to=POINT)
     assert calls[-1] == CANCEL
 
 
@@ -216,7 +289,7 @@ async def test_a_cancel_with_no_clear_answer_promises_neither_outcome(monkeypatc
     client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, CANCEL: answer}, calls)
 
     with pytest.raises(FirewallKeepUnknown) as unknown:
-        await client.apply_firewall_changes(force=True)
+        await client.apply_firewall_changes(force=True, restore_to=POINT)
     message = str(unknown.value)
     assert "does not know whether the firewall kept the new rules" in message
     assert "If the cancel did not take" in message
@@ -325,5 +398,5 @@ async def test_a_cancel_answered_without_a_status_is_not_taken_as_kept(monkeypat
     client = _client({SAVEPOINT: {"status": "ok", "revision": REV}, CANCEL: answer}, calls)
 
     with pytest.raises(FirewallKeepUnknown, match="does not know whether"):
-        await client.apply_firewall_changes(force=True)
+        await client.apply_firewall_changes(force=True, restore_to=POINT)
     assert calls[-1] == CANCEL

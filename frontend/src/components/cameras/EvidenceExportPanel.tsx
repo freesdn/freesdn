@@ -17,6 +17,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayKeepEvidence } from './cameraPermissions';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
 import { toLocalInput } from '@/lib/localInput';
@@ -50,6 +52,7 @@ export function EvidenceExportPanel({
   const qc = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
+  const mayHold = useMayKeepEvidence();
 
   const [open, setOpen] = useState(false);
   const [startInput, setStartInput] = useState('');
@@ -126,6 +129,7 @@ export function EvidenceExportPanel({
 
       {open && (
         <div className="space-y-3 border-t px-3 py-3">
+          <ViewOnlyNote show={!mayHold} />
           {/* Window controls */}
           <div className="flex flex-wrap items-end gap-2">
             <div className="flex flex-col gap-1">
@@ -164,7 +168,7 @@ export function EvidenceExportPanel({
             </label>
             <Button
               size="sm"
-              disabled={!valid || batchMut.isPending}
+              disabled={!mayHold || !valid || batchMut.isPending}
               onClick={() => batchMut.mutate()}
               className="gap-1.5"
             >
@@ -192,7 +196,7 @@ export function EvidenceExportPanel({
                 <span className="text-xs font-medium">
                   {t('MultiPlaybackPage.evidence.holdsTitle')}
                 </span>
-                {readyIds.length > 1 && (
+                {mayHold && readyIds.length > 1 && (
                   <Button asChild size="sm" variant="outline" className="h-7 gap-1.5 text-xs"><a href={evidenceApi.bundleUrl(readyIds)}>
                       <FileArchive className="h-3.5 w-3.5" />
                       {t('MultiPlaybackPage.evidence.downloadBundle', { count: readyIds.length })}
@@ -233,7 +237,7 @@ export function EvidenceExportPanel({
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {h.status === 'ready' && (
+                      {mayHold && h.status === 'ready' && (
                         <Button asChild variant="ghost" size="icon" className="h-7 w-7">
                           <a
                             href={evidenceApi.downloadUrl(h.id)}
@@ -249,7 +253,7 @@ export function EvidenceExportPanel({
                         size="icon"
                         className="h-7 w-7 text-destructive"
                         aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
-                        disabled={deleteMut.isPending}
+                        disabled={!mayHold || deleteMut.isPending}
                         onClick={async () => {
                           const timeWindow = `${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}`;
                           const ok = await confirm({

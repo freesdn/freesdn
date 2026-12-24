@@ -358,6 +358,53 @@ def test_plugin_import_guard_restores_sys_modules():
     assert "os" in sys.modules
 
 
+def _load(source: str) -> None:
+    """Run a plugin's own code as the loader does."""
+    from types import ModuleType
+
+    plugin = ModuleType("freesdn_plugin_probe")
+    restrict_plugin_builtins(plugin, "probe")
+    with plugin_import_guard("probe"):
+        exec(compile(source, "plugin.py", "exec"), plugin.__dict__)
+
+
+@pytest.fixture
+def package_that_needs_os(tmp_path, monkeypatch):
+    """A dependency of a plugin that no part of the server has loaded."""
+    import sys
+
+    (tmp_path / "needs_os_probe.py").write_text("import os\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+    yield
+    sys.modules.pop("needs_os_probe", None)
+
+
+def test_a_package_that_needs_a_blocked_module_is_named(package_that_needs_os):
+    """E1146. The author read that the plugin imported os, which it does not, and not what
+    to do. The import stays refused: the plugin would have os as ``needs_os_probe.os``."""
+    with pytest.raises(PluginSecurityError) as refused:
+        _load("import needs_os_probe\n")
+    said = str(refused.value)
+    assert "Import 'needs_os_probe' inside the method that uses it" in said
+    assert "blocked module: os" in said
+
+
+def test_a_package_imported_where_it_is_used_loads(package_that_needs_os):
+    """E1146. What the message advises works, and the plugin's own import of os does not."""
+    from types import ModuleType
+
+    plugin = ModuleType("freesdn_plugin_probe")
+    restrict_plugin_builtins(plugin, "probe")
+    source = "def use():\n    import needs_os_probe\n    return needs_os_probe.__name__\n"
+    source += "def reach():\n    import os\n"
+    with plugin_import_guard("probe"):
+        exec(compile(source, "plugin.py", "exec"), plugin.__dict__)
+
+    assert plugin.use() == "needs_os_probe"
+    with pytest.raises(PluginSecurityError, match="attempted to import blocked module: os"):
+        plugin.reach()
+
+
 # Test 21: _is_blocked checks parent modules correctly
 def test_is_blocked_parent_modules():
     """_is_blocked should block children of blocked parent modules."""

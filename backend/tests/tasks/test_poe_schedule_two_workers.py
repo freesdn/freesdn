@@ -16,7 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 import app.services.device_writes as device_writes
 from app.api.v1.endpoints import enterprise
@@ -212,3 +212,44 @@ async def test_a_second_worker_leaves_the_schedules_to_the_first(
     assert switches.calls[sent:] == [(EAST, 3, False), (WEST, 3, False)]
     await night.at(3, 22, 2)
     assert len(switches.calls) == sent + 2
+
+
+async def test_a_switch_leaves_its_group_after_one_turn(night, switches, monkeypatch) -> None:
+    """E722: a pass holds its schedules until its end, and a switch that was taken out of the
+    group meanwhile waited for the turns of all the others, up to two minutes. The rest of the
+    pass is for the next one."""
+    change, tasks = switches.change_switch_ports, []
+    sent = len(switches.calls)
+
+    async def leave() -> int:
+        """What had been sent when the switch was out of the group."""
+        async with celery_session_factory() as session:
+            await enterprise.remove_device_from_group(
+                night.group.id, night.devices[EAST].id, db=session, user=night.user
+            )
+        return len(switches.calls) - sent
+
+    async def meanwhile(*args: Any, **more: Any) -> Any:
+        """The switch leaves its group while the first one has its turn."""
+        if not tasks:
+            tasks.append(asyncio.create_task(leave()))
+            async with celery_session_factory() as look:
+                for _ in range(100):
+                    if await look.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
+                        break
+                    await asyncio.sleep(0.05)
+        else:
+            await asyncio.sleep(1)
+        return await change(*args, **more)
+
+    monkeypatch.setattr(switches, "change_switch_ports", meanwhile)
+
+    async with asyncio.timeout(30):
+        await night.at(3, 22)
+        assert await tasks[0] == 1
+
+    assert switches.calls[sent:] == [(EAST, 3, False)]
+    await night.at(3, 22, 1)
+    assert switches.power == {(EAST, 3): True, (WEST, 3): False}
+    await night.at(4, 6)
+    assert switches.power == {(EAST, 3): True, (WEST, 3): True}

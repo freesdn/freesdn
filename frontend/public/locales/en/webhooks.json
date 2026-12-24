@@ -43,7 +43,7 @@
       "updateFailed": "Failed to update webhook: {{detail}}",
       "deleteFailed": "Failed to delete webhook: {{detail}}",
       "testDelivered": "Test webhook delivered! Response: {{status}}, Time: {{time}}ms",
-      "testFailed": "Test webhook {{status}}: {{error}}",
+      "testFailed": "The test webhook was not delivered: {{error}}",
       "testRequestFailed": "Failed to test webhook: {{detail}}"
     },
     "columns": {

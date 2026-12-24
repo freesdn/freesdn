@@ -222,6 +222,17 @@ class RuleAuthorCannotEditError(AutomationError):
         )
 
 
+class RuleNamesNoEventError(AutomationError):
+    """An edit of the trigger would leave an event rule without an event, and it would
+    never run (E973)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "an event-triggered rule requires trigger_config.event_pattern (for example "
+            "'device.status.changed', 'alert.*', or '*' for every event)"
+        )
+
+
 class RuleHasUnfinishedRunsError(AutomationError):
     """A rule whose runs are still under way or still being recorded is not deleted:
     a run whose actions ran would never reach the history.
@@ -637,6 +648,10 @@ _SUBJECT_NAMES = frozenset(
 )
 
 
+#: The key a run's recorded trigger (``trigger_wire``) carries its event's type under,
+#: taken off again before an action receives it (:meth:`_trigger_payload`).
+_WIRE_EVENT_TYPE = "__event_type__"
+
 #: Where and of what kind, not what: a payload that names no more than these is told
 #: apart by all of it.
 _NOT_ENOUGH = frozenset({"site_id", "event_type", "type"})
@@ -712,6 +727,35 @@ async def _alert_subject(db: Any, org_id: Any, trigger: Any) -> tuple[Any, Any]:
             select(Site.id).where(Site.id == site_id, tenant_filter(Site, owner), Site.alive())
         )
     return None, site_id
+
+
+async def _default_message(db: Any, org_id: Any, context: dict[str, Any]) -> tuple[str, str]:
+    """The title and the text of a message whose action brings none of its own: the
+    rule's name, and one line with the rule, the event that ran it and the device and
+    site it is about. The Automation page makes actions without a text, and their
+    messages went out as "Automation Notification" with nothing under it (E964).
+
+    Names read from the rule's organization, never the event's payload: it can hold
+    private fields."""
+    from sqlalchemy import select
+
+    from app.models.core import Site
+    from app.models.devices import Device
+
+    rule_name = " ".join(str(context.get("rule_name") or "").split())
+    line = f'Automation rule "{rule_name}" ran' if rule_name else "An automation rule ran"
+    if event_type := context.get("event_type"):
+        line += f" on {event_type}"
+    device_id, site_id = await _alert_subject(db, org_id, context.get("trigger_data"))
+    device = site = None
+    if device_id is not None:
+        device = await db.scalar(select(Device.name).where(Device.id == device_id, Device.alive()))
+    if site_id is not None:
+        site = await db.scalar(select(Site.name).where(Site.id == site_id, Site.alive()))
+    about = [f"{what} {name}" for what, name in (("device", device), ("site", site)) if name]
+    if about:
+        line += f" ({', '.join(about)})"
+    return rule_name or "Automation notification", " ".join(f"{line}.".split())
 
 
 async def _system_alert_rule_id(
@@ -850,6 +894,19 @@ class AutomationEngine:
             except ValueError:
                 return None
 
+        async def _message(
+            db: Any, org_id: UUID, params: dict[str, Any], *titles: str
+        ) -> tuple[str, str]:
+            """The action's own title (the first of ``titles`` it has) and text; for each
+            it does not bring, :func:`_default_message`'s."""
+            title = next((str(params[key]) for key in titles if params.get(key)), "")
+            body = str(params.get("body") or params.get("message") or "")
+            if title and body:
+                return title, body
+            context = params.get("__context__") or {}
+            default_title, default_body = await _default_message(db, org_id, context)
+            return title or default_title, body or default_body
+
         async def _keep_deliveries(db: Any) -> None:
             """Commit the deliveries an action recorded: the delivery history showed nothing
             of what the rules sent. Best effort: the message is out, and a database that
@@ -881,11 +938,12 @@ class AutomationEngine:
                     return {"success": True, "skipped": off[1]}
                 svc = NotificationService(db)
                 await svc.load_providers_from_db(organization_id=org_id)
+                title, body = await _message(db, org_id, params, "title", "subject")
                 result = await svc.send(
                     channel=NotificationChannel.EMAIL,
                     recipient=to,
-                    title=params.get("title", params.get("subject", "Automation Notification")),
-                    body=params.get("body", params.get("message", "")),
+                    title=title,
+                    body=body,
                     organization_id=org_id,
                 )
                 await _keep_deliveries(db)
@@ -901,11 +959,12 @@ class AutomationEngine:
             async with async_session_factory() as db:
                 svc = NotificationService(db)
                 await svc.load_providers_from_db(organization_id=org_id)
+                title, body = await _message(db, org_id, params, "title")
                 result = await svc.send(
                     channel=NotificationChannel.SLACK,
                     recipient=params.get("channel", params.get("recipient", "")),
-                    title=params.get("title", "Automation Notification"),
-                    body=params.get("body", params.get("message", "")),
+                    title=title,
+                    body=body,
                     organization_id=org_id,
                 )
                 await _keep_deliveries(db)
@@ -951,11 +1010,12 @@ class AutomationEngine:
             async with async_session_factory() as db:
                 if off := await turned_off_by_user(db, NotificationChannel.IN_APP, user_id):
                     return {"success": True, "skipped": off[1]}
+                title, body = await _message(db, org_id, params, "title")
                 try:
                     row = await NotificationService(db).create_in_app(
                         user_id=user_id,
-                        title=str(params.get("title") or "Automation notification"),
-                        body=str(params.get("body") or params.get("message") or ""),
+                        title=title,
+                        body=body,
                         organization_id=org_id,
                         data={"source": "automation", "rule_id": context.get("rule_id")},
                     )
@@ -974,12 +1034,13 @@ class AutomationEngine:
             async with async_session_factory() as db:
                 svc = NotificationService(db)
                 await svc.load_providers_from_db(organization_id=org_id)
+                title, body = await _message(db, org_id, params, "title")
                 result = await svc.send(
                     channel=NotificationChannel.WEBHOOK,
                     # Stored sealed (R20): opened where it posts.
                     recipient=open_value(params.get("url", params.get("recipient", ""))),
-                    title=params.get("title", "Automation Notification"),
-                    body=params.get("body", params.get("message", "")),
+                    title=title,
+                    body=body,
                     data=params.get("data"),
                     organization_id=org_id,
                 )
@@ -1433,7 +1494,7 @@ class AutomationEngine:
             from app.core.channel_secrets import open_channels
             from app.core.fabric.execution import OperationContext
             from app.core.fabric.executor import operation_executor
-            from app.core.fabric.operations import OperationTier
+            from app.core.fabric.operations import OperationTier, site_need
             from app.core.fabric.registry import fabric_registry
             from app.core.fabric.runtime import fabric_permission_checker
             from app.db import async_session_factory
@@ -1504,7 +1565,9 @@ class AutomationEngine:
                     db=db,
                     trigger=context.get("trigger_data", {}) or {},
                     logger=logging.getLogger("fabric.automation"),
-                    accessible_site_ids=await resolve_actor_site_grants(db, rule_actor),
+                    accessible_site_ids=await resolve_actor_site_grants(
+                        db, rule_actor, need=site_need(op)
+                    ),
                 )
                 result = await operation_executor.execute(op, ctx)
                 return result.to_dict()
@@ -1965,6 +2028,7 @@ class AutomationEngine:
 
         context = {
             "rule_id": str(rule.id),
+            "rule_name": rule.name,
             "execution_id": str(execution_id),
             "trigger_data": trigger_data,
             "organization_id": str(rule.organization_id),
@@ -2590,6 +2654,16 @@ class AutomationService:
             item.name: deepcopy(getattr(record, item.name)) for item in fields(AutomationRule)
         }
         snapshot.update(normalized, updated_at=updated_at)
+        # The trigger as it would be stored: an edit that sends only its type or only its
+        # settings was checked on that part alone. One that leaves the trigger as it is
+        # goes on, so a rule stored without an event can still be renamed or switched off.
+        trigger = (str(snapshot["trigger_type"]), snapshot["trigger_config"] or {})
+        if (
+            trigger[0] == TriggerType.EVENT.value
+            and not str(trigger[1].get("event_pattern") or "").strip()
+            and trigger != (str(record.trigger_type), record.trigger_config or {})
+        ):
+            raise RuleNamesNoEventError
         if not ConditionGroup.asks_nothing(normalized.get("conditions")):
             # Refused when they are saved. Ones stored before only match nothing.
             ConditionGroup.from_dict(normalized["conditions"])
@@ -3289,7 +3363,7 @@ class _PersistentAutomationEngine(AutomationEngine):
                 event_data = _wire(event_data)
                 recorded = _jsonable(event_data)
                 # What the actions receive, after a restart too: the event whole.
-                published = json.dumps(event_data)
+                published = json.dumps({**event_data, _WIRE_EVENT_TYPE: event_type})
                 for rule in rules:
                     # A rule fires only on its own organization's events (fail-closed).
                     if event_org_id is None or str(rule.organization_id) != str(event_org_id):
@@ -3910,8 +3984,9 @@ class _PersistentAutomationEngine(AutomationEngine):
         return cast(bool | None, answer)
 
     @staticmethod
-    def _trigger_payload(run: Any) -> dict[str, Any]:
-        """The trigger as the bus published it, which the actions receive: the recorded
+    def _trigger_payload(run: Any) -> tuple[dict[str, Any], str | None]:
+        """The trigger as the bus published it, which the actions receive, and its
+        event's type (None for a run queued before that was kept): the recorded
         ``trigger_data`` lost what JSONB cannot hold (a NUL, NaN, an unpaired surrogate).
         A run queued before it was kept gets the recorded one."""
         published = getattr(run, "trigger_wire", None)
@@ -3921,8 +3996,9 @@ class _PersistentAutomationEngine(AutomationEngine):
             except ValueError:
                 payload = None
             if isinstance(payload, dict):
-                return payload
-        return dict(run.trigger_data or {})
+                event_type = payload.pop(_WIRE_EVENT_TYPE, None)
+                return payload, event_type
+        return dict(run.trigger_data or {}), None
 
     async def _record_wait(
         self, run_id: UUID, token: UUID, lease: list[float], waiting: dict[str, Any]
@@ -4405,10 +4481,13 @@ class _PersistentAutomationEngine(AutomationEngine):
             return
         authority = self._execution_authority.set(deepcopy(rule))
         try:
+            trigger_data, event_type = self._trigger_payload(run)
             context = {
                 "rule_id": str(rule.id),
+                "rule_name": rule.name,
                 "execution_id": str(run.id),
-                "trigger_data": self._trigger_payload(run),
+                "event_type": event_type,
+                "trigger_data": trigger_data,
                 "organization_id": str(rule.organization_id),
                 "actor_id": str(_rule_author(rule)) if _rule_author(rule) else None,
             }

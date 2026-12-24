@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
+import { ReadProblem } from "@/components/ui/empty-state";
 import {
   Card,
   CardContent,
@@ -287,22 +288,14 @@ function StatusTimeline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) {
 
 function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
   const { t } = useTranslation("common");
-  const {
-    data: healthData,
-    isLoading: healthLoading,
-    isError: healthError,
-  } = useQuery({
+  const healthRead = useQuery({
     queryKey: ["camera-health", cameraId],
     queryFn: () => camerasApi.getHealth(cameraId),
     refetchInterval: pollUntilFinal(30_000),
     enabled: !!cameraId,
   });
 
-  const {
-    data: historyData,
-    isLoading: historyLoading,
-    isError: historyError,
-  } = useQuery({
+  const historyRead = useQuery({
     queryKey: ["camera-health-history", cameraId],
     queryFn: () => camerasApi.getHealthHistory(cameraId, 24),
     enabled: !!cameraId,
@@ -310,22 +303,19 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
     refetchInterval: pollUntilFinal(120_000),
   });
 
-  if (healthLoading) return <HealthSkeleton />;
+  const { data: healthData } = healthRead;
+  const { data: historyData } = historyRead;
 
-  if (healthError || !healthData) {
-    return (
-      <Card className="bg-card/60 border-border/40">
-        <CardContent noOffset className="p-6 text-center text-sm text-muted-foreground">
-          {t("CameraHealthPanel.errors.loadHealth")}
-        </CardContent>
-      </Card>
-    );
-  }
+  if (healthRead.isLoading) return <HealthSkeleton />;
+
+  const problem = <ReadProblem read={healthRead} message={t("CameraHealthPanel.errors.loadHealth")} />;
+  if (!healthData) return problem;
 
   const health = healthData.data;
 
   return (
     <div className="space-y-6">
+      {problem}
       {/* ---- Live metric cards ---- */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
         {/* Status */}
@@ -400,13 +390,10 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {historyLoading ? (
+          <ReadProblem read={historyRead} message={t("CameraHealthPanel.errors.loadHistory")} className="mb-3" />
+          {historyRead.isLoading ? (
             <Skeleton className="h-[120px] w-full rounded-md" />
-          ) : historyError ? (
-            <p className="text-sm text-destructive">
-              {t("CameraHealthPanel.errors.loadHistory")}
-            </p>
-          ) : historyData?.data?.snapshots ? (
+          ) : historyRead.isError && !historyData ? null : historyData?.data?.snapshots ? (
             <BitrateSparkline snapshots={historyData.data.snapshots} />
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -424,7 +411,7 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {historyLoading ? (
+          {historyRead.isLoading ? (
             <Skeleton className="h-8 w-full rounded-md" />
           ) : historyData?.data?.snapshots ? (
             <StatusTimeline snapshots={historyData.data.snapshots} />

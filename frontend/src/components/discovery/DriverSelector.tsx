@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { vendorLabel, typeLabel } from '@/components/ui/type-badge';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { capabilityText } from './driverText';
 
 export interface DriverInfo {
   id: string;
@@ -46,7 +47,7 @@ export default function DriverSelector({
   recommendedDriverId,
   onSelect,
 }: DriverSelectorProps) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'drivers']);
   const [search, setSearch] = useState('');
 
   const filtered = useMemo(() => {
@@ -111,14 +112,16 @@ export default function DriverSelector({
                   {driver.version && <span>v{driver.version}</span>}
                 </div>
                 <div className="flex flex-wrap gap-1 mt-1.5">
-                  {driver.device_types.slice(0, 3).map(t => (
-                    <Badge key={t} variant="secondary" className="text-[9px]">
-                      {typeLabel(t)}
+                  {driver.device_types.slice(0, 3).map(type => (
+                    <Badge key={type} variant="secondary" className="text-[9px]">
+                      {typeLabel(type)}
                     </Badge>
                   ))}
+                  {driver.device_types.length > 3 && <Badge variant="secondary" className="text-[9px]">+{driver.device_types.length - 3}</Badge>}
                   {driver.capabilities?.slice(0, 2).map(c => (
-                    <Badge key={c} variant="outline" className="text-[9px]">{c}</Badge>
+                    <Badge key={c} variant="outline" className="text-[9px]">{capabilityText(t, c)}</Badge>
                   ))}
+                  {(driver.capabilities?.length ?? 0) > 2 && <Badge variant="outline" className="text-[9px]">+{driver.capabilities!.length - 2}</Badge>}
                 </div>
               </div>
             </div>

@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, Search, Microscope } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { useMayWrite } from '@/components/auth/writeAccess';
@@ -32,6 +33,7 @@ import {
 } from '@/components/ui/table';
 import { discoveryApi, type AgentDiscoveredHost } from '@/lib/api/discovery';
 import { agentsApi } from '@/lib/api/agents';
+import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { readAllPages } from '@/lib/api/readAllPages';
@@ -59,13 +61,14 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
   const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
-  const { data: hosts = [], isLoading, isError, refetch } = useQuery({
+  const read = useQuery({
     queryKey: ['discovered-hosts', siteId, showAdopted],
     queryFn: () => readAllPages<AgentDiscoveredHost>(500, (page) =>
       discoveryApi.listDiscoveredHosts({ site_id: siteId, show_adopted: showAdopted, limit: 500, offset: (page - 1) * 500 })),
     enabled: !!siteId,
     refetchInterval: 30_000,
   });
+  const { data: hosts = [], isLoading, refetch } = read;
 
   const fingerprintMutation = useMutation({
     mutationFn: async (host: AgentDiscoveredHost) => {
@@ -122,6 +125,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
       });
       setSelected(new Set());
       queryClient.invalidateQueries({ queryKey: ['discovered-hosts'] });
+      forgetDeviceLists(queryClient);
     },
     onError: (err: any) => {
       toast({
@@ -162,8 +166,8 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
     setSelected(next);
   };
 
+  const toAdopt = adoptable.filter((h) => selected.has(h.id));
   const adoptSelected = () => {
-    const toAdopt = adoptable.filter((h) => selected.has(h.id));
     if (toAdopt.length === 0) return;
     adoptMutation.mutate(toAdopt);
   };
@@ -213,22 +217,19 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
           </div>
           <Button
             onClick={adoptSelected}
-            disabled={!mayAdopt || selected.size === 0 || adoptMutation.isPending}
+            disabled={!mayAdopt || toAdopt.length === 0 || adoptMutation.isPending}
           >
             {adoptMutation.isPending ? (
               <Loader2 className="h-4 w-4 mr-2 animate-spin" />
             ) : null}
-            {selected.size > 0
-              ? t('AgentDiscoveriesTab.adoptCount', { count: selected.size })
+            {toAdopt.length > 0
+              ? t('AgentDiscoveriesTab.adoptCount', { count: toAdopt.length })
               : t('AgentDiscoveriesTab.adoptSelected')}
           </Button>
         </div>
 
-        {isError ? (
-          <div className="text-sm text-destructive p-4">
-            {t('AgentDiscoveriesTab.loadError')}
-          </div>
-        ) : isLoading ? (
+        <ReadProblem read={read} message={t('AgentDiscoveriesTab.loadError')} className="mb-3" />
+        {read.isError && !read.data ? null : isLoading ? (
           <div className="text-sm text-muted-foreground p-4">{t('AgentDiscoveriesTab.loading')}</div>
         ) : filtered.length === 0 ? (
           <div className="text-sm text-muted-foreground p-4">

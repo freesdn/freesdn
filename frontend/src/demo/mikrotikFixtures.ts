@@ -142,6 +142,8 @@ const dnsStatic = [
   { '.id': '*3', name: 'pve-node-02.dc.example.com', type: 'A', address: '10.20.10.102', ttl: '1d', disabled: 'false', dynamic: 'false' },
   { '.id': '*4', name: 'truenas-01.dc.example.com', type: 'A', address: '10.20.10.20', ttl: '1d', disabled: 'false', dynamic: 'false' },
   { '.id': '*5', name: 'backup.dc.example.com', type: 'CNAME', cname: 'truenas-01.dc.example.com', ttl: '1d', disabled: 'false', dynamic: 'false', comment: 'Backup target alias' },
+  { '.id': '*6', name: 'dc.example.com', type: 'MX', 'mx-preference': '10', 'mx-exchange': 'mail.dc.example.com', ttl: '1d', disabled: 'false', dynamic: 'false' },
+  { '.id': '*7', regexp: '.*\\.lab\\.example\\.com', type: 'FWD', 'forward-to': '10.20.10.53', ttl: '1d', disabled: 'false', dynamic: 'false' },
 ];
 
 const dnsCache = [
@@ -205,8 +207,7 @@ const topology = {
 };
 
 const snmpV3Users = [
-  // All the API sends of one (MikroTikSnmpV3User): not its addresses or its comment.
-  { '.id': '*1', name: 'freesdn-monitor', 'auth-protocol': 'SHA1', 'encryption-protocol': 'AES' },
+  { '.id': '*1', name: 'freesdn-monitor', 'auth-protocol': 'SHA1', 'encryption-protocol': 'AES', addresses: '10.20.99.0/24', comment: 'FreeSDN polling' },
 ];
 
 /** Reads whose backend answer is not the {items} list wrapper. */
@@ -222,7 +223,7 @@ const bare: Record<string, unknown> = {
 };
 
 const singletons: Record<string, unknown> = {
-  'security/snmp/settings': { enabled: 'true', contact: 'noc@example.com', location: 'DC rack 4', 'trap-community': 'public', 'trap-version': '2', 'trap-generators': 'temp-exception', 'engine-id': '', 'src-address': '::', vrf: 'main' },
+  'security/snmp/settings': { enabled: 'true', contact: 'noc@example.com', location: 'DC rack 4', 'trap-community': '***', 'trap-version': '2', 'trap-generators': 'temp-exception', 'engine-id': '', 'src-address': '::', vrf: 'main' },
   'vpn/l2tp/server': { enabled: 'true', 'max-mtu': '1450', 'max-mru': '1450', mrru: 'disabled', authentication: 'mschap2', 'keepalive-timeout': '30', 'default-profile': 'default-encryption', 'use-ipsec': 'required', caller: '', 'one-session-per-host': 'true' },
   'vpn/pptp/server': { enabled: 'false', 'max-mtu': '1450', 'max-mru': '1450', mrru: 'disabled', authentication: 'mschap2', 'keepalive-timeout': '30', 'default-profile': 'default-encryption' },
 };

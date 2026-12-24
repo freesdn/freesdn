@@ -84,6 +84,7 @@
       "uptime": "Uptime"
     },
     "detail": {
+      "onRecord": "The controller gave no values for this access point just now. This is what FreeSDN has on record.",
       "back": "Back",
       "refresh": "Refresh",
       "readFailed": "The access point's details could not be read: {{reason}}"
@@ -98,7 +99,7 @@
       "forget": "Forget",
       "forgetDevice": "Forget device",
       "viewDetails": "View details",
-      "reAdopt": "Re-Adopt",
+      "adopt": "Adopt",
       "ledOn": "LED On",
       "ledOff": "LED off"
     },
@@ -147,6 +148,7 @@
       "noDataForAp": "No radio data available for this access point."
     },
     "ssids": {
+      "notRead": "The overrides were not read from the controller.",
       "overridesTitle": "SSID overrides",
       "overridesCardDescription": "Per-AP SSID configuration overrides",
       "overridesTabDescription": "Per-AP SSID overrides allow customizing network names and settings for this specific access point",
@@ -242,6 +244,7 @@
       }
     },
     "radioSettings": {
+      "shownSite": "The controller has several sites. These are the settings of “{{name}}”.",
       "noController": "No controller available for radio settings.",
       "loadError": "Failed to load radio settings. The controller may be unreachable or this feature may not be supported.",
       "noneTitle": "No radio settings",

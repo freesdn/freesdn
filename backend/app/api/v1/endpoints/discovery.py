@@ -16,17 +16,25 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime
-from typing import Annotated, Any
+from datetime import datetime, timedelta
+from typing import Annotated, Any, Self
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import or_, select
+from pydantic import (
+    BaseModel,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.adapters.exceptions import AdapterNotFoundError
+from app.adapters.exceptions import AdapterConnectionError, AdapterNotFoundError
 from app.adapters.maturity import get_maturity
 from app.adapters.registry import get_adapter_registry
 from app.core.crypto import decrypt_credential, is_encrypted
@@ -46,6 +54,7 @@ from app.core.site_access import (
 )
 from app.core.tenancy import tenant_filter
 from app.core.tls_errors import tls_verify_failure
+from app.core.url_host import url_host
 from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models import Controller, Site
@@ -63,6 +72,7 @@ from app.schemas.discovery import (
     ScanStartedResponse,
 )
 from app.services.discovery import DiscoveryError, DiscoveryService
+from app.services.public_host import CONFIRM_PUBLIC_HOST, judged_host, look_up, tested_address
 
 logger = logging.getLogger(__name__)
 
@@ -2396,6 +2406,7 @@ async def test_credentials(
     request: TestCredentialRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("discovery:run"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    confirm_public_host: Annotated[bool, Query(description=CONFIRM_PUBLIC_HOST)] = False,
 ) -> Any:
     """
     Test credentials against a target device.
@@ -2468,8 +2479,9 @@ async def test_credentials(
     # SECURITY: Validate target IP to prevent SSRF against loopback/metadata
     from app.core.security_utils import safe_http_request, validate_target_host
 
+    addresses = await look_up(target)
     try:
-        validate_target_host(target)
+        validate_target_host(target, addresses=addresses)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2496,7 +2508,7 @@ async def test_credentials(
         from app.core.security_utils import is_private_ip, resolve_and_pin_host
 
         try:
-            target = resolve_and_pin_host(target, allow_private=True)
+            target = resolve_and_pin_host(target, allow_private=True, addresses=addresses)
         except ValueError as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -2510,6 +2522,22 @@ async def test_credentials(
                     "address; supply inline username/password to test a public host."
                 ),
             )
+    elif password:
+        # A typed one is asked about first, as in every other test (E828).
+        try:
+            target = await tested_address(
+                "device",
+                target,
+                verified=request.verify_ssl,
+                purpose="credential test",
+                confirmed=confirm_public_host,
+                current_user=current_user,
+                addresses=addresses,
+            )
+        except AdapterConnectionError:
+            return TestCredentialResponse(
+                success=False, message="Could not connect to target device"
+            )
 
     try:
         device_info = {}
@@ -2518,7 +2546,9 @@ async def test_credentials(
         for scheme in ["https", "http"]:
             verify_ssl = request.verify_ssl if scheme == "https" else True
             try:
-                url = f"{scheme}://{target}:{port}"
+                # Plain HTTP has no certificate to hold a name to: it goes where was judged.
+                host = target if scheme == "https" else judged_host(target, addresses)
+                url = f"{scheme}://{url_host(host)}:{port}"
                 # SSRF-04: route through the IP-pinned safe_http_request. A bare
                 # HOSTNAME target validated above is re-resolved by raw httpx at
                 # request time, so a low-TTL attacker DNS record (public at
@@ -2543,7 +2573,7 @@ async def test_credentials(
                     verify_tls=verify_ssl,
                     follow_redirects=False,
                     timeout=10,
-                    allow_hosts=frozenset({target}),
+                    allow_hosts=frozenset({host.strip("[]")}),
                     auth=(username, password) if password else None,
                 )
                 device_info["status_code"] = resp.status_code
@@ -3302,6 +3332,17 @@ async def list_topology_edges(
     ]
 
 
+#: How long a link that a running agent heard stays on the map (E1107). The agent reports
+#: every announcement it hears and has no interval of its own: a neighbour repeats itself
+#: every 30 seconds (LLDP) or 60 (CDP) unless it is set otherwise. An hour is 60 of the
+#: slower ones: enough for a longer interval, a restart of the agent or a short outage.
+LINK_HEARD_WITHIN = timedelta(hours=1)
+
+#: The same for a link from a scan in the agent's window, which names no agent. It listens
+#: only while somebody scans, so a day, and the hour a scan may take (as MAC_SEEN_WITHIN).
+LINK_SCANNED_WITHIN = timedelta(hours=25)
+
+
 async def build_discovery_topology(
     session: AsyncSession,
     *,
@@ -3447,7 +3488,18 @@ async def build_discovery_topology(
             }
         )
 
-    eq = select(TopologyEdge).where(TopologyEdge.deleted_at.is_(None))
+    now = datetime.now(UTC)
+    eq = select(TopologyEdge).where(
+        TopologyEdge.deleted_at.is_(None),
+        # A cable that was moved left its old link on the map for good (E1107).
+        or_(
+            TopologyEdge.last_seen >= now - LINK_HEARD_WITHIN,
+            and_(
+                TopologyEdge.discovered_by_agent_id.is_(None),
+                TopologyEdge.last_seen >= now - LINK_SCANNED_WITHIN,
+            ),
+        ),
+    )
     if not is_superuser:
         eq = eq.where(TopologyEdge.organization_id == organization_id)
     if current_user is not None:
@@ -3464,11 +3516,15 @@ async def build_discovery_topology(
                 "source": local_node_id,
                 "target": e.neighbor_chassis_id,
                 "protocol": e.protocol,
+                # ``source`` is the same for the eth0 of two agents: this tells them apart
+                # (E858). None for a link that no agent reported.
+                "agent_id": str(e.discovered_by_agent_id) if e.discovered_by_agent_id else None,
                 "local_interface": e.local_interface,
                 "neighbor_system_name": e.neighbor_system_name,
                 "neighbor_port_id": e.neighbor_port_id,
                 "vlan_id": e.vlan_id,
                 "neighbor_device_id": str(e.neighbor_device_id) if e.neighbor_device_id else None,
+                "last_seen": e.last_seen.isoformat() if e.last_seen else None,
                 "type": e.protocol or "lldp",
             }
         )
@@ -3535,10 +3591,53 @@ class _TopologyEdgeIn(BaseModel):
     neighbor_mgmt_address: str | None = Field(None, max_length=45)
     vlan_id: int | None = Field(None, ge=1, le=4094)
 
+    @field_validator("neighbor_mgmt_address", mode="before")
+    @classmethod
+    def _as_address(cls, value: Any) -> Any:
+        from app.services.agent_topology import neighbor_address
+
+        return neighbor_address(value)
+
 
 class _TopologyEdgesRequest(BaseModel):
     site_id: UUID
     edges: list[_TopologyEdgeIn] = Field(..., min_length=1, max_length=500)
+    _left_out: int = PrivateAttr(default=0)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _count_the_bad_ones(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        """How many neighbours were left out, for the answer."""
+        request = handler(data)
+        sent = data.get("edges") if isinstance(data, dict) else None
+        if isinstance(sent, list):
+            request._left_out = len(sent) - len(request.edges)
+        return request
+
+    @field_validator("edges", mode="before")
+    @classmethod
+    def _without_the_bad_ones(cls, edges: Any) -> Any:
+        """One neighbour whose texts do not fit does not cost the others of a scan (E1134).
+        It is named in the log; a request with nothing right in it is refused as before."""
+        if not isinstance(edges, list) or len(edges) > 500:
+            return edges
+        good: list[Any] = []
+        for number, edge in enumerate(edges, 1):
+            try:
+                good.append(_TopologyEdgeIn.model_validate(edge))
+            except ValidationError as exc:
+                name = edge.get("neighbor_chassis_id") if isinstance(edge, dict) else None
+                logger.warning(
+                    "Topology edge %d of %d (neighbour %.100r) was left out: %s",
+                    number,
+                    len(edges),
+                    name,
+                    "; ".join(
+                        f"{'.'.join(map(str, error['loc']))}: {error['msg']}"
+                        for error in exc.errors()
+                    ),
+                )
+        return good or edges
 
 
 @router.post(
@@ -3592,7 +3691,13 @@ async def push_topology_edges(
     )
 
     await session.commit()
-    return {"created": created, "updated": updated, "site_id": str(payload.site_id)}
+    return {
+        "created": created,
+        "updated": updated,
+        # Those that did not fit, and those with nothing left after the cleaning
+        "skipped": payload._left_out + len(payload.edges) - len(edges),
+        "site_id": str(payload.site_id),
+    }
 
 
 # ===========================================

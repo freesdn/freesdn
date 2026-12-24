@@ -553,3 +553,18 @@ async def test_a_delete_method_that_is_missing_is_not_an_absent_vlan(monkeypatch
 
     assert not result.success
     assert not (result.data or {}).get("already_absent")
+
+
+async def test_the_load_is_the_one_uptime_shows() -> None:
+    """ubus sends the load averages times 65536 (E868). Measured together on the 25.12 box:
+    these three numbers, and "0.28 0.07 0.02" in /proc/loadavg."""
+    adapter = OpenWRTAdapter(host="192.0.2.1", username="u", password="p")
+    adapter._api.get_board_info = AsyncMock(return_value={})
+    adapter._api.get_system_info = AsyncMock(return_value={"load": [18624, 4288, 1408]})
+    info = (await adapter.get_system_info()).data
+    assert [info["load_1m"], info["load_5m"], info["load_15m"]] == [0.28, 0.07, 0.02]
+    assert (await adapter.get_system_resources()).data["load_average"] == [0.28, 0.07, 0.02]
+
+    adapter._api.get_system_info = AsyncMock(return_value={})
+    assert (await adapter.get_system_info()).data["load_1m"] == 0
+    assert (await adapter.get_system_resources()).data["load_average"] == []

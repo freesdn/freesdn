@@ -59,6 +59,8 @@ import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useTestResult } from '@/hooks/useTestResult';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Checkbox } from '@/components/ui/checkbox';
 
@@ -145,7 +147,7 @@ export default function PhoneDetailPage() {
     : (configPreviewRes?.data?.config ?? '');
 
   const { data: templatesRes, isError: templatesError } = useQuery({
-    queryKey: ['voip-templates-list'],
+    queryKey: ['voip-templates', 'names'],
     queryFn: () => everyPhoneTemplate(),
     staleTime: 60_000,
   });
@@ -219,14 +221,16 @@ export default function PhoneDetailPage() {
     onError: (err: any) => toast({ title: t('PhoneDetailPage.toasts.provisionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
 
+  const ask = useAskedRequest();
   const connTestMutation = useMutation({
     mutationFn: (data: {
       username: string;
       password: string;
       save_credentials: boolean;
       ip_address?: string;
-    }) => voipApi.testPhoneConnection(id!, data),
+    }) => ask((confirmed) => voipApi.testPhoneConnection(id!, data, confirmed)),
     onSuccess: (res) => {
+      if (!res) return;
       setConnTestResult(res.data);
       if (res.data?.authenticated) {
         invalidatePhone();
@@ -247,14 +251,16 @@ export default function PhoneDetailPage() {
   // ── Push SIP Config dialog state + mutation ─────────────────────
   const [showPushSipDialog, setShowPushSipDialog] = useState(false);
   const [pushSipPassword, setPushSipPassword] = useState('');
-  const [pushSipPreview, setPushSipPreview] = useState<any>(null);
+  // A preview speaks of what was asked for: typed or chosen anew, it is gone.
+  const pushSipPreviews = useTestResult<any>();
+  const pushSipPreview = pushSipPreviews.of(pushSipPassword);
 
   const pushSipDryRunMutation = useMutation({
-    mutationFn: () => voipApi.pushSipConfigToPhone(id!, {
-      ...(pushSipPassword ? { sip_password: pushSipPassword } : {}),
+    mutationFn: (password: string) => voipApi.pushSipConfigToPhone(id!, {
+      ...(password ? { sip_password: password } : {}),
       dry_run: true,
     }),
-    onSuccess: (res) => setPushSipPreview(res.data),
+    onSuccess: (res, password) => pushSipPreviews.set(password, res.data),
     onError: (err: any) => toast({
       title: t('PhoneDetailPage.toasts.previewFailed'),
       description: getApiErrorMessage(err),
@@ -275,7 +281,7 @@ export default function PhoneDetailPage() {
       if (res.data?.status === 'success') {
         setShowPushSipDialog(false);
         setPushSipPassword('');
-        setPushSipPreview(null);
+        pushSipPreviews.clear();
         invalidatePhone();
       }
     },
@@ -293,12 +299,14 @@ export default function PhoneDetailPage() {
   const [showMigrateDialog, setShowMigrateDialog] = useState(false);
   const [migrateTargetSite, setMigrateTargetSite] = useState<string>('');
   const [migrateFollowLinks, setMigrateFollowLinks] = useState(false);
-  const [migratePreview, setMigratePreview] = useState<any>(null);
+  const migrateTo = { target_site_id: migrateTargetSite, follow_links: migrateFollowLinks };
+  const migratePreviews = useTestResult<any>();
+  const migratePreview = migratePreviews.of(migrateTo);
 
   // Other sites in the user's org (everything except the phone's
   // current site). Pulled via the same site list the global picker uses.
   const sitesQuery = useQuery({
-    queryKey: ['sites-for-migrate'],
+    queryKey: ['sites', 'for-migrate'],
     queryFn: () => readAllPages<{ id: string; name: string }>(100, (page) => sitesApi.getAll({ page, per_page: 100 })),
     enabled: showMigrateDialog,
     staleTime: 60_000,
@@ -308,12 +316,8 @@ export default function PhoneDetailPage() {
   const currentSiteName = allSites.find((s) => s.id === phone?.site_id)?.name ?? phone?.site_id ?? '-';
 
   const migrateDryRunMutation = useMutation({
-    mutationFn: () => voipApi.migratePhone(id!, {
-      target_site_id: migrateTargetSite,
-      follow_links: migrateFollowLinks,
-      dry_run: true,
-    }),
-    onSuccess: (res) => setMigratePreview(res.data),
+    mutationFn: (to: typeof migrateTo) => voipApi.migratePhone(id!, { ...to, dry_run: true }),
+    onSuccess: (res, to) => migratePreviews.set(to, res.data),
     onError: (err: any) => toast({
       title: t('PhoneDetailPage.toasts.migrationPreviewFailed'),
       description: getApiErrorMessage(err),
@@ -333,7 +337,7 @@ export default function PhoneDetailPage() {
       });
       setShowMigrateDialog(false);
       setMigrateTargetSite('');
-      setMigratePreview(null);
+      migratePreviews.clear();
       invalidatePhone();
       // The phones-list query is keyed by site_id so invalidate it too
       refreshPhones(queryClient);
@@ -1165,7 +1169,7 @@ export default function PhoneDetailPage() {
                       : t('PhoneDetailPage.quickActions.pushSipTooltipUnlinked')
                   }
                   onClick={() => {
-                    setPushSipPreview(null);
+                    pushSipPreviews.clear();
                     setPushSipPassword('');
                     setShowPushSipDialog(true);
                   }}>
@@ -1193,7 +1197,7 @@ export default function PhoneDetailPage() {
                   className="w-full justify-start"
                   disabled={!mayWrite}
                   onClick={() => {
-                    setMigratePreview(null);
+                    migratePreviews.clear();
                     setMigrateTargetSite('');
                     setMigrateFollowLinks(false);
                     setShowMigrateDialog(true);
@@ -1292,7 +1296,7 @@ export default function PhoneDetailPage() {
             </Button>
             <Button type="button"
               variant="outline"
-              onClick={() => pushSipDryRunMutation.mutate()}
+              onClick={() => pushSipDryRunMutation.mutate(pushSipPassword)}
               disabled={pushSipDryRunMutation.isPending}>
               {pushSipDryRunMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               {t('PhoneDetailPage.common.previewPlan')}
@@ -1326,7 +1330,7 @@ export default function PhoneDetailPage() {
               <Label>{t('PhoneDetailPage.migrate.destinationSite')}</Label>
               <NativeSelect aria-label={t('PhoneDetailPage.migrate.destinationSite')}
                 value={migrateTargetSite}
-                onChange={(e) => { setMigrateTargetSite(e.target.value); setMigratePreview(null); }}
+                onChange={(e) => setMigrateTargetSite(e.target.value)}
                 className="w-full">
                 <option value="">{t('PhoneDetailPage.migrate.pickSite')}</option>
                 {candidateSites.map((s) => (
@@ -1344,7 +1348,7 @@ export default function PhoneDetailPage() {
             <label className="flex items-start gap-2 cursor-pointer">
               <Checkbox
                 checked={migrateFollowLinks}
-                onCheckedChange={(v) => { setMigrateFollowLinks(v === true); setMigratePreview(null); }}
+                onCheckedChange={(v) => setMigrateFollowLinks(v === true)}
                 className="mt-1"
               />
               <span className="text-sm">
@@ -1373,7 +1377,7 @@ export default function PhoneDetailPage() {
             </Button>
             <Button
               variant="outline"
-              onClick={() => migrateDryRunMutation.mutate()}
+              onClick={() => migrateDryRunMutation.mutate(migrateTo)}
               disabled={!migrateTargetSite || migrateDryRunMutation.isPending}>
               {migrateDryRunMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               {t('PhoneDetailPage.common.previewPlan')}

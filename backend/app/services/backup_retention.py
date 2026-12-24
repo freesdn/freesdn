@@ -20,6 +20,12 @@ that has them all. A row without that key is from before 27.01, when a full back
 refused for such a secret, so it has them all too. No schedule makes full backups, so only
 the expiry date can remove one: the last whole one outlives it until there is a newer one
 that can be restored.
+
+A delete that a dead network mount never answered may still remove the file once the server
+is back, or never happen (``DELETE_UNANSWERED``). Nor is an archive to rely on that its remote
+storage did not have when it was to be deleted; it gets the same mark. Such an archive takes no
+place of the count limit, and counts as a schedule's complete copy only while there is no other
+one.
 """
 
 from __future__ import annotations
@@ -46,14 +52,24 @@ from sqlalchemy.orm import aliased
 from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES
 from app.modules.backup.models import Backup, BackupSchedule, BackupStatus, StorageLocation
 
+#: A key of ``Backup.metadata_json``: a delete of the file was begun and got no answer, or the
+#: answer that the storage does not have it.
+DELETE_UNANSWERED = "delete_unanswered"
+
 
 def _is_complete(model: Any = Backup) -> ColumnElement[bool]:
     # NULL (older archive) is not complete; the column only ever holds an array.
     return func.jsonb_array_length(model.omitted_contributors) == 0
 
 
+def _may_be_gone(model: Any = Backup) -> ColumnElement[bool]:
+    marked: ColumnElement[bool] = model.metadata_json.has_key(DELETE_UNANSWERED)
+    return marked
+
+
 def newest_complete_per_schedule() -> Select[UUID]:
-    """Each existing schedule's newest COMPLETED archive with nothing omitted.
+    """Each existing schedule's newest COMPLETED archive with nothing omitted; one whose file
+    may be gone only when there is no other.
 
     A deleted schedule's archives expire as usual: the operator removed it.
     """
@@ -67,7 +83,7 @@ def newest_complete_per_schedule() -> Select[UUID]:
             _is_complete(),
         )
         .distinct(Backup.schedule_id)
-        .order_by(Backup.schedule_id, Backup.created_at.desc(), Backup.id.desc())
+        .order_by(Backup.schedule_id, _may_be_gone(), Backup.created_at.desc(), Backup.id.desc())
     )
 
 
@@ -85,6 +101,7 @@ def older_archives_of_schedules_without_a_complete_one() -> Select[UUID]:
                 complete.schedule_id == Backup.schedule_id,
                 complete.status == BackupStatus.COMPLETED,
                 _is_complete(complete),
+                ~_may_be_gone(complete),
             ),
         )
     )
@@ -160,16 +177,26 @@ def backups_to_prune(newest_first: Sequence[Any], max_backups: int) -> list[UUID
     """The archives a schedule's count limit removes, oldest first.
 
     ``newest_first`` holds the schedule's COMPLETED archives, newest first, each with
-    ``id`` and ``omitted_contributors``. The newest ``max_backups`` stay, and so does the
-    newest complete archive when it is older than all of them; while there is none,
-    every archive from before 27.01 stays too.
+    ``id``, ``omitted_contributors`` and ``metadata_json``. The newest ``max_backups`` stay,
+    and so does the newest complete archive when it is older than all of them; while there
+    is none, every archive from before 27.01 stays too.
+
+    One whose file may be gone (``DELETE_UNANSWERED``) is not counted: it goes once
+    ``max_backups`` others are newer. The newest complete one of them stays while there is no
+    other complete archive.
     """
     if max_backups <= 0:
         return []
-    keep = {row.id for row in newest_first[:max_backups]}
-    complete = next((row.id for row in newest_first if row.omitted_contributors == []), None)
-    if complete is not None:
-        keep.add(complete)
-    else:
+    keep: set[UUID] = set()
+    sure: list[Any] = []  # those that count
+    for row in newest_first:
+        if len(sure) < max_backups:
+            keep.add(row.id)
+        if DELETE_UNANSWERED not in row.metadata_json:
+            sure.append(row)
+    complete = [row.id for row in sure if row.omitted_contributors == []]
+    if not complete:
+        complete = [row.id for row in newest_first if row.omitted_contributors == []]
         keep.update(row.id for row in newest_first if row.omitted_contributors is None)
+    keep.update(complete[:1])
     return [row.id for row in reversed(newest_first) if row.id not in keep]

@@ -12,7 +12,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import AdapterResult
@@ -26,6 +26,8 @@ _FEATURES = {
     "proxmox.container.config",
     "proxmox.vm.convert_to_template",
 }
+#: The detail of a configuration that Proxmox saved and the running guest does not use yet.
+PENDING_RESTART = "configuration_pending_restart"
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 _MAX_BYTES = 2**53 - 1  # Exact in the browser as well as Python.
 
@@ -97,7 +99,9 @@ def build_plan(action: str, vm_type: str, body: Any) -> dict[str, Any]:
     elif action == "template":
         if body.confirmed is not True:
             raise AdapterConfirmationRequiredError(
-                "Template conversion requires confirmed=true", adapter_id="proxmox"
+                "Template conversion requires confirmed=true",
+                adapter_id="proxmox",
+                confirm_with="confirmed",
             )
     else:
         raise HTTPException(400, detail="Unsupported guest change")
@@ -176,13 +180,16 @@ def validated_plan(change: Any) -> dict[str, Any]:
 
 
 async def guard_guest_conflicts(db: AsyncSession, change: AdapterPendingChange) -> None:
-    """Serialize reviewed guest changes and deletions across request IDs/actors.
+    """Serialize reviewed guest changes, deletions and migrations to another cluster
+    across request IDs/actors.
 
     Other operation families retain their existing behavior. A reviewed change
     also refuses an already active or uncertain guest operation from those
     families. This is not a lock across independent controller registrations.
     """
-    if change.feature not in _FEATURES | {
+    from app.services.proxmox_task_tracking import REMOTE_MIGRATION_FEATURES, followed_changes
+
+    if change.feature not in _FEATURES | REMOTE_MIGRATION_FEATURES | {
         "proxmox.vm.destroy",
         "proxmox.container.destroy",
         "proxmox.vm.create",
@@ -197,13 +204,21 @@ async def guard_guest_conflicts(db: AsyncSession, change: AdapterPendingChange) 
     lock = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big", signed=True)
     # Released only when the applying claim is committed or the request rolls back.
     await db.execute(select(func.pg_advisory_xact_lock(lock)))
+    task = AdapterPendingChange.provider_task
+    unfinished: ColumnElement[bool] = task["status"].astext.in_(["pending", "running", "unknown"])
+    if change.feature in REMOTE_MIGRATION_FEATURES and not payload.get("delete_source"):
+        # Saved, and in use from the guest's next start: nothing runs on the guest, and until
+        # the observer gives up after 7 days nobody can resolve the row (E914). Proxmox leaves
+        # such values out at the target (``pending`` in its mtunnel handlers), so they are lost
+        # with the source: ``delete_source`` as the appliers read it, off when it is missing.
+        unfinished &= task["detail"].astext.is_distinct_from(PENDING_RESTART)
     conflict = await db.scalar(
-        select(AdapterPendingChange.id)
+        select(func.coalesce(task["detail"].astext, ""))
         .where(
             AdapterPendingChange.controller_id == change.controller_id,
             AdapterPendingChange.organization_id == change.organization_id,
             AdapterPendingChange.id != change.id,
-            AdapterPendingChange.feature.startswith("proxmox."),
+            followed_changes(),
             or_(
                 AdapterPendingChange.payload["vmid"].astext == vmid,
                 # The /gateway-proxmox-{vm,container} routes keep the guest in target_id
@@ -217,15 +232,20 @@ async def guard_guest_conflicts(db: AsyncSession, change: AdapterPendingChange) 
             ),
             or_(
                 AdapterPendingChange.status.in_(["applying", "reconciliation_required"]),
-                (AdapterPendingChange.status == "applied")
-                & AdapterPendingChange.provider_task.isnot(None)
-                & AdapterPendingChange.provider_task["status"].astext.in_(
-                    ["pending", "running", "unknown"]
-                ),
+                (AdapterPendingChange.status == "applied") & task.isnot(None) & unfinished,
             ),
         )
         .limit(1)
     )
+    if conflict == PENDING_RESTART and change.feature in REMOTE_MIGRATION_FEATURES:
+        raise HTTPException(
+            409,
+            detail=(
+                "A saved change of this guest waits for its restart and would be lost with the "
+                "source: restart the guest first and wait until Pending Changes shows the change "
+                "as done, or migrate without deleting the source"
+            ),
+        )
     if conflict is not None:
         raise HTTPException(
             409,
@@ -241,6 +261,16 @@ async def _config(adapter: Any, plan: dict[str, Any], *, current: bool = False) 
     return result.data
 
 
+def _tags(value: Any) -> set[str]:
+    """A guest's tags, split on what the request's pattern and Proxmox take between them.
+
+    In lower case: Proxmox saves "Web" as "web" unless the cluster's tag style is
+    case-sensitive (``get_unique_tags`` in PVE::GuestHelpers), and that guest was then held
+    back as not verified (E912). A change of case alone that did not take is not seen.
+    """
+    return {tag for tag in re.split(r"[,;\s]+", str(value or "").lower()) if tag}
+
+
 def _matches(actual: dict[str, Any], desired: dict[str, Any]) -> bool:
     for key, value in desired.items():
         actual_value = actual.get(key)
@@ -251,7 +281,8 @@ def _matches(actual: dict[str, Any], desired: dict[str, Any]) -> bool:
             if str(actual_value).lower() not in ({"1", "true"} if value else {"0", "false"}):
                 return False
         elif key == "tags":
-            if set(str(actual_value or "").split(";")) != set(str(value).split(";")):
+            # Proxmox lists them with ";": "web,db" was saved and called unknown (E912).
+            if _tags(actual_value) != _tags(value):
                 return False
         elif key == "description":
             # Proxmox keeps it as comment lines: a container's comes back with a newline
@@ -280,7 +311,7 @@ async def readback(adapter: Any, plan: dict[str, Any]) -> dict[str, Any]:
         if _matches(current, plan["config"]):
             observation.update(status="succeeded", detail="guest_state_verified")
         else:
-            observation.update(status="pending", detail="configuration_pending_restart")
+            observation.update(status="pending", detail=PENDING_RESTART)
     return observation
 
 
@@ -340,7 +371,9 @@ async def apply_guest_change(domain: Any, change: Any) -> AdapterResult:
             # stopped-guest/config locks remain authoritative after this read.
             if plan.get("confirmed") is not True:
                 raise AdapterConfirmationRequiredError(
-                    "Template conversion requires confirmed=true", adapter_id="proxmox"
+                    "Template conversion requires confirmed=true",
+                    adapter_id="proxmox",
+                    confirm_with="confirmed",
                 )
             result = await adapter.convert_to_template(node, vmid, plan["vm_type"], force=True)
         if not result.success:

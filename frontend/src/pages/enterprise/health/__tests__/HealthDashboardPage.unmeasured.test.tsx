@@ -31,7 +31,7 @@ afterEach(() => { api.defaults.adapter = oldAdapter; extra = 1; });
 
 it('says how many devices have no health record, and why', async () => {
   renderWithProviders(<HealthDashboardPage />, { initialPath: '/health', routePath: '/health/:tab?' });
-  expect(await screen.findByText(/1 device has no health record\. FreeSDN measures the devices whose lifecycle state is Managed, every few minutes\./)).toBeInTheDocument();
+  expect(await screen.findByText(/1 device has no health record\. FreeSDN measures the devices it manages, every few minutes\. It leaves out devices that wait for their adoption/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'See lifecycle states' })).toBeInTheDocument();
 });
 

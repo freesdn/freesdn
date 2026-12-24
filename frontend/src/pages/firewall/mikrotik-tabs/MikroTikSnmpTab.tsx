@@ -57,6 +57,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { CheckedInput } from '@/components/ui/checked-input';
 import { netProblem } from '@/lib/netInput';
+import { givenFields, editToStage, routerosEdit } from './_shared/routerosEdit';
 import { Label, RequiredMark } from '@/components/ui/label';
 import {
   Select,
@@ -96,6 +97,8 @@ const V3_USERS_KEY = (cid: string) => ['mikrotik', cid, 'snmp-v3-users'];
 
 const AUTH_PROTOCOLS = ['MD5', 'SHA1', 'SHA256', 'SHA512'];
 const ENCRYPTION_PROTOCOLS = ['DES', 'AES', 'AES-192', 'AES-256'];
+/** A user the router only authenticates. The server gives a user encryption when it gets a privacy password. */
+const NO_ENCRYPTION = 'none';
 
 type SettingsForm = {
   enabled: boolean;
@@ -138,6 +141,30 @@ const BLANK_V3_USER: V3UserForm = {
   addresses: '',
   comment: '',
 };
+
+function v3UserFormOf(user: MikroTikSnmpV3User): V3UserForm {
+  const text = (value: unknown) => (asStr(value) === '-' ? '' : asStr(value));
+  return {
+    name: text(user.name),
+    authProtocol: text(user['auth-protocol']),
+    encryptionProtocol: text(user['encryption-protocol']) || NO_ENCRYPTION,
+    addresses: text(user.addresses),
+    comment: text(user.comment),
+    // Write-only: never filled from server data.
+    authPassword: '',
+    privacyPassword: '',
+  };
+}
+
+/** The user as the router stores it, without the passwords. */
+function serverV3User(form: V3UserForm): Record<string, string> {
+  return {
+    'authentication-protocol': form.authProtocol,
+    'encryption-protocol': form.encryptionProtocol === NO_ENCRYPTION ? '' : form.encryptionProtocol,
+    addresses: form.addresses.trim(),
+    comment: form.comment.trim(),
+  };
+}
 
 function asStr(value: unknown): string {
   if (value === undefined || value === null) return '-';
@@ -208,7 +235,8 @@ export function MikroTikSnmpTab({
     const text = (key: string) => (typeof currentSettings[key] === 'string' ? (currentSettings[key] as string) : '');
     setSettingsForm({
       enabled: flagOn(currentSettings.enabled),
-      trapCommunity: text('trap-community'),
+      // The server sends *** for it, never the community itself.
+      trapCommunity: '',
       contact: text('contact'),
       location: text('location'),
     });
@@ -224,30 +252,7 @@ export function MikroTikSnmpTab({
   // them back, so the operator must re-enter them only if rotating.
   useEffect(() => {
     if (v3UserDialogOpen && editingV3User) {
-      setV3UserForm({
-        name:
-          asStr(editingV3User.name) === '-' ? '' : asStr(editingV3User.name),
-        authProtocol:
-          asStr(editingV3User['auth-protocol']) === '-'
-            ? 'SHA1'
-            : asStr(editingV3User['auth-protocol']),
-        // NEVER populate from server data.
-        authPassword: '',
-        encryptionProtocol:
-          asStr(editingV3User['encryption-protocol']) === '-'
-            ? 'AES'
-            : asStr(editingV3User['encryption-protocol']),
-        // NEVER populate from server data.
-        privacyPassword: '',
-        addresses:
-          asStr(editingV3User.addresses) === '-'
-            ? ''
-            : asStr(editingV3User.addresses),
-        comment:
-          asStr(editingV3User.comment) === '-'
-            ? ''
-            : asStr(editingV3User.comment),
-      });
+      setV3UserForm(v3UserFormOf(editingV3User));
     } else if (v3UserDialogOpen && !editingV3User) {
       setV3UserForm(BLANK_V3_USER);
     }
@@ -349,7 +354,7 @@ export function MikroTikSnmpTab({
     };
     // The trap community names a community, so an empty box leaves it as it is.
     const community = settingsForm.trapCommunity.trim();
-    if (community && community !== was('trap-community')) payload['trap-community'] = community;
+    if (community) payload['trap-community'] = community;
     // An emptied contact or location is sent empty, which clears it on the router (recorded on RouterOS 7.25).
     for (const key of ['contact', 'location'] as const) {
       const value = settingsForm[key].trim();
@@ -362,28 +367,39 @@ export function MikroTikSnmpTab({
     trapSaveMut.mutate(trapForm.host.trim());
   }
 
+  // Encryption the router does not have for this user yet starts with its password.
+  const newEncryption =
+    v3UserForm.encryptionProtocol !== NO_ENCRYPTION &&
+    (!editingV3User || v3UserFormOf(editingV3User).encryptionProtocol === NO_ENCRYPTION);
+  const v3PasswordMissing =
+    (!editingV3User && !v3UserForm.authPassword) || (newEncryption && !v3UserForm.privacyPassword);
+
+  // An empty box would have to mean "every address", so the operator writes that out.
+  const addressesEmptied =
+    !!editingV3User && !!v3UserFormOf(editingV3User).addresses && !v3UserForm.addresses.trim();
+
   function submitV3User() {
-    const payload: Record<string, unknown> = {
-      name: v3UserForm.name.trim(),
-      'authentication-protocol': v3UserForm.authProtocol,
-      'encryption-protocol': v3UserForm.encryptionProtocol,
+    const passwords: Record<string, string> = {};
+    if (v3UserForm.authPassword) passwords['authentication-password'] = v3UserForm.authPassword;
+    if (v3UserForm.privacyPassword && v3UserForm.encryptionProtocol !== NO_ENCRYPTION) {
+      passwords['encryption-password'] = v3UserForm.privacyPassword;
+    }
+    if (!editingV3User) {
+      v3SaveMut.mutate({
+        id: null,
+        payload: { name: v3UserForm.name.trim(), ...givenFields(serverV3User(v3UserForm)), ...passwords },
+      });
+      return;
+    }
+    const edit = routerosEdit(serverV3User(v3UserForm), serverV3User(v3UserFormOf(editingV3User)));
+    Object.assign(edit.payload, passwords);
+    const close = () => {
+      setV3UserDialogOpen(false);
+      setEditingV3User(null);
     };
-    if (v3UserForm.authPassword) {
-      payload['authentication-password'] = v3UserForm.authPassword;
+    if (editToStage(edit, t, toast, close)) {
+      v3SaveMut.mutate({ id: editingV3User['.id'] ?? null, payload: edit.payload });
     }
-    if (v3UserForm.privacyPassword) {
-      payload['encryption-password'] = v3UserForm.privacyPassword;
-    }
-    if (v3UserForm.addresses.trim()) {
-      payload.addresses = v3UserForm.addresses.trim();
-    }
-    if (v3UserForm.comment.trim()) {
-      payload.comment = v3UserForm.comment.trim();
-    }
-    v3SaveMut.mutate({
-      id: editingV3User?.['.id'] ?? null,
-      payload,
-    });
   }
 
   if (trapsQuery.isLoading && v3UsersQuery.isLoading) {
@@ -692,7 +708,7 @@ export function MikroTikSnmpTab({
                     trapCommunity: e.target.value,
                   }))
                 }
-                placeholder="public"
+                placeholder={currentSettings?.['trap-community'] ? t('MikroTikSnmpTab.v3Dialog.passwordKeepPlaceholder') : 'public'}
               />
             </div>
             <div className="space-y-2">
@@ -899,6 +915,9 @@ export function MikroTikSnmpTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    {(!editingV3User || v3UserFormOf(editingV3User).encryptionProtocol === NO_ENCRYPTION) && (
+                      <SelectItem value={NO_ENCRYPTION}>{t('MikroTikSnmpTab.v3Dialog.noEncryption')}</SelectItem>
+                    )}
                     {ENCRYPTION_PROTOCOLS.map((p) => (
                       <SelectItem key={p} value={p}>
                         {p}
@@ -909,8 +928,9 @@ export function MikroTikSnmpTab({
               </div>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="mtk-v3-auth-pwd">{t('MikroTikSnmpTab.v3Dialog.authPassword')}</Label>
+              <Label htmlFor="mtk-v3-auth-pwd">{t('MikroTikSnmpTab.v3Dialog.authPassword')}{!editingV3User && <RequiredMark />}</Label>
               <Input
+                required={!editingV3User}
                 id="mtk-v3-auth-pwd"
                 type="password"
                 autoComplete="new-password"
@@ -929,8 +949,10 @@ export function MikroTikSnmpTab({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="mtk-v3-priv-pwd">{t('MikroTikSnmpTab.v3Dialog.privacyPassword')}</Label>
+              <Label htmlFor="mtk-v3-priv-pwd">{t('MikroTikSnmpTab.v3Dialog.privacyPassword')}{newEncryption && <RequiredMark />}</Label>
               <Input
+                required={newEncryption}
+                disabled={v3UserForm.encryptionProtocol === NO_ENCRYPTION}
                 id="mtk-v3-priv-pwd"
                 type="password"
                 autoComplete="new-password"
@@ -942,7 +964,7 @@ export function MikroTikSnmpTab({
                   }))
                 }
                 placeholder={
-                  editingV3User
+                  editingV3User && !newEncryption
                     ? t('MikroTikSnmpTab.v3Dialog.passwordKeepPlaceholder')
                     : t('MikroTikSnmpTab.v3Dialog.passwordMinPlaceholder')
                 }
@@ -957,7 +979,13 @@ export function MikroTikSnmpTab({
                   setV3UserForm((f) => ({ ...f, addresses: e.target.value }))
                 }
                 placeholder="0.0.0.0/0"
+                aria-describedby={addressesEmptied ? 'mtk-v3-addresses-hint' : undefined}
               />
+              {addressesEmptied && (
+                <p id="mtk-v3-addresses-hint" className="text-xs text-warning">
+                  {t('MikroTikSnmpTab.v3Dialog.addressesEmptied')}
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-v3-comment">{t('MikroTikSnmpTab.v3Dialog.comment')}</Label>
@@ -971,7 +999,7 @@ export function MikroTikSnmpTab({
               />
             </div>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Shield className="h-3 w-3" />
+              <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
               {t('MikroTikSnmpTab.v3Dialog.securityNote')}
             </div>
           </div>
@@ -987,7 +1015,7 @@ export function MikroTikSnmpTab({
             </Button>
             <Button
               type="submit"
-              disabled={!v3UserForm.name.trim() || netProblem('addressList', v3UserForm.addresses) || v3SaveMut.isPending}
+              disabled={!v3UserForm.name.trim() || v3PasswordMissing || addressesEmptied || netProblem('addressList', v3UserForm.addresses) || v3SaveMut.isPending}
             >
               {v3SaveMut.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />

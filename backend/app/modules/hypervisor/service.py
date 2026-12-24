@@ -282,6 +282,20 @@ def _unavailable(result: AdapterResult, message: str) -> ConnectionError:
     return ConnectionError(message)
 
 
+def _missing_or_unavailable(result: AdapterResult, missing: str, message: str) -> Exception:
+    """A failed read of one object: a 404 when Proxmox said that it does not exist, else
+    :func:`_unavailable`, as the other reads (E945).
+
+    Every failure was a 404: a missing privilege or a node that is down read as a guest that
+    is gone.
+    """
+    from fastapi import HTTPException
+
+    if result.error_code == "NOT_FOUND":
+        return HTTPException(404, detail=missing)
+    return _unavailable(result, message)
+
+
 def _ceph_unavailable(result: AdapterResult) -> Exception:
     """A failed Ceph status read's error: a 404 that says why when the node has no Ceph.
 
@@ -617,7 +631,9 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_node_status(node_name)
             if not result.success:
-                raise ValueError(result.error or f"Node '{node_name}' not found")
+                raise _missing_or_unavailable(
+                    result, f"Node '{node_name}' not found", "Node status unavailable"
+                )
             return self._node_to_response(result.data)
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -664,7 +680,11 @@ class HypervisorService:
             else:
                 result = await adapter.get_vm_config(node, vmid)
             if not result.success:
-                raise ValueError(result.error or "Failed to get VM config")
+                raise _missing_or_unavailable(
+                    result,
+                    f"Guest {vmid} not found on node '{node}'",
+                    "Guest configuration unavailable",
+                )
             return result.data or {}
 
     async def vm_action(
@@ -774,6 +794,7 @@ class HypervisorService:
             raise AdapterConfirmationRequiredError(
                 "Rolling back a snapshot discards guest state; confirmed=true is required",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         if current_user is None or request_id is None:
             raise HTTPException(400, detail="Snapshot requires an actor and request_id")
@@ -1238,7 +1259,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_task_status(node, upid)
             if not result.success:
-                raise ValueError(result.error or "Task not found")
+                raise _missing_or_unavailable(result, "Task not found", "Task status unavailable")
             t = result.data
             return TaskDetailResponse(
                 upid=t.upid,
@@ -1538,7 +1559,9 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_node_sensors(node)
             if not result.success:
-                raise ValueError(result.error or "Failed to get node sensors")
+                raise _missing_or_unavailable(
+                    result, f"Node '{node}' not found", "Node sensors unavailable"
+                )
             return result.data or {}
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -1868,9 +1891,28 @@ class HypervisorService:
             return await adapter.get_node_apt_updates(node)
 
     async def refresh_node_apt(self, controller: Any, node: str) -> AdapterResult:
-        """Refresh APT package index on a node."""
-        async with await self._get_adapter(controller) as adapter:
-            return await adapter.refresh_node_apt(node)
+        """Refresh APT package index on a node.
+
+        Staged and applied in this request (a ``direct.hypervisor.node.apt_refresh`` ledger
+        row): refused in read-only mode before the node is contacted, and run in its turn. It
+        called the adapter straight from the request and left no record (E943).
+        """
+        from app.services.device_writes import request_actor_id, write_controller_config
+
+        async def _refresh() -> Any:
+            async with await self._get_adapter(controller) as adapter:
+                return await adapter.refresh_node_apt(node)
+
+        return await write_controller_config(
+            self.db,
+            controller.id,
+            actor_id=request_actor_id(),
+            feature="hypervisor.node.apt_refresh",
+            operation="create",
+            target_id=node,
+            payload={"node": node},
+            perform=_refresh,
+        )
 
     async def get_node_apt_versions(self, controller: Any, node: str) -> AdapterResult:
         """Get installed package versions on a node."""
@@ -2034,6 +2076,7 @@ class HypervisorService:
                 "Guest-agent exec runs arbitrary code inside the guest — resubmit "
                 "with confirmed=true to proceed.",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         command = _validate_guest_command(command)
 
@@ -2101,6 +2144,7 @@ class HypervisorService:
                 "Guest-agent file-write modifies the guest filesystem — resubmit "
                 "with confirmed=true to proceed.",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         _validate_guest_file_path(file)
 
@@ -2297,7 +2341,9 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_disk_smart(node, disk)
             if not result.success:
-                raise ValueError(result.error or "Failed to fetch SMART data")
+                raise _missing_or_unavailable(
+                    result, f"Disk '{disk}' not found on node '{node}'", "SMART data unavailable"
+                )
             return result.data or {}
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -2434,7 +2480,7 @@ class HypervisorService:
 
         async def _update() -> Any:
             async with await self._get_adapter(controller) as adapter:
-                return await adapter.update_guest_cloudinit(node, vmid, config)
+                return await adapter.update_cloudinit_settings(node, vmid, config)
 
         result = await write_controller_config(
             self.db,

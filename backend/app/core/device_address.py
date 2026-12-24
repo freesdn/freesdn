@@ -20,10 +20,14 @@ the host, the port or the SSL switch: that save stores one address for both
 
 from __future__ import annotations
 
+import ipaddress
 import re
+from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
+from app.core import security_utils
+from app.core.device_slot import normalize_host
 from app.core.url_host import url_host
 
 #: Adapters that connect to an address with a scheme as it is, and leave the port field
@@ -34,6 +38,9 @@ _READ_A_WHOLE_ADDRESS = frozenset({"omada", "tplink_omada", "hikvision"})
 #: saved: an Omada controller listens on 8043, and ``https://10.0.0.5`` saved with that
 #: number beside it was polled on 443.
 _PORT_FIELD_COUNTS = frozenset({"omada", "tplink_omada"})
+
+#: Adapters with a cloud of the vendor's own.
+_HAS_A_CLOUD = frozenset({"omada", "tplink_omada"})
 
 _HOST_AND_PORT = re.compile(r"(\[[^\[\]]+\]|[^:/@\[\]\s]+):(\d{1,5})")
 
@@ -121,12 +128,65 @@ def address_for_adapter(
 
 def address_with_host(address: str, host: str) -> str:
     """``address`` with ``host`` (its own, resolved) in place of the one it names: a bare
-    host is replaced, an address kept whole keeps its scheme and port."""
+    host is replaced, an address kept whole keeps its scheme, port and path."""
     own = split_address(address)
     if own.use_ssl is None:
         return host
     port = f":{own.port}" if own.port else ""
-    return f"{'https' if own.use_ssl else 'http'}://{url_host(host)}{port}"
+    path = urlsplit(address.strip()).path.rstrip("/")
+    return f"{'https' if own.use_ssl else 'http'}://{url_host(host)}{port}{path}"
+
+
+def host_addresses(host: str | None) -> list[str]:
+    """The addresses behind a typed host: itself for an address, what its name resolves to
+    now, nothing for a name without one. Looks the name up, so async callers run it in a
+    thread (``app/services/public_host.py`` ``look_up``)."""
+    try:
+        # The host a URL built from it names: "8.8.8.8/" looked up as a name has no address,
+        # and its login goes to 8.8.8.8. An IPv6 address loses its brackets here.
+        name = normalize_host(host) or ""
+        try:
+            return [str(ipaddress.ip_address(name))]
+        except ValueError:
+            return security_utils._resolve_hostname(name) if name else []
+    except ValueError:
+        return []
+
+
+def public_addresses(addresses: Iterable[str]) -> list[str]:
+    """Those of ``addresses`` that are on the internet (F1).
+
+    A saved controller, gateway or PBX sends its login to its host on every later test,
+    sync and change, so a host on the internet is asked about where it is typed or saved
+    (``app/services/public_host.py``), not at each of those requests. Every address of a
+    NAME counts: each later connection looks it up again, and one with a private and a
+    public address was judged by whichever came first (E781).
+    """
+    return [a for a in dict.fromkeys(addresses) if not security_utils.is_private_ip(a)]
+
+
+def in_the_vendors_cloud(adapter_id: str | None, connection_mode: str | None) -> bool:
+    """Whether a controller is reached at the vendor's own address and never at its host.
+
+    Only Omada has such a cloud: the mode, sent with another type, took a login to a public
+    host past the question (E831). Compared as the adapters do: "Cloud" is no cloud."""
+    return connection_mode == "cloud" and (adapter_id or "").lower() in _HAS_A_CLOUD
+
+
+def pinned_device_host(host: str, addresses: Sequence[str] | None = None) -> str:
+    """The checked address to reach a device at (``resolve_and_pin_host``).
+
+    A name that only the overlay knows comes back as it is: its proxy looks it up, inside
+    the overlay, and it was refused as a name without an address (E829)."""
+    from app.core.http_client import overlay_resolves
+
+    name = split_address(host).host.strip("[]")
+    try:
+        return security_utils.resolve_and_pin_host(name, addresses=addresses)
+    except security_utils.HostNotResolvedError:
+        if overlay_resolves(name):
+            return name
+        raise
 
 
 def _two_schemes(address_ssl: bool) -> ValueError:

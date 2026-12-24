@@ -220,3 +220,11 @@ class EventSpec:
             "tier": self.tier.value,
             "provider_id": self.provider_id,
         }
+
+
+def site_need(op: Any) -> str:
+    """The grant level an operation needs at a site: a write for a staged write or a
+    live action, a read for one that changes nothing. It holds for whoever runs it: a
+    request (every invocation is a POST, so the method does not tell: S3-1), or the
+    stored author of a rule or a connection (E956)."""
+    return "write" if getattr(op, "write", False) or getattr(op, "live_action", False) else "read"

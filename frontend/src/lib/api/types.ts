@@ -265,7 +265,8 @@ export interface LLDPNeighbor {
 
 export interface SwitchEvent {
   id?: string;
-  timestamp?: number;
+  /** Seconds, milliseconds (Omada) or a text. */
+  timestamp?: number | string;
   level?: string; // "info" | "warning" | "error" | "critical"
   category?: string; // "device" | "client" | "system" | "security"
   message?: string;
@@ -449,11 +450,16 @@ export interface AccessPointSummary {
 }
 
 export interface AccessPointDetail extends AccessPointSummary {
+  /** Its controller lists it as waiting, its adoption failed, or it was forgotten here: "Adopt" works now. */
+  can_be_adopted?: boolean;
   serial_number: string;
   lan_port_vlan_enabled: boolean;
   lan_port_vlan_id: number | null;
   lan_port_poe_enabled: boolean | null;
-  ssid_overrides: APSsidOverride[];
+  /** Null: they were not read. An access point without any has an empty list. */
+  ssid_overrides: APSsidOverride[] | null;
+  /** False: the controller gave nothing for this access point just now, the values are those on record. */
+  is_live?: boolean;
   location: { latitude?: number; longitude?: number } | null;
 }
 
@@ -769,6 +775,9 @@ export interface NVRSyncResponse {
   added: number;
   removed: number;
   updated: number;
+  /** Access rights and group memberships that new cameras got from the deleted ones on their channels (27.01). */
+  grants_taken_over?: number;
+  groups_taken_over?: number;
 }
 
 // =============================================================================
@@ -839,7 +848,6 @@ export interface DiscoveredDevice {
   device_type_confidence?: number;
   open_ports?: number[];
   site_id?: string;
-  adopted?: boolean;
   driver_match?: {
     driver_id: string;
     driver_name: string;
@@ -1365,6 +1373,8 @@ export interface UserUpdatePayload {
   full_name?: string;
   role?: string;
   is_active?: boolean;
+  /** Gives an account without an organization one; an account that has one keeps it. A super admin only. */
+  organization_id?: string;
   language?: string;
 }
 
@@ -2035,7 +2045,8 @@ export interface VPNMetricsBucket {
   max_latency_ms: number | null;
   rx_bytes_delta: number;
   tx_bytes_delta: number;
-  health_pct: number;
+  /** Null when no check of that time looked at the tunnel itself. */
+  health_pct: number | null;
 }
 
 export interface VPNAggregateMetrics {
@@ -2788,6 +2799,10 @@ export interface EnterpriseAnalytics {
     band_2g: number;
     band_5g: number;
     band_6g: number;
+    /** Wireless, on a band the controller did not say. */
+    band_unknown?: number;
+    /** Online now on a cable. */
+    wired?: number;
     avg_signal_dbm: number | null;
     total_tx_bytes: number;
     total_rx_bytes: number;
@@ -2802,7 +2817,8 @@ export interface EnterpriseAnalytics {
     total_poe_watts: number;
     total_tx_bytes: number;
     total_rx_bytes: number;
-    total_errors: number;
+    /** Null: no port said how many. */
+    total_errors: number | null;
   };
   sites: Array<{
     id: string;
@@ -2838,6 +2854,8 @@ export interface EnterpriseAnalytics {
   incidents: {
     open: number;
     investigating: number;
+    /** Left out while there are none. */
+    mitigating?: number;
     resolved: number;
     total: number;
   };
@@ -3548,10 +3566,12 @@ export interface WifiNetwork {
   ssid: string;
   security: string;
   vlan_id?: number;
+  /** The VLANs that `vlan_id` cannot say as one number, in the controller's own text ("10,20", "10-12"). Read-only. */
+  vlan_in_force?: string | null;
   site_id?: string;
   hidden: boolean;
   enabled: boolean;
-  band: '2.4ghz' | '5ghz' | 'both' | 'all' | '6ghz';
+  band: '2.4ghz' | '5ghz' | 'both' | 'all' | '6ghz' | 'unknown';
   client_isolation: boolean;
   band_steering: boolean;
   fast_roaming: boolean;
@@ -4306,6 +4326,9 @@ export interface TopologyGraph {
   edges: TopologyEdge[];
   site_id: string | null;
   generated_at: string;
+  /** There are more devices than the map holds (`max_nodes`). Servers before 27.01 do not say. */
+  truncated?: boolean;
+  max_nodes?: number | null;
   stats: {
     total_nodes: number;
     total_edges: number;
@@ -4445,6 +4468,8 @@ export interface AlertInstance {
   source: string | null;
   created_at: string;
   updated_at: string | null;
+  /** Resolved, but by an automation or somebody who may not settle it: what it is about still counts. */
+  still_to_settle?: boolean;
 }
 
 export interface AlertRuleStats {
@@ -4979,11 +5004,6 @@ export interface GatewayDNSLookupRequest {
   gateway_id: string;
   hostname: string;
   record_type?: 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'SOA' | 'PTR' | 'SRV';
-}
-
-export interface GatewayServiceRestartRequest {
-  gateway_id: string;
-  service_name: string;
 }
 
 // =============================================================================

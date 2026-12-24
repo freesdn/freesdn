@@ -169,6 +169,8 @@
       "removeSubnetAction": "Remove subnet"
     },
     "vpn": {
+      "testConfig": "Test {{name}}",
+      "neverChecked": "Not checked yet",
       "provider": "Provider",
       "lastCheck": "Last check",
       "configurations": "VPN configurations",
@@ -298,6 +300,7 @@
       "removeConfigAction": "Remove configuration"
     },
     "reachability": {
+      "notTested": "Not tested: no IP address",
       "title": "Device reachability",
       "reachableCount": "{{reachable}}/{{total}} reachable",
       "description": "Check which devices at this site are reachable over the VPN tunnel.",

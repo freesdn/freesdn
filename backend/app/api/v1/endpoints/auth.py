@@ -12,8 +12,9 @@ import logging
 import time
 import uuid as _uuid
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -36,7 +37,7 @@ from app.core.security import (
     verify_token,
     verify_totp_single_use,
 )
-from app.core.security_utils import decrypt_field, encrypt_field
+from app.core.security_utils import decrypt_field, encrypt_field, field_encrypted_at
 from app.db import get_session
 from app.models import Organization, User
 from app.schemas import (
@@ -337,6 +338,53 @@ async def reset_auth_user_rate_limit(identifier: str) -> None:
 _MFA_MAX_ATTEMPTS = 5
 
 
+async def _count_mfa_attempt(whose: str, ttl: int) -> int:
+    """Count one attempt at a code (or, for ``_check_own_proof``, a password); the number
+    so far in the ``ttl`` seconds from the first one. 503 when it cannot be counted: see
+    ``_register_mfa_attempt``.
+
+    The key is made with its expiry in one step. Counted first and given one after, it
+    stayed for good when the connection dropped in between, and with it the refusal: the
+    key of an account's own changes is the same every time. One that is left without an
+    expiry gets it here."""
+    try:
+        from app.core.redis_client import get_async_redis
+
+        r = get_async_redis(decode_responses=True)
+        try:
+            key = f"auth:mfa:attempts:{whose}"
+            async with r.pipeline(transaction=True) as pipe:
+                pipe.set(key, 0, nx=True, ex=ttl)
+                pipe.incr(key)
+                pipe.ttl(key)
+                _, count, left = await pipe.execute()
+            if left < 0:
+                await r.expire(key, ttl)
+        finally:
+            await r.aclose()
+    except Exception:
+        logger.error("Redis unavailable for MFA attempt accounting; failing closed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication temporarily unavailable. Please retry shortly.",
+        ) from None
+    return int(count)
+
+
+async def _forget_mfa_attempts(whose: str) -> None:
+    """Start the count of ``_count_mfa_attempt`` again. When that fails it only goes on."""
+    try:
+        from app.core.redis_client import get_async_redis
+
+        r = get_async_redis(decode_responses=True)
+        try:
+            await r.delete(f"auth:mfa:attempts:{whose}")
+        finally:
+            await r.aclose()
+    except Exception:
+        logger.warning("Redis unavailable; the attempts before a right one still count")
+
+
 async def _register_mfa_attempt(mfa_jti: str, mfa_exp: int | float) -> None:
     """Count one code-verification attempt against this mfa_pending token.
 
@@ -361,25 +409,7 @@ async def _register_mfa_attempt(mfa_jti: str, mfa_exp: int | float) -> None:
     if ttl <= 0:
         return  # token already expired; the JWT decode above will have caught it
 
-    try:
-        from app.core.redis_client import get_async_redis
-
-        r = get_async_redis(decode_responses=True)
-        try:
-            key = f"auth:mfa:attempts:{mfa_jti}"
-            count = await r.incr(key)
-            if count == 1:
-                await r.expire(key, ttl)
-        finally:
-            await r.aclose()
-    except Exception:
-        logger.error("Redis unavailable for MFA attempt accounting; failing closed")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Authentication temporarily unavailable. Please retry shortly.",
-        ) from None
-
-    if count > _MFA_MAX_ATTEMPTS:
+    if await _count_mfa_attempt(mfa_jti, ttl) > _MFA_MAX_ATTEMPTS:
         # Budget spent — burn the token so the caller must re-authenticate
         # with the password rather than keep guessing.
         from app.core.token_blacklist import blacklist_token
@@ -389,6 +419,224 @@ async def _register_mfa_attempt(mfa_jti: str, mfa_exp: int | float) -> None:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Too many incorrect MFA codes. Please log in again.",
         )
+
+
+def _use_mfa_code(user: User, code: str) -> bool:
+    """Whether ``code`` is a current TOTP of the account or one of its unused recovery
+    codes. A right one is used up on the row, which the caller has locked and commits."""
+    if not user.mfa_secret:
+        return False
+    # Single-use per timestep, so an observed code can't be replayed in a parallel login
+    # within its ~90s window.
+    code_valid, matched_step = verify_totp_single_use(
+        decrypt_field(user.mfa_secret),
+        code,
+        getattr(user, "mfa_last_totp_step", None),
+    )
+    if code_valid:
+        user.mfa_last_totp_step = matched_step
+        return True
+
+    # A recovery code is exactly 10 hex chars (see /mfa/setup), a TOTP 6 digits. The length
+    # lets a wrong TOTP go BEFORE paying ~300ms of Argon2 for each stored hash.
+    if not user.mfa_backup_codes or len(code) != 10:
+        return False
+    import json as _json
+
+    try:
+        stored_hashes = _json.loads(user.mfa_backup_codes)
+        for i, hashed_code in enumerate(stored_hashes):
+            if verify_password(code, hashed_code):
+                # SECURITY: consume the backup code (one-time use)
+                stored_hashes.pop(i)
+                user.mfa_backup_codes = _json.dumps(stored_hashes)
+                return True
+    except (ValueError, TypeError):
+        pass
+    return False
+
+
+# How long the attempts of ``_check_own_proof`` count together. Longer than a sign-in's five
+# minutes: there each new round needs the password again, here a stolen session is enough.
+_MFA_CHANGE_WINDOW_SECONDS = 3600
+# Wrong passwords in the same time, together for all that ask for it. More than for a code,
+# which nobody types from memory.
+_OWN_PASSWORD_MAX_ATTEMPTS = 10
+# From here on a wrong one is told how many are left, and what the last one does.
+_ATTEMPTS_LEFT_SAID = 3
+
+
+async def _check_own_proof(
+    session: AsyncSession,
+    request: Request,
+    user: User,
+    method: Literal["password", "mfa"],
+    given: str,
+    *,
+    record: Callable[[], Awaitable[None]],
+    refusal: HTTPException,
+    right: Callable[[], bool] | None = None,
+) -> None:
+    """Return when ``given`` is the password, or a code, of the signed-in account, whose row
+    the caller has locked. A wrong one is recorded and refused. ``right`` says whether it is
+    one when the code is not of the account's MFA but of a setup that waits for it.
+
+    A stolen session could guess here as fast as the general request limit lets it (E1017).
+    The last wrong one allowed ends every session of the account, as ``/auth/logout-all``
+    does. When the right one was refused as well, for an hour, whoever had the session could
+    keep the owner from changing the password, which is what ends that session.
+
+    The count has a key of its own, which only a session of the account reaches: the count
+    of failed sign-ins is by name, and with that one anybody who knows the name could keep
+    its owner out. It starts again with a right one, and whenever the sessions end, by
+    whatever ends them: whoever was guessing has none then.
+    """
+    limit = _OWN_PASSWORD_MAX_ATTEMPTS if method == "password" else _MFA_MAX_ATTEMPTS
+    whose = f"{'password' if method == 'password' else 'change'}:{user.id}:{user.token_version}"
+    count = await _count_mfa_attempt(whose, _MFA_CHANGE_WINDOW_SECONDS)
+    # Past the limit, ending the sessions failed the last time. The right one is not taken
+    # then either, or whoever guesses could go on until it is.
+    if count <= limit and (
+        right()
+        if right is not None
+        else verify_password(given, user.hashed_password)
+        if method == "password"
+        else _use_mfa_code(user, given)
+    ):
+        await _forget_mfa_attempts(whose)
+        return
+    if count >= limit:
+        await _end_every_session(session, user)
+    # Also when nothing changed: it gives back the row's lock, which the security event of
+    # a record would wait for (``login_mfa``).
+    await session.commit()
+    await record()
+    left = limit - count
+    if left > _ATTEMPTS_LEFT_SAID:
+        raise refusal
+    if left > 0:
+        raise HTTPException(
+            status_code=refusal.status_code,
+            detail=f"{str(refusal.detail).removesuffix('.')}. {left} "
+            f"{'attempt' if left == 1 else 'attempts'} left. After that your account is "
+            "signed out on every device, and its API keys are revoked.",
+        )
+    what = "passwords" if method == "password" else "codes"
+    await _audit_auth_event(
+        action="sessions_ended",
+        request=request,
+        user=user,
+        method=f"wrong_{what}",
+        changes={"wrong_attempts": count},
+    )
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=f"Too many wrong {what}. Your account is signed out on every device now, and "
+        "its API keys are revoked. Sign in again.",
+    )
+
+
+# An account without a password here has no code either before its first setup. What is left
+# as a proof is the sign-in at its provider, if that was within this time.
+_RECENT_SIGN_IN = timedelta(minutes=10)
+
+
+# How long a setup of MFA waits for its first code. Without an end, one that was never
+# finished could be finished by whoever has a session, any time later (E1083).
+_MFA_SETUP_TTL = timedelta(minutes=15)
+
+
+def _drop_mfa_setup(user: User) -> None:
+    """Forget a setup of MFA that still waits for its first code."""
+    user.mfa_pending_secret = None
+    user.mfa_pending_backup_codes = None
+
+
+async def _require_recent_sign_in(session: AsyncSession, request: Request, user: User) -> None:
+    """Refuse a session whose sign-in is older than ``_RECENT_SIGN_IN``.
+
+    By the session's row: a refresh keeps the time of its sign-in, and a token's own time is
+    that of the last refresh.
+    """
+    from app.models import UserSession
+
+    signed_in = await session.scalar(
+        select(UserSession.created_at).where(
+            UserSession.user_id == user.id,
+            UserSession.access_jti == getattr(request.state, "session_jti", None),
+        )
+    )
+    if signed_in is None or signed_in <= datetime.now(UTC) - _RECENT_SIGN_IN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has no password here. To set up MFA, sign out, sign in "
+            "again and start the setup within 10 minutes.",
+        )
+
+
+async def _confirm_mfa_change(
+    user: User,
+    *,
+    request: Request,
+    session: AsyncSession,
+    password: str | None,
+    code: str | None,
+    wrong_password: HTTPException,
+    record: Callable[[str], Awaitable[None]] | None = None,
+) -> None:
+    """Let whoever is signed in change the account's MFA only with a second proof.
+
+    That is the password. An account that signs in only through SSO has none here, so it
+    could neither move to a new phone nor switch MFA off (E954): it gives a current TOTP
+    or an unused recovery code, used up as in a sign-in. An account with a password cannot
+    choose the code instead: whoever stole the phone and a session would need no more.
+
+    An administrator without a password confirms the reset of somebody else's MFA the
+    same way (E1007).
+
+    The attempts are counted per account, not per session: a refresh makes a new one. A
+    right one starts the count again: an administrator may have several to confirm.
+    A wrong password or code is recorded, as a wrong current password is: whoever tries
+    is signed in as the account and may not be its owner. ``record`` does that for the MFA
+    of somebody else, whom the attempt was aimed at.
+    """
+
+    async def refused(method: str) -> None:
+        if record is not None:
+            await record(method)
+            return
+        await _audit_auth_event(
+            action="mfa_change", request=request, user=user, status_="failure", method=method
+        )
+
+    if _has_local_password(user):
+        if not password:
+            raise wrong_password
+        await _check_own_proof(
+            session,
+            request,
+            user,
+            "password",
+            password,
+            record=lambda: refused("password"),
+            refusal=wrong_password,
+        )
+        return
+    if not code or not user.mfa_enabled or not user.mfa_secret:
+        raise HTTPException(
+            status_code=wrong_password.status_code,
+            detail="This account has no password here. Confirm with a current code from your "
+            "authenticator app or an unused recovery code.",
+        )
+    await _check_own_proof(
+        session,
+        request,
+        user,
+        "mfa",
+        code,
+        record=lambda: refused("mfa"),
+        refusal=HTTPException(status_code=wrong_password.status_code, detail="Invalid MFA code"),
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -539,6 +787,21 @@ async def _lookup_login_identity(session: AsyncSession, identifier: str) -> User
     return users[0] if users else None
 
 
+def refuse_another_address_as_username(username: str, email: str) -> None:
+    """A new username that looks like an email address has to be the account's own.
+
+    A sign-in takes either in one field, so an account named after an address that had no
+    account yet kept its owner out: an administrator got "already registered" for them,
+    and their registration answered OK and made nothing (E959). The answer is the same for
+    an address with an account, so it does not tell which addresses have one.
+    """
+    if "@" in username and username.lower() != email.lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A username with an @ can only be the account's own email address.",
+        )
+
+
 # What the security pages count. Nothing wrote these: both pages read the
 # security events, and only an automatic brute-force block ever created one, so
 # they showed 0 logins on an install with hundreds (lab, 2026-12-10).
@@ -548,6 +811,14 @@ _AUTH_SECURITY_EVENTS: dict[tuple[str, str], tuple[str, str, int]] = {
     ("logout", "success"): ("logout", "info", 0),
     ("password_change", "success"): ("password_change", "low", 10),
     ("password_change", "failure"): ("password_change", "medium", 40),
+    ("password_reset", "success"): ("password_reset", "medium", 30),
+    ("mfa_enable", "success"): ("mfa_enabled", "info", 0),
+    ("mfa_disable", "success"): ("mfa_disabled", "medium", 40),
+    ("mfa_change", "failure"): ("mfa_failed", "medium", 40),
+    ("logout_all", "success"): ("session_revoked", "info", 0),
+    ("session_revoke", "success"): ("session_revoked", "info", 0),
+    # After too many wrong passwords or codes: not the owner's own wish, as the two above.
+    ("sessions_ended", "success"): ("session_revoked", "high", 70),
 }
 
 
@@ -659,11 +930,13 @@ async def _audit_auth_event(
     user: User | None = None,
     status_: str = "success",
     method: str = "password",
+    changes: dict[str, Any] | None = None,
 ) -> None:
     """Persist an AuditLogRecord for an auth event (login/logout/password change).
 
     Best-effort: a write failure is logged at debug and swallowed so it can
-    never affect the user-facing auth response.
+    never affect the user-facing auth response. Call it after the commit: its
+    security event waits for the lock on the user's row.
     """
     try:
         from app.db.session import audit_session_factory
@@ -689,6 +962,7 @@ async def _audit_auth_event(
                 ip_address=_client_ip(request),
                 user_agent=request.headers.get("user-agent"),
                 request_path=request.url.path,
+                changes=changes,
                 status=status_,
                 tags=["auth", method],
             )
@@ -851,13 +1125,17 @@ async def _upsert_session(
             row = res.scalar_one_or_none()
 
         if row is None:
+            # ``created_at`` is the time of the sign-in. A refresh whose row is gone knows
+            # only that it was before, and must not pass for one: it gave a session of any
+            # age a recent sign-in (``_require_recent_sign_in``).
+            signed_in = now if previous_refresh_jti is None else now - _RECENT_SIGN_IN
             row = UserSession(
                 user_id=user_id,
                 refresh_jti=refresh_jti,
                 access_jti=access_jti,
                 user_agent=_client_user_agent(request),
                 ip_address=_client_ip(request)[:45],
-                created_at=now,
+                created_at=signed_in,
                 last_used_at=now,
                 expires_at=expires_at,
                 is_revoked=False,
@@ -890,6 +1168,20 @@ async def _end_listed_sessions(session: AsyncSession, user_id: UUID) -> None:
     from app.api.v1.endpoints.users import _end_listed_sessions as end_listed_sessions
 
     await end_listed_sessions(session, user_id)
+
+
+async def _end_every_session(session: AsyncSession, user: User) -> None:
+    """Sign the account out everywhere, its API keys included, in the caller's transaction.
+
+    The bumped ``token_version`` ends every access and refresh token there is. A setup of
+    MFA that one of these sessions began ends with it.
+    """
+    from app.models.api_keys import revoke_user_api_keys
+
+    user.token_version = (getattr(user, "token_version", 0) or 0) + 1
+    _drop_mfa_setup(user)
+    await revoke_user_api_keys(session, user.id)
+    await _end_listed_sessions(session, user.id)
 
 
 async def _session_is_revoked_for_access_jti(session: AsyncSession, access_jti: str) -> bool:
@@ -1062,7 +1354,9 @@ async def _get_security_mutation_user(
     result = await session.execute(
         select(User)
         .where(User.id == current_user.id)
-        .with_for_update()
+        # Not against rows that only refer to the account: the token is checked below, and
+        # while Valkey is slow a sign-in's security event waited here with the audit chain.
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     user = result.scalar_one_or_none()
@@ -1093,6 +1387,7 @@ async def _get_security_mutation_user(
     jti = payload.get("jti")
     if jti and await _session_is_revoked_for_access_jti(session, str(jti)):
         raise HTTPException(status_code=401, detail="Session was revoked")
+    request.state.session_jti = jti  # which session it is, for ``_require_recent_sign_in``
     if type(user.token_version) is not int or not 0 <= user.token_version < 2**31 - 1:
         raise HTTPException(
             status_code=409, detail="Account revocation counter cannot be advanced safely"
@@ -1577,6 +1872,8 @@ async def _enrich_user_response(session: AsyncSession, user: User) -> OwnUserRes
         is_superuser=is_superuser,
         is_org_admin=is_org_admin,
         site_access=own_site_levels(principal),
+        # The rule ``_confirm_mfa_change`` asks by, so that the page asks for what it takes.
+        has_local_password=_has_local_password(user),
     )
     return OwnUserResponse.model_validate(fields)
 
@@ -1598,23 +1895,32 @@ async def change_password(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
     """Change current user's password."""
-    if not verify_password(password_data.current_password, current_user.hashed_password):
-        # Give up the account's row lock (taken by _get_security_mutation_user)
-        # before auditing. The audit writes through its own connection, and its
-        # security event's foreign key to this user waits for that lock: the
-        # request waited on itself while the audit held the chain's advisory
-        # lock, and every audited request on the instance, logins included,
-        # queued behind it (fsdn-lab, 2026-12-10, one wrong current password).
-        # Detached first, so the rollback leaves the loaded fields readable.
-        session.expunge(current_user)
-        await session.rollback()
-        await _audit_auth_event(
-            action="password_change", request=request, user=current_user, status_="failure"
-        )
+    if not _has_local_password(current_user):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect",
+            detail="This account has no password here. It signs in through your "
+            "organization's sign-in service, and its password is changed there.",
         )
+    # A wrong one is audited once the account's row lock (taken by
+    # _get_security_mutation_user) is given up. The audit writes through its own connection,
+    # and its security event's foreign key to this user waits for that lock: the request
+    # waited on itself while the audit held the chain's advisory lock, and every audited
+    # request on the instance, logins included, queued behind it (fsdn-lab, 2026-12-10, one
+    # wrong current password).
+    await _check_own_proof(
+        session,
+        request,
+        current_user,
+        "password",
+        password_data.current_password,
+        record=lambda: _audit_auth_event(
+            action="password_change", request=request, user=current_user, status_="failure"
+        ),
+        refusal=HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        ),
+    )
 
     # Validate new password strength
     is_valid, errors = validate_password_strength(password_data.new_password)
@@ -1627,6 +1933,7 @@ async def change_password(
     current_user.hashed_password = get_password_hash(password_data.new_password)
     # SECURITY: invalidate all existing sessions after password change
     current_user.token_version = (getattr(current_user, "token_version", 0) or 0) + 1
+    _drop_mfa_setup(current_user)
     # SECURITY: invalidate API keys too so they can't outlive the bump
     from app.models.api_keys import revoke_user_api_keys
 
@@ -1735,6 +2042,7 @@ async def logout_all(
     response: Response,
     current_user: Annotated[User, Depends(_get_security_mutation_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """
     Global logout — invalidate every session for this user.
@@ -1743,32 +2051,16 @@ async def logout_all(
     becomes invalid) AND flips ``revoked_at`` on every Session row.
     Also revokes API keys, matching the prior /logout semantics.
     """
-    from app.models import UserSession
-    from app.models.api_keys import revoke_user_api_keys
-
-    # Bump token_version for cryptographic invalidation
-    current_user.token_version = (getattr(current_user, "token_version", 0) or 0) + 1
-    await revoke_user_api_keys(session, current_user.id)
-
-    # Flip revoked_at on every session row for this user (so the
-    # session-listing UI shows them as revoked, not just stale)
-    now = datetime.now(UTC)
-    res = await session.execute(
-        select(UserSession).where(
-            UserSession.user_id == current_user.id,
-            UserSession.revoked_at.is_(None),
-        )
-    )
-    for row in res.scalars().all():
-        row.revoked_at = now
-        row.is_revoked = True
-
+    await _end_every_session(session, current_user)
     await session.commit()
 
     from app.core.cookies import clear_auth_cookies
 
     clear_auth_cookies(response)
 
+    await _audit_auth_event(
+        action="logout_all", request=request, user=current_user, method="session"
+    )
     return {"message": "All sessions have been revoked"}
 
 
@@ -1854,6 +2146,7 @@ async def revoke_session(
     session_id: UUID,
     current_user: Annotated[User, Depends(_get_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Revoke a specific session for the current user.
 
@@ -1879,6 +2172,13 @@ async def revoke_session(
         row.revoked_at = datetime.now(UTC)
         row.is_revoked = True
         await session.commit()
+        await _audit_auth_event(
+            action="session_revoke",
+            request=request,
+            user=current_user,
+            method="session",
+            changes={"session_id": str(row.id)},
+        )
 
     return {"message": "Session revoked"}
 
@@ -1975,10 +2275,14 @@ async def register(
 
     # With one organization there is no question which one the account is for; without
     # one it signed in and saw nothing at all. With several, an administrator assigns it.
+    # One that is switched off is no choice: it counted, so an install with one organization
+    # in use left every account without one (E960).
     # The seat limit is checked before the duplicate lookup, so it answers everybody alike.
     organizations = (
         await session.scalars(
-            select(Organization.id).where(Organization.deleted_at.is_(None)).limit(2)
+            select(Organization.id)
+            .where(Organization.deleted_at.is_(None), Organization.is_active.is_(True))
+            .limit(2)
         )
     ).all()
     organization_id = organizations[0] if len(organizations) == 1 else None
@@ -2017,7 +2321,9 @@ async def register(
             User.deleted_at.is_(None),
         )
     )
-    if existing_username.first() is not None:
+    # One shorter than a username may be gets the suffix too, as at a first sign-in through
+    # SSO: it could not be saved again on the Users page (E1049).
+    if existing_username.first() is not None or len(target_username) < 3:
         # Append random suffix to avoid collision
         import secrets as _sec
 
@@ -2250,6 +2556,7 @@ async def request_password_reset(
 async def reset_password(
     data: PasswordResetConfirmSchema,
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Consume a password-reset token and set a new password."""
     payload = await decode_token(data.token)
@@ -2321,12 +2628,16 @@ async def reset_password(
     user.locked_until = None
     # SECURITY: invalidate ALL existing sessions — attacker's stolen tokens die instantly
     user.token_version = user_tv + 1
+    _drop_mfa_setup(user)
     # SECURITY: also revoke API keys so they die with the bump
     from app.models.api_keys import revoke_user_api_keys
 
     await revoke_user_api_keys(session, user.id)
     await _end_listed_sessions(session, user.id)
     await session.commit()
+    await _audit_auth_event(
+        action="password_reset", request=request, user=user, method="reset_link"
+    )
 
     return {
         "message": "Password has been reset successfully. All existing sessions have been revoked."
@@ -2343,6 +2654,7 @@ async def mfa_setup(
     current_user: Annotated[User, Depends(_get_security_mutation_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     data: MfaSetupRequest | None = None,
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """
     Begin MFA enrolment — returns a TOTP secret + provisioning URI.
@@ -2352,23 +2664,31 @@ async def mfa_setup(
     ``POST /auth/mfa/enable`` — so an abandoned re-enrolment never clobbers a
     working authenticator.
 
-    Re-enrolling on an account that ALREADY has MFA enabled requires step-up
-    re-authentication: the request body must carry the account password.
+    The request body must carry the account password. An account without one
+    (it signs in through SSO) confirms with a code when it has MFA, and starts
+    its first setup soon after a sign-in (``_require_recent_sign_in``).
     Without this, anyone holding a live access token for the victim could
-    silently rebind the second factor to a device they control.
+    silently rebind the second factor to a device they control, or give an
+    account without MFA one that its owner cannot get past: a password reset
+    does not remove it (E1083).
     """
-    # step-up re-auth when re-enrolling an already-protected
-    # account. Mirrors the verify_password gate on /mfa/disable.
-    if current_user.mfa_enabled:
-        if (
-            data is None
-            or not data.password
-            or not verify_password(data.password, current_user.hashed_password)
-        ):
-            raise HTTPException(
+    # Mirrors the gate on /mfa/disable.
+    if not current_user.mfa_enabled and not _has_local_password(current_user):
+        await _require_recent_sign_in(session, request, current_user)
+    else:
+        await _confirm_mfa_change(
+            current_user,
+            request=request,
+            session=session,
+            password=data.password if data else None,
+            code=data.code if data else None,
+            wrong_password=HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Password confirmation is required to re-enroll MFA.",
-            )
+                detail="Password confirmation is required to re-enroll MFA."
+                if current_user.mfa_enabled
+                else "Password confirmation is required to set up MFA.",
+            ),
+        )
 
     try:
         import pyotp
@@ -2386,7 +2706,7 @@ async def mfa_setup(
     import secrets as _secrets
 
     # token_hex(5) = 10 hex chars (~40 bits/code), up from 8 chars (~32 bits).
-    # The login backup-code branch length-gate below must match (== 10).
+    # The length-gate in _use_mfa_code must match (== 10).
     backup_codes = [_secrets.token_hex(5).upper() for _ in range(10)]
 
     # SECURITY: persist hashed backup codes so they survive TOTP device loss.
@@ -2409,49 +2729,69 @@ async def mfa_enable(
     data: MfaEnableRequest,
     current_user: Annotated[User, Depends(_get_security_mutation_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Confirm MFA enrolment by verifying a TOTP code."""
-    # verify against the PENDING secret from /mfa/setup. Fall back
-    # to the live secret for backward-compat with an enrolment that was begun
-    # before this change (pending column still NULL).
-    pending_secret = getattr(current_user, "mfa_pending_secret", None)
-    secret_enc = pending_secret or current_user.mfa_secret
-    if not secret_enc:
+    # The code is the only proof asked for here; the other one was given at /mfa/setup.
+    # Without a time limit and a count of the wrong ones, a stolen session could guess the
+    # code of a setup it did not begin, and lock the owner out with it (E1083).
+    pending_secret = current_user.mfa_pending_secret
+    if not pending_secret:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Call /auth/mfa/setup first",
         )
+    # The secret was encrypted when the setup began, which is its time.
+    begun = field_encrypted_at(pending_secret)
+    if begun is None or begun <= datetime.now(UTC) - _MFA_SETUP_TTL:
+        _drop_mfa_setup(current_user)
+        await session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This MFA setup has expired. Start it again.",
+        )
 
     try:
         import pyotp  # noqa: F401  (presence check; verify_totp_single_use uses pyotp)
-
-        from app.core.security import verify_totp_single_use
-
-        # Single-use per timestep, matching the login path — so an enrolment
-        # code cannot be replayed within its ~90s window.
-        code_valid, matched_step = verify_totp_single_use(
-            decrypt_field(secret_enc),
-            data.code,
-            getattr(current_user, "mfa_last_totp_step", None),
-        )
-        if not code_valid:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid MFA code",
-            )
-        current_user.mfa_last_totp_step = matched_step
     except ImportError:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail="MFA is not available (pyotp package not installed)",
         )
 
+    def of_the_setup() -> bool:
+        # Single-use per timestep, matching the login path, so an enrolment
+        # code cannot be replayed within its ~90s window. The stored step is one of the
+        # live secret: compared with the first code of a new one, it refused a right code
+        # whenever the old phone had confirmed in the same half minute.
+        code_valid, matched_step = verify_totp_single_use(
+            decrypt_field(pending_secret), data.code, None
+        )
+        if code_valid:
+            current_user.mfa_last_totp_step = matched_step
+        return code_valid
+
+    await _check_own_proof(
+        session,
+        request,
+        current_user,
+        "mfa",
+        data.code,
+        record=lambda: _audit_auth_event(
+            action="mfa_change",
+            request=request,
+            user=current_user,
+            status_="failure",
+            method="mfa",
+        ),
+        refusal=HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid MFA code"),
+        right=of_the_setup,
+    )
+
     # Promote the confirmed pending secret/codes to live, then clear staging.
-    if pending_secret:
-        current_user.mfa_secret = pending_secret
-        current_user.mfa_backup_codes = getattr(current_user, "mfa_pending_backup_codes", None)
-        current_user.mfa_pending_secret = None
-        current_user.mfa_pending_backup_codes = None
+    current_user.mfa_secret = pending_secret
+    current_user.mfa_backup_codes = current_user.mfa_pending_backup_codes
+    _drop_mfa_setup(current_user)
 
     current_user.mfa_enabled = True
     # bump token_version on enrolment so any access/refresh token
@@ -2461,6 +2801,7 @@ async def mfa_enable(
     current_user.token_version = (getattr(current_user, "token_version", 0) or 0) + 1
     await _end_listed_sessions(session, current_user.id)
     await session.commit()
+    await _audit_auth_event(action="mfa_enable", request=request, user=current_user, method="mfa")
 
     return {"message": "MFA enabled successfully"}
 
@@ -2470,16 +2811,24 @@ async def mfa_disable(
     data: MfaDisableRequest,
     current_user: Annotated[User, Depends(_get_security_mutation_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
-    """Disable MFA (requires password confirmation)."""
-    if not verify_password(data.password, current_user.hashed_password):
-        raise HTTPException(
+    """Disable MFA (requires the password, or a code for an account without one)."""
+    await _confirm_mfa_change(
+        current_user,
+        request=request,
+        session=session,
+        password=data.password,
+        code=data.code,
+        wrong_password=HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Incorrect password",
-        )
+        ),
+    )
 
     current_user.mfa_enabled = False
     current_user.mfa_secret = None
+    _drop_mfa_setup(current_user)
     # NOTE: when MFA
     # is disabled, the user's security posture has changed. Bump
     # token_version so any tokens issued while MFA was ON are forced to
@@ -2490,6 +2839,12 @@ async def mfa_disable(
     current_user.token_version = (getattr(current_user, "token_version", 0) or 0) + 1
     await _end_listed_sessions(session, current_user.id)
     await session.commit()
+    await _audit_auth_event(
+        action="mfa_disable",
+        request=request,
+        user=current_user,
+        method="password" if _has_local_password(current_user) else "mfa",
+    )
 
     return {"message": "MFA disabled successfully"}
 
@@ -2567,9 +2922,13 @@ async def login_mfa(
     # consume. Without the lock, two parallel requests presenting the SAME
     # backup code both read the same JSON list, both match, both pop+commit —
     # the one-time code authenticates N sessions and a consumed code can be
-    # resurrected by a lost update. Mirrors the password-reset path.
+    # resurrected by a lost update. Not against rows that only refer to the
+    # account, for the reason in ``_get_security_mutation_user``: the token is
+    # claimed below while the lock is held.
     result = await session.execute(
-        select(User).where(User.id == UUID(user_id), User.deleted_at.is_(None)).with_for_update()
+        select(User)
+        .where(User.id == UUID(user_id), User.deleted_at.is_(None))
+        .with_for_update(key_share=True)
     )
     user = result.scalar_one_or_none()
     if user is None or not user.mfa_enabled or not user.mfa_secret:
@@ -2619,43 +2978,15 @@ async def login_mfa(
         )
 
     # Verify TOTP code or backup code.
-    # enforce single-use per timestep so an observed code can't be
-    # replayed in a parallel login within its ~90s window.
-    code_valid, matched_step = verify_totp_single_use(
-        decrypt_field(user.mfa_secret),
-        data.code,
-        getattr(user, "mfa_last_totp_step", None),
-    )
-    if code_valid:
-        user.mfa_last_totp_step = matched_step
-
-    # If TOTP fails, check backup codes.
-    # NOTE: backup codes are
-    # exactly 8 hex chars (see /mfa/setup), TOTP codes are 6 digits.
-    # Length is a cheap discriminator that lets us short-circuit BEFORE
-    # paying ~300ms per stored hash × N codes (default 10) of Argon2.
-    # A submitter of a 6-digit TOTP that fails will no longer trigger
-    # 10× Argon2 verify calls.
-    if not code_valid and user.mfa_backup_codes and len(data.code) == 10:
-        import json as _json
-
-        try:
-            stored_hashes = _json.loads(user.mfa_backup_codes)
-            for i, hashed_code in enumerate(stored_hashes):
-                if verify_password(data.code, hashed_code):
-                    # SECURITY: consume the backup code (one-time use)
-                    stored_hashes.pop(i)
-                    user.mfa_backup_codes = _json.dumps(stored_hashes)
-                    code_valid = True
-                    break
-        except (ValueError, TypeError):
-            pass
-
-    if not code_valid:
+    if not _use_mfa_code(user, data.code):
+        # Nothing changed; it gives back the row's lock. The security event refers to the
+        # account and would wait for it, and this request for the event.
+        await session.commit()
         await _audit_failed_login(
             identifier=(user.email or user.username or str(user.id)),
             request=request,
             reason="mfa_failed",
+            user=user,
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -2741,6 +3072,24 @@ async def update_profile(
     """Update the current user's profile fields."""
     _ALLOWED_PROFILE_FIELDS = {"full_name", "username", "language", "timezone", "avatar_url"}
     update_data = data.model_dump(exclude_unset=True)
+    # As when an administrator changes it: a sign-in takes an email or a username in one
+    # field, so nobody may name themselves after somebody else's email (E959). The unique
+    # index knows usernames only.
+    username = update_data.get("username")
+    if username is not None and username != current_user.username:
+        refuse_another_address_as_username(username, current_user.email)
+        taken = await session.execute(
+            select(User.id).where(
+                or_(func.lower(User.email) == username.lower(), User.username == username),
+                User.id != current_user.id,
+                User.deleted_at.is_(None),
+            )
+        )
+        if taken.first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="That username is already taken.",
+            )
     for field, value in update_data.items():
         if field not in _ALLOWED_PROFILE_FIELDS:
             continue

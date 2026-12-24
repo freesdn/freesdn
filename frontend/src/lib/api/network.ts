@@ -124,8 +124,9 @@ export const switchesApi = {
       subnet?: string;
       cidr?: string;
       dhcp_enabled?: boolean;
-      untagged_ports: number;
-      tagged_ports: number;
+      /** Null: the switch's port data says nothing of VLANs (UniFi). */
+      untagged_ports: number | null;
+      tagged_ports: number | null;
     }>>(`/switches/${switchId}/vlans`),
 
   // Ports

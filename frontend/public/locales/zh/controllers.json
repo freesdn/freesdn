@@ -65,6 +65,7 @@
       "loadError": "无法读取控制器的运行状况。"
     },
     "breakdown": {
+      "unknown": "状态未知",
       "title": "设备明细",
       "total": "总计",
       "online": "在线",
@@ -176,6 +177,7 @@
     "copyValue": "复制{{label}}"
   },
   "ControllersPage": {
+    "unknownDevices": "{{count}} 台状态未知",
     "header": {
       "title": "控制器",
       "description": "管理 SDN 控制器和网关（Omada、UniFi、OPNsense、pfSense、MikroTik、OpenWrt）。摄像头、PBX 或虚拟化平台请使用各自的专用页面。"

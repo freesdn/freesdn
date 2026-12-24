@@ -44,7 +44,9 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'fixed left-[50%] top-[50%] z-50 grid w-[calc(100vw-1rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4',
+        // One column of the dialog's own width: a plain grid grows with its widest child (a long tab row, a table) and
+        // runs past the edge of the window on a phone.
+        'fixed left-[50%] top-[50%] z-50 grid grid-cols-[minmax(0,1fr)] w-[calc(100vw-1rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4',
         'bg-card border border-border rounded-lg p-4 sm:p-6 shadow-xl',
         // Long modals must stay scrollable on phone · never let content get cut
         // off below the viewport edge.

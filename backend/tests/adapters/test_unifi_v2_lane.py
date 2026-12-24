@@ -274,6 +274,18 @@ class TestV2StatusCodes:
             await client._client.aclose()
         assert result == {"meta": {"rc": "ok"}, "data": []}
 
+    @pytest.mark.parametrize("answer", [httpx.Response(200, content=b""), httpx.Response(204)])
+    async def test_a_read_without_a_body_is_no_empty_list(self, answer: httpx.Response) -> None:
+        """E242: the sync removes the SSIDs that are not in the list. A read that was answered
+        with nothing at all was an empty one, and all of them were removed."""
+        client = _make_client()
+        _capture_request(client, answer)
+        try:
+            with pytest.raises(UniFiAPIError):
+                await client.get_wlans()
+        finally:
+            await client._client.aclose()
+
     @pytest.mark.asyncio
     @patch(_CLIENT_GATE, lambda: False)
     async def test_4xx_with_errorcode_raises(self) -> None:

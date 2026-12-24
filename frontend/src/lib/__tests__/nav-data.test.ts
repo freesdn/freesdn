@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildSections, flattenItems } from '../nav-data';
 import appSource from '@/App.tsx?raw';
+import { moduleManifests } from '@/modules';
 
 describe('buildSections', () => {
   it('returns at least the 8 known sections', () => {
@@ -44,6 +45,12 @@ describe('buildSections', () => {
     const hrefs = allItems.map((i) => i.href);
     const unique = new Set(hrefs);
     expect(unique.size).toBe(hrefs.length);
+  });
+
+  it('keeps Pending Changes in the menu with the Firewall module off: changes of every vendor wait there', () => {
+    const pending = flattenItems(buildSections()).find((i) => i.href === '/gateway/pending');
+    expect(pending).toBeTruthy();
+    expect(pending?.moduleId).toBeUndefined();
   });
 
   it('passing an alertCount surfaces it on the alerts item', () => {
@@ -99,7 +106,17 @@ it('marks as admin-only exactly the pages whose route asks for an organization a
 it('names for each entry the permission its route asks for', () => {
   const guarded = [...appSource.matchAll(/path="(\/[a-z/-]+)"\s+element=\{\s*(?:\/\/[^\n]*\n\s*)*<ProtectedRoute requiredPermissions=\{\['([a-z:]+)'\]\}>/g)]
     .map((m) => [m[1], m[2]]).filter(([path]) => path !== '/settings');
+  // A module names it in its manifest; ModuleRoutes hands it to the guard.
+  const hrefs = new Set(flattenItems(buildSections()).map((i) => i.href));
+  for (const { path, permission } of moduleManifests.flatMap((mod) => mod.routes)) if (permission && hrefs.has(path)) guarded.push([path, permission]);
   expect(guarded.length).toBeGreaterThan(5);
   const marked = flattenItems(buildSections()).filter((i) => i.permission).map((i) => [i.href, i.permission]);
   expect(marked.sort()).toEqual(guarded.sort());
+});
+
+it('the pages below such an entry ask for the same', () => {
+  for (const [path, right] of [['/discovery/:tab', 'discovery:run'], ['/agents/:id/:tab?', 'agent:read'], ['/firmware/:tab', 'firmware:read']]) {
+    const after = appSource.slice(appSource.indexOf(`path="${path}"`));
+    expect(after.match(/<ProtectedRoute[^>]*>/)?.[0], path).toBe(`<ProtectedRoute requiredPermissions={['${right}']}>`);
+  }
 });

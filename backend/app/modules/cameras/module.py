@@ -121,12 +121,13 @@ async def _fabric_snapshot_handler(ctx: Any) -> Any:
 
 def _nvr_read_by_a_task(nvr: Any) -> bool:
     """Whether the periodic health poll reads this recorder: one that speaks Hikvision
-    ISAPI (``_isapi_nvrs`` in app/tasks/cameras.py: no type, or "hikvision") with a
+    ISAPI (``polled_over_isapi``, which picks the polled ones as well) with a
     stored login (``_poll_single_nvr_health`` skips one without). Any other recorder
     is read only when an operator syncs it (R13)."""
-    kind = str(getattr(nvr, "device_type", None) or "hikvision").lower()
+    from app.modules.cameras.service import polled_over_isapi
+
     return (
-        kind == "hikvision"
+        polled_over_isapi(nvr)
         and bool(getattr(nvr, "username", None))
         and bool(getattr(nvr, "password_encrypted", None))
     )

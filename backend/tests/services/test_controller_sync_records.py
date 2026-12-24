@@ -321,6 +321,17 @@ async def test_the_last_ssid_removed_on_the_controller_is_removed_here(lab) -> N
     assert await _ssid_names(lab) == set()
 
 
+async def test_a_band_without_a_name_is_kept_as_unknown(lab) -> None:
+    """E1101: the WiFi list said 2.4 and 5 GHz for a number FreeSDN has no name for."""
+    rows = [{"id": f"ssid-{band}", "name": f"band {band}", "band": band} for band in (3, 5)]
+    read = OmadaAdapter.__new__(OmadaAdapter)._ssid_rows(rows)
+
+    await _sync_all(lab, _Reads(ssids=read))
+
+    bands = await lab.db.execute(select(WifiNetwork.ssid, WifiNetwork.band))
+    assert dict(bands.tuples().all()) == {"band 3": "both", "band 5": "unknown"}
+
+
 async def test_a_controller_type_without_an_ssid_list_loses_no_ssids(lab) -> None:
     """E242: every adapter answers "no SSIDs" until it lists some; only Omada's does."""
     await _sync_all(lab, _Reads(ssids=[{"id": "ssid-1", "name": "office"}]))
@@ -536,6 +547,25 @@ async def test_what_a_port_does_not_say_stays_as_recorded(lab) -> None:
     assert await _sync_ports() == {7: (False, True), 8: (True, False)}
     port |= {"enabled": None, "poe_enabled": None}
     assert await _sync_ports() == {7: (False, True), 8: (True, False)}
+
+
+async def test_errors_that_a_port_does_not_count_are_not_zero(lab) -> None:
+    """E864: Omada's port read has no error counters, and each port had 0 errors."""
+
+    async def _ports(_mac: str) -> list[dict[str, Any]]:
+        return [
+            {"port_number": 7, "tx_bytes": 5},
+            {"port_number": 8, "tx_errors": 0, "rx_errors": 0},
+            {"port_number": 9, "tx_errors": 2, "rx_errors": None},
+        ]
+
+    adapter = SimpleNamespace(get_ports=_ports)
+    macs = {SWITCH: lab.devices[SWITCH]}
+    await controller_sync._sync_switch_ports(lab.db, adapter, lab.ctrl, macs)
+    await lab.db.commit()
+
+    rows = (await lab.db.execute(select(DevicePort))).scalars()
+    assert {row.port_number: row.errors for row in rows} == {7: None, 8: 0, 9: 2}
 
 
 async def test_a_profile_for_all_networks_is_not_one_without_tagged_vlans(lab) -> None:

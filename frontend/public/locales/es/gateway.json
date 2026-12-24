@@ -510,7 +510,7 @@
       "brain": "cerebro",
       "descriptionMiddle": " (puerta de enlace L3 autoritativa) y el resto como",
       "limbs": "extremidades",
-      "descriptionAfter": " (conmutadores L2 o dispositivos secundarios). La configuración del cerebro es canónica y se distribuirá a las extremidades.",
+      "descriptionAfter": " (switches L2 o dispositivos secundarios). La configuración del cerebro es canónica y se distribuirá a las extremidades.",
       "online": "En línea",
       "offline": "Sin conexión",
       "roleBrain": "Cerebro",
@@ -649,6 +649,8 @@
       "active": "Sesiones activas"
     },
     "speedTest": {
+      "waiting": "Esperando el resultado. Aparecerá aquí en cuanto el controlador lo tenga.",
+      "noNew": "No hay un resultado nuevo después de un minuto. Actualiza para volver a mirar.",
       "title": "Prueba de velocidad WAN",
       "description": "Inicia una medición y consulta el último resultado. Solo medición, sin preparación de cambios.",
       "running": "Ejecutando…",
@@ -993,23 +995,23 @@
   "GatewaySwitchAdvancedPage": {
     "header": {
       "title": "Conmutación avanzada",
-      "description": "Inspecciona sFlow, sesiones de duplicación y MSTP por conmutador. Todos los cambios se preparan; aplícalos explícitamente mediante Cambios pendientes."
+      "description": "Inspecciona sFlow, sesiones de duplicación y MSTP por switch. Todos los cambios se preparan; aplícalos explícitamente mediante Cambios pendientes."
     },
     "target": {
       "title": "Destino",
-      "description": "Las funciones avanzadas del conmutador se limitan a un conmutador específico por MAC.",
-      "switchMacLabel": "MAC del conmutador",
+      "description": "Las funciones avanzadas del switch se limitan a un switch específico por MAC.",
+      "switchMacLabel": "MAC del switch",
       "load": "Cargar",
       "loadedFor": "Cargado para"
     },
     "empty": {
       "pickController": {
         "title": "Selecciona un controlador y un sitio",
-        "description": "Los datos avanzados del conmutador son por sitio. Selecciona ambos y luego ingresa una MAC de conmutador."
+        "description": "Los datos avanzados del switch son por sitio. Selecciona ambos y luego ingresa una MAC de switch."
       },
       "enterMac": {
-        "title": "Ingresa una MAC de conmutador",
-        "description": "Proporciona la MAC del conmutador que quieres inspeccionar."
+        "title": "Ingresa una MAC de switch",
+        "description": "Proporciona la MAC del switch que quieres inspeccionar."
       }
     },
     "tabs": {
@@ -1035,8 +1037,8 @@
       }
     },
     "pending": {
-      "title": "Cambios avanzados del conmutador pendientes",
-      "empty": "Sin cambios avanzados del conmutador pendientes"
+      "title": "Cambios avanzados del switch pendientes",
+      "empty": "Sin cambios avanzados del switch pendientes"
     }
   },
   "GatewaySystemPage": {
@@ -1107,6 +1109,9 @@
     }
   },
   "GatewayVPNPage": {
+    "settings": "Configuración",
+    "noSettings": "El controlador no informa de ninguna configuración.",
+    "settingsLoadError": "No se pudo cargar la configuración propia de {{protocol}}",
     "pageTitle": "VPN de la puerta de enlace",
     "pageDescription": "Configuración de VPN en vivo en la puerta de enlace administrada. Las lecturas se ejecutan en vivo; cada cambio se prepara para aplicarse de forma explícita.",
     "target": "Destino",
@@ -1115,7 +1120,7 @@
       "pending": "Pendientes"
     },
     "protocolConfiguration": "Configuración de {{protocol}}",
-    "protocolConfigDescription": "Leído en vivo desde el controlador. La edición se canaliza a través de la cola de preparación.",
+    "protocolConfigDescription": "Leído desde el controlador. Esta página muestra la configuración y no la cambia.",
     "nothingConfigured": "Nada configurado",
     "nothingConfiguredDescription": "Aún no hay {{entryType}} de {{protocol}} en este sitio.",
     "entryType": {

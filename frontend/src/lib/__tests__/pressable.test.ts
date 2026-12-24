@@ -17,6 +17,11 @@ describe('pressable', () => {
     expect(pressable(undefined)).toEqual({});
   });
 
+  it('says whether the part it opens is open, and nothing where it opens none', () => {
+    expect(pressable(vi.fn(), { expanded: false })).toMatchObject({ 'aria-expanded': false });
+    expect(pressable(vi.fn())).not.toHaveProperty('aria-expanded');
+  });
+
   it('is a focusable button that Enter and Space activate', () => {
     const fn = vi.fn();
     const p = pressable(fn);

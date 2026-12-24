@@ -643,6 +643,8 @@
       "active": "活动会话"
     },
     "speedTest": {
+      "waiting": "正在等待结果。控制器得到结果后会立即显示在此处。",
+      "noNew": "一分钟内没有新结果。请刷新以再次查看。",
       "title": "WAN 速度测试",
       "description": "触发一次测量并查看最新结果。仅为测量，不会进入暂存。",
       "running": "运行中…",
@@ -677,7 +679,7 @@
   "GatewayFirewallPage": {
     "header": {
       "title": "网关防火墙",
-      "description": "查看控制器端防火墙配置数据块（DMZ、UPnP、攻击防御、ALG、IDS/IPS）。所有编辑均已暂存，请通过待应用更改显式应用。"
+      "description": "查看控制器端防火墙配置数据块（DMZ、UPnP、攻击防御、ALG、IDS/IPS）。所有编辑均已暂存，请通过待处理更改显式应用。"
     },
     "target": {
       "title": "目标",
@@ -987,7 +989,7 @@
   "GatewaySwitchAdvancedPage": {
     "header": {
       "title": "高级交换",
-      "description": "查看各交换机的 sFlow、镜像会话和 MSTP。所有更改均为暂存状态，请通过待应用更改显式应用。"
+      "description": "查看各交换机的 sFlow、镜像会话和 MSTP。所有更改均为暂存状态，请通过待处理更改显式应用。"
     },
     "target": {
       "title": "目标",
@@ -1101,6 +1103,9 @@
     }
   },
   "GatewayVPNPage": {
+    "settings": "设置",
+    "noSettings": "控制器未报告任何设置。",
+    "settingsLoadError": "无法加载 {{protocol}} 设置",
     "pageTitle": "网关 VPN",
     "pageDescription": "受管网关上的实时 VPN 配置。读取为实时执行；每项更改都会暂存以便显式应用。",
     "target": "目标",
@@ -1109,7 +1114,7 @@
       "pending": "待处理"
     },
     "protocolConfiguration": "{{protocol}} 配置",
-    "protocolConfigDescription": "从控制器实时读取。编辑将通过暂存队列处理。",
+    "protocolConfigDescription": "从控制器读取。此页面仅显示配置，不会更改配置。",
     "nothingConfigured": "未配置任何内容",
     "nothingConfiguredDescription": "此站点上尚无 {{protocol}} {{entryType}}。",
     "entryType": {

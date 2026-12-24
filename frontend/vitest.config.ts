@@ -34,8 +34,8 @@ export default defineConfig({
     // happy-dom + heavy deps (recharts, react-flow) make cold setup slow
     // on Windows. The default ~5s threshold otherwise trips for tests
     // that pull in the full UI surface. We keep test timeout itself
-    // tight (5s) so genuine async hangs still fail fast.
-    testTimeout: 5_000,
+    // tight (10s, above the 4s findBy waits, test-utils/setup.ts) so genuine async hangs still fail fast.
+    testTimeout: 10_000,
     hookTimeout: 10_000,
     coverage: {
       provider: 'v8',

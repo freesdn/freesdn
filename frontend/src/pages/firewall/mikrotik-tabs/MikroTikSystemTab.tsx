@@ -43,7 +43,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage, mikrotikApi } from '@/lib/api';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
@@ -110,6 +110,7 @@ export function MikroTikSystemTab({
     error,
     refetch,
     isFetching,
+    dataUpdatedAt,
   } = useQuery({
     queryKey: SYSTEM_INFO_KEY(controllerId),
     queryFn: () => mikrotikApi.getSystemInfo(controllerId),
@@ -184,7 +185,8 @@ export function MikroTikSystemTab({
     );
   }
 
-  if (isError || !info) {
+  // One failed poll must not close the dialog somebody types in: the last answer stays, with its age.
+  if (!info) {
     return (
       <ErrorState
         message={
@@ -211,6 +213,7 @@ export function MikroTikSystemTab({
 
   return (
     <div className="space-y-6">
+      <StaleReadBanner show={isError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       <div className="flex items-center justify-between">
         <div className="text-sm text-muted-foreground">
           {t('MikroTikSystemTab.liveState')}

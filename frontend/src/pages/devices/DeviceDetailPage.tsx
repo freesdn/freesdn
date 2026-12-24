@@ -14,7 +14,8 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { devicesApi, deviceControlApi, credentialsApi, networkApi, getApiErrorMessage } from '@/lib/api';
-import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { forgetDeviceLists } from '@/lib/api/deviceLists';
+import { useMayRead, useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import {
   ArrowLeft,
   RefreshCw,
@@ -89,7 +90,7 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, StaleReadBanner } from '@/components/ui/empty-state';
 import { Separator } from '@/components/ui/separator';
 import {
   Tooltip,
@@ -105,6 +106,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import { isNotFoundError } from '@/lib/api/errors';
 import { formatLocale } from '@/lib/formatLocale';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { ObjectView } from '@/components/object-view/ObjectView';
@@ -117,6 +119,9 @@ import { humanizeValue, keyLabel } from '@/lib/statusText';
    ============================================================ */
 
 interface Device {
+  /** Its controller lists it as waiting, its adoption failed, or it was forgotten here: "Adopt" works now. */
+  can_be_adopted?: boolean;
+  lifecycle_error?: string | null;
   id: string;
   name: string;
   device_type: string;
@@ -418,7 +423,7 @@ export default function DeviceDetailPage() {
   }, [deviceId, navigate]);
 
   // ---- Fetch device ----
-  const { data: device, isLoading, isError, error, refetch, isFetching } = useQuery<Device>({
+  const { data: device, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } = useQuery<Device>({
     queryKey: ['device', deviceId],
     queryFn: async () => {
       const r = await devicesApi.getById(deviceId!);
@@ -435,7 +440,10 @@ export default function DeviceDetailPage() {
   const mayReboot = useMayWrite('device:reboot');
   const mayUpdate = useMayWrite('device:update');
   const mayDelete = useMayWrite('device:delete');
+  const mayAdopt = useMayWrite('device:admin');
   const mayListCredentials = useMayWrite('settings:read');
+  // The recorder's own page, which its link leads to.
+  const mayReadRecorders = useMayRead('cameras.nvr');
   const [credDialogOpen, setCredDialogOpen] = useState(false);
   const [selectedCredId, setSelectedCredId] = useState<string>('');
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -473,16 +481,33 @@ export default function DeviceDetailPage() {
     },
   });
 
+  const adoptMutation = useMutation({
+    mutationFn: () => deviceControlApi.adopt(deviceId!),
+    onSuccess: () => {
+      toast({ title: t('DeviceDetailPage.toast.adoptSent'), description: t('DeviceDetailPage.toast.adoptSentDescription') });
+    },
+    onError: (err: unknown) => {
+      toast({ title: t('common:error'), description: getApiErrorMessage(err), variant: 'destructive' });
+    },
+    // Also after a refusal: somebody else may have had it adopted meanwhile.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['device', deviceId] });
+      queryClient.invalidateQueries({ queryKey: ['devices'] });
+    },
+  });
+
   // ---- Ports (the device itself only carries the counts) ----
   const portsQuery = useQuery({
     queryKey: ['device', deviceId, 'ports'],
     queryFn: async () => (await networkApi.ports.listByDevice(deviceId!)).data,
     enabled: !!deviceId && activeTab === 'ports',
+    staleTime: 0,
+    refetchInterval: 30_000,
   });
 
   // ---- Credentials (for the assign-credential dialog) ----
   const credentialsQuery = useQuery({
-    queryKey: ['credentials-for-assign'],
+    queryKey: ['credentials', 'for-assign'],
     queryFn: async () => {
       const r = await credentialsApi.list();
       return r.data ?? [];  // backend returns a bare array
@@ -526,7 +551,7 @@ export default function DeviceDetailPage() {
       toast({ title: t('common:success') });
       setEditDialogOpen(false);
       queryClient.invalidateQueries({ queryKey: ['device', deviceId] });
-      queryClient.invalidateQueries({ queryKey: ['devices'] });
+      forgetDeviceLists(queryClient);
     },
     onError: (err: unknown) => {
       toast({
@@ -542,7 +567,7 @@ export default function DeviceDetailPage() {
     mutationFn: () => devicesApi.delete(deviceId!),
     onSuccess: () => {
       toast({ title: t('common:success') });
-      queryClient.invalidateQueries({ queryKey: ['devices'] });
+      forgetDeviceLists(queryClient);
       setRemoveDialogOpen(false);
       navigate('/devices');
     },
@@ -588,7 +613,8 @@ export default function DeviceDetailPage() {
   }
 
   // ---- Error state ----
-  if (isError || !device) {
+  // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
+  if (!device || isNotFoundError(error)) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-destructive/10 mb-4">
@@ -610,8 +636,8 @@ export default function DeviceDetailPage() {
 
   const typeMeta = TYPE_META[device.device_type] || TYPE_META.other;
   const portUsagePct = device.port_count > 0 ? Math.round((device.active_port_count / device.port_count) * 100) : null;
-  // The reply for one device holds a constant 0 here (devices.py, get_device), so 0 is not a count.
-  const clientCount = device.client_count || '-';
+  // Counted by the server for one device too since beta.4 (devices.py, get_device), so 0 is a number.
+  const clientCount = device.client_count ?? '-';
   const connectionType = device.connection_type
     ? t(`DeviceDetailPage.connectionTypes.${device.connection_type}`, { defaultValue: humanizeValue(device.connection_type) })
     : null;
@@ -619,6 +645,7 @@ export default function DeviceDetailPage() {
   return (
     <TooltipProvider delayDuration={300}>
       <div className="space-y-6">
+        <StaleReadBanner show={isError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
         {/* ──── Header ────
             Stacks on narrow screens: the one-row layout pushed Sync, Reboot
@@ -720,7 +747,7 @@ export default function DeviceDetailPage() {
               </DropdownMenuContent>
             </DropdownMenu>
             {(() => {
-              const mgmtUrl = getManagementUrl(device);
+              const mgmtUrl = device.device_type === 'nvr' && !mayReadRecorders ? null : getManagementUrl(device);
               return mgmtUrl ? (
                 <Button asChild variant="default" size="sm" className="gap-1.5"><Link to={mgmtUrl}>
                   <ExternalLink className="h-4 w-4" />
@@ -734,7 +761,24 @@ export default function DeviceDetailPage() {
         <ViewOnlyNote show={!mayReboot && !mayUpdate && !mayDelete} />
 
         {/* ──── Lifecycle / provenance banner ──── */}
-        {device.status === 'adopting' && (
+        {device.can_be_adopted && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/20 bg-warning/10 p-3 text-sm">
+            <Info className="h-4 w-4 shrink-0 text-warning" />
+            <div className="min-w-0 flex-1 basis-60">
+              <div className="font-medium text-warning">
+                {t(`DeviceDetailPage.banner.canBeAdopted.${device.status === 'adoption_failed' ? 'failed' : 'waiting'}`)}
+              </div>
+              {/* The server's words: why the last adoption failed, or why no rule adopts it. */}
+              {device.lifecycle_error && <div className="break-words text-xs">{device.lifecycle_error}</div>}
+              <div className="text-xs text-muted-foreground">{t('DeviceDetailPage.banner.canBeAdopted.description')}</div>
+            </div>
+            <Button size="sm" disabled={!mayAdopt || adoptMutation.isPending} onClick={() => adoptMutation.mutate()}>
+              {adoptMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t('DeviceDetailPage.actions.adopt')}
+            </Button>
+          </div>
+        )}
+        {device.status === 'adopting' && !device.can_be_adopted && (
           <div className="flex items-start gap-3 rounded-lg border border-info/20 bg-info/10 p-3 text-sm">
             <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-info" />
             <div>
@@ -1222,7 +1266,7 @@ export default function DeviceDetailPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={removeDialogOpen} onOpenChange={setRemoveDialogOpen}>
+      <AlertDialog open={removeDialogOpen} pending={removeMutation.isPending} onOpenChange={setRemoveDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('DeviceDetailPage.menu.removeDevice')}</AlertDialogTitle>
@@ -1231,9 +1275,7 @@ export default function DeviceDetailPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={removeMutation.isPending}>
-              {t('common:cancel')}
-            </AlertDialogCancel>
+            <AlertDialogCancel>{t('common:cancel')}</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive hover:bg-destructive/90 text-destructive-foreground"
               disabled={removeMutation.isPending}

@@ -34,9 +34,11 @@ import logging
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from fastapi import HTTPException
+
 from app.core.fabric.execution import OperationContext, OperationResult
 from app.core.fabric.operations import Operation, OperationTier
-from app.core.url_secrets import exception_text
+from app.core.url_secrets import exception_text, reply_text
 
 if TYPE_CHECKING:
     from app.core.fabric.artifact_broker import ArtifactBroker
@@ -341,7 +343,7 @@ class OperationExecutor:
                 actor_id=ctx.actor_id,
                 _own=artifact,
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Fabric: staging operation %s failed", op.id)
             # stage_change failed (e.g. the per-org pending cap, or a DB error)
             # AFTER we wrote the durable blob — delete it so it isn't orphaned on
@@ -353,7 +355,13 @@ class OperationExecutor:
 
                 with contextlib.suppress(Exception):
                     await durable_store.delete(durable_token, ctx.organization_id)
-            return OperationResult.fail("could not stage change", "STAGE_FAILED")
+            # These say what in the parameters has to change (a key the change does not take,
+            # the sign for a hidden value).
+            reason = ""
+            if isinstance(exc, HTTPException) and exc.status_code in (400, 422):
+                # As one text: in a dict the value of a "password" key would be shown.
+                reason = f": {reply_text(str(exc.detail))}"
+            return OperationResult.fail(f"could not stage change{reason}", "STAGE_FAILED")
         # STAGED, not applied. An operator applies via the PendingChanges pipeline
         # (dual-gate + force). The Fabric never auto-forces a device write.
         res = OperationResult.ok(

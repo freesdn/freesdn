@@ -20,6 +20,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.api.v1.endpoints import fabric as routes
@@ -406,3 +407,22 @@ async def test_who_takes_a_connection_over_is_asked_for_its_steps(db_session, ga
     )
     taken = await service.update(gate.id, gate.org, granted, name="Mine now")
     assert taken is not None and taken.created_by == granted.id
+
+
+@pytest.mark.parametrize("field", ["name", "enabled", "cooldown_seconds"])
+async def test_a_null_for_what_a_connection_always_has_is_refused(
+    db_session, admin, field: str
+) -> None:
+    """E975: it went to the database, which refused it, and the edit answered 500. What
+    can be empty is still cleared, and a field left out keeps its value."""
+    with pytest.raises(ValidationError, match="cannot be null"):
+        routes.ConnectionUpdate(**{field: None})
+
+    saved = await _create(db_session, admin, description="old")
+    edited = await routes.update_connection(
+        saved["id"],
+        routes.ConnectionUpdate(description=None),
+        current_user=admin.user,
+        db=db_session,
+    )
+    assert (edited["name"], edited["enabled"], edited["description"]) == ("Log", True, None)

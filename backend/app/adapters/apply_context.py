@@ -16,6 +16,7 @@ never relaxes the gate for a concurrent direct-endpoint call in another task.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import dataclasses
@@ -132,7 +133,8 @@ class DeviceWriteLedger:
 
     ``sent_to``: how many of those the device took, or may have, went to which path. A
     configuration history names its saves by that (OPNsense). ``change_id``: the staged
-    row being applied.
+    row being applied. ``load_unsettled``: how the firewall load it sent ended is not on
+    record, as FreeSDN was stopped meanwhile or its database failed (E877).
     """
 
     accepted: int = 0
@@ -140,6 +142,7 @@ class DeviceWriteLedger:
     lost: int = 0
     sent_to: Counter[str] = dataclasses.field(default_factory=Counter)
     change_id: UUID | None = None
+    load_unsettled: bool = False
 
     def took_any(self) -> bool:
         """The device took a write of this apply, or may have."""
@@ -179,6 +182,25 @@ def undoing_own_writes(count: int) -> Iterator[None]:
         yield
     finally:
         _undo_budget.reset(token)
+
+
+def writes_taken() -> int:
+    """How many writes of the staged apply that is open the device answered as done."""
+    ledger = _write_ledger.get()
+    return 0 if ledger is None else ledger.accepted
+
+
+@contextlib.contextmanager
+def putting_back(taken: int) -> Iterator[None]:
+    """Writes that together put back what this same apply changed since the device had taken
+    ``taken`` of its writes (:func:`writes_taken`), however many either took (E1065: a peer
+    that pfSense changes in one write goes back in two, or the other way round). Once all
+    of them are done the ledger is as it was then. When one is refused, or raises, each
+    counts as any write does."""
+    yield
+    ledger = _write_ledger.get()
+    if ledger is not None:
+        ledger.accepted = min(ledger.accepted, taken)
 
 
 @contextlib.contextmanager
@@ -362,6 +384,18 @@ async def count_device_read[T](send: Awaitable[T]) -> T:
         raise
 
 
+def nothing_sent(exc: BaseException) -> bool:
+    """Whether ``exc`` is that of a read that failed (``count_device_read``), or was raised
+    from one, in a staged apply that has still sent no write the device took or may have
+    taken: whatever the read was for, the device is as it was."""
+    ledger = _write_ledger.get()
+    return (
+        ledger is not None
+        and not ledger.took_any()
+        and any(getattr(e, NOTHING_SENT_MARK, False) is True for e in (exc, *_causes(exc)))
+    )
+
+
 async def count_device_write[T](
     send: Awaitable[T], judge: Callable[[T], WriteVerdict] | None = None, path: str | None = None
 ) -> T:
@@ -379,7 +413,8 @@ async def count_device_write[T](
     token = _counting_one.set(True)
     try:
         answer = await send
-    except Exception as exc:
+    except (Exception, asyncio.CancelledError) as exc:
+        # One stopped while the device had it may have been made as well (E708).
         if write_refused(exc):
             ledger.refused += 1
         else:

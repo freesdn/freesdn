@@ -49,6 +49,7 @@ The v2 contract this client follows
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import logging
 import re
@@ -62,6 +63,7 @@ import httpx
 
 from app.adapters.apply_context import (
     FORCE_DOES_NOT_LIFT_READ_ONLY,
+    count_device_read,
     count_device_write,
     read_only_refuses_write,
 )
@@ -76,6 +78,7 @@ from app.adapters.exceptions import (
 )
 from app.adapters.http_utils import CircuitBreaker
 from app.adapters.pfsense import refs
+from app.adapters.route_gateway import as_address, family_of, named_by_address, why_not_named
 from app.adapters.sent_secrets import own_secrets, without_sent_secrets
 from app.adapters.validation import validate_id
 from app.core.http_client import build_async_client
@@ -344,6 +347,11 @@ def _envelope_disagrees(answer: dict[str, Any], http_status: int) -> bool:
     return present and code != http_status
 
 
+class PfSenseOtherObjectError(PfSenseAPIError):
+    """pfSense says that a write changed another object than the one it was meant for: the
+    list moved between the lookup and the write (``_confirm_identity``)."""
+
+
 class PfSenseUnreadableWriteError(PfSenseAPIError, AdapterOutcomeUnknownError):
     """A write that pfSense answered with something other than JSON: it may have
     been made, so the staging chokepoint keeps it for reconciliation."""
@@ -570,6 +578,22 @@ def _after(key: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]
     return {k: payload.get(k, v) for k, v in key.items()}
 
 
+def _descriptions_kept(rows: list[dict[str, Any]], held: Any) -> list[dict[str, Any]]:
+    """``rows`` of addresses with the descriptions of the ones in ``held``. pfREST writes
+    the list anew, and an address sent without its description lost it."""
+    notes = {
+        (str(row.get("address")).lower(), str(row.get("mask"))): row["descr"]
+        for row in held or []
+        if isinstance(row, dict) and row.get("descr")
+    }
+    return [
+        {"descr": note, **row}
+        if (note := notes.get((str(row.get("address")).lower(), str(row.get("mask")))))
+        else row
+        for row in rows
+    ]
+
+
 def _renamed(payload: Mapping[str, Any], renames: Mapping[str, str]) -> dict[str, Any]:
     out = dict(payload)
     for old, new in renames.items():
@@ -742,8 +766,9 @@ class PfSenseClient:
         masked in the error it raises and the answer it returns, its own API key or
         password included (``without_sent_secrets``): a pfSense error that quoted a
         tunnel's private key went as it came into the adapter's log, as
-        ``_sanitize_error_message`` masks only a word that looks like a secret's name.
-        """
+        ``_sanitize_error_message`` masks only a word that looks like a secret's name
+        (gate 10 evening). A read that fails before the apply
+        sent any write is marked as such (``count_device_read``, E1148)."""
         sent = secret_values(args[0] if args else kwargs.get("data")) | own_secrets(
             getattr(self, "api_key", None), getattr(self, "_password", None)
         )
@@ -754,7 +779,7 @@ class PfSenseClient:
             method.upper() in _WRITE_METHODS
             and not (method.upper() == "POST" and path in _READ_POST_PATHS)
         ):
-            return await send
+            return await count_device_read(send)
         return await count_device_write(send)
 
     async def _request_uncounted(
@@ -1170,7 +1195,7 @@ class PfSenseClient:
                 else _same(result[key], want)
             )
             if not same:
-                raise PfSenseAPIError(
+                raise PfSenseOtherObjectError(
                     f"{what}: pfSense reports it changed a different object ({key} "
                     "does not match). Object ids shifted between the lookup and the "
                     "write; check the firewall configuration.",
@@ -2035,6 +2060,9 @@ class PfSenseClient:
         payload = {k: v for k, v in body.items() if k != "id"}
         self._gate_write("PATCH", path, force=force)
         target = await self._resolve_wireguard(kind, key)
+        for field in ("addresses", "allowedips"):
+            if payload.get(field):
+                payload[field] = _descriptions_kept(payload[field], target.get(field))
         result = await self.patch(path, data={**payload, "id": target["id"]}, force=force)
         self._confirm_identity(result, _after(key, payload), f"WireGuard {kind}")
         return result
@@ -2180,6 +2208,39 @@ class PfSenseClient:
     async def apply_routing_changes(self, *, force: bool = False) -> Any:
         return await self.post("/routing/apply", force=force)
 
+    async def _by_gateway_name(self, route: dict[str, Any]) -> dict[str, Any]:
+        """``route`` with the name of the gateway whose address it was given: pfREST takes
+        only names there (E1052). One given by name, or without a gateway, stays as it is. So
+        does one where the gateways cannot be read: pfREST then says itself what it takes."""
+        if (address := as_address(route.get("gateway"))) is None:
+            return route
+        try:
+            listed = await self.get_gateways()
+        except PfSenseAPIError as exc:
+            logger.info("pfSense: its gateways could not be read (%s)", exc.status_code)
+            return route
+        rows = [
+            row
+            for row in listed
+            if row.get("ipprotocol") in (family_of(address), "", None) and not row.get("disabled")
+        ]
+        gateways = {str(row.get("name")): row.get("gateway") for row in rows}
+        # pfSense lists one by DHCP as "dynamic", and pings its address of the moment unless
+        # another one is entered for that.
+        moving = {
+            str(row.get("name"))
+            for row in rows
+            if as_address(row.get("gateway")) is None and not row.get("monitor")
+        }
+        if moving:
+            with contextlib.suppress(PfSenseAPIError):
+                for state in await self.get_gateway_status():
+                    if (name := str(state.get("name"))) in moving:
+                        gateways[name] = state.get("monitorip")
+        if (named := named_by_address(address, gateways)) is None:
+            raise PfSenseAPIError(why_not_named(address, gateways), status_code=409)
+        return {**route, "gateway": named}
+
     async def add_static_route(
         self, route: dict[str, Any], *, force: bool = False, apply: bool = True
     ) -> Any:
@@ -2188,6 +2249,7 @@ class PfSenseClient:
             raise AdapterError("add_static_route requires route payload", adapter_id="pfsense")
         payload = {k: v for k, v in route.items() if k != "id"}
         self._gate_write("POST", "/routing/static_route", force=force)
+        payload = await self._by_gateway_name(payload)
         result = await self.post("/routing/static_route", data=payload, force=force)
         if apply:
             await self.apply_routing_changes(force=force)
@@ -2215,6 +2277,7 @@ class PfSenseClient:
         payload = {k: v for k, v in route.items() if k != "id"}
         self._gate_write("PATCH", "/routing/static_route", force=force)
         key, target = await self._resolve_static_route(ref)
+        payload = await self._by_gateway_name(payload)
         result = await self.patch(
             "/routing/static_route", data={**payload, "id": target["id"]}, force=force
         )

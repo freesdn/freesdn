@@ -21,15 +21,42 @@ address it accepted, and callers connect to that address rather than the stored
 name: handing the name to the transport would resolve it again, and a name that
 answered with an allowed address during the check could answer with another one
 by the time the login is sent (DNS rebinding).
+
+A host somebody types is judged by :func:`refuse_a_public_camera_host` before its login
+is sent in a test or saved: the recorder could be tested and added at a public address,
+and was refused at its first read (E791).
 """
 
 from __future__ import annotations
 
-__all__ = ["CameraHostRefused", "check_stored_camera_host"]
+from app.core.device_address import host_addresses, public_addresses
+
+__all__ = ["CameraHostRefused", "check_stored_camera_host", "refuse_a_public_camera_host"]
 
 
 class CameraHostRefused(ValueError):
-    """A stored camera or NVR host that must not be contacted."""
+    """A camera or NVR host that must not be contacted."""
+
+
+def _public(host: str) -> CameraHostRefused:
+    return CameraHostRefused(
+        f"Camera host {host!r} resolves to a PUBLIC address. Cameras and NVRs "
+        "must live on a private/on-prem network; FreeSDN refuses to send "
+        "camera credentials to a public-internet host. Set the camera's "
+        "IP/host to its on-prem (RFC1918) address."
+    )
+
+
+def refuse_a_public_camera_host(host: object) -> None:
+    """Raise :class:`CameraHostRefused` for a typed host with a public address.
+
+    Every address of a name counts, as for a controller. A name without an address passes:
+    nothing can be sent to it, and it may be known later. Resolves DNS, so async callers
+    run it in a thread.
+    """
+    text = str(host or "").strip()
+    if public_addresses(host_addresses(text)):
+        raise _public(text)
 
 
 def check_stored_camera_host(host: object) -> str:
@@ -63,12 +90,7 @@ def check_stored_camera_host(host: object) -> str:
     except ValueError as exc:
         raise CameraHostRefused(str(exc)) from exc
     if not is_private_ip(pinned):
-        raise CameraHostRefused(
-            f"Camera host {text!r} resolves to a PUBLIC address. Cameras and NVRs "
-            "must live on a private/on-prem network; FreeSDN refuses to send the "
-            "stored camera credentials to a public-internet host. Set the camera's "
-            "IP/host to its on-prem (RFC1918) address."
-        )
+        raise _public(text)
     try:
         ipaddress.ip_address(text)
     except ValueError:

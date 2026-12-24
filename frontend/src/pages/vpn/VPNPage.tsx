@@ -52,13 +52,14 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { useParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { CheckedInput } from '@/components/ui/checked-input';
 import { netProblem } from '@/lib/netInput';
 import { Textarea } from '@/components/ui/textarea';
@@ -67,7 +68,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { DataTable } from '@/components/ui/data-table';
 import type { DataTableColumn } from '@/components/ui/data-table';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, ReadProblem } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -136,6 +137,9 @@ const RECORD_ONLY_TYPES: readonly string[] = ['ipsec', 'zerotier', 'generic'];
 
 /** The most health checks the server returns at once. */
 const HEALTH_HISTORY_LIMIT = 1000;
+
+const bytesRead = (provider: string, s: { rx_bytes: number; tx_bytes: number }) =>
+  provider === 'wireguard' || s.rx_bytes > 0 || s.tx_bytes > 0;
 
 /** Everything Refresh reloads, by the first part of the query key; only what is on screen is asked again. */
 const REFRESH_KEYS: readonly unknown[] = [
@@ -233,34 +237,46 @@ function ReconnectStatusBadge({ connectionId }: { connectionId: string }) {
 
   if (!reconnectStatus) return null;
 
+  const why = reconnectStatus.last_error && (
+    <p className="mt-1 text-xs text-muted-foreground break-words">
+      <span className="font-medium">{t('VPNPage.reconnect.lastError')}</span> {reconnectStatus.last_error}
+    </p>
+  );
+
   if (reconnectStatus.state === 'retrying') {
     const nextRetryIn = reconnectStatus.next_retry_at
       ? Math.max(0, Math.round((new Date(reconnectStatus.next_retry_at).getTime() - Date.now()) / 1000))
       : reconnectStatus.backoff_seconds;
     return (
-      <Badge variant="outline" className="bg-warning/10 text-warning border-warning/20 text-xs">
-        <RefreshCw className="mr-1 h-3 w-3 animate-spin" />
-        {t('VPNPage.reconnect.retrying', { attempt: reconnectStatus.attempt_count, max: reconnectStatus.max_attempts, seconds: nextRetryIn })}
-      </Badge>
+      <>
+        <Badge variant="outline" className="bg-warning/10 text-warning border-warning/20 text-xs">
+          <RefreshCw className="mr-1 h-3 w-3 animate-spin" />
+          {t('VPNPage.reconnect.retrying', { attempt: reconnectStatus.attempt_count, max: reconnectStatus.max_attempts, seconds: nextRetryIn })}
+        </Badge>
+        {why}
+      </>
     );
   }
 
   if (reconnectStatus.state === 'exhausted') {
     return (
-      <div className="flex items-center gap-2">
-        <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/20 text-xs">
-          {t('VPNPage.reconnect.exhausted')}
-        </Badge>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-6 px-2 text-xs"
-          onClick={() => resetMutation.mutate()}
-          disabled={!mayWrite || resetMutation.isPending}
-        >
-          {resetMutation.isPending ? <RefreshCw className="h-3 w-3 animate-spin" /> : t('VPNPage.reconnect.reset')}
-        </Button>
-      </div>
+      <>
+        <div className="flex items-center gap-2">
+          <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/20 text-xs">
+            {t('VPNPage.reconnect.exhausted')}
+          </Badge>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            onClick={() => resetMutation.mutate()}
+            disabled={!mayWrite || resetMutation.isPending}
+          >
+            {resetMutation.isPending ? <RefreshCw className="h-3 w-3 animate-spin" /> : t('VPNPage.reconnect.reset')}
+          </Button>
+        </div>
+        {why}
+      </>
     );
   }
 
@@ -289,11 +305,14 @@ function formatHealthTime(isoString: string, rangeHours: number): string {
   return formatDateTime(new Date(isoString), rangeHours <= 24 ? 'timeShort' : 'dayTime');
 }
 
-// Custom dot that renders green for healthy, red for unhealthy
+/** Only the far side's public address answered, which it does with the tunnel down too: neither healthy nor not. */
+const wasNotChecked = (point: { status: string }) => point.status === 'not_configured';
+
+// Custom dot that renders green for healthy, red for unhealthy, grey for not checked
 function HealthDot(props: any) {
   const { cx, cy, payload } = props;
   if (cx == null || cy == null || !payload) return null;
-  const color = payload.healthy ? 'hsl(var(--success, 142 71% 45%))' : 'hsl(var(--destructive, 0 84% 60%))';
+  const color = wasNotChecked(payload) ? 'hsl(var(--muted-foreground))' : payload.healthy ? 'hsl(var(--success, 142 71% 45%))' : 'hsl(var(--destructive, 0 84% 60%))';
   return (
     <circle cx={cx} cy={cy} r={3} fill={color} stroke={color} strokeWidth={1} />
   );
@@ -303,13 +322,14 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
   const { t } = useTranslation('vpn');
   const [rangeHours, setRangeHours] = useRememberedState<number>(`vpnHealthRange:${connectionId}`, 24);
 
-  const { data: healthRecords, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['vpnHealthHistory', connectionId, rangeHours],
     queryFn: async () => (await vpnApi.getHealthHistory(connectionId, rangeHours, HEALTH_HISTORY_LIMIT)).data,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
     staleTime: 30_000,
   });
+  const { data: healthRecords, isLoading, isError } = read;
 
   const chartData: HealthChartPoint[] = React.useMemo(() => {
     if (!healthRecords || healthRecords.length === 0) return [];
@@ -329,25 +349,26 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
   // Compute stats
   const stats = React.useMemo(() => {
     if (chartData.length === 0) return null;
-    const validLatencies = chartData.filter((p) => p.latency != null).map((p) => p.latency!);
-    const healthyCount = chartData.filter((p) => p.healthy).length;
+    const checked = chartData.filter((p) => !wasNotChecked(p));
+    if (checked.length === 0) return null;
+    const validLatencies = checked.filter((p) => p.latency != null).map((p) => p.latency!);
+    const healthyCount = checked.filter((p) => p.healthy).length;
     return {
       avgLatency: validLatencies.length > 0 ? Math.round(validLatencies.reduce((a, b) => a + b, 0) / validLatencies.length) : null,
       maxLatency: validLatencies.length > 0 ? Math.round(Math.max(...validLatencies)) : null,
-      uptimePercent: Math.round((healthyCount / chartData.length) * 100),
-      total: chartData.length,
+      uptimePercent: Math.round((healthyCount / checked.length) * 100),
     };
   }, [chartData]);
 
   return (
     <div className="space-y-3">
-      {/* Header with time range selector */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <HeartPulse className="h-4 w-4 text-muted-foreground" />
+      {/* Header with time range selector: in a narrow card the ranges go to their own line */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <HeartPulse className="h-4 w-4 shrink-0 text-muted-foreground" />
           <span className="text-sm font-medium text-muted-foreground">{t('VPNPage.health.title')}</span>
           {stats && (
-            <div className="flex items-center gap-3 ml-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span>{t('VPNPage.health.uptime')} <span className={stats.uptimePercent >= 95 ? 'text-success font-medium' : stats.uptimePercent >= 80 ? 'text-warning font-medium' : 'text-destructive font-medium'}>{formatPercent(stats.uptimePercent)}</span></span>
               {stats.avgLatency != null && <span>{t('VPNPage.health.avg', { value: stats.avgLatency })}</span>}
               {stats.maxLatency != null && <span>{t('VPNPage.health.max', { value: stats.maxLatency })}</span>}
@@ -370,16 +391,14 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
         </div>
       </div>
 
+      <ReadProblem read={read} message={t('VPNPage.health.loadError')} />
+
       {/* Chart area */}
       {isLoading ? (
         <div className="h-[180px] flex items-center justify-center">
           <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
         </div>
-      ) : isError ? (
-        <div className="h-[180px] flex items-center justify-center text-sm text-destructive">
-          {t('VPNPage.health.loadError')}
-        </div>
-      ) : chartData.length === 0 ? (
+      ) : isError && !healthRecords ? null : chartData.length === 0 ? (
         <div className="h-[180px] flex flex-col items-center justify-center text-sm text-muted-foreground">
           <HeartPulse className="h-8 w-8 mb-2 opacity-30" />
           {t('VPNPage.health.noData')}
@@ -417,14 +436,14 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
                         {formatDateTime(new Date(point.time))}
                       </p>
                       <div className="flex items-center gap-1.5 mb-0.5">
-                        <span className={`h-2 w-2 rounded-full ${point.healthy ? 'bg-success' : 'bg-destructive'}`} />
-                        <span className="font-medium">{point.healthy ? t('VPNPage.health.healthy') : t('VPNPage.health.unhealthy')}</span>
+                        <span className={`h-2 w-2 rounded-full ${wasNotChecked(point) ? 'bg-muted-foreground' : point.healthy ? 'bg-success' : 'bg-destructive'}`} />
+                        <span className="font-medium">{wasNotChecked(point) ? t('VPNPage.health.notChecked') : point.healthy ? t('VPNPage.health.healthy') : t('VPNPage.health.unhealthy')}</span>
                       </div>
                       {point.latency != null && (
                         <p>{t('VPNPage.health.latency')} <span className="font-mono">{point.latency}ms</span></p>
                       )}
                       {point.error && (
-                        <p className="text-destructive text-xs mt-1 max-w-[200px] break-words">{point.error}</p>
+                        <p className={`text-xs mt-1 max-w-[200px] break-words ${wasNotChecked(point) ? 'text-muted-foreground' : 'text-destructive'}`}>{point.error}</p>
                       )}
                     </div>
                   );
@@ -444,10 +463,10 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
           </ResponsiveContainer>
         </div>
       )}
-      {/* A long range is cut at the newest checks: say so, or the uptime above reads as the whole range's. */}
+      {/* Of a long range the server sends this many checks, spread evenly over it. */}
       {chartData.length >= HEALTH_HISTORY_LIMIT && (
         <p className="text-xs text-muted-foreground">
-          {t('VPNPage.health.cut', { shown: chartData.length.toLocaleString(formatLocale()), date: formatDateTime(new Date(chartData[0].time)) })}
+          {t('VPNPage.health.sampled', { shown: chartData.length.toLocaleString(formatLocale()) })}
         </p>
       )}
     </div>
@@ -480,6 +499,8 @@ function VPNConnectionCard({
   const canDisconnect = isConnected || isError || connection.status === 'connecting';
   const canConnect = !isConnected && connection.status !== 'connecting';
   const isRecordOnly = RECORD_ONLY_TYPES.includes(connection.vpn_type);
+  // The server's word for a record that no check can judge. For the others it is one that was not connected yet.
+  const isNotChecked = isRecordOnly && connection.status === 'not_configured';
   const [showHealth, setShowHealth] = useState(false);
 
   return (
@@ -500,9 +521,13 @@ function VPNConnectionCard({
             </div>
             <Badge variant="outline" className={`shrink-0 ${statusColors[connection.status] || 'bg-muted text-muted-foreground border-border'}`}>
               <StatusIcon className="mr-1 h-3 w-3" />
-              {vpnStatusLabel(t, connection.status)}
+              {vpnStatusLabel(t, isNotChecked ? 'not_checked' : connection.status)}
             </Badge>
           </div>
+
+          {isNotChecked && !connection.remote_ip && (
+            <p className="mb-3 text-xs text-muted-foreground">{t('VPNPage.connectionCard.notChecked')}</p>
+          )}
 
           {/* Reconnect status for error connections */}
           {isError && (
@@ -533,7 +558,7 @@ function VPNConnectionCard({
                 <span className="ml-1 font-mono text-xs">{connection.local_ip}</span>
               </div>
             )}
-            {connection.latency_ms != null && connection.latency_ms > 0 && (
+            {!isNotChecked && connection.latency_ms != null && connection.latency_ms > 0 && (
               <div>
                 <span className="text-muted-foreground">{t('VPNPage.connectionCard.latency')}</span>
                 <span className="ml-1">{connection.latency_ms}ms</span>
@@ -699,7 +724,7 @@ function ConnectionFormDialog({
         name,
         vpn_type: vpnType,
         endpoint: endpoint || undefined,
-        port: port ? parseInt(port) : undefined,
+        port: port ? Number(port) : undefined,
         local_ip: localIp || undefined,
         remote_ip: remoteIp || undefined,
         allowed_ips: allowedIps ? allowedIps.split(',').map(s => s.trim()).filter(Boolean) : undefined,
@@ -789,7 +814,7 @@ function ConnectionFormDialog({
             </div>
             <div className="space-y-2">
               <Label>{t('VPNPage.connectionForm.port')}</Label>
-              <Input aria-label={t('VPNPage.connectionForm.port')} value={port} onChange={e => setPort(e.target.value)} placeholder="51820" type="number" min={1} max={65535} />
+              <IntegerInput aria-label={t('VPNPage.connectionForm.port')} value={port ? Number(port) : null} onValueChange={n => setPort(String(n))} onClear={() => setPort('')} placeholder="51820" min={1} max={65535} />
             </div>
           </div>
 
@@ -929,6 +954,14 @@ function DeleteConnectionDialog({
             {t('VPNPage.deleteDialog.confirmPrefix')} <strong>{connection?.name}</strong>{t('VPNPage.deleteDialog.confirmSuffix')}
           </DialogDescription>
         </DialogHeader>
+        {/* What the server does with the live connection (vpn.py, delete_connection): it takes these three down, and
+            leaves a Tailscale node joined. Any other type is a record only. */}
+        {connection && ['wireguard', 'openvpn', 'netbird'].includes(connection.vpn_type) && (
+          <p className="text-sm text-warning">{t('VPNPage.deleteDialog.takesDown')}</p>
+        )}
+        {connection?.vpn_type === 'tailscale' && connection.status === 'connected' && (
+          <p className="text-sm text-muted-foreground">{t('VPNPage.deleteDialog.staysConnected')}</p>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('VPNPage.common.cancel')}</Button>
           <Button variant="destructive" onClick={() => deleteMutation.mutate()} disabled={deleteMutation.isPending}>
@@ -1388,6 +1421,9 @@ function CreateTemplateDialog({
                 <SelectItem value="openvpn">OpenVPN</SelectItem>
               </SelectContent>
             </Select>
+            {vpnType !== 'wireguard' && (
+              <p role="status" className="text-xs text-warning">{t('VPNPage.templateDialog.typeNotPushed')}</p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -1525,6 +1561,9 @@ export default function VPNPage() {
     refetchIntervalInBackground: false,
   });
 
+  // The server leaves events without a site (a connection's) out for an account limited to some sites.
+  const siteLimited = useSiteLimited();
+
   // Events query
   const {
     data: eventsData,
@@ -1580,30 +1619,24 @@ export default function VPNPage() {
   });
 
   // Route conflicts query
-  const {
-    data: conflictsData,
-    isLoading: conflictsLoading,
-    isError: conflictsError,
-  } = useQuery({
+  const conflictsRead = useQuery({
     queryKey: ['vpnRouteConflicts'],
     queryFn: async () => (await vpnApi.getRouteConflicts()).data,
     refetchInterval: 60000,
     refetchIntervalInBackground: false,
     enabled: activeTab === 'conflicts',
   });
+  const { data: conflictsData, isLoading: conflictsLoading } = conflictsRead;
 
   // Certificates query
-  const {
-    data: certsData,
-    isLoading: certsLoading,
-    isError: certsError,
-  } = useQuery({
+  const certsRead = useQuery({
     queryKey: ['vpnCertsExpiring'],
     queryFn: async () => (await vpnApi.certs.getExpiring(90)).data,
     refetchInterval: 60000,
     refetchIntervalInBackground: false,
     enabled: activeTab === 'certificates',
   });
+  const { data: certsData, isLoading: certsLoading } = certsRead;
 
   // ── Mutations ──
 
@@ -1674,7 +1707,14 @@ export default function VPNPage() {
         });
         return;
       }
-      toast({ title: t('VPNPage.toasts.tunnelAction'), description: data.message });
+      // What a gateway leaves to do by hand (a preshared key to enter again) comes after "Side A:" in the answer of a
+      // push that worked, and is said nowhere else.
+      const toDo = /\bSide [AB]: /.test(data.message ?? '');
+      toast({
+        title: t('VPNPage.toasts.tunnelAction'),
+        description: data.message,
+        ...(toDo ? { variant: 'warning' as const, duration: 60_000 } : {}),
+      });
     },
     onError: (err: any) => {
       toast({ title: t('VPNPage.toasts.actionFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
@@ -1741,18 +1781,23 @@ export default function VPNPage() {
         case 'vpn_health_degraded':
           toast({
             title: t('VPNPage.wsEvents.healthDegraded'),
-            description: data?.reason || t('VPNPage.wsEvents.healthDegradedGeneric'),
+            description: connectionName && typeof data?.latency_ms === 'number' && typeof data?.threshold_ms === 'number'
+              ? t('VPNPage.wsEvents.healthDegradedNamed', {
+                  name: connectionName, latency: Math.round(data.latency_ms), limit: Math.round(data.threshold_ms),
+                })
+              : t('VPNPage.wsEvents.healthDegradedGeneric'),
             variant: 'destructive',
           });
           break;
-        case 'vpn_tunnel_status_changed':
-          toast({
-            title: t('VPNPage.wsEvents.tunnelStatusChanged'),
-            description: data?.tunnel_name
-              ? t('VPNPage.wsEvents.tunnelStatusChangedNamed', { name: data.tunnel_name, status: data?.status ? tunnelStatusLabel(t, data.status) : t('VPNPage.wsEvents.updated') })
-              : t('VPNPage.wsEvents.tunnelStatusChangedGeneric'),
-          });
+        case 'vpn_tunnel_status_changed': {
+          const status = data?.new_status ? tunnelStatusLabel(t, data.new_status) : '';
+          let description = t('VPNPage.wsEvents.tunnelStatusChangedGeneric');
+          if (status && data.tunnel_name) {
+            description = t('VPNPage.wsEvents.tunnelStatusChangedNamed', { name: data.tunnel_name, status });
+          } else if (status) description = t('VPNPage.wsEvents.tunnelStatusChangedTo', { status });
+          toast({ title: t('VPNPage.wsEvents.tunnelStatusChanged'), description });
           break;
+        }
         case 'vpn_reconnect_started':
           toast({
             title: t('VPNPage.wsEvents.reconnectStarted'),
@@ -2430,7 +2475,7 @@ export default function VPNPage() {
               <h2 className="text-lg font-semibold">{t('VPNPage.eventsTab.heading')}</h2>
               <p className="text-sm text-muted-foreground">
                 {t('VPNPage.eventsTab.subtitle')}
-                {selectedSiteId && <> {t('VPNPage.eventsTab.siteOnly')}</>}
+                {siteLimited ? <> {t('VPNPage.eventsTab.siteLimited')}</> : selectedSiteId && <> {t('VPNPage.eventsTab.siteOnly')}</>}
               </p>
             </div>
           </div>
@@ -2566,8 +2611,9 @@ export default function VPNPage() {
                             <span className="text-sm font-medium">{t('VPNPage.metricsTab.connectionCount', { count: stats.count })}</span>
                           </div>
                           <div className="flex items-center gap-4 text-sm text-muted-foreground">
-                            <span>{t('VPNPage.metricsTab.rx', { value: formatBytes(stats.rx_bytes) })}</span>
-                            <span>{t('VPNPage.metricsTab.tx', { value: formatBytes(stats.tx_bytes) })}</span>
+                            {/* Only WireGuard's bytes are read; 0 for another type is not a measurement. */}
+                            <span>{t('VPNPage.metricsTab.rx', { value: bytesRead(provider, stats) ? formatBytes(stats.rx_bytes) : '-' })}</span>
+                            <span>{t('VPNPage.metricsTab.tx', { value: bytesRead(provider, stats) ? formatBytes(stats.tx_bytes) : '-' })}</span>
                             <span>{t('VPNPage.metricsTab.latency', { value: stats.avg_latency_ms != null ? formatUnit(stats.avg_latency_ms, 'millisecond', 1) : t('VPNPage.common.na') })}</span>
                           </div>
                         </div>
@@ -2708,7 +2754,11 @@ export default function VPNPage() {
                           </div>
 
                           <div className="flex items-center gap-2">
-                            {tunnel.status === 'disabled' || tunnel.status === 'error' ? (
+                            {/* "Provisioning" is a tunnel whose keys were made and that no gateway has yet: enabling it is
+                                the next step, and the page offered only Disable. A "pending" one with a message still
+                                waits for its keys. */}
+                            {['disabled', 'error', 'provisioning'].includes(tunnel.status)
+                              || (tunnel.status === 'pending' && !tunnel.error_message) ? (
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -2718,7 +2768,7 @@ export default function VPNPage() {
                                 <Play className="mr-1 h-3 w-3" />
                                 {t('VPNPage.tunnelsTab.enable')}
                               </Button>
-                            ) : tunnel.status === 'active' || tunnel.status === 'pending' || tunnel.status === 'provisioning' ? (
+                            ) : tunnel.status === 'active' ? (
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -2824,15 +2874,11 @@ export default function VPNPage() {
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-64 w-full" />
             </div>
-          ) : conflictsError ? (
-            <Card className="border-destructive/50 bg-destructive/5 p-6">
-              <div className="flex items-center gap-2 text-destructive">
-                <AlertTriangle className="h-5 w-5" />
-                <span className="font-medium">{t('VPNPage.conflictsTab.loadError')}</span>
-              </div>
-            </Card>
+          ) : conflictsRead.isError && !conflictsData ? (
+            <ReadProblem read={conflictsRead} message={t('VPNPage.conflictsTab.loadError')} />
           ) : (
             <div className="space-y-4">
+              <ReadProblem read={conflictsRead} message={t('VPNPage.conflictsTab.loadError')} />
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <h2 className="text-lg font-semibold">{t('VPNPage.conflictsTab.heading')}</h2>
@@ -2903,15 +2949,11 @@ export default function VPNPage() {
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-64 w-full" />
             </div>
-          ) : certsError ? (
-            <Card className="border-destructive/50 bg-destructive/5 p-6">
-              <div className="flex items-center gap-2 text-destructive">
-                <AlertTriangle className="h-5 w-5" />
-                <span className="font-medium">{t('VPNPage.certsTab.loadError')}</span>
-              </div>
-            </Card>
+          ) : certsRead.isError && !certsData ? (
+            <ReadProblem read={certsRead} message={t('VPNPage.certsTab.loadError')} />
           ) : (
             <div className="space-y-4">
+              <ReadProblem read={certsRead} message={t('VPNPage.certsTab.loadError')} />
               <div className="flex items-center justify-between">
                 <h2 className="text-lg font-semibold">{t('VPNPage.certsTab.heading')}</h2>
                 <Button

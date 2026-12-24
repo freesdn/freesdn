@@ -34,7 +34,8 @@ import type {
   DHCPSnoopingConfig,
 } from '@/lib/api';
 import { formatUnit } from '@/lib/duration';
-import { humanizeValue } from '@/lib/statusText';
+import { humanizeValue, statusText } from '@/lib/statusText';
+import { ruleActionVariant } from '@/lib/ruleAction';
 import { ReadState, wasRead, type CardRead } from './ReadState';
 
 export interface ConfigTabProps {
@@ -76,7 +77,7 @@ export function ConfigTab({ stp, acl, igmp, mirror, qos, dhcpSnooping }: ConfigT
             <ReadState read={stp} loading={t('ConfigTab.stp.loading')}>
               <div className="space-y-3">
                 {[
-                  { label: t('ConfigTab.stp.mode'), value: stpConfig.mode?.toUpperCase() || '-' },
+                  { label: t('ConfigTab.stp.mode'), value: stpConfig.mode != null && String(stpConfig.mode) !== '' ? String(stpConfig.mode).toUpperCase() : '-' },
                   { label: t('ConfigTab.stp.priority'), value: String(stpConfig.priority ?? '-') },
                   { label: t('ConfigTab.stp.helloTime'), value: seconds(stpConfig.hello_time) },
                   { label: t('ConfigTab.stp.forwardDelay'), value: seconds(stpConfig.forward_delay) },
@@ -250,8 +251,8 @@ export function ConfigTab({ stp, acl, igmp, mirror, qos, dhcpSnooping }: ConfigT
                     <TableCell>{rule.index ?? i + 1}</TableCell>
                     <TableCell className="font-medium">{rule.name || '-'}</TableCell>
                     <TableCell>
-                      <Badge variant={rule.action === 'permit' ? 'default' : 'destructive'} className="text-xs">
-                        {rule.action || '-'}
+                      <Badge variant={ruleActionVariant(rule.action)} className="text-xs">
+                        {statusText(t, rule.action)}
                       </Badge>
                     </TableCell>
                     <TableCell>{rule.protocol || t('ConfigTab.acl.any')}</TableCell>

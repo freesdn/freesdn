@@ -59,6 +59,16 @@ class _Client:
     async def close(self) -> None:
         return None
 
+    # What is read before a write that reloads the rules: no alias waits there.
+    async def config_history(self) -> list[Any]:
+        return []
+
+    async def get_aliases(self) -> dict[str, Any]:
+        return {"rows": []}
+
+    async def each_load_fills_the_tables(self) -> bool:
+        return False
+
     def __getattr__(self, name: str) -> Any:
         async def call(*_a: Any, **_kw: Any) -> dict[str, str]:
             self.called.append(name)
@@ -292,6 +302,10 @@ async def test_a_tunnel_is_not_changed_on_one_side_only(
     assert "Side b" in tunnel.error_message
     if resolved:
         assert f"{feature} create of " in tunnel.error_message
+        # Every way on is in what the tunnel keeps of it (E763).
+        assert "on the firewall itself or with a staged delete; once corrected, load them" in (
+            tunnel.error_message
+        )
         assert "on the gateway's own page, where that can be confirmed" in tunnel.error_message
     else:
         assert "load the staged changes first" in tunnel.error_message

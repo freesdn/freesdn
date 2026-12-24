@@ -68,7 +68,7 @@ export function renderModuleRoutes() {
         key={`${mod.id}:${route.path}`}
         path={route.path}
         element={
-          <ProtectedRoute>
+          <ProtectedRoute requiredPermissions={route.permission ? [route.permission] : undefined}>
             <MainLayout>
               <ModuleGuard moduleId={mod.id}>
                 <Suspense fallback={<ModuleLoadingFallback />}>

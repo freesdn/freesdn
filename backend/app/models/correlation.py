@@ -77,7 +77,7 @@ class CorrelationRule(Base, UUIDMixin, AuditMixin):
 
     A rule specifies:
       - event_patterns: list of event type patterns to match
-        e.g. [{"event_type": "device.offline"}, {"event_type": "client.roamed", "min_count": 5}]
+        e.g. [{"event_type": "device.status.changed", "min_count": 5}]
       - time_window_seconds: how close events must be to correlate
       - scope: "site" | "device_group" | "organization" — grouping boundary
       - severity: resulting incident severity when rule fires

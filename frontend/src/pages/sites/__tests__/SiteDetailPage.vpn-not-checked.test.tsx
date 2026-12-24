@@ -6,7 +6,7 @@
  * form offered "Auto-connect", which nothing reads. The auto-adopt setting did not say that it does nothing yet.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
@@ -23,16 +23,21 @@ const oldAdapter = api.defaults.adapter;
 let testReply: Record<string, unknown>;
 let preflight: Record<string, unknown> | null;
 let created: Record<string, unknown>[];
+let stored: Record<string, unknown> | undefined;
 
 beforeEach(() => {
   notify.toast.mockClear();
   preflight = null;
   created = [];
+  stored = undefined;
   api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     const url = String(config.url);
     const make = (data: unknown) => ({ config, data, status: 200, statusText: '', headers: {} }) as AxiosResponse;
     if (/\/vpn\/sites\/[^/]+\/test$/.test(url)) return make({ site_id: demoIds.hq, vpn_type: 'ipsec', ...testReply });
     if (/\/vpn\/preflight\/site\//.test(url) && preflight) return make(preflight);
+    if (/\/vpn\/sites\/[^/]+\/config$/.test(url) && stored) return make(stored);
+    if (/\/vpn\/sites\/[^/]+\/configs$/.test(url) && config.method === 'get' && stored) return make({ configs: stored.configs, total: (stored.configs as unknown[]).length });
+    if (/\/vpn\/sites\/[^/]+\/reachability$/.test(url)) return make({ devices: [{ device_id: 'd1', device_name: 'Old printer', device_type: 'other', ip: null, reachable: false, latency_ms: null, error: 'No management IP' }] });
     if (/\/vpn\/sites\/[^/]+\/configs$/.test(url) && config.method === 'post') {
       created.push(JSON.parse(String(config.data)));
       return make({});
@@ -98,4 +103,57 @@ it('does not offer Auto-connect, and does not let an older server switch it on',
 it('says that auto-adopt does nothing yet', async () => {
   open('settings');
   expect(await screen.findByText(/No scanner reports a confidence yet/)).toBeInTheDocument();
+});
+
+const savedByHand = {
+  id: 'v-1', site_id: demoIds.hq, vpn_type: 'wireguard', enabled: true, is_primary: true, priority: 0, vpn_endpoint: 'vpn.example.test',
+  status: 'not_configured', last_health_check: null, remote_subnets: [], local_subnets: [],
+};
+
+it('a VPN saved by hand is configured, though nobody has tested it yet', async () => {
+  stored = { ...savedByHand, configs: [] };
+  const { container } = open('vpn');
+  expect(await screen.findByRole('button', { name: 'Test' })).toBeInTheDocument();
+  expect(screen.getByText('Not checked yet')).toBeInTheDocument();
+  expect(screen.queryByText('No VPN configured')).not.toBeInTheDocument();
+  // `total && ...` printed the number itself.
+  expect(Array.from(container.querySelectorAll('*')).some((e) => Array.from(e.childNodes).some((n) => n.nodeType === 3 && n.textContent === '0'))).toBe(false);
+});
+
+it('says when the state of a VPN in the list was looked at', async () => {
+  stored = { ...savedByHand, configs: [{ ...savedByHand, status: 'connected', last_health_check: new Date(Date.now() - 3_600_000).toISOString() }] };
+  open('vpn');
+  expect(await screen.findByText(/vpn\.example\.test · Last check: 1h ago/)).toBeInTheDocument();
+});
+
+it('does not call a device without an address unreachable', async () => {
+  const user = userEvent.setup();
+  open('vpn');
+  await user.click(await screen.findByRole('button', { name: /Device reachability/ }));
+  await user.click(await screen.findByRole('button', { name: 'Check reachability' }));
+  const row = (await screen.findByText('Old printer')).closest('tr') as HTMLElement;
+  expect(row).toHaveTextContent('Not tested: no IP address');
+  expect(within(row).queryByRole('button', { name: 'Unreachable' })).not.toBeInTheDocument();
+});
+
+it('tests any configuration of the site, and reads the list again', async () => {
+  // Only the primary one could be tested: any other kept its first state.
+  const user = userEvent.setup();
+  testReply = { checked: true, vpn_connected: true, latency_ms: 4, error: null };
+  const config = { site_id: demoIds.hq, enabled: true, status: 'not_configured', vpn_source: 'manual' };
+  stored = {
+    ...config, id: 'cfg-1', vpn_type: 'tailscale', is_primary: true,
+    configs: [{ ...config, id: 'cfg-1', vpn_type: 'tailscale', is_primary: true }, { ...config, id: 'cfg-2', vpn_type: 'ipsec', is_primary: false }],
+  };
+  const get = vi.spyOn(api, 'get');
+  const post = vi.spyOn(api, 'post');
+  open('vpn');
+  await user.click(await screen.findByRole('button', { name: 'Test IPsec' }));
+  await waitFor(() => expect(notify.toast).toHaveBeenCalled());
+  expect(post).toHaveBeenCalledWith(`/vpn/sites/${demoIds.hq}/test`, undefined, { params: { config_id: 'cfg-2' } });
+  const reads = () => get.mock.calls.filter(([url]) => url === `/vpn/sites/${demoIds.hq}/configs`).length;
+  await waitFor(() => expect(reads()).toBe(2));
+  await user.click(screen.getByRole('button', { name: 'Test' }));
+  await waitFor(() => expect(post).toHaveBeenLastCalledWith(`/vpn/sites/${demoIds.hq}/test`, undefined, undefined));
+  vi.restoreAllMocks();
 });

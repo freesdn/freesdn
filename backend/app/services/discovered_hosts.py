@@ -37,7 +37,7 @@ import ipaddress
 import logging
 import math
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -96,18 +96,29 @@ def stored_mac(mac: str) -> str:
     return mac.upper().replace("-", ":")
 
 
+def _bare_mac_column() -> ColumnElement[str]:
+    return func.upper(func.translate(Device.mac_address, ":-.", ""))
+
+
 def device_has_mac(mac: str) -> ColumnElement[bool]:
     """Whether a device has this MAC, however it is written: a module keeps its phone's in
     lower case, a switch says 0011.2233.4455, and the unique index takes each for another."""
-    return func.upper(func.translate(Device.mac_address, ":-.", "")) == _norm_mac(mac)
+    return _bare_mac_column() == _norm_mac(mac)
 
 
 async def unwanted_since(
     session: AsyncSession, organization_id: UUID, mac_address: str
 ) -> datetime | None:
-    """When somebody last forgot or deleted a device with this MAC address, at whatever
-    controller; None if nobody did, or the device was adopted since. From then on it is
-    adopted when a user says so, and by no rule.
+    """:func:`unwanted_macs` of one MAC address."""
+    return (await unwanted_macs(session, organization_id, [mac_address])).get(mac_address)
+
+
+async def unwanted_macs(
+    session: AsyncSession, organization_id: UUID, mac_addresses: Collection[str]
+) -> dict[str, datetime]:
+    """When somebody last forgot or deleted a device with one of these MAC addresses, at
+    whatever controller; without those nobody did, or that were adopted since. From then on
+    it is adopted when a user says so, and by no rule. No index serves this search.
 
     A record outlives its deletion, so the deleted ones are asked, too: the next discovery
     makes a new one, and a rule took that for a device nobody had seen yet. A record that
@@ -115,6 +126,7 @@ async def unwanted_since(
     owner = SimpleNamespace(organization_id=organization_id, is_site_limited=False)
     records = await session.execute(
         select(
+            _bare_mac_column().label("mac"),
             Device.adopted_at,
             Device.deleted_at,
             Device.discovery_data[FORGOTTEN_AT].astext.label("forgotten_at"),
@@ -122,19 +134,27 @@ async def unwanted_since(
         )
         .join(Site, Site.id == Device.site_id)
         .outerjoin(Controller, Controller.id == Device.controller_id)
-        .where(tenant_filter(Site, owner), device_has_mac(mac_address))  # deleted sites, too
+        .where(
+            tenant_filter(Site, owner),  # deleted sites, too
+            _bare_mac_column().in_({_norm_mac(mac) for mac in mac_addresses}),
+        )
     )
-    unwanted: list[datetime] = []
-    adopted: list[datetime] = []
+    unwanted: dict[str, datetime] = {}
+    adopted: dict[str, datetime] = {}
     for record in records.all():
-        if record.forgotten_at:
-            unwanted.append(datetime.fromisoformat(record.forgotten_at))
+        said = [datetime.fromisoformat(record.forgotten_at)] if record.forgotten_at else []
         if record.deleted_at and record.deleted_at != record.controller_deleted_at:
-            unwanted.append(record.deleted_at)
-        if record.adopted_at:
-            adopted.append(record.adopted_at)
-    last = max(unwanted, default=None)
-    return last if last and not any(at > last for at in adopted) else None
+            said.append(record.deleted_at)
+        for at in said:
+            unwanted[record.mac] = max(at, unwanted.get(record.mac, at))
+        if at := record.adopted_at:
+            adopted[record.mac] = max(at, adopted.get(record.mac, at))
+    found: dict[str, datetime] = {}
+    for mac in mac_addresses:
+        last = unwanted.get(_norm_mac(mac))
+        if last and adopted.get(_norm_mac(mac), last) <= last:
+            found[mac] = last
+    return found
 
 
 def was_rolled_back(exc: BaseException) -> bool:

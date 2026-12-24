@@ -59,7 +59,7 @@ export default function GatewayInsightsPage() {
   const ready = !!(controllerId && siteId);
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-insights', selectedSiteId],
+    queryKey: ['controllers', 'for-insights', selectedSiteId],
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
@@ -156,7 +156,7 @@ function TopTalkersCard({
     queryKey: ['gw-insights-top-talkers', controllerId, siteId],
     queryFn: () =>
       gatewayInsightsApi.topTalkers(controllerId, siteId, {
-        period: '1d',
+        period: '24h',
         top_n: 25,
       }),
   });
@@ -180,6 +180,7 @@ function TopTalkersCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')
@@ -246,7 +247,7 @@ function AnomaliesCard({
   const query = useQuery({
     queryKey: ['gw-insights-anomalies', controllerId, siteId],
     queryFn: () =>
-      gatewayInsightsApi.anomalies(controllerId, siteId, { period: '1d' }),
+      gatewayInsightsApi.anomalies(controllerId, siteId, { period: '24h' }),
   });
 
   const items = ((query.data?.data as { data?: unknown[] })?.data ?? []) as Array<
@@ -268,6 +269,7 @@ function AnomaliesCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')
@@ -359,6 +361,7 @@ function AiSuggestionsCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')
@@ -427,6 +430,7 @@ function MeshTopologyCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')

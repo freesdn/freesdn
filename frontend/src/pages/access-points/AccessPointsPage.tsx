@@ -93,6 +93,7 @@ import {
 
 import { accessPointsApi } from '@/lib/api';
 import { controllersApi } from '@/lib/api/controllers';
+import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import type {
   AccessPointSummary,
@@ -102,7 +103,7 @@ import type {
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { readControllerWrite } from '@/lib/api/controllerSync';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, refusalOr } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useConfigValueFormatter } from '@/lib/format-value';
 import { formatSpan } from '@/lib/duration';
@@ -364,7 +365,7 @@ export default function AccessPointsPage() {
   const {
     data: channelUtilization,
     isLoading: channelUtilLoading,
-    isError: channelUtilError,
+    error: channelUtilError,
     refetch: refetchChannelUtil,
   } = useQuery({
     queryKey: ['wifi-channel-util', controllerId],
@@ -380,7 +381,7 @@ export default function AccessPointsPage() {
   const {
     data: rogueAps,
     isLoading: rogueLoading,
-    isError: rogueError,
+    error: rogueError,
     refetch: refetchRogueAps,
   } = useQuery({
     queryKey: ['wifi-rogue-aps', controllerId],
@@ -394,20 +395,34 @@ export default function AccessPointsPage() {
   });
 
   const {
-    data: radioSettings,
+    data: radioRead,
     isLoading: radioSettingsLoading,
-    isError: radioSettingsError,
+    error: radioSettingsError,
     refetch: refetchRadioSettings,
   } = useQuery({
     queryKey: ['wifi-radio-settings', controllerId],
     queryFn: async () => {
       if (!controllerId) return null;
       const response = await controllersApi.getRadioSettings(controllerId);
-      return response.data;
+      return { settings: response.data, siteId: response.headers?.['x-controller-site'] as string | undefined };
     },
     enabled: !!controllerId && activeTab === 'radio-settings',
     staleTime: 30000,
   });
+  const radioSettings = radioRead?.settings;
+  // {} is what the server sends for none: the tab was blank.
+  const hasRadioSettings = !!radioSettings && typeof radioSettings === 'object' && Object.keys(radioSettings).length > 0;
+
+  // The settings are those of one of the controller's own sites. Say which where it has several.
+  const { data: controllerSites } = useQuery({
+    queryKey: ['controller-remote-sites', controllerId],
+    queryFn: async () => (await controllersApi.getRemoteSites(controllerId!)).data,
+    enabled: !!controllerId && activeTab === 'radio-settings' && !!radioRead?.siteId,
+    staleTime: 300000,
+  });
+  const radioSite = controllerSites && controllerSites.remote_sites.length > 1
+    ? controllerSites.remote_sites.find((site) => site.id === radioRead?.siteId)
+    : undefined;
 
   // ── Mutations ────────────────────────────────────────────────────────────
 
@@ -485,16 +500,20 @@ export default function AccessPointsPage() {
     mutationFn: (apId: string) => accessPointsApi.adopt(apId),
     onSuccess: (_res, apId) => {
       toastDone('adoptSent', apId);
-      queryClient.invalidateQueries({ queryKey: ['access-points'] });
     },
     onError: mutationErrorHandler,
+    // Also after a refusal: somebody else may have had it adopted meanwhile.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['access-points'] });
+      queryClient.invalidateQueries({ queryKey: ['access-point-detail'] });
+    },
   });
 
   const forgetMutation = useMutation({
     mutationFn: (apId: string) => accessPointsApi.forget(apId),
     onSuccess: (_res, apId) => {
       toastDone('forgotten', apId);
-      queryClient.invalidateQueries({ queryKey: ['access-points'] });
+      forgetDeviceLists(queryClient);
       selectAP(null);
     },
     onError: mutationErrorHandler,
@@ -716,6 +735,10 @@ export default function AccessPointsPage() {
           </InlineErrorBanner>
         )}
 
+        {detail?.is_live === false && (
+          <p className="text-sm text-muted-foreground">{t('AccessPointsPage.detail.onRecord')}</p>
+        )}
+
         {/* Summary Cards */}
         <div className="grid gap-4 md:grid-cols-5">
           <Card>
@@ -901,6 +924,8 @@ export default function AccessPointsPage() {
               <CardContent>
                 {!detail ? (
                   <div className="text-muted-foreground text-sm">{live(null)}</div>
+                ) : detail.ssid_overrides === null ? (
+                  <p className="text-muted-foreground text-sm">{t('AccessPointsPage.ssids.notRead')}</p>
                 ) : ssids.length === 0 ? (
                   <p className="text-muted-foreground text-sm">{t('AccessPointsPage.ssids.noneConfigured')}</p>
                 ) : (
@@ -1005,6 +1030,8 @@ export default function AccessPointsPage() {
               <CardContent>
                 {!detail ? (
                   <div className="flex justify-center py-8 text-muted-foreground">{live(null)}</div>
+                ) : detail.ssid_overrides === null ? (
+                  <p className="py-8 text-center text-muted-foreground">{t('AccessPointsPage.ssids.notRead')}</p>
                 ) : ssids.length === 0 ? (
                   <div className="py-8 text-center text-muted-foreground">
                     <Wifi className="mx-auto h-12 w-12 mb-4 opacity-30" />
@@ -1251,10 +1278,13 @@ export default function AccessPointsPage() {
                       {detail?.led_enabled ? <LightbulbOff className="mr-2 h-4 w-4" /> : <Lightbulb className="mr-2 h-4 w-4" />}
                       {detail?.led_enabled ? t('AccessPointsPage.actions.ledOff') : t('AccessPointsPage.actions.ledOn')}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => adoptMutation.mutate(selectedAP.id)} disabled={!mayWrite || adoptMutation.isPending}>
-                      <CheckCircle className="mr-2 h-4 w-4" />
-                      {t('AccessPointsPage.actions.reAdopt')}
-                    </Button>
+                    {/* Only where the server takes it: one in use is refused as "already adopted". */}
+                    {detail?.can_be_adopted && (
+                      <Button variant="outline" size="sm" onClick={() => adoptMutation.mutate(selectedAP.id)} disabled={!mayWrite || adoptMutation.isPending}>
+                        <CheckCircle className="mr-2 h-4 w-4" />
+                        {t('AccessPointsPage.actions.adopt')}
+                      </Button>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -1277,7 +1307,7 @@ export default function AccessPointsPage() {
             )}
             {controllerId && !channelUtilLoading && channelUtilError && (
               <ErrorState
-                message={t('AccessPointsPage.rfHealth.loadError')}
+                message={refusalOr(channelUtilError, t('AccessPointsPage.rfHealth.loadError'))}
                 onRetry={() => refetchChannelUtil()}
               />
             )}
@@ -1486,7 +1516,7 @@ export default function AccessPointsPage() {
             )}
             {controllerId && !rogueLoading && rogueError && (
               <ErrorState
-                message={t('AccessPointsPage.rogueAps.loadError')}
+                message={refusalOr(rogueError, t('AccessPointsPage.rogueAps.loadError'))}
                 onRetry={() => refetchRogueAps()}
               />
             )}
@@ -1597,19 +1627,24 @@ export default function AccessPointsPage() {
             )}
             {controllerId && !radioSettingsLoading && radioSettingsError && (
               <ErrorState
-                message={t('AccessPointsPage.radioSettings.loadError')}
+                message={refusalOr(radioSettingsError, t('AccessPointsPage.radioSettings.loadError'))}
                 onRetry={() => refetchRadioSettings()}
               />
             )}
-            {controllerId && !radioSettingsLoading && !radioSettingsError && !radioSettings && (
+            {controllerId && !radioSettingsLoading && !radioSettingsError && !hasRadioSettings && (
               <EmptyState
                 icon={Sliders}
                 title={t('AccessPointsPage.radioSettings.noneTitle')}
                 description={t('AccessPointsPage.radioSettings.noneDescription')}
               />
             )}
-            {radioSettings && typeof radioSettings === 'object' && (
+            {radioSettings && hasRadioSettings && (
               <>
+              {radioSite && (
+                <p className="text-sm text-muted-foreground">
+                  {t('AccessPointsPage.radioSettings.shownSite', { name: radioSite.name || radioSite.id })}
+                </p>
+              )}
               <div className="grid gap-4 md:grid-cols-2">
                 {/* Display radio settings as read-only cards per band */}
                 {Object.entries(radioSettings).map(([key, value]: [string, any]) => {
@@ -1783,7 +1818,7 @@ export default function AccessPointsPage() {
   // ════════════════════════════════════════════════════════════════════════════
 
   const statusLabel = (status: string) =>
-    ['online', 'offline', 'adopting', 'degraded', 'provisioning'].includes(status) ? t(`AccessPointsPage.status.${status}`) : status;
+    ['online', 'offline', 'adopting', 'degraded', 'provisioning'].includes(status) ? t(`AccessPointsPage.status.${status}`) : statusText(t, status);
   const statusVariant = (status: string): 'success' | 'destructive' | 'warning' | 'secondary' =>
     status === 'online' ? 'success' : status === 'offline' ? 'destructive' : status === 'degraded' || status === 'adopting' || status === 'provisioning' ? 'warning' : 'secondary';
   const apColumns: DataTableColumn<AccessPointSummary>[] = [
@@ -1951,7 +1986,7 @@ export default function AccessPointsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={siteFilter} onValueChange={setSiteFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.site')} className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.site')} className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]">
             <SelectValue placeholder={t('AccessPointsPage.list.allSitesPlaceholder')} />
           </SelectTrigger>
           <SelectContent>
@@ -1962,14 +1997,14 @@ export default function AccessPointsPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('AccessPointsPage.list.allStatusesPlaceholder')} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('AccessPointsPage.list.allStatuses')}</SelectItem>
-            <SelectItem value="online">{t('AccessPointsPage.status.online')}</SelectItem>
-            <SelectItem value="offline">{t('AccessPointsPage.status.offline')}</SelectItem>
-            <SelectItem value="adopting">{t('AccessPointsPage.status.adopting')}</SelectItem>
+            {['online', 'offline', 'degraded', 'adopting', 'provisioning', 'adoption_failed', 'unknown'].map((status) => (
+              <SelectItem key={status} value={status}>{statusLabel(status)}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
         {(searchQuery || siteFilter !== 'all' || statusFilter !== 'all') && (

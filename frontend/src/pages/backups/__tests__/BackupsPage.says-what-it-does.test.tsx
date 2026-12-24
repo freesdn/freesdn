@@ -254,3 +254,18 @@ it('offers an organization administrator no restore or import, and a site admini
   expect(within(await openRowMenu()).getByRole('menuitem', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true');
   expect(screen.getByRole('button', { name: 'Export config', hidden: true })).toBeDisabled();
 });
+
+it('follows a backup that a schedule is making, with its numbers, until it has ended', async () => {
+  const lists = () => state.requests.filter((c) => c.url?.startsWith('/backups?')).length;
+  const stats = () => state.requests.filter((c) => c.url?.startsWith('/backups/stats?')).length;
+  state.backups = [{ ...row(false), status: 'in_progress' }];
+  mount();
+  expect(await screen.findByText('In progress')).toBeInTheDocument();
+  const before = stats();
+  state.backups = [row(false)];
+  await waitFor(() => expect(screen.queryByText('In progress')).not.toBeInTheDocument(), { timeout: 9_000 });
+  await waitFor(() => expect(stats()).toBe(before + 1));
+  const ended = lists();
+  await new Promise((done) => { setTimeout(done, 5_500); });
+  expect(lists()).toBe(ended);
+}, 30_000);

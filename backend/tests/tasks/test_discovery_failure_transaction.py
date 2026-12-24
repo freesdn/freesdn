@@ -23,24 +23,24 @@ async def test_failure_history_never_commits_partial_existing_device_update(inve
     f = inventory
     await seed_device(f, f.controller, f.site)
     before = await snapshot(f)
-    monkeypatch.setattr(
-        discovery, "publish_device_event", AsyncMock(side_effect=RuntimeError(MARKER))
-    )
+    # After the devices, in the same transaction.
+    monkeypatch.setattr(discovery, "_note_unlisted", AsyncMock(side_effect=RuntimeError(MARKER)))
     outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert outcome["success"] is False
     assert await snapshot(f) == before
+    f.events.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_failure_history_never_commits_partial_new_device_insert(inventory, monkeypatch):
     f = inventory
-    monkeypatch.setattr(
-        discovery, "publish_device_event", AsyncMock(side_effect=RuntimeError(MARKER))
-    )
+    # After the devices, in the same transaction.
+    monkeypatch.setattr(discovery, "_note_unlisted", AsyncMock(side_effect=RuntimeError(MARKER)))
     outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert outcome["success"] is False
     async with CelerySessionLocal() as db:
         assert await db.scalar(select(Device.id).where(Device.mac_address == f.mac)) is None
+    f.events.assert_not_awaited()  # nobody is told of a device that is not there
 
 
 @pytest.mark.asyncio

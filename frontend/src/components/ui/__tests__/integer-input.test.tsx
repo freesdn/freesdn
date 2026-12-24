@@ -2,7 +2,8 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * Whole-number fields: clearing one to type a new number no longer snaps it back to a default, a value out of
- * range says so and never reaches the form, and leaving the field puts back the last good value.
+ * range says so and never reaches the form, nor does what was typed on the way to it: 70000 as a port left 7000 in
+ * the form, which Save then sent.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -38,7 +39,7 @@ describe('IntegerInput', () => {
     expect(screen.getByRole('status')).toHaveTextContent('51821');
   });
 
-  it('says when a number is out of range, keeps it from the form, and restores on leaving', async () => {
+  it('says when a number is out of range, keeps it from the form, and restores what was there on leaving', async () => {
     const user = userEvent.setup();
     const submit = vi.fn();
     render(<Port onSubmit={submit} />);
@@ -47,12 +48,80 @@ describe('IntegerInput', () => {
     await user.type(field, '70000');
     expect(field).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText('IntegerInput.range:1-65535')).toBeInTheDocument();
-    expect(screen.getByRole('status')).not.toHaveTextContent('70000');
+    expect(screen.getByRole('status')).toHaveTextContent(/^51820$/);
     await user.keyboard('{Enter}');
     expect(submit).not.toHaveBeenCalled();
     fireEvent.blur(field);
-    expect(field).toHaveValue(7000);
+    expect(field).toHaveValue(51820);
     expect(screen.queryByText('IntegerInput.range:1-65535')).not.toBeInTheDocument();
+  });
+
+  it('a click on Save sends nothing while the number is wrong, and keeps what was typed', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn();
+    function Dialog() {
+      const [port, setPort] = useState(443);
+      return (
+        <form noValidate onSubmit={(e) => { e.preventDefault(); submit(port); }}>
+          <IntegerInput aria-label="Port" min={1} max={65535} value={port} onValueChange={setPort} />
+          <button type="submit">Save</button>
+        </form>
+      );
+    }
+    render(<Dialog />);
+    const field = screen.getByRole('spinbutton', { name: 'Port' });
+    await user.clear(field);
+    await user.type(field, '70000');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(submit).not.toHaveBeenCalled();
+    expect(field).toHaveValue(70000);
+    expect(field).toHaveFocus();
+    expect(screen.getByText('IntegerInput.range:1-65535')).toBeInTheDocument();
+    await user.type(field, '{Backspace}');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(submit).toHaveBeenCalledExactlyOnceWith(7000);
+  });
+
+  it('a field that was not set does not become what was typed on the way to a wrong number', async () => {
+    const user = userEvent.setup();
+    const seen: (number | null)[] = [];
+    function Vlan({ clearable }: { clearable: boolean }) {
+      const [vlan, setVlan] = useState<number | null>(null);
+      const set = (n: number | null) => { seen.push(n); setVlan(n); };
+      return <IntegerInput aria-label="VLAN" min={1} max={4094} value={vlan} onValueChange={set} onClear={clearable ? () => set(null) : undefined} />;
+    }
+    const { unmount } = render(<Vlan clearable />);
+    await user.type(screen.getByRole('spinbutton', { name: 'VLAN' }), '5000');
+    expect(screen.getByRole('spinbutton', { name: 'VLAN' })).toHaveValue(5000);
+    expect(seen).toEqual([5, 50, 500, null]);
+    await user.tab();
+    expect(screen.getByRole('spinbutton', { name: 'VLAN' })).toHaveValue(null);
+    unmount();
+    // With no way to say "not set", the wrong text and its message stay.
+    render(<Vlan clearable={false} />);
+    await user.type(screen.getByRole('spinbutton', { name: 'VLAN' }), '5000');
+    await user.tab();
+    expect(screen.getByRole('spinbutton', { name: 'VLAN' })).toHaveValue(5000);
+    expect(screen.getByText('IntegerInput.range:1-4094')).toBeInTheDocument();
+  });
+
+  it('shows a value set from outside, also after one of its own', async () => {
+    const user = userEvent.setup();
+    function Reset() {
+      const [n, setN] = useState(30);
+      return <><IntegerInput aria-label="Minutes" min={1} max={60} value={n} onValueChange={setN} /><button type="button" onClick={() => setN(15)}>Reset</button></>;
+    }
+    render(<Reset />);
+    const field = screen.getByRole('spinbutton', { name: 'Minutes' });
+    await user.clear(field);
+    await user.type(field, '15');
+    await user.type(field, '0');
+    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(field).toHaveValue(15);
+    await user.clear(field);
+    await user.type(field, '40');
+    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(field).toHaveValue(15);
   });
 
   it('takes an empty field as a value when the field may be left unset (onClear)', async () => {

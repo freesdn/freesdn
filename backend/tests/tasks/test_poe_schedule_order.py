@@ -12,7 +12,7 @@ others do, with
         controllers that answer, in seconds) // (110 s - L)
 
 L is what a controller that gives no answer costs: here 30 seconds, one request. In FreeSDN
-it is up to 41: a request (30), what is read back (4), whether it answers anything (4), and
+it is up to 47: a request (30), what is read back (4), whether it answers anything (10), and
 the logout (3). Each controller that has just gone costs that once, and each other switch its
 own turn once: who had a turn is behind who had none. Nor does a pass do less than its 110
 seconds, but for the L of a controller whose request it cuts at its end: that one is not
@@ -55,6 +55,8 @@ from tests.tasks.test_poe_schedule_evaluation import _Store
 
 #: Seconds: a pass, a request nobody answers, a login, a port, and what a port needs to begin.
 PASS, SILENCE, LOGIN, PORT, PORT_NEEDS = 110.0, 30.0, 2.0, 1.4, 8.0
+#: Seconds until a controller that is well has answered whether it is there.
+SIGN = 1.0
 ALL = list(range(1, 49))
 WORK = LOGIN + 48 * PORT
 EVENING = datetime(2026, 11, 2, 22, tzinfo=UTC)
@@ -71,8 +73,9 @@ class _Gear:
         #: Ports that are always refused, and ports whose write is never answered.
         self.refused: set[tuple[str, int]] = set()
         self.silent: set[tuple[str, int]] = set()
-        #: Switches whose ports the controller does not answer to a read.
+        #: Switches whose ports the controller does not answer to a read, and single ports.
         self.unreadable: set[str] = set()
+        self.unread: set[tuple[str, int]] = set()
         #: Controllers that take a login and answer nothing after it, those with a slow
         #: login (seconds), and those somebody else has the turn of.
         self.hangs: set[str] = set()
@@ -117,8 +120,11 @@ class _Session:
             raise AdapterTimeoutError("Request timed out")
         return None, {}
 
-    async def still_answers(self) -> bool:
-        return self.host not in self.gear.dead | self.gear.hangs
+    async def still_answers(self) -> bool | None:
+        """None: the end of the pass cut the question."""
+        if self.host in self.gear.dead | self.gear.hangs:
+            return False
+        return True if self.gear.spend(SIGN) else None
 
     async def change_switch_ports(
         self, mac: str, changes: dict[int, Any], _seen: Any = None
@@ -133,6 +139,12 @@ class _Session:
             if gear.left < PORT_NEEDS:
                 ended = ended or {"time_over": True}
             if ended:
+                done[port] = AdapterResult.fail("Nothing was sent to it.", error_code="NOT_SENT")
+                done[port].data = dict(ended)
+                continue
+            if (mac, port) in gear.unread and change["poe_enabled"]:
+                # Before a power-on each port is read by itself.
+                ended = {"controller_gone" if gear.spend(SILENCE) else "time_over": True}
                 done[port] = AdapterResult.fail("Nothing was sent to it.", error_code="NOT_SENT")
                 done[port].data = dict(ended)
                 continue
@@ -612,6 +624,54 @@ async def test_a_controller_that_hangs_after_its_login_is_asked_until_it_answers
     await lab.passes(MORNING + timedelta(hours=15), 1)
 
     assert lab.gear.power == {(switch, 1): True}
+
+
+@pytest.mark.parametrize("silent", ["a write", "a read"])
+async def test_a_question_cut_by_the_end_of_a_pass_pauses_nobody(lab, silent) -> None:
+    """E722: a switch gave no answer at the end of a pass, which left a moment to ask whether
+    its controller is there. That it had not answered by then counted as gone: it was paused,
+    with its other switch, and the change history said that it gave no answer."""
+    [ahead] = await lab.controller("10.0.0.1")
+    [first, second] = await lab.controller("10.0.1.1", 2)
+    # What is left when the first of them has its turn: the login, the silence, half a second.
+    lab.gear.slow = {"10.0.0.1": PASS - PORT - LOGIN - SILENCE - SIGN / 2}
+    if silent == "a write":
+        lab.gear.silent = {(first, 1)}
+    else:
+        lab.gear.unreadable = {first}
+    await lab.schedules([1], one_for_all=True)
+
+    await lab.passes(EVENING, 1)
+    assert lab.gear.logins == ["10.0.0.1", "10.0.1.1"]
+    said = [why for _mac, why in await lab.failures()]
+    assert not any("The controller of this switch gave no" in why for why in said)
+    lab.gear.logins = []
+    await lab.passes(EVENING + timedelta(seconds=30), 1)
+
+    assert lab.gear.logins == ["10.0.1.1", "10.0.1.1"]
+    assert lab.gear.power == {(ahead, 1): False, (second, 1): False}
+
+
+async def test_a_port_that_cannot_be_read_keeps_no_other_without_power(lab) -> None:
+    """E722: before a power-on each port is read by itself. One whose read is never answered
+    ends the turn, and it was the first again at each try: the ports behind it stayed without
+    power until the switch was given up."""
+    [switch] = await lab.controller("10.0.1.1")
+    ports = [1, 2, 3, 4]
+    await lab.schedules(ports, one_for_all=True)
+    await lab.passes(EVENING, 1)
+    for row in await lab.db.scalars(select(AdapterPendingChange)):
+        row.created_at -= timedelta(hours=8)
+    await lab.db.commit()
+    assert set(lab.gear.power.values()) == {False}
+    lab.gear.unread = {(switch, 2)}
+
+    await lab.passes(MORNING, 8)
+
+    assert lab.gear.power == {(switch, port): port != 2 for port in ports}
+    lab.gear.unread = set()
+    await lab.passes(MORNING + timedelta(minutes=30), 1)
+    assert set(lab.gear.power.values()) == {True}
 
 
 async def test_a_power_off_is_not_sent_after_its_window(lab) -> None:

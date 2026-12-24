@@ -43,11 +43,13 @@ export interface ControllerMetadata {
     access_points: number;
     gateways: number;
   };
-  client_count: number;
+  /** Null: nothing says how many. */
+  client_count: number | null;
   poe_budget: {
-    total_budget_watts: number;
-    total_consumed_watts: number;
-    total_remaining_watts: number;
+    /** Null: not every switch with a budget says its part, so there is no total. */
+    total_budget_watts: number | null;
+    total_consumed_watts: number | null;
+    total_remaining_watts: number | null;
     switches_with_poe: number;
   };
   firmware: {
@@ -269,15 +271,16 @@ export const controllersApi = {
   test: (id: string) => api.post<TestConnectionResult>(`/controllers/${id}/test`),
   /** Live read-only TrueNAS storage inventory (system + pools + disks + datasets). */
   getStorage: (id: string) => api.get<StorageInventory>(`/controllers/${id}/storage`),
-  /** Test connection before creating a controller (pre-creation probe) */
-  testConnection: (data: Record<string, unknown>) =>
-    api.post<TestConnectionResult>('/controllers/test-connection', data),
+  /** Test connection before creating a controller (pre-creation probe). Asked about first, as `create`. */
+  testConnection: (data: Record<string, unknown>, confirmed = false) =>
+    api.post<TestConnectionResult>('/controllers/test-connection', data, toPublicHost(confirmed)),
   // Site mapping endpoints
   getRemoteSites: (id: string) => api.get<ControllerRemoteSites>(`/controllers/${id}/remote-sites`),
   /** Replaces the whole map `{omada_site_id: freesdn_site_id}`. The body is the map itself, without a wrapper. */
   updateSiteMappings: (id: string, mappings: Record<string, string>) =>
     api.put(`/controllers/${id}/site-mappings`, mappings),
-  probeRemoteSites: (data: Record<string, unknown>) => api.post('/controllers/probe-remote-sites', data),
+  probeRemoteSites: (data: Record<string, unknown>, confirmed = false) =>
+    api.post('/controllers/probe-remote-sites', data, toPublicHost(confirmed)),
   // WiFi management
   getChannelUtilization: (id: string) => api.get(`/controllers/${id}/wifi/channel-utilization`),
   getRogueAps: (id: string) => api.get(`/controllers/${id}/wifi/rogue-aps`),

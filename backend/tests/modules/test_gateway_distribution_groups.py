@@ -38,10 +38,14 @@ from app.adapters.base import AdapterResult
 from app.adapters.opnsense.client import ConfigHistoryEntry
 from app.core.crypto import encrypt_dict
 from app.db.models import Controller
+from app.models.alert_rules import Alert
 from app.models.core import Organization, Site
 from app.models.staging import AdapterPendingChange
 from app.modules.firewall.models import GatewayConnection
 from app.modules.gateway.models import CanonicalVLAN, DistributionStatus, NetworkRole
+from app.services.adapter_opnsense_firewall import FILTER_HISTORY
+from app.services.alert_rules import AlertRuleService
+from app.services.opnsense_waiting_loads import load_cut_off, resolved_by_a_person
 from tests.services.gateway._opnsense_left_behind import HELD_RULE, left_behind
 
 
@@ -50,7 +54,8 @@ class _Device:
 
     def __init__(self, box: SimpleNamespace, name: str) -> None:
         self.box, self.name = box, name
-        self.client = getattr(box, "client", None)
+        # With a history entry to go back to, as an OPNsense's alias step needs one.
+        self.client = getattr(box, "client", None) or _Kea([])
 
     async def __aenter__(self) -> _Device:
         if self.name in self.box.unreachable:
@@ -123,6 +128,9 @@ class _Device:
         return await self._do(
             "suppress_dhcp", vlan_id=vlan_id, bridge=bridge, interface_id=interface_id
         )
+
+    async def has_dnsmasq_scope(self, interface: str) -> bool:
+        return getattr(self.box, "scopes", {"vlan40"}) >= {interface}
 
 
 @pytest.fixture
@@ -900,6 +908,19 @@ class _Dnsmasq:
     async def get_alias(self, uuid: str) -> Any:
         return {"alias": {"enabled": "1"}} if uuid in self.holds else []
 
+    async def get_aliases(self) -> dict[str, Any]:
+        return {"rows": []}
+
+    async def each_load_fills_the_tables(self) -> bool:
+        return False
+
+
+class _Kea(_Dnsmasq):
+    """One where Kea does."""
+
+    async def dhcp_servers_26(self) -> dict[str, bool]:
+        return {"kea_on": True, "dnsmasq_on": False}
+
 
 async def test_a_dhcp_step_does_not_start_a_rule_that_cuts_freesdn_off(
     db_session, world, mode
@@ -921,7 +942,8 @@ async def test_a_dhcp_step_does_not_start_a_rule_that_cuts_freesdn_off(
     for run in (undo, again):
         assert run.status == DistributionStatus.FAILED
         assert HELD_RULE in run.error_message
-        assert "on the gateway's own page, where that can be confirmed" in run.error_message
+    # The rollback's alias step says no first, and no page can confirm that one (E714).
+    assert "on the gateway's own page, where that can be confirmed" in again.error_message
     world.box.client.holds.clear()
     undo = await svc.retry_removal(undo, triggered_by=None)
     assert undo.status == DistributionStatus.COMPLETED, undo.error_message
@@ -981,6 +1003,51 @@ async def test_a_dhcp_step_does_not_start_an_alias_that_cuts_freesdn_off(
     assert world.box.calls == _EVERY_UNDO
 
 
+async def test_a_limb_without_a_scope_of_freesdns_is_not_refused(db_session, world, mode) -> None:
+    """E716: most limbs have no range of FreeSDN's, so there is none to delete and OPNsense
+    reloads nothing. The distribution was refused all the same."""
+    from app.modules.gateway.services.distribution_service import DistributionService
+
+    limb = _assignment(NetworkRole.LIMB, gw=world.gws[1])
+    limb.suppress_dhcp = True
+    role_map = _role_map(world, _assignment(NetworkRole.BRAIN, gw=world.gws[0]), limb)
+    held = left_behind(world.org.id, world.gws[1].id, resolved=True)
+    db_session.add(held)
+    await db_session.commit()
+    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+    world.box.scopes = set()
+
+    record = await DistributionService(db_session).distribute_vlan(
+        world.vlan, role_map, triggered_by=None
+    )
+
+    assert record.status == DistributionStatus.COMPLETED, record.error_message
+    assert ("gw1", "suppress_dhcp") in world.box.calls
+
+
+@pytest.mark.parametrize("scope", ["there", "gone"])
+async def test_a_rollback_of_a_scope_that_is_gone_is_not_refused(
+    db_session, world, mode, scope: str
+) -> None:
+    """E716: the same for a scope somebody deleted already."""
+    world.box.existed = {("gw0", "create_alias")}  # the rollback has no alias step
+    svc, first = await _first(db_session, world)
+    held = left_behind(world.org.id, world.gws[0].id, resolved=True)
+    db_session.add(held)
+    await db_session.commit()
+    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+    world.box.scopes = {"vlan40"} if scope == "there" else set()
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+
+    if scope == "there":
+        assert undo.status == DistributionStatus.FAILED and world.box.calls == []
+        assert HELD_RULE in undo.error_message
+    else:
+        assert undo.status == DistributionStatus.COMPLETED, undo.error_message
+        assert world.box.calls == [step for step in _EVERY_UNDO if step[1] != "delete_alias"]
+
+
 async def test_a_rollback_does_not_load_what_cut_freesdn_off_again(
     db_session, world, mode
 ) -> None:
@@ -995,7 +1062,74 @@ async def test_a_rollback_does_not_load_what_cut_freesdn_off_again(
     undo = await svc.rollback_distribution(first, triggered_by=None)
 
     assert undo.status == DistributionStatus.FAILED and world.box.calls == []
-    assert "load the staged changes first" in undo.error_message
+    assert HELD_RULE in undo.error_message
+    assert "remove them first, on the firewall itself" in undo.error_message
+
+
+@pytest.mark.parametrize("resolved", [True, False], ids=["alert-resolved", "alert-open"])
+@pytest.mark.parametrize("what", ["firewall_rule", "alias"])
+async def test_an_alias_step_does_not_load_what_cut_freesdn_off_again(
+    db_session, world, mode, what: str, resolved: bool
+) -> None:
+    """E714: with Kea the DHCP steps reload no rules, so a distribution made the VLAN and its
+    scope, and then its alias step loaded the rule that cuts FreeSDN off once more. Refused
+    before the first step, and so are its rollback and their retries, until it is gone."""
+    svc, first = await _first(db_session, world)
+    held = left_behind(
+        world.org.id, world.gws[0].id, resolved=resolved, feature=f"direct.gateway.{what}"
+    )
+    db_session.add(held)
+    await db_session.commit()
+    world.box.client = _Kea([held.payload["cut_off"]["uuid"]])
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+    undo_again = await svc.retry_removal(undo, triggered_by=None)
+    run = await _engine(db_session, world)
+    again = await svc.distribute_vlan(
+        world.vlan, _engine_map(world), triggered_by=None, retries=run
+    )
+
+    assert world.box.calls == []
+    for refused in (run, again, undo, undo_again):
+        assert refused.status == DistributionStatus.FAILED
+        assert f"direct.gateway.{what} create of " in refused.error_message
+        assert "remove them first" in refused.error_message
+        assert "make a change of this kind" not in refused.error_message
+    world.box.client.holds.clear()
+    undo = await svc.retry_removal(undo_again, triggered_by=None)
+    assert undo.status == DistributionStatus.COMPLETED, undo.error_message
+    assert world.box.calls == _EVERY_UNDO
+
+
+@pytest.mark.parametrize("code", ["LOAD_NOT_PUT_BACK", "LOAD_ROLLS_BACK"])
+async def test_a_distribution_after_a_load_freesdn_stayed_out_from_is_refused_whole(
+    db_session, world, mode, code: str
+) -> None:
+    """E888: nothing of FreeSDN's was marked, so only the alert says that a load goes back to
+    a rule that cuts it off (E876). With Kea no DHCP step asks: the VLAN and its scope were
+    made, and the alias step was refused at its own turn. Refused before the first step."""
+    svc, first = await _first(db_session, world)
+    gateway = world.gws[0].id
+    await load_cut_off(db_session, gateway, FILTER_HISTORY, code, "It cut off.", [])
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+    run = await _engine(db_session, world)
+
+    assert world.box.calls == []
+    for refused in (run, undo):
+        assert refused.status == DistributionStatus.FAILED
+        assert "resolves the alert about it on the Alerts page" in refused.error_message
+    found = await db_session.execute(select(Alert).where(Alert.source == "opnsense_load"))
+    alert = found.scalar_one()
+    person = SimpleNamespace(
+        id=None, email=None, has_permission=lambda _p: True, site_level_allows=lambda _p, _s: True
+    )
+    await AlertRuleService(db_session).resolve_alert(alert.id, None)
+    await resolved_by_a_person(db_session, alert, person)
+    await db_session.commit()
+    undo = await svc.retry_removal(undo, triggered_by=None)
+    assert undo.status == DistributionStatus.COMPLETED, undo.error_message
+    assert world.box.calls == _EVERY_UNDO
 
 
 @pytest.mark.parametrize("alias", ["made-by-it", "there-before"])
@@ -1044,6 +1178,47 @@ async def test_a_rollback_with_staged_rules_waiting_is_whole_or_nothing(
         assert undo.status == DistributionStatus.FAILED
         assert "load the staged changes first" in undo.error_message
         assert world.box.calls == []
+
+
+async def test_a_distribution_asks_its_alias_steps_question_before_the_first_step(
+    db_session, world, mode
+) -> None:
+    """E764: only changes that cut FreeSDN off were looked at before the run. An ordinary one
+    that waits, with a history that does not hold the entry from before it, stopped the run at
+    its alias step, with the VLAN and its DHCP scope made."""
+    brain = world.gws[0]
+    db_session.add(
+        Controller(
+            id=brain.id,
+            name="gw0",
+            site_id=world.site.id,
+            controller_type="opnsense",
+            host=brain.host,
+            port=brain.port,
+        )
+    )
+    await db_session.flush()
+    db_session.add(
+        AdapterPendingChange(
+            organization_id=world.org.id,
+            controller_id=brain.id,
+            site_id=world.site.id,
+            feature="opnsense.firewall.rule",
+            operation="create",
+            payload={},
+            status="applied",
+            applied_at=datetime.now(UTC),
+            applied_response={"restore_point": "config-1796400000.0001.xml"},
+        )
+    )
+    await db_session.commit()
+    world.box.client = _Kea([])
+
+    run = await _engine(db_session, world)
+
+    assert world.box.calls == []
+    assert run.status == DistributionStatus.FAILED
+    assert "Load the staged changes first (opnsense.firewall.apply" in run.error_message
 
 
 async def test_a_rollback_leaves_what_the_devices_already_had(db_session, world, mode) -> None:

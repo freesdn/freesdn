@@ -16,7 +16,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import (
@@ -27,7 +27,7 @@ from app.core.dependencies import (
 from app.core.site_access import assert_can_access_site, site_ids_for_request, site_scope_filter
 from app.db import get_session
 from app.models import Controller, Device, DeviceStatus, Organization, Site
-from app.models.alert_rules import Alert
+from app.models.alert_rules import Alert, AlertStatus
 from app.modules.cameras.models import Camera, CameraStatus
 
 router = APIRouter()
@@ -119,8 +119,13 @@ async def get_dashboard_stats(
         if time.monotonic() - ts < _CACHE_TTL:
             return cached
 
+    # What was deleted is still a row: it stayed in every number below (E1158).
     # --- Query 1: sites + controllers in a single round-trip ---
-    site_filters = [Site.organization_id == org_id, site_scope_filter(current_user, Site.id)]
+    site_filters = [
+        Site.organization_id == org_id,
+        Site.alive(),
+        site_scope_filter(current_user, Site.id),
+    ]
     if site_id:
         site_filters.append(Site.id == site_id)
 
@@ -130,7 +135,7 @@ async def get_dashboard_stats(
             func.count(Controller.id).label("controllers"),
         )
         .select_from(Site)
-        .outerjoin(Controller, Controller.site_id == Site.id)
+        .outerjoin(Controller, and_(Controller.site_id == Site.id, Controller.alive()))
         .where(*site_filters)
     )
     infra = infra_result.one()
@@ -138,7 +143,12 @@ async def get_dashboard_stats(
     total_controllers = infra.controllers or 0
 
     # --- Query 2: all device stats in ONE aggregated query ---
-    device_scope = [Site.organization_id == org_id, site_scope_filter(current_user, Site.id)]
+    device_scope = [
+        Site.organization_id == org_id,
+        Site.alive(),
+        Device.alive(),
+        site_scope_filter(current_user, Site.id),
+    ]
     if site_id:
         device_scope.append(Site.id == site_id)
 
@@ -194,7 +204,11 @@ async def get_dashboard_stats(
     cam = cam_result.one()
 
     # --- Query 3: all alert stats in ONE aggregated query ---
-    alert_scope = [Alert.organization_id == org_id]
+    # The open ones: a resolved alert was counted for good (E1158).
+    alert_scope = [
+        Alert.organization_id == org_id,
+        Alert.status.in_([AlertStatus.FIRING.value, AlertStatus.ACKNOWLEDGED.value]),
+    ]
     if granted is not None:
         # Site-limited: granted-site alerts + org-level (NULL site_id) alerts.
         alert_scope.append(Alert.site_id.in_(list(granted)) | Alert.site_id.is_(None))

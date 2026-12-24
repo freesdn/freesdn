@@ -710,11 +710,14 @@ class DataImportExportService:
         return DataImportExportService._validate_freesdn(data)
 
     @staticmethod
-    def _validate_freesdn(data: dict[str, Any]) -> dict[str, Any]:
+    def _validate_freesdn(data: Any) -> dict[str, Any]:
         """Validate FreeSDN native export format."""
-        errors = []
-        warnings = []
+        errors: list[str] = []
+        warnings: list[str] = []
 
+        if not isinstance(data, dict):
+            # A list, a number or an empty file read as JSON or YAML: a 500 (E962).
+            return {"valid": False, "errors": ["This is not a FreeSDN export"]}
         if "format_version" not in data:
             warnings.append("No format_version found; assuming v2.0")
         # What the export said about itself (``_controllers_of_other_sites``).
@@ -726,6 +729,9 @@ class DataImportExportService:
             return {"valid": False, "errors": errors, "warnings": warnings}
 
         entities = data["entities"]
+        if not isinstance(entities, dict):
+            errors.append("'entities' is not an object")
+            return {"valid": False, "errors": errors, "warnings": warnings}
         entity_summary = {}
         total = 0
         preview = []
@@ -736,6 +742,9 @@ class DataImportExportService:
                 continue
             entity_summary[entity_type] = len(items)
             total += len(items)
+            if any(not isinstance(item, dict) for item in items):
+                errors.append(f"Entity '{entity_type}' holds something that is not an object")
+                continue
 
             # Preview first 3 items
             for item in items[:3]:
@@ -1068,13 +1077,18 @@ class DataImportExportService:
                         continue
                     elif conflict_resolution == "overwrite":
                         async with session.begin_nested():
+                            # Everything of a site that an export holds: the address
+                            # and the timezone stayed as they were (E961).
                             existing.name = site_data.get("name", existing.name)
+                            existing.address = site_data.get("address", existing.address)
+                            existing.timezone = site_data.get("timezone") or existing.timezone
                             await session.flush()
                         imported += 1
                     elif conflict_resolution == "merge":
                         async with session.begin_nested():
-                            if site_data.get("name"):
-                                existing.name = site_data["name"]
+                            for field in ("name", "address", "timezone"):
+                                if site_data.get(field):
+                                    setattr(existing, field, site_data[field])
                             await session.flush()
                         imported += 1
                 else:

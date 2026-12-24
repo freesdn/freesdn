@@ -44,3 +44,15 @@ describe('the firmware of a controller', () => {
     expect(screen.queryByText(/up to date/)).not.toBeInTheDocument();
   });
 });
+
+it('draws no PoE bar when a switch does not say what it draws', async () => {
+  vi.mocked(controllersApi.getMetadata).mockResolvedValue({
+    data: {
+      runtime_status: {}, devices: [], sync: { error_history: [] },
+      poe_budget: { total_budget_watts: 370, total_consumed_watts: null, total_remaining_watts: null, switches_with_poe: 2 },
+    },
+  } as never);
+  renderWithProviders(<ControllerDetailsSheet controller={{ id: 'c-1', name: 'Lab', controller_type: 'omada', host: 'c.example.invalid', port: 443, status: 'connected', is_active: true } as never} open onOpenChange={() => {}} onEdit={() => {}} onSync={() => {}} />);
+  expect(await screen.findByText('Not every PoE switch says how much it draws, so there is no total.')).toBeInTheDocument();
+  expect(document.querySelector('.bg-success[style*="width"]')).toBeNull();
+});

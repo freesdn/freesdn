@@ -37,7 +37,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState, FailedRead, type ReadState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, type ReadState, StaleReadBanner } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -283,6 +283,9 @@ export default function AgentsPage() {
     data: agentsData,
     isLoading,
     error,
+    isLoadingError,
+    isRefetchError,
+    dataUpdatedAt,
     refetch,
   } = useQuery({
     queryKey: ['agents', selectedSiteId, statusFilter, typeFilter],
@@ -580,7 +583,7 @@ export default function AgentsPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -615,6 +618,7 @@ export default function AgentsPage() {
           disabled: !mayCreate,
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayCreate && !mayWrite && !mayApprove && !mayDelete} />
 
@@ -718,7 +722,7 @@ export default function AgentsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('AgentsPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -731,7 +735,7 @@ export default function AgentsPage() {
           </SelectContent>
         </Select>
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('AgentsPage.toolbar.allTypes')} />
           </SelectTrigger>
           <SelectContent>

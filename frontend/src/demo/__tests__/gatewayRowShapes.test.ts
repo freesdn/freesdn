@@ -62,7 +62,7 @@ describe('the demo pfSense answers as pfSense REST API v2 does', () => {
 it('the demo MikroTik names only the SNMP user fields the API sends', async () => {
   const users = (await client.get(`/gateway-mikrotik-security/${firewallDemoIds.gwMikrotik}/snmp/v3-users`)).data as Row[];
   expect(users.length).toBeGreaterThan(0);
-  for (const user of users) expect(Object.keys(user).sort()).toEqual(['.id', 'auth-protocol', 'encryption-protocol', 'name']);
+  for (const user of users) expect(Object.keys(user).sort()).toEqual(['.id', 'addresses', 'auth-protocol', 'comment', 'encryption-protocol', 'name']);
 });
 
 describe('every demo gateway gives one answer', () => {

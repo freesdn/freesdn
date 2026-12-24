@@ -231,6 +231,13 @@ def _stored_wifi(**overrides):
     return WifiNetwork(**values)
 
 
+def _form(wifi, **changed):
+    """What the edit form of an earlier version sends: every field, as FreeSDN's record has
+    it, or changed."""
+    fields = {*net._WIFI_FIELDS_SENT, *net._WIFI_FIELDS_NOT_SENT, "enabled"}
+    return {field: getattr(wifi, field) for field in fields} | changed
+
+
 def _patch_session(wifi):
     ctrl = SimpleNamespace(id=wifi.controller_id, controller_type="unifi")
     session = MagicMock()
@@ -361,19 +368,19 @@ def _vlan_sent(adapter):
 
 
 @pytest.mark.parametrize(
-    ("known", "stored", "fields", "sent"),
+    ("unsent", "stored", "fields", "sent"),
     [
         # No VLAN in the record: none on the controller, or several FreeSDN cannot read.
-        (None, None, {"ssid": "x"}, {}),
-        (None, None, {"ssid": "x", "vlan_id": None}, {}),
+        ([], None, {"ssid": "x"}, {}),
+        ([], None, {"ssid": "x", "form": True}, {}),
         # The record can be older than the controller's VLAN.
-        (30, 30, {"ssid": "x"}, {}),
-        (30, 30, {"ssid": "x", "vlan_id": 30}, {}),
-        (30, 30, {"vlan_id": None}, {"vlanEnable": False}),
-        (30, 30, {"vlan_id": 40}, {"vlanEnable": True, "vlanId": 40}),
+        ([], 30, {"ssid": "x"}, {}),
+        ([], 30, {"ssid": "x", "form": True}, {}),
+        ([], 30, {"vlan_id": None}, {"vlanEnable": False}),
+        ([], 30, {"vlan_id": 40}, {"vlanEnable": True, "vlanId": 40}),
         # Saved before and never taken by the controller: the same form sends it again.
-        (30, 40, {"vlan_id": 40}, {"vlanEnable": True, "vlanId": 40}),
-        (30, None, {"ssid": "x"}, {"vlanEnable": False}),
+        (["vlan_id"], 40, {"vlan_id": 40}, {"vlanEnable": True, "vlanId": 40}),
+        (["vlan_id"], None, {"ssid": "x"}, {"vlanEnable": False}),
     ],
     ids=[
         "rename-without-vlan",
@@ -386,16 +393,282 @@ def _vlan_sent(adapter):
         "vlan-taken-off-again",
     ],
 )
-async def test_the_vlan_goes_out_only_with_an_edit_of_it(monkeypatch, known, stored, fields, sent):
+async def test_the_vlan_goes_out_only_with_an_edit_of_it(monkeypatch, unsent, stored, fields, sent):
     """Sent with every edit, a rename turned the VLANs of an SSID off that FreeSDN had read
     as none, and undid a VLAN changed on the controller since the last sync."""
-    wifi = _stored_wifi(vlan_id=stored, wifi_metadata={"vlan_id": known, "wlan_group_id": "g"})
+    noted = {net._WIFI_UNSENT: unsent} if unsent else {}
+    wifi = _stored_wifi(vlan_id=stored, wifi_metadata={"wlan_group_id": "g", **noted})
     adapter = _RecordingAdapter()
+    if "form" in fields:
+        fields = _form(wifi, ssid=fields["ssid"])
 
     out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **fields)
 
     assert _vlan_sent(adapter) == sent and out.controller_synced is True
-    assert wifi.wifi_metadata == {"vlan_id": wifi.vlan_id, "wlan_group_id": "g"}
+    assert wifi.wifi_metadata == {"wlan_group_id": "g"}  # nothing left to send
+
+
+async def test_no_vlan_beside_every_other_edit_takes_several_vlans_off(monkeypatch):
+    """E1072: a request that changes the name, the security, the band, hidden and the VLAN
+    at once was read as the old form, whose null for several VLANs is no change: the page
+    said saved, and the network kept its VLANs."""
+    wifi = _stored_wifi(security="wpa2_personal", wifi_metadata={"vlan_in_force": "10,20"})
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(
+        monkeypatch,
+        wifi,
+        adapter,
+        **{"ssid": "x", "security": "open", "band": "5ghz", "hidden": True, "vlan_id": None},
+    )
+
+    assert _vlan_sent(adapter) == {"vlanEnable": False}
+    assert out.controller_synced is True and out.vlan_in_force is None
+
+
+async def test_a_rename_in_an_earlier_versions_form_keeps_several_vlans(monkeypatch):
+    """E1064: a page opened before the upgrade sends null for them with every save."""
+    wifi = _stored_wifi(security="wpa2_personal", wifi_metadata={"vlan_in_force": "10,20"})
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **_form(wifi, ssid="renamed"))
+
+    assert adapter.updates == [{"name": "renamed"}]
+    assert out.vlan_in_force == "10,20"
+
+
+#: What an edit of one field sends to an Omada controller.
+_SENT_FOR = {
+    "ssid": ("renamed", {"name": "renamed"}),
+    "security": ("open", {"security": 0}),
+    "band": ("5ghz", {"band": 2}),
+    "hidden": (True, {"broadcast": False}),
+    "vlan_id": (40, {"vlanEnable": True, "vlanId": 40}),
+}
+
+
+@pytest.mark.parametrize("field", _SENT_FOR)
+async def test_an_edit_sends_what_it_is_about_and_nothing_else(monkeypatch, field):
+    """E1064: an SSID got a key on the controller, and a rename in FreeSDN before the next
+    sync sent FreeSDN's older "open" along: the network was open again, and the page said
+    synced. Its band, VLAN and hidden were undone the same way."""
+    value, sent = _SENT_FOR[field]
+    wifi = _stored_wifi(security="wpa2_personal", vlan_id=30, wifi_metadata={"wlan_group_id": "g"})
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **{field: value})
+
+    assert adapter.updates == [{**sent, "wlan_group_id": "g"}]
+    assert out.controller_synced is True and getattr(wifi, field) == value
+
+
+@pytest.mark.parametrize("field", _SENT_FOR)
+async def test_an_edit_the_controller_did_not_take_goes_out_with_the_next(monkeypatch, field):
+    """E1064: FreeSDN's record holds the refused value, so the next save changes nothing in
+    FreeSDN; it still has to reach the controller, once."""
+    from app.adapters.base import AdapterResult
+
+    value, sent = _SENT_FOR[field]
+    wifi = _stored_wifi(security="wpa2_personal")
+    adapter = _RecordingAdapter()
+
+    async def refuse(ssid_id, config):
+        return AdapterResult.fail("refused")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(adapter, "update_ssid", refuse)
+        out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **{field: value})
+        assert out.controller_synced is False
+
+    await _patch_wifi(monkeypatch, wifi, adapter, **_form(wifi))
+    await _patch_wifi(monkeypatch, wifi, adapter, **_form(wifi))
+
+    assert adapter.updates == [sent] and wifi.wifi_metadata == {}
+
+
+async def test_the_form_saved_as_it_was_sends_nothing(monkeypatch):
+    """E1064: it wrote every field of the older record over the controller's own."""
+    wifi = _stored_wifi(security="wpa2_personal", vlan_id=30)
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **_form(wifi))
+
+    assert adapter.updates == [] and out.controller_synced is True
+
+
+#: What the controller is sent for a field as FreeSDN's record already has it.
+_SENT_FOR_THE_SAME = {
+    "ssid": {"name": "net"},
+    "security": {"security": 3},
+    "band": {"band": 3},
+    "hidden": {"broadcast": True},
+    "vlan_id": {"vlanEnable": True, "vlanId": 30},
+}
+
+
+@pytest.mark.parametrize("field", _SENT_FOR_THE_SAME)
+async def test_a_request_for_one_field_is_sent_though_the_record_has_it(monkeypatch, field):
+    """E1064, review: a script asks for WPA2 alone. The network was opened on the controller
+    since the last sync, FreeSDN's record still says WPA2, and the answer was "synced" with
+    nothing sent."""
+    wifi = _stored_wifi(security="wpa2_personal", vlan_id=30)
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **{field: getattr(wifi, field)})
+
+    (config,) = adapter.updates
+    assert config.items() >= _SENT_FOR_THE_SAME[field].items()
+    assert out.controller_synced is True and wifi.wifi_metadata == {}
+
+
+@pytest.mark.parametrize("number", [4, 5, 6])
+async def test_a_band_freesdn_cannot_read_is_not_written_back(monkeypatch, number):
+    """E1101: FreeSDN knows no name for these numbers. It showed them as 2.4 and 5 GHz, and
+    a rename, whose form sends the band back, put the SSID there."""
+    from app.adapters.omada.adapter import OmadaAdapter
+
+    read = OmadaAdapter._normalize_ssid({"id": "s", "name": "net", "band": number}).band
+    wifi = _stored_wifi(security="wpa2_personal", band=read)
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **_form(wifi, ssid="renamed"))
+
+    assert adapter.updates == [{"name": "renamed"}]
+    assert out.band == "unknown"
+
+
+async def test_a_band_without_a_known_number_is_refused_before_saving(monkeypatch):
+    """E1101: 6 GHz alone was sent as 7, all three bands, and answered as synced."""
+    wifi = _stored_wifi(security="wpa2_personal")
+    adapter = _RecordingAdapter()
+
+    with pytest.raises(HTTPException) as refused:
+        await _patch_wifi(monkeypatch, wifi, adapter, band="6ghz")
+
+    assert refused.value.status_code == 422 and "6ghz" in refused.value.detail
+    assert wifi.band == "both" and adapter.updates == []
+    with pytest.raises(net.ControllerRefusedError):
+        net._map_band_to_omada("unknown")
+
+
+async def test_a_new_password_keeps_the_wpa_version_the_controller_has(monkeypatch):
+    """E1064: a password sent FreeSDN's older WPA version, band and VLAN along. The key is
+    sent with a personal security, as an SSID that is open by now would stay open."""
+    wifi = _stored_wifi(security="wpa2_personal", vlan_id=30)
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, password="test-key-1")
+
+    assert adapter.updates == [{"security": 3, "pskSetting": {"securityKey": "test-key-1"}}]
+    assert out.controller_synced is True
+
+
+async def test_the_ledger_records_what_an_edit_sends(monkeypatch):
+    """E1064: the record of a rename named a security and a VLAN it had not sent."""
+    wifi = _stored_wifi(security="wpa2_personal", vlan_id=30)
+    recorded = []
+
+    async def keep(_db, **kwargs):
+        recorded.append(kwargs["payload"])
+        return await kwargs["perform"]()
+
+    # ``_no_chokepoint`` puts this name in place of the real chokepoint.
+    monkeypatch.setitem(globals(), "_straight_through", keep)
+    await _patch_wifi(monkeypatch, wifi, _RecordingAdapter(), ssid="renamed")
+
+    assert recorded == [{"ssid": "renamed", "password": None}]
+
+
+async def test_a_unifi_edit_is_not_shown_as_synced(monkeypatch):
+    """FreeSDN's UniFi adapter has no SSID update for this page: the edit is saved, answered
+    unsynced, and stays noted as unsent; saving the form as it was has nothing to send."""
+    from app.adapters.unifi.adapter import UniFiAdapter
+
+    unifi = UniFiAdapter(host="192.0.2.1", username="admin", password="x", verify_ssl=False)
+    adapter = _FakeAdapter()
+    adapter.update_ssid = unifi.update_ssid
+    wifi = _stored_wifi(security="wpa2_personal")
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=30)
+    assert out.controller_synced is False and out.controller_warning
+    assert wifi.wifi_metadata == {net._WIFI_UNSENT: ["vlan_id"]}
+
+    again, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=30)
+    assert again.controller_synced is False
+
+    untouched = _stored_wifi(security="wpa2_personal", vlan_id=30)
+    out, _session = await _patch_wifi(monkeypatch, untouched, adapter, **_form(untouched))
+    assert out.controller_synced is True
+
+
+async def test_the_reply_names_vlans_that_are_not_one_number(monkeypatch):
+    """E1072: a network with several VLANs was answered like one without any. The text is
+    the last sync's, so it goes once FreeSDN has set the VLAN itself."""
+    wifi = _stored_wifi(security="wpa2_personal", wifi_metadata={"vlan_in_force": "10,20"})
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, ssid="renamed")
+    assert (out.vlan_id, out.vlan_in_force) == (None, "10,20")
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=40)
+    assert (out.vlan_id, out.vlan_in_force) == (40, None)
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=None)
+    assert (out.vlan_id, out.vlan_in_force) == (None, None)
+
+
+async def test_the_vlans_in_force_stay_named_until_the_controller_takes_another(monkeypatch):
+    """E1072, review: the controller refused VLAN 40, and until the next sync nothing said
+    that 10 and 20 were still in force."""
+    from app.adapters.base import AdapterResult
+
+    wifi = _stored_wifi(security="wpa2_personal", wifi_metadata={"vlan_in_force": "10,20"})
+    adapter = _RecordingAdapter()
+    with monkeypatch.context() as patched:
+        refuse = AsyncMock(return_value=AdapterResult.fail("refused"))
+        patched.setattr(adapter, "update_ssid", refuse)
+        out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=40)
+    assert out.controller_synced is False
+    assert (out.vlan_id, out.vlan_in_force) == (40, "10,20")
+
+    # The page's next save, with nothing changed on it, sends the VLAN again.
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter)
+    assert _vlan_sent(adapter) == {"vlanEnable": True, "vlanId": 40}
+    assert (out.vlan_id, out.vlan_in_force) == (40, None)
+
+
+async def test_an_edit_after_a_create_that_worked_sends_only_itself(monkeypatch):
+    """E1075: the VLAN of a new SSID counted as not sent, so a rename before the next sync
+    wrote it again, over a VLAN changed on the controller by then."""
+    from app.adapters.base import AdapterResult
+
+    class _CreatingAdapter(_RecordingAdapter):
+        async def create_ssid(self, config):
+            return AdapterResult.ok({"id": "ssid-new"})
+
+    adapter, made = _CreatingAdapter(), []
+    controller = SimpleNamespace(id=uuid4(), controller_type="omada")
+    monkeypatch.setattr(net, "_verify_site_grant", MagicMock())
+    monkeypatch.setattr(net, "_refuse_a_second_ssid", AsyncMock())
+    monkeypatch.setattr(net, "_site_controller", AsyncMock(return_value=controller))
+    monkeypatch.setattr(net, "_get_adapter_for_controller", AsyncMock(return_value=adapter))
+    _no_chokepoint(monkeypatch, net)
+    session = _patch_session(_stored_wifi())
+    session.execute.return_value.scalar_one_or_none = MagicMock(return_value=controller)
+    session.scalars = AsyncMock(return_value=[])  # no VLAN record names a site
+    session.add = made.append
+    data = net.WifiNetworkCreate(
+        site_id=str(uuid4()), ssid="net", vlan_id=30, password="test-key-1"
+    )
+
+    out = await net.create_wifi(data, session, _unrestricted_user(uuid4()))
+    assert out.controller_synced is True and out.external_id == "ssid-new"
+    (wifi,) = made
+    wifi.id = uuid4()
+
+    await _patch_wifi(monkeypatch, wifi, adapter, ssid="renamed")
+
+    assert adapter.updates == [{"name": "renamed"}]
 
 
 async def test_a_vlan_saved_while_a_sync_ran_stays(monkeypatch):
@@ -405,7 +678,7 @@ async def test_a_vlan_saved_while_a_sync_ran_stays(monkeypatch):
     adapter, session_of = _RecordingAdapter(), _patch_session
     before_the_sync = [True]
 
-    async def refresh(row):
+    async def refresh(row, **_lock):
         if adapter.updates and before_the_sync:
             before_the_sync.clear()
             row.vlan_id, row.wifi_metadata = 100, {"vlan_id": 100, "wlan_group_id": "g"}
@@ -418,8 +691,7 @@ async def test_a_vlan_saved_while_a_sync_ran_stays(monkeypatch):
     monkeypatch.setitem(globals(), "_patch_session", session_with_a_sync)
 
     out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=200)
-    assert (out.vlan_id, before_the_sync) == (200, [])
-    assert wifi.wifi_metadata == {"vlan_id": 200, "wlan_group_id": "g"}
+    assert (out.vlan_id, wifi.vlan_id, before_the_sync) == (200, 200, [])
 
     await _patch_wifi(monkeypatch, wifi, adapter, ssid="renamed")
     assert _vlan_sent(adapter) == {}
@@ -507,9 +779,9 @@ async def test_a_security_the_controller_cannot_be_sent_is_refused_and_not_saved
 
 @pytest.mark.parametrize("security", ["wpa2_enterprise", "ppsk"])
 async def test_a_rename_of_an_enterprise_ssid_is_refused_before_saving(monkeypatch, security):
-    """Every update sends the SSID's security; one FreeSDN cannot send is refused before
-    the rename is saved, not after. A PPSK SSID too (SORT row 60): the
-    edit form sends its ppsk back unchanged, and it is never sent as another mode."""
+    """The controller takes an SSID only whole, and no recording holds an enterprise one: its
+    rename is refused before it is saved, not after. A PPSK SSID too (SORT row 60): the edit
+    form sends its ppsk back unchanged, and it is never sent as another mode."""
     wifi = _stored_wifi(security=security)
     adapter = _RecordingAdapter()
 

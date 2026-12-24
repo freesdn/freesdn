@@ -138,7 +138,7 @@ export const WallToolbar = memo(function WallToolbar({
 
       {/* Layout selector */}
       <Select value={state.layout} onValueChange={(v) => onLayoutChange(v as WallLayout)}>
-        <SelectTrigger aria-label={t('WallToolbar.layout')} className="w-[85px] h-8 text-xs">
+        <SelectTrigger aria-label={t('WallToolbar.layout')} className="w-auto min-w-[85px] h-8 text-xs">
           <LayoutGrid className="h-3.5 w-3.5 mr-1.5" />
           <SelectValue />
         </SelectTrigger>

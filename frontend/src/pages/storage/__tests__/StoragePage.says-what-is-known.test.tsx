@@ -17,7 +17,7 @@ import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 import StoragePage from '../StoragePage';
 
 // Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 40_000 });
 
 const oldAdapter = api.defaults.adapter;
 const oldAuth = useAuthStore.getState();
@@ -178,5 +178,31 @@ describe('writes', () => {
     await user.click(submit);
     await waitFor(() => expect(staged).toHaveLength(1));
     expect(staged[0].data).toMatchObject({ name: `${pool}/media/photos` });
+  });
+});
+
+it('does not call the boot disks unassigned', async () => {
+  const disk = inventory.disks[0];
+  const plain = { ...disk, pool: null, vdev_type: null, zfs_status: null };
+  inventory.disks = [
+    { ...plain, name: 'boot0', unused: false }, { ...plain, name: 'free0', unused: true }, { ...plain, name: 'asked0', unused: null },
+  ];
+  await open();
+  const row = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
+  expect(await row('boot0')).toHaveTextContent('in use');
+  expect(await row('free0')).toHaveTextContent('unassigned');
+  expect(await row('asked0')).not.toHaveTextContent(/unassigned|in use/);
+});
+
+describe('redundancy', () => {
+  it.each([
+    ['STRIPE', 1, 'No redundancy: one failed disk can lose the pool'],
+    ['UNKNOWN', 0, 'Redundancy not reported'],
+    ['MIRROR', 2, 'Mirror · 2-wide'],
+    ['RAIDZ2', 6, 'RAIDZ2 · 6-wide'],
+  ])('a pool whose weakest part is %s says so', async (type, width, text) => {
+    inventory.pools[0].redundancy = { type, width, vdevs: 1 };
+    await open();
+    expect(await screen.findByText(text)).toBeInTheDocument();
   });
 });

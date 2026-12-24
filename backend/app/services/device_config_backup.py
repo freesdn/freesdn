@@ -315,6 +315,13 @@ class DeviceConfigBackupService:
         now = now or datetime.now(UTC)
         if target.last_status == "source_removed":
             raise CaptureRefused(409, "The device behind this backup target no longer exists")
+        if not await self.session.scalar(
+            select(module_not_disabled(target.organization_id, "firewall"))
+        ):
+            # As the scheduled export: the module is off, so its devices are not contacted.
+            raise CaptureRefused(
+                409, "The Firewall module is switched off; switch it on to export a configuration"
+            )
         if target.source_kind == SOURCE_GATEWAY:
             from app.modules.firewall.models import GatewayConnection
 

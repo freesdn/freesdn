@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { useStepBack } from '@/hooks/useStepBack';
 import { formatDateTime } from '@/lib/formatLocale';
 
 const PAGE_SIZE = 25;
@@ -152,6 +153,9 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
     queryFn: async () => (await slaReportsApi.schedules(scheduleOffset)).data,
     refetchInterval: 30000,
   });
+  // The last row of a page can go (a deleted schedule, an expired report): the page before it still has some.
+  useStepBack(reportOffset / PAGE_SIZE + 1, reports.data && Math.ceil((reports.data.total ?? 0) / PAGE_SIZE), (last) => setReportOffset((last - 1) * PAGE_SIZE));
+  useStepBack(scheduleOffset / PAGE_SIZE + 1, schedules.data && Math.ceil((schedules.data.total ?? 0) / PAGE_SIZE), (last) => setScheduleOffset((last - 1) * PAGE_SIZE));
   const providers = useQuery({
     queryKey: [...key, "providers"],
     queryFn: async () => (await slaReportsApi.emailProviders()).data,

@@ -68,6 +68,7 @@ import { useToast } from '@/hooks/use-toast';
 import { api } from '@/lib/api';
 import { UserProfile } from '@/components/auth';
 import { useAuthStore } from '@/stores/authStore';
+import { useMaySetUpAi } from '@/components/auth/writeAccess';
 import { scrollBehavior } from '@/lib/motion';
 import { formatSpan } from '@/lib/duration';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -809,14 +810,22 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const mobileNavRef = useRef<HTMLElement>(null);
 
-  const currentTab = tab && VALID_TABS.includes(tab) ? tab : 'general';
+  // The server reads the sign-in providers to organization admins only (sso.py) and the AI providers to them and to
+  // who holds ai.admin. A site admin had both entries, and pages that could only say so.
+  const isOrgAdmin = useAuthStore((state) => !state.user || state.user.is_superuser || state.user.is_org_admin);
+  const maySetUpAi = useMaySetUpAi();
+  const mayOpen = (id: string) => (id === 'sso' ? isOrgAdmin : id === 'ai' ? maySetUpAi : true);
+  const tabOpens = !!tab && VALID_TABS.includes(tab) && mayOpen(tab);
+  const currentTab = tabOpens ? tab : 'general';
   // i18next's TFunction supports every call form used inside buildSettingsSections
   // (t(key), t(key, 'default'), t(key, {opts})) but its overloaded type isn't
   // structurally assignable to the local TFunc alias — cast through unknown.
   // Without `settings:read` only the account page is open, so only that one is listed.
   const canReadSettings = useAuthStore((state) => state.hasPermission('settings:read'));
   const allSections = buildSettingsSections(t as unknown as TFunc);
-  const settingsSections = canReadSettings ? allSections : [];
+  const settingsSections = canReadSettings
+    ? allSections.map((section) => ({ ...section, items: section.items.filter((item) => mayOpen(item.id)) }))
+    : [];
   const currentLabel = allSections.flatMap((section) => section.items).find((item) => item.id === currentTab)?.label;
 
   // On a phone the menu is one row wider than the screen: bring the open page's
@@ -852,10 +861,10 @@ export function SettingsPage() {
   useEffect(() => {
     const segments = window.location.pathname.split('/').filter(Boolean);
     if (segments[0] !== 'settings' || segments.length > 2) return;
-    if (!tab || !VALID_TABS.includes(tab)) {
+    if (!tabOpens) {
       navigate('/settings/general', { replace: true });
     }
-  }, [tab, navigate]);
+  }, [tab, tabOpens, navigate]);
 
   return (
     <div className="space-y-6">

@@ -371,7 +371,7 @@ function App() {
         <Route
           path="/discovery"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requiredPermissions={['discovery:run']}>
               <MainLayout>
                 <DiscoveryPage />
               </MainLayout>
@@ -381,7 +381,7 @@ function App() {
         <Route
           path="/discovery/:tab"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requiredPermissions={['discovery:run']}>
               <MainLayout>
                 <DiscoveryPage />
               </MainLayout>
@@ -601,7 +601,7 @@ function App() {
         <Route
           path="/drivers"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requiredPermissions={['discovery:run']}>
               <MainLayout>
                 <DriversPage />
               </MainLayout>
@@ -815,7 +815,7 @@ function App() {
         <Route
           path="/agents"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requiredPermissions={['agent:read']}>
               <MainLayout>
                 <AgentsPage />
               </MainLayout>
@@ -845,7 +845,7 @@ function App() {
         <Route
           path="/agents/:id/:tab?"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requiredPermissions={['agent:read']}>
               <MainLayout>
                 <AgentDetailPage />
               </MainLayout>

@@ -68,6 +68,7 @@ import { PageHeader, PageToolbar } from '@/components/layout';
 import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { networkApi, type NetworkClient } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { downloadCsv, escapeCell } from '@/lib/csv';
@@ -366,6 +367,14 @@ export default function NetworkClientsPage() {
     wired: allClients.filter((c) => c.connection_type === 'wired').length,
   };
 
+  const bulkRun = useBulkRun();
+  const setBlocked = (clients: NetworkClient[], block: boolean) => bulkRun(
+    clients,
+    (c) => c.display_name || c.hostname || c.mac_address,
+    (c) => (block ? networkApi.clients.block(c.id) : networkApi.clients.unblock(c.id)),
+    () => queryClient.invalidateQueries({ queryKey: ['network-clients'] }),
+    { title: t('NetworkClientsPage.toast.clientUpdated') },
+  );
   const blockMutation = useMutation({
     mutationFn: ({ id, block }: { id: string; block: boolean }) =>
       block ? networkApi.clients.block(id) : networkApi.clients.unblock(id),
@@ -651,7 +660,7 @@ export default function NetworkClientsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={connectionFilter} onValueChange={setConnectionFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.connection')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.connection')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('NetworkClientsPage.filters.allConnections')} />
           </SelectTrigger>
           <SelectContent>
@@ -663,7 +672,7 @@ export default function NetworkClientsPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('NetworkClientsPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -721,7 +730,7 @@ export default function NetworkClientsPage() {
                 destructive: true,
               });
               if (!ok) return;
-              targets.forEach((c) => blockMutation.mutate({ id: c.id, block: true }));
+              void setBlocked(targets, true);
               setSelected([]);
             },
           },
@@ -729,9 +738,7 @@ export default function NetworkClientsPage() {
             label: t('NetworkClientsPage.actions.unblock'),
             icon: CheckCircle,
             onClick: () => {
-              selected.forEach((c) =>
-                blockMutation.mutate({ id: c.id, block: false }),
-              );
+              void setBlocked(selected, false);
               setSelected([]);
             },
           },

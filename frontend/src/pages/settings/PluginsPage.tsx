@@ -8,6 +8,7 @@
 
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { statusText } from '@/lib/statusText';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -36,7 +37,7 @@ import {
 
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
-import { EmptyState, SearchEmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, SearchEmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
@@ -61,7 +62,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { PluginSettingsForm } from './PluginSettingsForm';
-import { isUpdateAvailable } from '@/lib/plugin-version';
+import { isUpdateAvailable, pluginUpdateOffer } from '@/lib/plugin-version';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card } from '@/components/ui/card';
 import { PageHeader, PageToolbar } from '@/components/layout';
@@ -144,8 +145,9 @@ function InstallPluginDialog({
       fd.append('file', file);
       return api.post('/plugins/install', fd);
     },
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
       if (res?.data?.restart_required) {
         setRestartNote(res.data.note ?? t('PluginsPage.install.restartRequired.body'));
         return;
@@ -164,8 +166,9 @@ function InstallPluginDialog({
 
   const installUrlMutation = useMutation({
     mutationFn: (url: string) => api.post('/plugins/install-url', { url }),
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
       if (res?.data?.restart_required) {
         setRestartNote(res.data.note ?? t('PluginsPage.install.restartRequired.body'));
         return;
@@ -357,6 +360,8 @@ interface PluginScheduleInfo {
   last_run: PluginScheduleRun | null;
   runs_this_worker: number;
   failures_this_worker: number;
+  /** The scheduler holds this one back, with the reason; `next_run_at` still names its next slot. */
+  blocked_this_worker?: { reason?: string } | null;
 }
 
 /** "every 15 min" reads better than 900, and an operator is scanning, not calculating. */
@@ -392,7 +397,7 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
-  const { data: schedules = [] } = useQuery<PluginScheduleInfo[]>({
+  const { data: schedules = [], isLoadingError, error: readError, refetch } = useQuery<PluginScheduleInfo[]>({
     queryKey: ['plugin-schedules', pluginId],
     queryFn: () => api.get(`/plugins/${pluginId}/schedules`).then((r) => r.data),
     // A run lands within 15s of its slot, so anything slower shows an operator
@@ -410,6 +415,8 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
     onError: (e) => setError(getApiErrorMessage(e)),
   });
 
+  // A read that failed looked like a plugin that runs nothing by itself.
+  if (isLoadingError) return <ErrorState variant="compact" error={readError} onRetry={() => void refetch()} />;
   if (schedules.length === 0) return null;
 
   return (
@@ -428,7 +435,9 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
 
       <div className="space-y-2">
         {schedules.map((s) => {
-          const failed = s.last_run !== null && s.last_run.status !== 'ok';
+          // Cancelled: the plugin was turned off, updated or removed during the run (E930). Nothing broke.
+          const cancelled = s.last_run?.status === 'cancelled';
+          const failed = s.last_run !== null && s.last_run.status !== 'ok' && !cancelled;
           return (
             <div key={s.name} className="space-y-1 rounded border border-border/60 p-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -437,7 +446,7 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
                   {formatInterval(s.interval_seconds, t)}
                 </span>
                 {s.last_run !== null && (
-                  <StatusBadge variant={failed ? 'error' : 'success'}>
+                  <StatusBadge variant={failed ? 'error' : cancelled ? 'neutral' : 'success'}>
                     {statusText(t, s.last_run.status)}
                   </StatusBadge>
                 )}
@@ -455,7 +464,16 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
               )}
 
               <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
-                {s.enabled && s.next_run_at !== null && (
+                {s.enabled && s.blocked_this_worker && (
+                  <span className="text-warning">
+                    {s.blocked_this_worker.reason === 'coordination_unavailable'
+                      ? t('PluginsPage.schedules.pausedCoordination')
+                      : s.blocked_this_worker.reason === 'settings_unavailable'
+                        ? t('PluginsPage.schedules.pausedSettings')
+                        : t('PluginsPage.schedules.paused', { reason: s.blocked_this_worker.reason ?? '?' })}
+                  </span>
+                )}
+                {s.enabled && !s.blocked_this_worker && s.next_run_at !== null && (
                   <span>
                     {t('PluginsPage.schedules.nextRun')} {formatRelative(s.next_run_at, t)}
                   </span>
@@ -485,8 +503,8 @@ function PluginSchedules({ pluginId }: { pluginId: string }) {
                 )}
               </div>
 
-              {failed && s.last_run?.error && (
-                <p className="text-xs text-destructive">{s.last_run.error}</p>
+              {(failed || cancelled) && s.last_run?.error && (
+                <p className={cn('text-xs', failed ? 'text-destructive' : 'text-muted-foreground')}>{s.last_run.error}</p>
               )}
             </div>
           );
@@ -580,7 +598,7 @@ function PluginSupervision({ pluginId }: { pluginId: string }) {
         {Object.entries(health.operations)
           .filter(([, op]) => op.calls > 0)
           .map(([name, op]) => (
-            <div key={name} className="flex items-center gap-2">
+            <div key={name} className="flex flex-wrap items-center gap-x-2">
               <code className="text-[11px]">{name}</code>
               <span className="tabular-nums">
                 {t('PluginsPage.supervision.calls', { count: op.calls })}
@@ -592,6 +610,11 @@ function PluginSupervision({ pluginId }: { pluginId: string }) {
                 )}
                 {op.p95_seconds !== null && <> · p95 {formatElapsedMs(op.p95_seconds * 1000)}</>}
               </span>
+              {op.errors > 0 && op.last_error && (
+                <span className="basis-full break-words">
+                  <span className="font-medium">{t('PluginsPage.supervision.lastError')}</span> {op.last_error}
+                </span>
+              )}
             </div>
           ))}
       </div>
@@ -713,19 +736,22 @@ function PluginRow({
   canToggle: boolean;
   // Platform uninstall (superuser only)
   canUninstall: boolean;
-  // The catalogue's newer version, when there is one. Null is the normal case.
+  // What the catalogue has for it: a newer version, or, for one in "error", the version that repairs it. Null is the
+  // normal case.
   update: { slug: string; version: string } | null;
 }) {
   const { t } = useTranslation('settings');
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const offer = pluginUpdateOffer(plugin.status, plugin.version, update?.version);
 
   const upgradeMutation = useMutation({
     mutationFn: () => api.post(`/marketplace/plugins/${update?.slug}/upgrade`),
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     onSuccess: () => {
       setUpdateError(null);
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
       queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] });
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -742,8 +768,9 @@ function PluginRow({
     onSuccess: (res, enable) => {
       setToggleError(null);
       setEnableOvertaken(enable && res.data?.is_active === false);
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
     },
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onError: (err: any) => {
       setToggleError(getApiErrorMessage(err, t('PluginsPage.errors.toggleFailed')));
@@ -786,7 +813,7 @@ function PluginRow({
               <StatusBadge variant={PLUGIN_STATUS_VARIANT[plugin.status] || 'neutral'}>
                 {t(`PluginsPage.status.${plugin.status}`, { defaultValue: plugin.status })}
               </StatusBadge>
-              {update && (
+              {update && isUpdateAvailable(plugin.version, update.version) && (
                 <Badge variant="outline" className="gap-1 border-warning text-warning text-xs">
                   <ArrowUpCircle className="h-3 w-3" />
                   {t('PluginsPage.row.updateAvailable', { version: update.version })}
@@ -858,7 +885,10 @@ function PluginRow({
             </Alert>
           )}
 
-          {update && canUninstall && (
+          {update && canUninstall && plugin.status === 'disabled' && (
+            <p className="text-sm text-muted-foreground">{t('PluginsPage.row.enableToUpdate')}</p>
+          )}
+          {update && canUninstall && offer && (
             <Button
               size="sm"
               onClick={(e) => {
@@ -872,7 +902,9 @@ function PluginRow({
               ) : (
                 <ArrowUpCircle className="mr-2 h-3.5 w-3.5" />
               )}
-              {t('PluginsPage.row.updateTo', { from: plugin.version, to: update.version })}
+              {offer === 'repair'
+                ? t('PluginsPage.row.reinstall', { version: update.version })
+                : t('PluginsPage.row.updateTo', { from: plugin.version, to: update.version })}
             </Button>
           )}
 
@@ -952,7 +984,7 @@ export default function PluginsPage() {
   const [search, setSearch] = useState('');
   const [selectedPluginIds, setSelectedPluginIds] = useState<Set<string>>(new Set());
 
-  const { data: plugins = [], isLoading, isError, refetch } = useQuery<Plugin[]>({
+  const { data: plugins = [], isLoading, error: readFailure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery<Plugin[]>({
     queryKey: ['plugins'],
     queryFn: () => api.get('/plugins').then((r) => r.data),
   });
@@ -977,8 +1009,8 @@ export default function PluginsPage() {
 
   const updatesFor = (p: Plugin) => {
     const entry = available.get(p.plugin_id);
-    if (!entry || !isUpdateAvailable(p.version, entry.version)) return null;
-    return entry;
+    if (!entry) return null;
+    return isUpdateAvailable(p.version, entry.version) || pluginUpdateOffer(p.status, p.version, entry.version) ? entry : null;
   };
 
   const [uninstallError, setUninstallError] = useState<string | null>(null);
@@ -986,21 +1018,23 @@ export default function PluginsPage() {
   const uninstallMutation = useMutation({
     mutationFn: ({ id, purge }: { id: string; purge: boolean }) =>
       api.delete(`/plugins/${id}`, { params: purge ? { purge_settings: true } : undefined }),
-    onSuccess: () => {
-      setUninstallError(null);
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
-    },
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
+    onSuccess: () => setUninstallError(null),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onError: (err: any) => {
       setUninstallError(getApiErrorMessage(err, t('PluginsPage.errors.uninstallFailed')));
     },
   });
 
-  const toggleMutation = useMutation({
-    mutationFn: ({ id, enable }: { id: string; enable: boolean }) =>
-      api.post(`/plugins/${id}/${enable ? 'enable' : 'disable'}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['plugins'] }),
-  });
+  const bulkRun = useBulkRun();
+  const pluginsChanged = () => queryClient.invalidateQueries({ queryKey: ['plugins'] });
+  const setEnabled = (chosen: typeof plugins, enable: boolean) => bulkRun(
+    chosen.filter((p) => p.is_active !== enable),
+    (p) => p.name,
+    (p) => api.post(`/plugins/${p.plugin_id}/${enable ? 'enable' : 'disable'}`),
+    pluginsChanged,
+  );
 
   const filteredPlugins = useMemo(() => {
     if (!search) return plugins;
@@ -1024,8 +1058,9 @@ export default function PluginsPage() {
   }, [plugins, available]);
 
   const selectedPlugins = useMemo(
-    () => plugins.filter((p) => selectedPluginIds.has(p.plugin_id)),
-    [plugins, selectedPluginIds],
+    // Only ticked plugins the search leaves showing: hidden ones were switched off or removed, too.
+    () => filteredPlugins.filter((p) => selectedPluginIds.has(p.plugin_id)),
+    [filteredPlugins, selectedPluginIds],
   );
 
   const toggleSelected = (id: string) => {
@@ -1036,7 +1071,7 @@ export default function PluginsPage() {
     });
   };
 
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -1044,7 +1079,7 @@ export default function PluginsPage() {
           title={t('PluginsPage.header.title')}
           description={t('PluginsPage.header.description')}
         />
-        <ErrorState message={t('PluginsPage.errors.loadFailed')} onRetry={() => refetch()} />
+        <ErrorState error={readFailure} message={t('PluginsPage.errors.loadFailed')} onRetry={() => refetch()} />
       </div>
     );
   }
@@ -1064,6 +1099,7 @@ export default function PluginsPage() {
             : undefined
         }
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <StatsGrid
         columns={5}
@@ -1134,9 +1170,7 @@ export default function PluginsPage() {
                   label: t('PluginsPage.actions.enable'),
                   icon: Power,
                   onClick: () => {
-                    selectedPlugins.forEach((p) => {
-                      if (!p.is_active) toggleMutation.mutate({ id: p.plugin_id, enable: true });
-                    });
+                    void setEnabled(selectedPlugins, true);
                     setSelectedPluginIds(new Set());
                   },
                 },
@@ -1144,9 +1178,7 @@ export default function PluginsPage() {
                   label: t('PluginsPage.actions.disable'),
                   icon: PowerOff,
                   onClick: () => {
-                    selectedPlugins.forEach((p) => {
-                      if (p.is_active) toggleMutation.mutate({ id: p.plugin_id, enable: false });
-                    });
+                    void setEnabled(selectedPlugins, false);
                     setSelectedPluginIds(new Set());
                   },
                 },
@@ -1171,9 +1203,7 @@ export default function PluginsPage() {
                       destructive: true,
                     });
                     if (ok) {
-                      targets.forEach((p) =>
-                        uninstallMutation.mutate({ id: p.plugin_id, purge: false }),
-                      );
+                      void bulkRun(targets, (p) => p.name, (p) => api.delete(`/plugins/${p.plugin_id}`), pluginsChanged);
                       setSelectedPluginIds(new Set());
                     }
                   },

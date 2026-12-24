@@ -12,6 +12,7 @@
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
     },
     "capability": {
+      "notRead": "No se pudo comprobar si este dispositivo admite el control de PoE, por eso los controles quedan desactivados.",
       "title": "Control de PoE no disponible",
       "defaultReason": "Este dispositivo no admite el control de PoE."
     },
@@ -73,6 +74,11 @@
       "allDevicesPlaceholder": "Todos los dispositivos",
       "allDevices": "Todos los dispositivos",
       "bulk": {
+        "confirmOff": {
+          "title": "¿Desactivar PoE?",
+          "body": "Los dispositivos de estos puertos se quedan sin alimentación al instante.",
+          "action": "Desactivar"
+        },
         "enable": "Habilitar ({{count}})",
         "disable": "Deshabilitar ({{count}})",
         "cancel": "Cancelar",
@@ -89,10 +95,10 @@
         "actions": "Acciones"
       },
       "statuses": {
-        "delivering": "suministrando",
-        "searching": "buscando",
-        "fault": "fallo",
-        "disabled": "deshabilitado"
+        "delivering": "Suministrando",
+        "searching": "Buscando",
+        "fault": "Fallo",
+        "disabled": "Deshabilitado"
       },
       "tooltip": {
         "class": "Clase: {{value}}",

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, update
 
 from app.api.v1.endpoints import webhooks as endpoint
+from app.api.v1.endpoints.webhook_templates import WebhookTemplateApply
 from app.core.dependencies import CurrentUser
 from app.core.security_utils import decrypt_webhook_secret
 from app.db.session import CelerySessionLocal
@@ -105,6 +106,31 @@ async def test_a_replay_on_a_disabled_webhook_is_refused(webhook, receiver, queu
     assert [d.replayed_at for d in await _dead_letters(webhook)] == [None]
 
 
+async def test_the_waiting_entries_are_counted_apart(webhook, queued) -> None:
+    """E865: the total counts the replayed ones too, and the page took every entry that is
+    not on its first page for a waiting one."""
+    row = await _disabled_with_a_delivery(webhook)
+    async with CelerySessionLocal() as db:
+        for replayed_at in (None, row.created_at, row.created_at):
+            db.add(
+                WebhookDeadLetter(
+                    webhook_id=webhook.id,
+                    delivery_id=row.id,
+                    organization_id=webhook.org,
+                    event_type="alert.fired",
+                    payload={},
+                    attempt_count=5,
+                    final_attempt_at=row.created_at,
+                    replayed_at=replayed_at,
+                )
+            )
+        await db.commit()
+        page = await endpoint.list_dead_letters(
+            webhook.id, page=1, per_page=2, session=db, user=_admin(webhook.org)
+        )
+    assert (page["unreplayed"], page["total"], page["pages"], len(page["items"])) == (1, 3, 2, 2)
+
+
 # ── E429 ─────────────────────────────────────────────────────────────────────
 
 
@@ -131,3 +157,33 @@ async def test_the_longest_secret_is_stored_whole(webhook, secret: str) -> None:
     async with CelerySessionLocal() as db:
         stored = await db.scalar(select(Webhook.secret).where(Webhook.id == webhook.id))
     assert decrypt_webhook_secret(stored) == secret
+
+
+# ── nulls and limits (E974, E975) ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("field", ["event_types", "name", "enabled", "verify_ssl"])
+async def test_a_null_for_what_a_webhook_always_has_is_refused(webhook, field: str) -> None:
+    """E974: it went to the database, which refused it, and the edit answered 500. A field
+    left out keeps its value."""
+    with pytest.raises(ValidationError, match="cannot be null"):
+        WebhookUpdate(**{field: None})
+    async with CelerySessionLocal() as db:
+        saved = await endpoint.update_webhook(
+            webhook.id, WebhookUpdate(description=None), session=db, user=_admin(webhook.org)
+        )
+        await db.commit()
+    assert (saved.name, saved.event_types, saved.enabled) == ("n8n", [], True)
+
+
+@pytest.mark.parametrize(
+    "too_long",
+    [{"name": "n" * 201}, {"secret": "s" * 128}, {"url": "https://example.com/" + "u" * 2048}],
+    ids=["name", "secret", "url"],
+)
+def test_a_template_takes_what_a_webhook_takes(too_long: dict[str, str]) -> None:
+    """E975: applying a template had none of the limits of a new webhook, and a name or a
+    secret past its column answered 500."""
+    with pytest.raises(ValidationError):
+        WebhookTemplateApply(**{"url": "https://example.com/h", **too_long})
+    assert WebhookTemplateApply(url="https://example.com/h", secret="s" * 127).name is None

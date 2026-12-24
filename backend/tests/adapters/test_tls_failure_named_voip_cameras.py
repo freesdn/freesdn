@@ -167,6 +167,7 @@ async def test_an_ai_tools_reply_names_the_certificate_and_hides_a_login(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.modules.ai import service as ai
+    from app.modules.ai.tools import AITool
 
     async def _quotes_a_login(**_kwargs: Any) -> Any:
         raise httpx.ConnectError(f"cannot reach {LOGIN}")
@@ -175,11 +176,11 @@ async def test_an_ai_tools_reply_names_the_certificate_and_hides_a_login(
         _httpx_refuses()
 
     for name, handler in (("refused", _refused), ("quoted", _quotes_a_login)):
-        tool: Any = SimpleNamespace(permission=None, module=None, handler=handler)
+        tool: Any = AITool(name=name, description="d", parameters={}, handler=handler)
         monkeypatch.setitem(ai.TOOL_REGISTRY, name, tool)
 
     user: Any = SimpleNamespace()
-    db: Any = None
+    db: Any = AsyncMock()
     refused = await ai._execute_tool(ai.ToolCall("1", "refused", {}), user, db)
     quoted = await ai._execute_tool(ai.ToolCall("2", "quoted", {}), user, db)
 

@@ -19,15 +19,16 @@ import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.adapters.opnsense.client import LOAD_NEWER_NOT_SAVED
+from app.adapters.opnsense.client import LOAD_NEWER_NOT_SAVED, LOAD_NOT_PUT_BACK
 from app.api.v1.endpoints import alert_rules as alerts_api
 from app.core.dependencies import CurrentUser
 from app.db.session import create_test_engine
 from app.db.session import engine as shared_engine
-from app.models.alert_rules import Alert, AlertRule
+from app.models.alert_rules import UNRECORDED_CHANGE_KEY, Alert, AlertRule
 from app.models.core import Organization, Site, User
 from app.models.staging import AdapterPendingChange
 from app.modules.firewall.models import GatewayConnection
+from app.services import device_writes
 from app.services.adapter_opnsense_firewall import FILTER_HISTORY
 from app.services.opnsense_waiting_loads import load_cut_off, page_changes_waiting
 from tests.services.gateway._opnsense_left_behind import left_behind
@@ -160,5 +161,74 @@ async def test_a_load_that_ends_meanwhile_holds_no_record_before_the_alert(left)
 
         assert free == left.record
         said = await page.scalar(select(Alert.message).where(Alert.id == left.not_saved))
-        # And what ends it (E935).
+        # And what ends it (E853).
         assert said.startswith("again ") and "resolves the alert about it" in said
+
+
+async def test_a_lockout_holds_no_record_before_an_alert_a_rule_resolved(left) -> None:
+    """E876: a person can still settle an alert that a rule resolved first, while it is the only
+    record of a lockout. A load that ended just then held the change's record and waited for
+    that alert: one of the two was thrown out, and with it the record of the new lockout."""
+    async with left.factory() as page, left.factory() as load:
+        alert = await page.get(Alert, left.alert)
+        alert.status, alert.extra_metadata = "resolved", {UNRECORDED_CHANGE_KEY: True}
+        await page.commit()
+        await page.scalar(select(Alert.id).where(Alert.id == left.alert).with_for_update())
+        waiting = await page_changes_waiting(load, [left.gateway], FILTER_HISTORY)
+
+        ending = await _waits_for(
+            left,
+            page,
+            load_cut_off(load, left.gateway, FILTER_HISTORY, LOAD_NOT_PUT_BACK, "out", waiting),
+        )
+        free = await page.scalar(
+            select(AdapterPendingChange.id)
+            .where(AdapterPendingChange.id == left.record)
+            .with_for_update(skip_locked=True)
+        )
+        await page.commit()
+        await ending
+
+        assert free == left.record
+        found = await page.execute(
+            select(Alert.message).where(Alert.source == "opnsense_load", Alert.status == "firing")
+        )
+        assert any(message.startswith("out ") for message in found.scalars())
+
+
+async def test_a_lockout_is_recorded_beside_a_person_who_resolves_an_older_alert(
+    left, monkeypatch
+) -> None:
+    """E937: two alerts of one kind are the record of a lockout, one of them resolved by a rule.
+    A person resolves that one while a load ends: each waited for the alert the other held, the
+    database ended the load's transaction, and nothing said that FreeSDN was out."""
+    # Each try is a transaction of its own, as outside the tests.
+    monkeypatch.setattr(device_writes, "ledger_session_factory", lambda _db: left.factory())
+    async with left.factory() as page, left.factory() as load:
+        first = await page.get(Alert, left.alert)
+        kept = {"extra_metadata": {UNRECORDED_CHANGE_KEY: True}, "fired_at": datetime.now(UTC)}
+        same = ("organization_id", "site_id", "rule_id", "severity", "title", "source")
+        page.add(
+            Alert(
+                **{name: getattr(first, name) for name in same},
+                fingerprint=first.fingerprint,
+                message="the newer",
+                **kept,
+            )
+        )
+        first.status, first.extra_metadata = "resolved", {UNRECORDED_CHANGE_KEY: True}
+        await page.commit()
+        await page.scalar(select(Alert.id).where(Alert.id == left.alert).with_for_update())
+        lockout = load_cut_off(load, left.gateway, FILTER_HISTORY, LOAD_NOT_PUT_BACK, "out", [])
+        ending = await _waits_for(left, page, lockout)
+
+        await alerts_api.resolve_alert(left.alert, None, page, left.person)
+        await ending
+
+        found = await page.execute(
+            select(Alert)
+            .where(Alert.source == "opnsense_load", Alert.status == "firing")
+            .execution_options(populate_existing=True)
+        )
+        out = [alert for alert in found.scalars() if alert.message.startswith("out ")]
+        assert len(out) == 1 and UNRECORDED_CHANGE_KEY in out[0].extra_metadata

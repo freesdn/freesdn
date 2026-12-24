@@ -5,9 +5,11 @@ import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useSiteStore } from '@/stores/siteStore';
+import { forgetIncidentLists } from '@/lib/api/alertLists';
 import { correlationApi, usersApi, type CorrelationRule, type Incident, type IncidentEvent, type UserAccount } from '@/lib/api';
 import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
@@ -16,7 +18,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { TypeBadge } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -180,6 +182,9 @@ export default function IncidentsPage() {
     queryKey: ['incident-events', selectedIncident?.id, { siteId: selectedSiteId }],
     queryFn: async () => (await correlationApi.getIncidentEvents(selectedIncident!.id)).data,
     enabled: !!selectedIncident,
+    // Its list polls: the alerts of the open incident were kept for 5 minutes beside a count that went up.
+    staleTime: 0,
+    refetchInterval: 30_000,
   });
 
   // The server's own rule for every change here (correlation.py).
@@ -189,10 +194,13 @@ export default function IncidentsPage() {
   // The rules, and a run of them, cover the whole organization.
   const mayWriteRules = !useSiteLimited() && mayWrite;
 
+  const bulkRun = useBulkRun();
+  const setStatus = (chosen: Incident[], status: Incident['status']) => bulkRun(
+    chosen, (i) => i.title, (i) => correlationApi.updateIncident(i.id, { status }), () => forgetIncidentLists(queryClient));
   const updateIncidentMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Partial<Incident> }) =>
       correlationApi.updateIncident(id, data),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['incidents'] }),
+    onSuccess: () => forgetIncidentLists(queryClient),
     onError: errToast(t('IncidentsPage.errors.updateIncident')),
   });
 
@@ -231,7 +239,7 @@ export default function IncidentsPage() {
           + `+${r.incidents_created ?? 0} / ~${r.incidents_updated ?? 0} `
           + `${t('IncidentsPage.itemNames.incidents')}`,
       });
-      if (!vars?.dry_run) queryClient.invalidateQueries({ queryKey: ['incidents'] });
+      if (!vars?.dry_run) forgetIncidentLists(queryClient);
     },
     onError: errToast(t('IncidentsPage.errors.triggerCorrelation')),
   });
@@ -449,17 +457,11 @@ export default function IncidentsPage() {
 
   // ── Bulk handlers ──
   const handleBulkAcknowledge = () => {
-    selectedIncidents.forEach((i) => {
-      if (i.status === 'open') {
-        updateIncidentMutation.mutate({ id: i.id, data: { status: 'investigating' } });
-      }
-    });
+    void setStatus(selectedIncidents.filter((i) => i.status === 'open'), 'investigating');
     setSelectedIncidents([]);
   };
   const handleBulkClose = () => {
-    selectedIncidents.forEach((i) => {
-      updateIncidentMutation.mutate({ id: i.id, data: { status: 'closed' } });
-    });
+    void setStatus(selectedIncidents, 'closed');
     setSelectedIncidents([]);
   };
 
@@ -491,27 +493,17 @@ export default function IncidentsPage() {
   const handleBulkAssign = async () => {
     if (!assignUserId) return;
     const targets = [...selectedIncidents];
-    const results = await Promise.allSettled(
-      targets.map((i) =>
-        correlationApi.updateIncident(i.id, { assigned_to: assignUserId } as Partial<Incident>),
-      ),
+    await bulkRun(
+      targets, (i) => i.title, (i) => correlationApi.updateIncident(i.id, { assigned_to: assignUserId } as Partial<Incident>),
+      () => forgetIncidentLists(queryClient),
+      { title: t('IncidentsPage.actions.assign'), description: `${targets.length} ${t('IncidentsPage.itemNames.incidents')}` },
     );
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - ok;
-    queryClient.invalidateQueries({ queryKey: ['incidents'] });
-    // Summary composed from counts + existing item-name label (no new keys).
-    toast({
-      title: t('IncidentsPage.actions.assign'),
-      description: `${ok} / ${results.length} ${t('IncidentsPage.itemNames.incidents')}`
-        + (failed > 0 ? ` · ${failed} ${t('error', { ns: 'common' })}` : ''),
-      ...(failed > 0 ? { variant: 'destructive' as const } : {}),
-    });
     setShowAssignDialog(false);
     setAssignUserId('');
     setSelectedIncidents([]);
   };
 
-  if (incidentsQuery.isError && rulesQuery.isError) {
+  if (incidentsQuery.isLoadingError && rulesQuery.isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -520,6 +512,7 @@ export default function IncidentsPage() {
           description={t('IncidentsPage.header.description')}
         />
         <ErrorState
+          error={incidentsQuery.error}
           message={t('IncidentsPage.errors.loadFailed')}
           onRetry={() => {
             incidentsQuery.refetch();
@@ -592,7 +585,7 @@ export default function IncidentsPage() {
               className="w-full sm:w-auto"
             />
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('IncidentsPage.filters.allStatuses')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]"><SelectValue placeholder={t('IncidentsPage.filters.allStatuses')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('IncidentsPage.filters.allStatuses')}</SelectItem>
                 <SelectItem value="open">{t('IncidentsPage.status.open')}</SelectItem>
@@ -603,13 +596,14 @@ export default function IncidentsPage() {
               </SelectContent>
             </Select>
             <Select value={severityFilter} onValueChange={setSeverityFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('IncidentsPage.filters.allSeverities')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]"><SelectValue placeholder={t('IncidentsPage.filters.allSeverities')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('IncidentsPage.filters.allSeverities')}</SelectItem>
                 <SelectItem value="critical">{t('IncidentsPage.severity.critical')}</SelectItem>
                 <SelectItem value="high">{t('IncidentsPage.severity.high')}</SelectItem>
                 <SelectItem value="medium">{t('IncidentsPage.severity.medium')}</SelectItem>
                 <SelectItem value="low">{t('IncidentsPage.severity.low')}</SelectItem>
+                <SelectItem value="info">{t('IncidentsPage.severity.info')}</SelectItem>
               </SelectContent>
             </Select>
             {hasActiveFilters && (
@@ -622,8 +616,10 @@ export default function IncidentsPage() {
           <ListCapNote shown={allIncidents.length} total={incidentsQuery.data?.total} />
           {/* Inline per-tab error so a single failing query is honest about
               the failure instead of masking as an empty table. */}
-          {incidentsQuery.isError ? (
+          <StaleReadBanner show={incidentsQuery.isRefetchError} updatedAt={incidentsQuery.dataUpdatedAt} onRetry={() => void incidentsQuery.refetch()} className="mb-4" />
+          {incidentsQuery.isLoadingError ? (
             <ErrorState
+              error={incidentsQuery.error}
               message={t('IncidentsPage.errors.loadFailed')}
               onRetry={() => incidentsQuery.refetch()}
             />
@@ -653,8 +649,10 @@ export default function IncidentsPage() {
         </TabsContent>
 
         <TabsContent value="rules">
-          {rulesQuery.isError ? (
+          <StaleReadBanner show={rulesQuery.isRefetchError} updatedAt={rulesQuery.dataUpdatedAt} onRetry={() => void rulesQuery.refetch()} className="mb-4" />
+          {rulesQuery.isLoadingError ? (
             <ErrorState
+              error={rulesQuery.error}
               message={t('IncidentsPage.errors.loadFailed')}
               onRetry={() => rulesQuery.refetch()}
             />
@@ -714,6 +712,7 @@ export default function IncidentsPage() {
                 ) : incidentEventsQuery.isError && !incidentEventsQuery.data ? (
                   <ErrorState
                     variant="compact"
+                    error={incidentEventsQuery.error}
                     message={t('IncidentsPage.detail.linkedEventsFailed')}
                     onRetry={() => void incidentEventsQuery.refetch()}
                   />
@@ -830,6 +829,7 @@ export default function IncidentsPage() {
                         <SelectItem value="high">{t('IncidentsPage.severity.high')}</SelectItem>
                         <SelectItem value="medium">{t('IncidentsPage.severity.medium')}</SelectItem>
                         <SelectItem value="low">{t('IncidentsPage.severity.low')}</SelectItem>
+                        <SelectItem value="info">{t('IncidentsPage.severity.info')}</SelectItem>
                       </SelectContent>
                     </Select>
                     <FormMessage />

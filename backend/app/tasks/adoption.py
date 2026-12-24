@@ -84,7 +84,7 @@ async def _record_terminal_failure(job_id: str, error: str) -> None:
                 job = await session.get(AdoptionJob, _UUID(job_id), populate_existing=True)
                 if job is not None and job.device is not None:
                     why = reply_text(error or "Adoption failed")[:2000]
-                    mark_adoption_failed(session, job.device, job, why)
+                    await mark_adoption_failed(session, job.device, job, why)
             await session.commit()
     except Exception:
         # Best-effort: never let the bookkeeping write mask the real failure.
@@ -110,6 +110,11 @@ async def _execute_adoption(job_id: str) -> dict[str, Any]:
             await _record_terminal_failure(job_id, exception_text(exc))
             raise
 
+    if result.get("not_run"):
+        # The verdict is that of who has the job. A retry that was being stored at that
+        # moment was recorded as failed before it ran (E797).
+        return result
+
     # Rolled back the pipeline's partial work; now record the verdict, so the
     # job leaves the PENDING work queue instead of being re-dispatched forever.
     await _record_terminal_failure(job_id, str(result.get("error") or "Adoption failed"))
@@ -118,13 +123,19 @@ async def _execute_adoption(job_id: str) -> dict[str, Any]:
 
 @celery_app.task(name="adoption.retry_failed", soft_time_limit=120, time_limit=180)
 def retry_failed_adoptions() -> dict[str, Any]:
-    """Periodic: retry failed adoption jobs, and ask again after the devices that were
-    still adopting (up to max retries)."""
+    """Periodic: retry failed adoption jobs, ask again after the devices that were still
+    adopting (up to max retries), and start the jobs whose start was lost."""
     return asyncio.run(_retry_failed_adoptions())
 
 
 async def _retry_failed_adoptions() -> dict[str, Any]:
-    """Find failed and waiting adoption jobs and run them again."""
+    """Find failed and waiting adoption jobs and run them again.
+
+    One that is pending for this long was never started: the queue was away right after the
+    job had been stored. Until a discovery came to it, its device could not be adopted in any
+    way (E777). Or it was put back, as its controller was busy. When its start is only late,
+    it is there twice: the first of the two runs the job, and the other finds it not pending
+    any more."""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(AdoptionJob)
@@ -135,7 +146,9 @@ async def _retry_failed_adoptions() -> dict[str, Any]:
                         AdoptionJob.retry_count < MAX_RETRY_COUNT,
                     ),
                     and_(
-                        AdoptionJob.status == AdoptionJobStatus.ADOPTING,
+                        AdoptionJob.status.in_(
+                            (AdoptionJobStatus.PENDING, AdoptionJobStatus.ADOPTING)
+                        ),
                         AdoptionJob.updated_at < datetime.now(UTC) - _IDLE_AFTER,
                     ),
                 )
@@ -143,17 +156,21 @@ async def _retry_failed_adoptions() -> dict[str, Any]:
             .limit(100)
             .with_for_update(skip_locked=True)
         )
-        found = result.scalars().all()
+        jobs = result.scalars().all()
+        # No run was made or nothing was sent, so none is counted, and what a person asked
+        # for stays.
+        not_started = [j for j in jobs if j.status == AdoptionJobStatus.PENDING]
+        found = [j for j in jobs if j.status != AdoptionJobStatus.PENDING]
         # A job's last run ends it. One still "adopting" after that lost its worker.
         lost = [j for j in found if j.retry_count >= MAX_RETRY_COUNT]
         failed_jobs = [j for j in found if j.retry_count < MAX_RETRY_COUNT]
 
         retried = 0
         for job in failed_jobs:
-            if "adopt" in job.steps_completed and job.current_step == "adopt":
-                # At this step a run adopts the device again, whatever the controller says
-                # of it: only a person asks for that (``retry_job``).
-                job.current_step = "verify"
+            if job.current_step == "adopt":
+                # At this step a run takes it that a person asked for the adoption
+                # (``retry_job``), and adopts a device again that waits for one.
+                job.current_step = "verify" if "adopt" in job.steps_completed else "validate"
             job.status = AdoptionJobStatus.PENDING
             job.retry_count += 1
             job.error_message = None
@@ -172,10 +189,10 @@ async def _retry_failed_adoptions() -> dict[str, Any]:
             )
 
         # Dispatch retry tasks
-        for job in failed_jobs:
+        for job in (*not_started, *failed_jobs):
             execute_adoption.delay(str(job.id))
 
         return {
             "success": True,
-            "retried": retried,
+            "retried": retried + len(not_started),
         }

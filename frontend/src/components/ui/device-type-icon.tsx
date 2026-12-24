@@ -162,7 +162,7 @@ export function DeviceTypeIcon({
   const labelText = label ?? t(`DeviceTypeIcon.types.${meta.labelKey}`, { defaultValue: meta.label });
 
   if (bare) {
-    return <Icon className={cn(sizes.icon, tint.icon, className)} aria-label={labelText} />;
+    return <Icon className={cn(sizes.icon, 'flex-shrink-0', tint.icon, className)} aria-label={labelText} />;
   }
 
   return (

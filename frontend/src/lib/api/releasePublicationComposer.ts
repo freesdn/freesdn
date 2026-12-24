@@ -4,6 +4,7 @@
  * The caller must dispose on teardown and feed getIntent into retained-file
  * review. A calculated checksum never replaces server byte verification.
  */
+import { randomUuid } from '@/lib/uuid';
 import { useAuthStore } from '@/stores/authStore';
 import { beginReleaseOperationAction } from './releaseOperationTransport';
 import { decodeReleaseIntent, releaseIdentity } from './releaseOperationCodec';
@@ -30,8 +31,8 @@ export function captureReleasePublication(input: ReleasePublicationDraft) {
   try {
     // Never trust the TypeScript type at a JS/form boundary. Select only the
     // supported fields; the strict codec validates all scalar values/bounds.
-    const operationId = releaseIdentity(crypto.randomUUID());
-    const releaseId = releaseIdentity(crypto.randomUUID());
+    const operationId = releaseIdentity(randomUuid());
+    const releaseId = releaseIdentity(randomUuid());
     const base = { operation_id: operationId, release_id: releaseId, organization_id: input.organization_id,
       kind: 'publish', storage_kind: input.storage_kind,
       metadata: { version: input.version, platform: input.platform, agent_type: input.agent_type,

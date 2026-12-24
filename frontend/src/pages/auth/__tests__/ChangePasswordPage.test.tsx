@@ -8,6 +8,7 @@ import ChangePasswordPage from '@/pages/auth/ChangePasswordPage';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { fillIn, renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
 
 // Whole pages: the first render takes longer than 5 s on a busy machine.
 vi.setConfig({ testTimeout: 20_000 });
@@ -30,6 +31,14 @@ describe('ChangePasswordPage', () => {
     renderWithProviders(<ChangePasswordPage />);
     expect(screen.queryByText(/you are required/i)).not.toBeInTheDocument();
     expect(screen.getByText(/signs you out on every device/i)).toBeInTheDocument();
+  });
+
+  it('has no form for an account without a password here', () => {
+    useAuthStore.setState({ user: { ...makeUser(), has_local_password: false } });
+    renderWithProviders(<ChangePasswordPage />);
+    expect(screen.getByText(/this account has no password here/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/current password/i)).toBeNull();
+    useAuthStore.setState({ user: null });
   });
 
   it('goes to sign-in after the change', async () => {

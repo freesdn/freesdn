@@ -129,9 +129,7 @@ export function UniFiClientsTab({
     },
     onSuccess: (_data, vars) => {
       toast({
-        title: t('UniFiClientsTab.toast.staged.title', {
-          op: t(`UniFiClientsTab.ops.${vars.op}`),
-        }),
+        title: t('UniFiClientsTab.toast.staged.title'),
         description: vars.mac,
       });
       setConfirmAction(null);
@@ -198,13 +196,13 @@ export function UniFiClientsTab({
           <Label htmlFor="unifi-manual-mac" className="text-sm font-medium">
             {t('UniFiClientsTab.stageByMac.label')}
           </Label>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <CheckedInput check="mac"
               id="unifi-manual-mac"
               placeholder="aa:bb:cc:dd:ee:ff"
               value={manualMac}
               onChange={(e) => setManualMac(e.target.value)}
-              className="flex-1 font-mono text-sm"
+              className="min-w-48 flex-1 font-mono text-sm"
             />
             <Button
               size="sm"
@@ -336,13 +334,7 @@ export function UniFiClientsTab({
               })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiClientsTab.dialog.descriptionPrefix')}{' '}
-              <code className="font-mono">
-                unifi.clients.{confirmAction?.op}
-              </code>{' '}
-              {t('UniFiClientsTab.dialog.descriptionAgainst')}{' '}
-              <code className="font-mono">{confirmAction?.label}</code>
-              {t('UniFiClientsTab.dialog.descriptionSuffix')}
+              {t('UniFiClientsTab.dialog.body', { name: confirmAction?.label })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

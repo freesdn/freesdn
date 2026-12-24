@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_db
@@ -26,6 +27,7 @@ from app.schemas.correlation import (
     CorrelationRuleUpdate,
     CorrelationStatsResponse,
     CorrelationTriggerRequest,
+    EventPatternItem,
     IncidentCreate,
     IncidentEventResponse,
     IncidentListResponse,
@@ -36,6 +38,7 @@ from app.services.correlation import (
     EventCorrelationService,
     assert_can_access_incident,
     incidents_as_seen,
+    never_matched,
     publish_incident_event,
 )
 
@@ -77,6 +80,26 @@ async def get_correlation_stats(
 # ==========================================================================
 
 
+def _refuse_never_matched(event_patterns: list[dict[str, Any]]) -> None:
+    """422 for patterns no stored event matches: the rule was saved, shown as active and
+    never opened an incident (E965)."""
+    if (why := never_matched(event_patterns)) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"This rule would do nothing: {why}",
+        )
+
+
+def _same_patterns(stored: Any, sent: list[EventPatternItem]) -> bool:
+    """Whether ``sent`` are the patterns the rule has: the page sends them with every
+    edit, a new name too."""
+    try:
+        held = [EventPatternItem.model_validate(p).model_dump() for p in stored or []]
+    except ValidationError:
+        return False
+    return held == [p.model_dump() for p in sent]
+
+
 @router.get("/rules", response_model=CorrelationRuleListResponse)
 async def list_correlation_rules(
     rule_status: str | None = Query(None, alias="status"),
@@ -115,6 +138,7 @@ async def create_correlation_rule(
     data["notification_channels"] = channels_for_storage(data.get("notification_channels"), None)
     # Convert event patterns to dicts
     data["event_patterns"] = [p.model_dump() for p in body.event_patterns]
+    _refuse_never_matched(data["event_patterns"])
     rule = await service.create_rule(org_id, data, created_by=user.id)
     await db.commit()
     return rule
@@ -172,6 +196,10 @@ async def update_correlation_rule(
         data["event_patterns"] = [
             p.model_dump() if hasattr(p, "model_dump") else p for p in data["event_patterns"]
         ]
+        # Only patterns that change: a rule stored before with such a pattern can still
+        # be renamed or switched off.
+        if not _same_patterns(existing.event_patterns, body.event_patterns or []):
+            _refuse_never_matched(data["event_patterns"])
     rule = await service.update_rule(rule_id, data)
     if not rule:
         raise HTTPException(status_code=404, detail="Correlation rule not found")

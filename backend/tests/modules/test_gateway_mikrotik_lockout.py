@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -30,6 +30,7 @@ from sqlalchemy import func, select
 import app.core.runtime_flags as rf
 import app.services.adapter_mikrotik_reach as reach
 import app.services.adapter_mikrotik_vpn as vpn
+from app.adapters.exceptions import AdapterTimeoutError
 from app.adapters.mikrotik.adapter import MikroTikAdapter
 from app.core.crypto import encrypt_dict
 from app.core.dependencies import CurrentUser, get_current_active_user, get_current_user
@@ -54,10 +55,12 @@ from app.modules.gateway.tasks import distribution_tasks
 from app.modules.gateway.tasks.distribution_tasks import execute_distribution
 from tests.services.test_mikrotik_reach import (
     MGMT,
+    WEB,
     Router,
     _another_accept,
     _blocks_a_list,
     _by,
+    _by_the_real_client,
     _by_two_names,
     _drops_nothing_yet,
     _may_not_read,
@@ -171,7 +174,13 @@ async def page(
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield SimpleNamespace(
-            client=client, gw=gw, vlan=vlan, site=site, org=org, rules=f"/gateways/{gw.id}"
+            client=client,
+            gw=gw,
+            vlan=vlan,
+            site=site,
+            org=org,
+            rules=f"/gateways/{gw.id}",
+            role=brain,
         )
 
 
@@ -277,10 +286,12 @@ ASKED: dict[str, tuple[Call, Callable[[Router], None], list[str]]] = {
 async def test_the_page_asks_before_it_may_cut_freesdn_off(
     page: SimpleNamespace, router: _Box, name: str
 ) -> None:
-    """E529: nothing is sent until the same request comes with ``confirmed=true``."""
+    """E529: nothing is sent until the same request comes with ``confirmed=true``. OPNsense's
+    ``confirm_cut_off`` is no yes to it (E802)."""
     call, setup, sent = ASKED[name]
     setup(router)
     words = _question(await _send(page, call))
+    assert _question(await _send(page, call, confirm_cut_off="true")) == words
     assert words.startswith("This could cut FreeSDN off from the router edge: ")
     assert router.writes == []
 
@@ -310,6 +321,31 @@ async def test_the_page_counts_a_block_it_just_made(page: SimpleNamespace, route
     reply = await _send(page, ("DELETE", "/firewall-rules/*4", None), confirmed="true")
     assert "would cut FreeSDN off from the router" in reply.text, reply.text
     assert router.names() == sent
+
+
+@pytest.mark.parametrize(
+    ("fault", "status", "said"),
+    [
+        ("", "failed", "expects range of ip addresses"),
+        ("lost", "reconciliation_required", "outcome"),
+    ],
+)
+async def test_an_accept_rule_edited_on_the_page_does_not_stay_open(
+    page: SimpleNamespace, router: _Box, db_session: Any, fault: str, status: str, said: str
+) -> None:
+    """E753: the last step of the edit was refused (a mistyped source) or lost, and the rule
+    let in every port of tcp from then on."""
+    router.filter.append(dict(WEB))
+    _by_the_real_client(router, fault)
+    source = "203.0.113.9" if fault else "203.0.113.400"
+    edit = {"protocol": "icmp", "dest_port": "", "source_address": source}
+    reply = await _send(page, ("PUT", "/firewall-rules/*9", edit))
+    assert reply.status_code == 502, reply.text
+    assert said in reply.text, reply.text
+    assert router.filter[-1] == WEB
+    assert len(router.writes) == 1, "nothing was changed before it"
+    row = (await db_session.execute(select(AdapterPendingChange))).scalars().one()
+    assert row.status == status, row.failure_reason
 
 
 async def test_a_secret_in_the_reason_is_hidden_and_the_question_still_reads(
@@ -756,6 +792,130 @@ async def test_an_undo_asks_when_the_way_in_is_not_known(
     assert "delete_vlan_interface" in router.names()
 
 
+def _in_by_vlan_40(router: Router) -> None:
+    """FreeSDN comes in by the VLAN interface with the distribution's tag."""
+    router.vlans.append({".id": "*99", "name": "iot", "vlan-id": "40", "interface": "bridge"})
+    router.interfaces.append({".id": "*99", "name": "iot", "type": "vlan"})
+    _by(router, "iot")
+
+
+async def _an_entry_made(page: SimpleNamespace, router: _Box) -> dict[str, Any]:
+    """The router is a limb: the distribution made the entry of its bridge's VLAN table,
+    the bridge filters, and FreeSDN comes in by that VLAN since."""
+    page.role.role = NetworkRole.LIMB
+    record = (await _trigger(page)).json()
+    assert router.names() == ["add_bridge_vlan"], record
+    router.writes.clear()
+    router.bridges[0]["vlan-filtering"] = "true"
+    router.bridge_vlans = [
+        {".id": "*99", "bridge": "bridge", "vlan-ids": "40", "tagged": "bridge,ether3"}
+    ]
+    _in_by_vlan_40(router)
+    return dict(record)
+
+
+@pytest.mark.parametrize("confirmed", ["false", "true"])
+async def test_a_bridge_entry_freesdn_comes_in_by_is_not_undone(
+    page: SimpleNamespace, router: _Box, db_session: Any, confirmed: str
+) -> None:
+    """E687: the undo took the bridge's entry for the VLAN FreeSDN comes in by once that was
+    confirmed; its staged delete is refused."""
+    record = await _an_entry_made(page, router)
+    url = f"/distribution/{record['id']}/rollback"
+    reply = await page.client.post(url, params={"confirmed": confirmed})
+    assert reply.status_code == 400, reply.text
+    assert (
+        "edge: FreeSDN at 198.51.100.7 reaches this router by the bridge bridge, VLAN 40, and "
+        "this entry (VLAN 40) is what lets that VLAN in there: deleting it would cut FreeSDN "
+        "off from the router"
+    ) in reply.text
+    assert router.writes == [] and await _records(db_session) == 1
+
+
+def _a_port_is_in_it(router: Router) -> None:
+    """The router keeps an entry of its own for the PVID of a port."""
+    router.ports[0]["pvid"] = "40"
+
+
+def _made_anew_by_hand(router: Router) -> None:
+    router.bridge_vlans[0][".id"] = "*98"
+
+
+@pytest.mark.parametrize(
+    ("setup", "sent"),
+    [
+        (_a_port_is_in_it, ["delete_bridge_vlan"]),
+        (_may_not_read, ["delete_bridge_vlan"]),
+        # The adapter finds it gone, and leaves the other one.
+        (_made_anew_by_hand, []),
+    ],
+)
+async def test_an_undo_asks_about_an_entry_freesdn_may_come_in_by(
+    page: SimpleNamespace, router: _Box, setup: Callable[[Router], None], sent: list[str]
+) -> None:
+    """E687: only a sure end is refused."""
+    record = await _an_entry_made(page, router)
+    setup(router)
+    url = f"/distribution/{record['id']}/rollback"
+    assert "the bridge bridge" in _question(await page.client.post(url))
+    assert router.writes == []
+
+    reply = await page.client.post(url, params={"confirmed": "true"})
+    assert reply.status_code == 200, reply.text
+    assert router.names() == sent
+
+
+async def test_an_undo_without_the_entry_s_id_is_left_to_the_operator_as_before(
+    page: SimpleNamespace, router: _Box, db_session: Any
+) -> None:
+    """E687: a run that recorded no id of the entry it made. Its undo never got to the
+    question, and one that does without an id is asked about, not refused."""
+    record = await _an_entry_made(page, router)
+    row = await db_session.get(DistributionRecord, UUID(record["id"]))
+    row.step_results = [{k: v for k, v in r.items() if k != "entry"} for r in row.step_results]
+    await db_session.commit()
+    reply = await page.client.post(f"/distribution/{record['id']}/rollback")
+    assert reply.status_code == 400, reply.text
+    assert "did not name the bridge VLAN entry it made" in reply.text
+    assert "remove it there" in reply.text
+    assert router.writes == []
+
+    service, params = DistributionService(db_session), {"vlan_id": 40, "bridge": "bridge"}
+    [doubt] = await service._may_cut_off(router, page.gw, "delete_vlan", params, confirmed=False)
+    assert "by the bridge bridge, VLAN 40, and this entry is for VLAN 40 there" in doubt
+    assert await service._may_cut_off(router, page.gw, "delete_vlan", params, confirmed=True) == []
+
+
+@pytest.mark.parametrize("role", [NetworkRole.BRAIN, NetworkRole.LIMB])
+async def test_a_confirmed_undo_is_refused_while_a_read_fails(
+    page: SimpleNamespace,
+    router: _Box,
+    db_session: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    role: NetworkRole,
+) -> None:
+    """E692: the router did not answer what tells that FreeSDN comes in by the VLAN
+    interface, or the bridge's entry, that the undo takes away."""
+    if role == NetworkRole.LIMB:
+        record = await _an_entry_made(page, router)
+    else:
+        record = (await _trigger(page)).json()
+        router.writes.clear()
+        _in_by_vlan_40(router)
+
+    async def silent() -> Any:
+        raise AdapterTimeoutError("no answer from 192.0.2.1") from httpx.ReadTimeout("")
+
+    monkeypatch.setattr(router, "get_active_sessions", silent, raising=False)
+    url = f"/distribution/{record['id']}/rollback"
+    _question(await page.client.post(url))
+    reply = await page.client.post(url, params={"confirmed": "true"})
+    assert reply.status_code == 400, reply.text
+    assert "so it cannot rule out that this surely cuts it off" in reply.text
+    assert "Nothing was changed; try again" in reply.text
+    assert router.writes == [] and await _records(db_session) == 1
+
+
 async def test_an_undo_asks_about_the_list_a_rule_may_let_freesdn_in_by(
     page: SimpleNamespace, router: _Box
 ) -> None:
@@ -776,3 +936,36 @@ async def test_an_undo_asks_about_the_list_a_rule_may_let_freesdn_in_by(
     reply = await page.client.post(url, params={"confirmed": "true"})
     assert reply.status_code == 200, reply.text
     assert "delete_firewall_address_list" in router.names()
+
+
+async def _recorded(db: Any) -> list[tuple[str, Any]]:
+    """The status of every write in the ledger, and what it says was confirmed."""
+    rows = (await db.execute(select(AdapterPendingChange))).scalars()
+    return [(row.status, row.payload.get("confirmed")) for row in rows]
+
+
+async def test_the_answer_is_in_the_record_of_a_rule_change(
+    page: SimpleNamespace, router: _Box, db_session: Any
+) -> None:
+    """E728: that a person had confirmed it was in no record, so it read as if nobody had
+    been asked."""
+    off = ("POST", "/firewall-rules/*4/toggle?enabled=false", None)
+    _question(await _send(page, off))
+    assert await _recorded(db_session) == [("failed", None)]
+    reply = await _send(page, off, confirmed="true")
+    assert reply.is_success, reply.text
+    assert sorted(await _recorded(db_session)) == [("applied", True), ("failed", None)]
+
+
+@pytest.mark.parametrize("confirmed", [True, None])
+async def test_the_answer_is_in_the_record_of_each_step_of_a_distribution(
+    page: SimpleNamespace, router: _Box, db_session: Any, confirmed: bool | None
+) -> None:
+    """E728: the same for a VLAN distribution; one nobody was asked about says nothing."""
+    if confirmed:
+        page.vlan.subnet, page.vlan.gateway_ip = "198.51.100.0/24", "198.51.100.1"
+        await db_session.commit()
+        _question(await _trigger(page))
+    reply = await _trigger(page, **({"confirmed": "true"} if confirmed else {}))
+    assert reply.status_code == 201 and reply.json()["status"] == "completed", reply.text
+    assert set(await _recorded(db_session)) == {("applied", confirmed)}

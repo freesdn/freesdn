@@ -369,6 +369,7 @@
       "summary_other": "Layout: {{layout}} · {{count}} cameras"
     },
     "sidebar": {
+      "editGroupAria": "Edit group {{name}}",
       "groups": "Groups",
       "allCameras": "All cameras",
       "newGroup": "New group",
@@ -546,7 +547,6 @@
       "scheduleApplied_one": "Schedule applied to {{count}} camera",
       "scheduleApplied_other": "Schedule applied to {{count}} cameras",
       "applyScheduleFailed": "Failed to apply schedule",
-      "groupMembersUnknown": "The group's cameras could not be read, so nothing was added.",
       "scheduleAppliedPartial": "Schedule applied to {{succeeded}} of {{total}} cameras, {{failed}} failed",
       "scheduleAppliedPartial_one": "Schedule applied to {{succeeded}} of {{total}} camera, {{failed}} failed"
     },
@@ -711,6 +711,7 @@
       "delete": "Delete NVR \"{{name}}\"? This cannot be undone."
     },
     "toasts": {
+      "takenOver": "New cameras on the channels of deleted ones have the same access as those had. Access rights: {{grants}}, groups: {{groups}}.",
       "syncSuccess": "NVR synced successfully",
       "syncFailed": "NVR sync failed",
       "deleteFailed": "Failed to delete NVR",
@@ -832,6 +833,7 @@
       }
     },
     "channels": {
+      "lastSynced": "This recorder does not report a live channel status. The cards show the status of the last sync.",
       "empty": "No channels found. Try syncing the NVR.",
       "syncNow": "Sync now",
       "chShort": "CH {{n}}",
@@ -864,6 +866,7 @@
       "actionOpenDetail": "Open channel detail"
     },
     "storage": {
+      "notOffered": "This recorder does not offer storage information.",
       "realtimeTitle": "Real-time storage & health",
       "disksDetected_one": "{{count}} disk detected",
       "disksDetected_other": "{{count}} disks detected",
@@ -1313,7 +1316,7 @@
   },
   "RegionEditDialog": {
     "lineDesc": "Click two points on the image to place the tripwire line.",
-    "polygonDesc": "Click to add points and drag to adjust. At least 3 points form the zone.",
+    "polygonDesc": "Click to add points and drag to adjust. Points needed: {{n}} or more.",
     "loadingSnapshot": "Loading camera snapshot…",
     "snapshotFailed": "The camera snapshot could not be loaded. You can still draw the region; it is placed by position in the frame.",
     "cancel": "Cancel",

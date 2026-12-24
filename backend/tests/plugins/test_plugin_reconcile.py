@@ -122,6 +122,9 @@ class _Loader:
     def forget_code(self, plugin_id: str) -> None:
         self.forgotten.add(plugin_id)
 
+    async def undo_interrupted_updates(self, _db: Any) -> None:
+        raise BlockingIOError  # the update of ``world.moving`` runs elsewhere
+
     def reload_code(
         self, plugin_id: str, version: str, plugin_dir: str
     ) -> list[tuple[UUID, Any]]:
@@ -854,34 +857,28 @@ async def _until_no_hook_runs() -> None:
     raise AssertionError("a hook still runs")
 
 
-async def test_two_hooks_of_one_plugin_and_organization_count_as_two(
+async def test_an_on_stop_that_stalls_holds_back_no_start(
     db_session, world, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A slow on_stop still ran when an enable here started a replacement for the same
-    plugin and organization; turned off on another worker, the replacement's slow stop
-    took the first one's place in the map the cap counted. Two stalled hooks read as one,
-    and the pass started more (High)."""
+    """A stalled on_stop went on by itself and counted as a slow hook, each with its own
+    database connection: a few of them, and this worker started no plugin at all. It has
+    the time a disable gives it, is cancelled then, and counts for nothing."""
     monkeypatch.setattr(reconcile, "STEP_SECONDS", 0.05, raising=False)
-    monkeypatch.setattr(reconcile, "MAX_SLOW_HOOKS", 2, raising=False)
-    loader = _SlowStopLoader(active=[(world.on, world.a), (world.on, world.b)], loaded={world.on})
+    monkeypatch.setattr(reconcile, "STOP_HOOK_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(reconcile, "MAX_SLOW_HOOKS", 1, raising=False)
+    loader = _SlowStopLoader(active=[(world.on, world.b)], loaded={world.on})
     loader.failing.add(world.bad)
     loader.slow_stops.add((world.on, world.b))
-    # B turned the plugin off: its runtime is stopped here, and the on_stop stalls.
-    await asyncio.wait_for(reconcile_plugins(db_session, None, loader), 5)
-    assert (world.on, world.b) in reconcile._slow
-
-    # An enable here started a replacement for B meanwhile, and A's runtime has gone:
-    # the next pass stops the replacement (its on_stop stalls too) and owes A a start.
-    loader.active[(world.on, world.b)] = object()
-    loader.active.pop((world.on, world.a))
-    await asyncio.wait_for(reconcile_plugins(db_session, None, loader), 5)
-
-    assert len(reconcile._running) == 2
-    assert (world.on, world.a) not in loader.start_calls
-
-    loader.release_stops.set()
-    await _until_no_hook_runs()
-    assert reconcile._slow == {}
+    # B turned the plugin off: its runtime is stopped here, and the on_stop stalls. A is
+    # owed a start in the same pass.
+    try:
+        await asyncio.wait_for(reconcile_plugins(db_session, None, loader), 5)
+        assert (world.on, world.b) in loader.stopped
+        assert (world.on, world.a) in loader.started
+        assert reconcile._running == set() and reconcile._slow == {}
+    finally:
+        loader.release_stops.set()
+        await _until_no_hook_runs()
 
 
 async def test_the_reconciler_cancels_every_hook_still_running_when_it_stops(

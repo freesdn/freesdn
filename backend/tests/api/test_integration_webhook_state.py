@@ -22,6 +22,7 @@ from app.models import UserRole
 from app.models.core import Organization
 from app.models.integrations import Integration
 from app.models.webhooks import Webhook
+from app.schemas.webhooks import WebhookUpdate
 
 
 @pytest_asyncio.fixture
@@ -121,3 +122,27 @@ async def test_an_integration_says_whether_its_webhook_sends(db_session, user):
     assert await shown() == {False}
     await integrations.enable_integration(row.id, session=db_session, user=user)
     assert await shown() == {True}
+
+
+async def test_an_integration_shows_the_events_its_webhook_sends(db_session, user):
+    """E1216: events changed on the Webhooks page were sent, and the integration went on
+    showing the ones it was made with; saving its form then put those back."""
+    row = await _integration(db_session, user)
+    data = WebhookUpdate(event_types=["device.status.changed"])
+
+    await webhooks.update_webhook(row.webhook_id, data, session=db_session, user=user)
+
+    one = await integrations.get_integration(row.id, session=db_session, user=user)
+    every = await integrations.list_integrations(
+        page=1, per_page=20, integration_type=None, session=db_session, user=user
+    )
+    assert one["event_subscriptions"] == ["device.status.changed"]
+    assert [i["event_subscriptions"] for i in every["items"]] == [["device.status.changed"]]
+
+    changed = await integrations.update_integration(
+        row.id,
+        integrations.IntegrationUpdate(event_subscriptions=["alert.fired"]),
+        session=db_session,
+        user=user,
+    )
+    assert changed["event_subscriptions"] == ["alert.fired"]

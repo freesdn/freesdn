@@ -23,6 +23,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.core.redaction import SETTINGS_MARK
 from app.services.adapter_base import GatewayServiceBase
 
 _APPLY: dict[tuple[str, str], str] = {
@@ -137,7 +138,7 @@ def _scrub(value: Any, _depth: int = 0) -> Any:
     if isinstance(value, dict):
         return {
             k: (
-                "***redacted***"
+                SETTINGS_MARK
                 if isinstance(k, str) and k.lower() in _SENSITIVE_KEYS
                 else _scrub(v, _depth + 1)
             )

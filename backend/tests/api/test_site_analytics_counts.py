@@ -97,3 +97,27 @@ async def test_the_comparison_counts_phones(db_session):
 
     row = next(s for s in out["sites"] if s["site_id"] == str(site.id))
     assert (row["devices"]["total"], row["devices"]["phones"]) == (2, 1)
+
+
+async def test_the_network_overview_tells_wired_from_wireless(db_session, no_logdb):
+    """Every client was called wireless, those on a switch port too."""
+    org, site = await _site(db_session)
+    switch = _device(site, "switch", "switch")
+    db_session.add(switch)
+    await db_session.flush()
+    for mac, seen in {
+        "AA:00:00:00:00:11": {"ssid": "Office"},
+        "AA:00:00:00:00:12": {},
+        "AA:00:00:00:00:13": {},
+        "AA:00:00:00:00:14": {"ssid": "Office", "is_online": False},
+    }.items():
+        db_session.add(
+            DeviceClient(device_id=switch.id, mac_address=mac, **{"is_online": True, **seen})
+        )
+    await db_session.flush()
+
+    out = await ep.get_network_overview(
+        site.id, session=db_session, logdb=None, user=_admin(org.id)
+    )
+
+    assert (out.total_clients, out.wired_clients, out.wireless_clients) == (3, 2, 1)

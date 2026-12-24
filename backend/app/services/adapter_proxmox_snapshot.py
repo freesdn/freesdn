@@ -183,7 +183,8 @@ class GatewayProxmoxSnapshotService(GatewayServiceBase):
                         raise confirmation_required(
                             f"{c.feature} is irreversible (removes the only "
                             "restore path for this snapshot); re-apply with confirmed=true "
-                            "(the Pending-Changes drawer's typed-APPLY step)"
+                            "(the Pending-Changes drawer's typed-APPLY step)",
+                            confirm_with="confirmed",
                         )
                     return await method(node, vmid, snapname, vm_type, force=True)
                 if f == "proxmox.snapshot.rollback":

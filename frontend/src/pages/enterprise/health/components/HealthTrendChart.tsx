@@ -60,7 +60,7 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
   const [range, setRange] = useRememberedState<RangeKey>('healthTrendRange', '7d');
 
   // Fetch daily snapshots from API
-  const { data: dailySnapshots, isLoading, isError, refetch } = useQuery<HealthDailySnapshotResponse[]>({
+  const { data: dailySnapshots, isLoading, isError, error: failure, refetch } = useQuery<HealthDailySnapshotResponse[]>({
     queryKey: ['health', 'history', range, siteId],
     queryFn: () =>
       enterpriseApi.getHealthHistory({ range, site_id: siteId }).then((r) => r.data),
@@ -95,7 +95,7 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
         {isLoading ? (
           <Skeleton className="h-48" />
         ) : isError && !dailySnapshots ? (
-          <ErrorState variant="compact" message={t('HealthTrendChart.failed')} onRetry={() => void refetch()} />
+          <ErrorState variant="compact" error={failure} message={t('HealthTrendChart.failed')} onRetry={() => void refetch()} />
         ) : !hasData ? (
           <div className="flex items-center justify-center h-48 text-sm text-muted-foreground">
             {t('HealthTrendChart.empty')}

@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 import SwitchesPage from '../SwitchesPage';
-import { fakeSwitchApi, refused, type Routes } from './fakeSwitchApi';
+import { fakeSwitchApi, refused, SWITCH, type Routes } from './fakeSwitchApi';
 
 const oldAdapter = api.defaults.adapter;
 afterEach(() => {
@@ -23,7 +23,7 @@ afterEach(() => {
 const SW = '/switches/sw-1';
 function open(tab: string, routes: Routes = {}) {
   fakeSwitchApi(routes);
-  renderWithProviders(<SwitchesPage />, { initialPath: `${SW}/${tab}`, routePath: '/switches/:deviceId/:tab' });
+  return renderWithProviders(<SwitchesPage />, { initialPath: `${SW}/${tab}`, routePath: '/switches/:deviceId/:tab' });
 }
 
 const CONFIG: Routes = {
@@ -86,6 +86,16 @@ describe('switch tabs', { timeout: 20_000 }, () => {
     open(tab, { [path]: refused(502, 'Controller error') });
     expect(await screen.findByText('Controller error')).toBeInTheDocument();
     expect(screen.queryByText(empty)).toBeNull();
+  });
+
+  it('shows the name the opened switch has now, not the one it was opened with', async () => {
+    let name = 'Core';
+    const { queryClient } = open('overview', { '/switches': () => ({ data: { items: [{ ...SWITCH, name }], total: 1 } }) });
+    expect((await screen.findAllByText('Core')).length).toBeGreaterThan(0);
+    name = 'Core renamed';
+    await queryClient.invalidateQueries({ queryKey: ['switches'] });
+    expect((await screen.findAllByText('Core renamed')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.queryByText('Core')).toBeNull());
   });
 
   it('says that a control is not supported only when the capabilities were read', async () => {

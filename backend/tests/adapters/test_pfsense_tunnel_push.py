@@ -81,6 +81,18 @@ class _Box(FakePfSense):
                 return 200, {k: v for k, v in made.items() if k != "privatekey"} | {
                     "id": len(items) - 1
                 }
+            if (method, path) == ("PATCH", f"/vpn/wireguard/{single}"):
+                # pfREST refuses an empty endpoint or port and ignores a none for them.
+                row = items[int(body.pop("id"))]
+                if "" in (body.get("endpoint"), body.get("port")):
+                    return 400, []
+                kept = [k for k in ("endpoint", "port") if body.get(k, "") is None]
+                row.update({k: v for k, v in body.items() if k not in kept})
+                if "privatekey" in body:
+                    row["publickey"] = wireguard_public_key(body["privatekey"])
+                return 200, {k: v for k, v in row.items() if k != "privatekey"} | {
+                    "id": items.index(row)
+                }
             if (method, path) == ("DELETE", f"/vpn/wireguard/{single}"):
                 return 200, items.pop(int(params["id"]))
         return super()._route(method, path, params, body)
@@ -157,17 +169,19 @@ async def test_remove_takes_away_only_what_the_push_made(writes_on: None) -> Non
     assert box.applied == 2
 
 
-async def test_a_push_replaces_the_side_pushed_before(writes_on: None) -> None:
-    """generate-keys makes new keys (or a push is retried): the side an earlier push
-    made goes first, or a second tunnel would hold the same listen port."""
+async def test_a_push_replaces_a_peer_left_without_its_tunnel(writes_on: None) -> None:
+    """pfSense keeps a deleted tunnel's peers and gives them to the next tunnel made under
+    its device name: one an earlier push left goes first. A side that is there whole is
+    changed in place (test_firewall_tunnel_in_place.py)."""
     box = _Box()
     box.tunnels.append({"name": "tun_wg0", "descr": "the operator's own", "listenport": "51820"})
     adapter = make_adapter(box)
     assert (await adapter.push_vpn_config("aa:bb", _side())).success
+    box.tunnels.pop()
     side = _side()  # new keys
     result = await adapter.push_vpn_config("aa:bb", side)
     assert result.success, result.error
-    assert result.data["replaced"] == ["wg_peer:tun_wg1", "wg_tunnel:tun_wg1"]
+    assert result.data["replaced"] == ["wg_peer:tun_wg1"]
     assert "replacing the side pushed before" in result.message
     assert [t["descr"] for t in box.tunnels] == ["the operator's own", NAME]
     assert box.tunnels[1]["privatekey"] == side["private_key"]
@@ -189,6 +203,7 @@ async def test_a_refused_replacement_says_the_side_before_is_gone(writes_on: Non
     box = _Box()
     adapter = make_adapter(box)
     assert (await adapter.push_vpn_config("aa:bb", _side())).success
+    box.tunnels.clear()  # deleted by hand; its peer stays
     box.refuse_peer = True
     result = await adapter.push_vpn_config("aa:bb", _side())
     assert not result.success
@@ -322,8 +337,8 @@ LAB_PORT = 51896
 async def test_a_tunnel_side_on_the_lab_pfsense_replays() -> None:
     """One side pushed to the lab pfSense 2.8.1 (pfREST 2.11.1, ``pfSense-pkg-WireGuard``)
     with WireGuard switched on, read back through the gateway page's reads (the tunnel
-    up with its peer, the peer in the live status), pushed again with new keys (the
-    first push's side replaced: one tunnel by the name), removed by its mark, and
+    up with its peer, the peer in the live status), pushed again with new keys (the same
+    tunnel and peer, changed in place), removed by its mark, and
     WireGuard switched back off. TEST-NET-2 networks and endpoint, a listen port no WAN
     rule lets in; the key pairs are new on every run and the private keys are stored
     redacted."""
@@ -414,10 +429,8 @@ async def test_a_tunnel_side_on_the_lab_pfsense_replays() -> None:
         0,
         "offline",
     )
-    assert again.data["replaced"] == [
-        f"wg_peer:{pushed.data['tunnel']}",
-        f"wg_tunnel:{pushed.data['tunnel']}",
-    ]
+    assert again.data["replaced"] == []
+    assert again.data["tunnel"] == pushed.data["tunnel"]
     assert [r["name"] for r in named] == [again.data["tunnel"]]
     assert removed.data["removed"] == [
         f"wg_peer:{again.data['tunnel']}",

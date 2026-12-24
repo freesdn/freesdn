@@ -121,9 +121,10 @@
       "insecureTlsWarning": "La verificación del certificado está desactivada. No se comprobará la identidad de la puerta de enlace, lo que expone las credenciales a la interceptación. Utiliza preferiblemente un certificado de confianza o instala la CA del dispositivo en el almacén de confianza del backend."
     },
     "vendorFilter": {
-      "all": "Todos los proveedores"
+      "all": "Todos los fabricantes"
     },
     "stats": {
+      "syncFailed": "{{count}} con error",
       "gateways": "Puertas de enlace",
       "online": "En línea",
       "offline": "Desconectados",
@@ -367,7 +368,7 @@
       "description": "Prepara un cambio en RouterOS /ip/firewall/nat."
     },
     "deleteDialog": {
-      "title": "Preparar eliminación · {{kind}}?",
+      "title": "¿Preparar eliminación · {{kind}}?",
       "description": "Revisa el alcance de la regla a continuación antes de confirmar. Esto prepara una eliminación; el cambio se aplica mediante el panel de Cambios pendientes."
     },
     "drag": {
@@ -957,6 +958,7 @@
     }
   },
   "MikroTikDnsTab": {
+    "pattern": "Patrón (regexp)",
     "loading": "Cargando DNS de RouterOS…",
     "entryFallback": "entrada",
     "yes": "Sí",
@@ -997,6 +999,8 @@
       "emptyDescription": "Sin entradas en caché: RouterOS no ha resuelto nada recientemente."
     },
     "dialog": {
+      "patternLabel": "Patrón (regexp), no se cambia aquí",
+      "valueKept": "Este formulario no tiene un campo para este tipo. Su valor queda como está: {{value}}",
       "editTitle": "Editar entrada DNS estática",
       "addTitle": "Agregar entrada DNS estática",
       "description": "Prepara un cambio en /ip/dns/static de RouterOS.",
@@ -1160,7 +1164,7 @@
     "empty": "No hay dispositivos adoptados en este controlador. Usa el formulario \"Preparar por MAC\" de arriba para preparar acciones sobre un dispositivo específico.",
     "subtitle": {
       "sitePrefix": "Sitio:",
-      "body": "· Prepara reinicio / desactivación / PoE. Reinicio y desactivación son catastróficos: se requiere APPLY escrito + site_admin."
+      "body": "· Prepara un reinicio, una desactivación o un cambio de PoE. Aplicar un reinicio o una desactivación pide escribir APPLY y necesita un administrador de sitio."
     },
     "stageByMac": {
       "label": "Preparar por MAC"
@@ -1185,7 +1189,7 @@
       "unknown": "Error desconocido"
     },
     "toast": {
-      "staged": "Acción {{kind}} preparada para el dispositivo",
+      "staged": "Cambio del dispositivo preparado",
       "stageFailed": "Error al preparar el cambio"
     },
     "operations": {
@@ -1196,13 +1200,8 @@
     },
     "dialog": {
       "title": "¿Preparar {{operation}}?",
-      "bodyPrefix": "Preparar",
-      "bodyAgainst": "sobre",
-      "bodySuffix": "?",
-      "catastrophicPrefix": "Este es un cambio",
-      "catastrophicWord": "catastrófico",
-      "catastrophicMid": ": el panel requerirá escribir",
-      "catastrophicSuffix": "al momento de aplicar y el operador debe tener el rol site_admin."
+      "body": "Esto añade el cambio de {{name}} a Cambios pendientes. No pasa nada en el dispositivo hasta que se aplique allí.",
+      "typed": "Al aplicarlo hay que escribir APPLY y se necesita un administrador de sitio."
     }
   },
   "GatewayOverviewTab": {
@@ -1224,7 +1223,7 @@
     "gatewayInfo": {
       "title": "Información de la puerta de enlace",
       "name": "Nombre",
-      "vendor": "Proveedor",
+      "vendor": "Fabricante",
       "host": "Host",
       "sslVerify": "Verificación de TLS",
       "hostname": "Nombre de host",
@@ -1576,11 +1575,12 @@
       "noCertificatesPfsense": "El firewall no tiene ningún certificado firmado por una autoridad de certificación. Crea uno en System > Certificates en pfSense y vuelve aquí.",
       "certificatesFailed": "No se pudieron leer los certificados del firewall. Cierra este diálogo y vuelve a intentarlo.",
       "titleEdit": "Editar instancia de OpenVPN",
-      "descriptionEdit": "Cambia la instancia tal como la guarda el cortafuegos. Un servidor sigue siendo un servidor.",
+      "descriptionEdit": "Cambia la instancia tal como la guarda el firewall. Un servidor sigue siendo un servidor.",
       "updated": "Instancia de OpenVPN actualizada",
       "keepCertificate": "Mantener el certificado actual"
     },
     "staticRoute": {
+      "gatewayHint": "El nombre de una de las puertas de enlace de este firewall",
       "title": "Nueva ruta estática",
       "description": "Agregar una ruta configurada manualmente.",
       "created": "Ruta estática creada",
@@ -1594,7 +1594,7 @@
       "description": "Tubería limitadora de ancho de banda.",
       "created": "Tubería de modelado creada",
       "titleEdit": "Editar canal del limitador",
-      "descriptionEdit": "Cambia el canal tal como lo guarda el cortafuegos.",
+      "descriptionEdit": "Cambia el canal tal como lo guarda el firewall.",
       "updated": "Canal del limitador actualizado"
     },
     "shaperQueue": {
@@ -1602,7 +1602,7 @@
       "description": "Reparte el ancho de banda de una tubería por peso.",
       "created": "Cola de modelado creada",
       "titleEdit": "Editar cola del limitador",
-      "descriptionEdit": "Cambia la cola tal como la guarda el cortafuegos.",
+      "descriptionEdit": "Cambia la cola tal como la guarda el firewall.",
       "updated": "Cola del limitador actualizada"
     },
     "shaperRule": {
@@ -1610,7 +1610,7 @@
       "description": "Envía el tráfico que coincide a una tubería o cola.",
       "created": "Regla de modelado creada",
       "titleEdit": "Editar regla del limitador",
-      "descriptionEdit": "Cambia la regla tal como la guarda el cortafuegos.",
+      "descriptionEdit": "Cambia la regla tal como la guarda el firewall.",
       "updated": "Regla del limitador actualizada"
     },
     "ids": {
@@ -1748,13 +1748,14 @@
     },
     "deleteDialog": {
       "title": "¿Preparar eliminación?",
-      "descriptionBefore": "Esto prepara una eliminación para",
-      "descriptionAfter": "Aplica desde el panel de Cambios pendientes."
+      "descriptionBefore": "Esto prepara la eliminación de",
+      "descriptionAfter": "Aplícala desde el panel de Cambios pendientes."
     }
   },
   "MikroTikDhcpTab": {
     "loading": "Cargando DHCP de RouterOS…",
     "common": {
+      "after": "Tras {{time}}",
       "yes": "Sí",
       "no": "No"
     },
@@ -2519,11 +2520,7 @@
       "title": "¿Preparar creación de VLAN?",
       "updateTitle": "¿Preparar actualización?",
       "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "forVlan": "para la VLAN",
-      "subnetLabel": "Subred:",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "subnetLabel": "Subred:"
     },
     "toast": {
       "staged": {
@@ -2575,8 +2572,6 @@
       "rotatePskTitle": "¿Rotar PSK?",
       "enableTitle": "¿Activar WLAN?",
       "disableTitle": "¿Desactivar WLAN?",
-      "stagePrefix": "Preparar",
-      "against": "sobre",
       "pskNote": "El nuevo PSK se envía por el mismo canal cifrado y se enmascara en la vista previa del panel."
     }
   },
@@ -2922,6 +2917,8 @@
       "confirmSuffix": "?"
     },
     "v3Dialog": {
+      "addressesEmptied": "Para permitir todas las direcciones, escribe 0.0.0.0/0.",
+      "noEncryption": "Ninguno (sin cifrar)",
       "editTitle": "Editar usuario SNMPv3",
       "addTitle": "Agregar usuario SNMPv3",
       "description": "Las contraseñas son de solo escritura. Al editar, deja los campos de contraseña vacíos para conservar los valores existentes; escribe un nuevo valor para rotarla.",
@@ -3576,15 +3573,13 @@
     "blocked": "bloqueado",
     "dialog": {
       "title": "¿Preparar {{op}}?",
-      "descriptionPrefix": "Preparar",
-      "descriptionAgainst": "contra",
-      "descriptionSuffix": "? El cambio se aplica mediante el panel de Cambios pendientes.",
+      "body": "Esto añade el cambio de {{name}} a Cambios pendientes. No le pasa nada al cliente hasta que se aplique allí.",
       "cancel": "Cancelar",
       "confirm": "Preparar {{op}}"
     },
     "toast": {
       "staged": {
-        "title": "Cliente {{op}} preparado"
+        "title": "Cambio del cliente preparado"
       },
       "stageFailed": {
         "title": "No se pudo preparar el cambio"
@@ -3596,11 +3591,11 @@
     }
   },
   "UniFiFirewallTab": {
-    "title": "Cortafuegos UniFi",
+    "title": "Firewall UniFi",
     "siteLabel": "Sitio:",
-    "description": "Prepara la creación/eliminación de políticas basadas en zonas, zonas, NAT, grupos y reglas clásicas. La matriz de zonas es de solo lectura. Los cambios aparecen en el panel de Cambios Pendientes hasta que se aplican.",
+    "description": "Prepara la creación/eliminación de políticas basadas en zonas, zonas, NAT, grupos y reglas clásicas. La matriz de zonas es de solo lectura. Los cambios aparecen en el panel de Cambios pendientes hasta que se aplican.",
     "loading": "Cargando…",
-    "loadError": "No se pudo cargar la configuración del cortafuegos:",
+    "loadError": "No se pudo cargar la configuración del firewall:",
     "unknownError": "Error desconocido",
     "unnamed": "(sin nombre)",
     "empty": "No hay entradas para este recurso. Prepara una creación con el formulario de arriba.",
@@ -3644,17 +3639,14 @@
     },
     "dialog": {
       "createTitle": "¿Preparar creación?",
-      "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "deleteTitle": "¿Preparar eliminación?"
     },
     "toast": {
       "created": {
-        "title": "Creación de cortafuegos preparada"
+        "title": "Creación de firewall preparada"
       },
       "deleted": {
-        "title": "Eliminación de cortafuegos preparada"
+        "title": "Eliminación de firewall preparada"
       },
       "stageFailed": {
         "title": "No se pudo preparar el cambio"
@@ -3670,7 +3662,7 @@
   "UniFiTrafficTab": {
     "title": "Tráfico UniFi",
     "siteLabel": "Sitio:",
-    "description": "Prepara la creación/eliminación de reglas de tráfico, rutas de tráfico y QoS. Los cambios aparecen en el panel de Cambios Pendientes hasta que se aplican.",
+    "description": "Prepara la creación/eliminación de reglas de tráfico, rutas de tráfico y QoS. Los cambios aparecen en el panel de Cambios pendientes hasta que se aplican.",
     "loading": "Cargando…",
     "loadError": "No se pudo cargar la configuración de tráfico:",
     "unknownError": "Error desconocido",
@@ -3704,10 +3696,7 @@
     },
     "dialog": {
       "createTitle": "¿Preparar creación?",
-      "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "deleteTitle": "¿Preparar eliminación?"
     },
     "toast": {
       "created": {
@@ -3725,7 +3714,7 @@
   "UniFiDnsTab": {
     "title": "DNS UniFi",
     "siteLabel": "Sitio:",
-    "description": "Prepara la creación/eliminación de registros DNS estáticos y dinámicos. Los cambios aparecen en el panel de Cambios Pendientes hasta que se aplican.",
+    "description": "Prepara la creación/eliminación de registros DNS estáticos y dinámicos. Los cambios aparecen en el panel de Cambios pendientes hasta que se aplican.",
     "loading": "Cargando…",
     "loadError": "No se pudieron cargar los registros DNS:",
     "unknownError": "Error desconocido",
@@ -3757,10 +3746,7 @@
     },
     "dialog": {
       "createTitle": "¿Preparar creación?",
-      "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "deleteTitle": "¿Preparar eliminación?"
     },
     "toast": {
       "created": {
@@ -3778,7 +3764,7 @@
   "UniFiRoutingTab": {
     "title": "Enrutamiento UniFi",
     "siteLabel": "Sitio:",
-    "description": "Prepara la creación/eliminación de rutas estáticas. El cambio aparece en el panel de Cambios Pendientes hasta que se aplica.",
+    "description": "Prepara la creación/eliminación de rutas estáticas. El cambio aparece en el panel de Cambios pendientes hasta que se aplica.",
     "loading": "Cargando…",
     "loadError": "No se pudieron cargar las rutas:",
     "unknownError": "Error desconocido",
@@ -3802,10 +3788,7 @@
     },
     "dialog": {
       "createTitle": "¿Preparar creación?",
-      "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "deleteTitle": "¿Preparar eliminación?"
     },
     "toast": {
       "created": {
@@ -3845,10 +3828,7 @@
     },
     "dialog": {
       "createTitle": "¿Preparar creación?",
-      "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "deleteTitle": "¿Preparar eliminación?"
     },
     "toast": {
       "created": {
@@ -3863,10 +3843,15 @@
     },
     "createOnConsole": "Una VPN necesita su propósito y su tipo tal como los nombra el controlador, que esta página aún no recoge. Crea las VPN en la consola de UniFi; aquí se listan y se pueden eliminar."
   },
+  "UniFiStage": {
+    "create": "Esto añade la creación de {{name}} a Cambios pendientes. No pasa nada en el controlador hasta que se aplique allí.",
+    "update": "Esto añade el cambio de {{name}} a Cambios pendientes. No pasa nada en el controlador hasta que se aplique allí.",
+    "delete": "Esto añade la eliminación de {{name}} a Cambios pendientes. No pasa nada en el controlador hasta que se aplique allí."
+  },
   "UniFiSwitchTab": {
     "title": "Puertos de switch UniFi",
     "siteLabel": "Sitio:",
-    "description": "Prepara PoE, perfil, renombrado y reinicio por puerto. Todas las acciones se preparan contra una MAC de switch + puerto.",
+    "description": "Prepara un cambio de un puerto del switch: PoE, perfil de puerto, nombre o un reinicio de la alimentación.",
     "loading": "Cargando…",
     "loadError": "No se pudieron cargar los switches:",
     "unknownError": "Error desconocido",
@@ -3907,16 +3892,11 @@
     },
     "dialog": {
       "title": "¿{{operation}}?",
-      "stagePrefix": "Preparar",
-      "against": "contra",
-      "onPort": "en el puerto",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes.",
-      "powerCyclePrefix": "Esto",
-      "powerCycleWord": "interrumpe el enlace",
-      "powerCycleSuffix": "en ese puerto y requiere escribir APPLY en el panel."
+      "body": "Esto añade el cambio del puerto {{port}} de {{name}} a Cambios pendientes. No pasa nada en el switch hasta que se aplique allí.",
+      "powerCycle": "Al aplicarse, interrumpe el enlace de ese puerto."
     },
     "toast": {
-      "staged": "Switch {{kind}} preparado",
+      "staged": "Cambio del switch preparado",
       "stageFailed": "No se pudo preparar el cambio"
     }
   },
@@ -3942,10 +3922,7 @@
     },
     "dialog": {
       "createTitle": "¿Preparar creación?",
-      "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "deleteTitle": "¿Preparar eliminación?"
     },
     "toast": {
       "created": {
@@ -3962,7 +3939,7 @@
   "UniFiRadiosTab": {
     "title": "Radios UniFi",
     "siteLabel": "Sitio:",
-    "description": "Prepara canal, potencia TX y ancho por radio en los AP. Los campos vacíos se omiten de la carga.",
+    "description": "Prepara un canal, una potencia de transmisión o un ancho nuevos para una radio de un punto de acceso. Un campo vacío se queda como está.",
     "loading": "Cargando…",
     "loadError": "No se pudieron cargar las radios:",
     "unknownError": "Error desconocido",
@@ -3973,6 +3950,7 @@
       "6e": "6 GHz (6e)"
     },
     "fields": {
+      "channelProblem": "Escribe auto o un número de canal, por ejemplo 36.",
       "mac": "MAC del AP",
       "band": "Banda",
       "channel": "Canal",
@@ -3993,10 +3971,7 @@
       "cancel": "Cancelar"
     },
     "dialog": {
-      "title": "¿Preparar actualización de radio?",
-      "stagePrefix": "Preparar",
-      "against": "contra",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "title": "¿Preparar actualización de radio?"
     },
     "toast": {
       "staged": {
@@ -4031,10 +4006,7 @@
     },
     "dialog": {
       "createTitle": "¿Preparar creación?",
-      "deleteTitle": "¿Preparar eliminación?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": ". El cambio se aplica mediante el panel de Cambios Pendientes."
+      "deleteTitle": "¿Preparar eliminación?"
     },
     "toast": {
       "created": {
@@ -4162,10 +4134,7 @@
     },
     "dialog": {
       "createTitle": "¿Preparar usuario RADIUS?",
-      "deleteTitle": "¿Preparar eliminación de usuario RADIUS?",
-      "stagePrefix": "Preparar",
-      "against": "para",
-      "suffix": "? El cambio se aplica desde el panel de Cambios pendientes."
+      "deleteTitle": "¿Preparar eliminación de usuario RADIUS?"
     }
   },
   "UniFiHotspotTab": {
@@ -4228,7 +4197,7 @@
       "devices": "Dispositivos",
       "wlans": "WLANs",
       "networks": "Redes",
-      "firewall": "Cortafuegos",
+      "firewall": "Firewall",
       "traffic": "Tráfico",
       "dns": "DNS",
       "routing": "Enrutamiento",
@@ -4303,6 +4272,7 @@
     "unavailable": "Los servicios IP no están disponibles."
   },
   "MikroTikEdit": {
+    "listCut": "La lista se corta en {{shown}} filas: el router tiene {{total}}.",
     "cannotClearTitle": "Este campo no se puede vaciar desde aquí",
     "cannotClear": "RouterOS no acepta {{fields}} vacío: rechaza el valor o lo toma como el inicio de un nombre. No se preparó nada: indica un valor o cámbialo en el router.",
     "nothingChanged": "No hubo cambios, así que no se preparó nada"

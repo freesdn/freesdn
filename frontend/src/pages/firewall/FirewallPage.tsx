@@ -94,6 +94,7 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { useLoginToHost } from '@/hooks/useLoginToHost';
 import { PageHeader } from '@/components/layout';
 import {
   firewallApi,
@@ -116,10 +117,11 @@ import {
   gatewayMoves,
   type GatewayAuthMode,
 } from './gatewayCredentials';
+import { forgetGatewayLists } from '@/lib/api/deviceLists';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { relativeTimeOrNever } from '@/lib/relativeTime';
-import { testResultLine } from './gatewayTestResultLine';
+import { passedTestToast, testResultLine } from './gatewayTestResultLine';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
@@ -714,8 +716,8 @@ interface EditGatewayDialogProps {
   onSubmit: (id: string, data: import('@/lib/api').GatewayConnectionUpdate) => void;
   /** The saved gateway: its stored credentials, at its saved address. */
   onTestSaved: (id: string, overrides: { verify_ssl: boolean }) => Promise<{ data: GatewayTestResponse }>;
-  /** What the form says: its address, with the credentials typed in it. */
-  onTestForm: (data: GatewayTestRequest) => Promise<{ data: GatewayTestResponse }>;
+  /** What the form says: its address, with the credentials typed in it. Undefined when they were not to be sent there. */
+  onTestForm: (data: GatewayTestRequest) => Promise<{ data: GatewayTestResponse } | undefined>;
   isSubmitting: boolean;
   sites: Site[];
 }
@@ -831,7 +833,7 @@ function EditGatewayDialog({
           ...gatewayCredentialPayload(authMode, typedCredentials),
         })
         : await onTestSaved(gateway.id, { verify_ssl: form.verify_ssl });
-      result = response.data;
+      result = response?.data ?? null;
     } catch {
       // The page's mutation reports the request error in a toast.
     }
@@ -1354,7 +1356,7 @@ export default function FirewallPage() {
 
   // Sites (for gateway assignment dropdown)
   const { data: sitesData } = useQuery({
-    queryKey: ['sites-list'],
+    queryKey: ['sites', 'names'],
     queryFn: everySite,
     staleTime: 60_000,
   });
@@ -1364,11 +1366,18 @@ export default function FirewallPage() {
   // Gateway Mutations
   // ─────────────────────────────────────────────────────────────────
 
+  // The add and the edit dialog. One yes to a public address counts until the dialog closes.
+  const { send: sendLogin, forget: forgetLogin } = useLoginToHost();
+  const gatewayDialogOpen = showAddGateway || editingGateway !== null;
+  useEffect(() => {
+    if (!gatewayDialogOpen) forgetLogin();
+  }, [gatewayDialogOpen, forgetLogin]);
+
   const createGatewayMutation = useMutation({
-    mutationFn: (data: GatewayConnectionCreate) => gatewayApi.create(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways-summary'] });
+    mutationFn: (data: GatewayConnectionCreate) => sendLogin(data.host, (confirmed) => gatewayApi.create(data, confirmed)),
+    onSuccess: (saved) => {
+      if (!saved) return;
+      forgetGatewayLists(queryClient);
       setShowAddGateway(false);
     },
     onError: (err: any) => {
@@ -1378,12 +1387,12 @@ export default function FirewallPage() {
 
   const updateGatewayMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: import('@/lib/api').GatewayConnectionUpdate }) =>
-      gatewayApi.update(id, data),
-    onSuccess: (_res, { id }) => {
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
+      sendLogin(data.host ?? editingGateway?.host ?? '', (confirmed) => gatewayApi.update(id, data, confirmed)),
+    onSuccess: (saved, { id }) => {
+      if (!saved) return;
+      forgetGatewayLists(queryClient);
       // The gateway's own page is cached for 5 minutes; without this it showed the old name and host.
       queryClient.invalidateQueries({ queryKey: ['gateways', id] });
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways-summary'] });
       setEditingGateway(null);
     },
     onError: (err: any) => {
@@ -1393,10 +1402,7 @@ export default function FirewallPage() {
 
   const deleteGatewayMutation = useMutation({
     mutationFn: (id: string) => gatewayApi.delete(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways-summary'] });
-    },
+    onSuccess: () => forgetGatewayLists(queryClient),
     onError: (err: any) => {
       toast({ title: t('FirewallPage.toast.errorTitle'), description: getApiErrorMessage(err, t('FirewallPage.toast.operationFailed')), variant: 'destructive' });
     },
@@ -1416,7 +1422,7 @@ export default function FirewallPage() {
   });
 
   const testConnectionMutation = useMutation({
-    mutationFn: (data: GatewayTestRequest) => gatewayApi.testConnection(data),
+    mutationFn: (data: GatewayTestRequest) => sendLogin(data.host, (confirmed) => gatewayApi.testConnection(data, confirmed)),
     onError: (err: any) => {
       toast({ title: t('FirewallPage.toast.errorTitle'), description: getApiErrorMessage(err, t('FirewallPage.toast.operationFailed')), variant: 'destructive' });
     },
@@ -1428,7 +1434,7 @@ export default function FirewallPage() {
     onSuccess: (res) => {
       const r = res.data;
       if (r.success) {
-        toast({ title: t('FirewallPage.toast.connectionOk'), description: testResultLine({ ...r, hostname: r.hostname || t('FirewallPage.toast.gatewayFallback') }) });
+        toast(passedTestToast(t('FirewallPage.toast.connectionOk'), { ...r, hostname: r.hostname || t('FirewallPage.toast.gatewayFallback') }));
       } else {
         toast({ title: t('FirewallPage.toast.connectionFailed'), description: r.message, variant: 'destructive' });
       }
@@ -2056,6 +2062,11 @@ export default function FirewallPage() {
             ))}
           </div>
         )}
+        {gateways.length > 6 && (
+          <Button variant="link" size="sm" className="mt-2" onClick={() => handleTabChange('gateways')}>
+            {t('common:ConfirmDialog.moreItems', { count: gateways.length - 6 })}
+          </Button>
+        )}
       </div>
 
       {/* Quick stats grid */}
@@ -2124,9 +2135,9 @@ export default function FirewallPage() {
 
   const renderGateways = () => (
     <div className="space-y-6">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Select value={vendorFilter} onValueChange={setVendorFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-[220px]">
+          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-auto min-w-[220px] max-w-[280px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -2156,7 +2167,13 @@ export default function FirewallPage() {
               icon: WifiOff,
               variant: summary.offline > 0 ? 'destructive' : 'default',
             },
-            { title: t('FirewallPage.stats.syncOk'), value: summary.sync_success, icon: CheckCircle, variant: 'success' },
+            {
+              title: t('FirewallPage.stats.syncOk'),
+              value: summary.sync_success,
+              description: summary.sync_failed > 0 ? t('FirewallPage.stats.syncFailed', { count: summary.sync_failed }) : undefined,
+              icon: CheckCircle,
+              variant: summary.sync_failed > 0 ? 'warning' : 'success',
+            },
           ]}
         />
       )}

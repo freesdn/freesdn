@@ -91,7 +91,7 @@ async def _get_devices(
                 )
             )
         q = q.where(or_(*clauses))
-    limit = min(limit, 50)
+    limit = max(1, min(limit, 50))
     result = await db.execute(q.limit(limit))
     devices = result.scalars().all()
     return {
@@ -223,7 +223,7 @@ async def _get_alerts(
     )
     if severity:
         q = q.where(Alert.severity == severity)
-    limit = min(limit, 50)
+    limit = max(1, min(limit, 50))
     result = await db.execute(q.order_by(Alert.created_at.desc()).limit(limit))
     alerts = result.scalars().all()
     return {
@@ -255,7 +255,7 @@ async def _get_sites(user: Any, db: AsyncSession, limit: int = 20, **kwargs) -> 
         # the caller has no grant for. site_scope_filter targets Site.id here.
         site_scope_filter(user, Site.id),
     )
-    limit = min(limit, 50)
+    limit = max(1, min(limit, 50))
     result = await db.execute(q.limit(limit))
     sites = result.scalars().all()
     return {

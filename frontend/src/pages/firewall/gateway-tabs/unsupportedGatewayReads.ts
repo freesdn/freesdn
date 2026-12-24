@@ -7,6 +7,10 @@ import { isNotSupportedError } from '@/lib/api/liveRead';
 /** How a gateway read's last answer failed: the adapter cannot answer it (501), or the read failed (502, 504...). */
 export interface GatewayReadError {
   unsupported: boolean;
+  /** Shown right now: a read of another tab keeps its last failure in the cache. */
+  active: boolean;
+  /** An earlier answer is still on the page. */
+  kept: boolean;
 }
 
 /**
@@ -32,7 +36,7 @@ export function useGatewayReadErrors(gatewayId: string | undefined): ReadonlyMap
         .filter((q) => q.state.status === 'error' && typeof q.queryKey[2] === 'string')
         .map((q): [string, GatewayReadError] => [
           String(q.queryKey[2]),
-          { unsupported: isNotSupportedError(q.state.error) },
+          { unsupported: isNotSupportedError(q.state.error), active: q.isActive(), kept: q.state.data !== undefined },
         ])
         .sort(([a], [b]) => a.localeCompare(b)),
     );

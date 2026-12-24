@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
+import fcntl
 import importlib.util
 import logging
 import os
@@ -31,11 +33,12 @@ import sys
 import tempfile
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
 from packaging.requirements import InvalidRequirement, Requirement
@@ -45,9 +48,12 @@ from app import __version__ as CORE_VERSION
 from app.core.config import settings
 from app.core.middleware import invalidate_route_cache
 from app.core.url_secrets import exception_text, reply_text
+from app.plugins.scheduler import plugin_scheduler
 from app.plugins.schema import PluginManifest
 from app.plugins.sdk import (
     FreeSDNPlugin,
+    RequestRefused,
+    bind_plugin_session,
     bind_request_caller,
     bind_request_plugin_runtime,
     reset_request_caller,
@@ -119,6 +125,29 @@ MAX_UNCOMPRESSED_SIZE = 200 * 1024 * 1024
 
 class PluginLoadError(Exception):
     """Raised when a plugin fails to load."""
+
+    #: The status of the reply that names it.
+    http_status = 400
+
+
+class PluginBeingUpdated(PluginLoadError):
+    """An update of the plugin is under way, on this worker or another."""
+
+    http_status = 409
+
+    def __init__(self, plugin_id: str) -> None:
+        super().__init__(
+            f"'{plugin_id}' is being updated. An update that was cut off is undone by itself, "
+            "within a minute as a rule and after 15 minutes at the latest. If this stays "
+            "longer, restart the API. Only if that does not help, uninstall the plugin and "
+            "install it again: that can delete the plugin's data."
+        )
+
+
+class PluginAlreadyCurrent(PluginLoadError):
+    """An update to the version that is installed, and whose files are in place."""
+
+    http_status = 409
 
 
 def _version_tuple(value: str) -> tuple[int, ...] | None:
@@ -257,38 +286,233 @@ class _UpgradeHookSession:
         return getattr(self._session, name)
 
 
-async def run_upgrade_hook(
-    plugin_id: str, plugin_instance: Any, from_version: str, db: AsyncSession
-) -> None:
-    """Run ``on_upgrade`` in a savepoint: a hook that raised has what it wrote rolled
-    back, and the upgrade goes on. The route commits the session before the plugin
-    starts (an unsigned install's audit row), so a raised hook's partial writes were
-    kept, even when the start then failed (12-18 recheck, Medium). The hook gets the
-    session through :class:`_UpgradeHookSession`: its own commit or rollback reached
-    past the savepoint."""
+#: How a hook ended. "timed out" is a TimeoutError of its own, of a request it made, say;
+#: "cut off" is the end of the time it has here.
+HookEnd = Literal["done", "raised", "timed out", "cut off"]
+#: After these the session is rolled back: the caller reads again what it needs.
+_ROLLED_BACK = ("timed out", "cut off")
+
+
+async def _run_hook(
+    plugin_id: str,
+    hook: str,
+    db: AsyncSession,
+    call: Callable[[_UpgradeHookSession], Awaitable[Any]],
+    *,
+    timeout: float | None = None,
+) -> HookEnd:
+    """Run ``hook`` in a savepoint: one that raised has what it wrote rolled back, and is
+    logged. ``timeout`` instead of the supervisor's.
+
+    After one that was cut off the session is rolled back, and what the caller read must
+    be read again: cut off inside a query, the hook takes the connection with it,
+    savepoint and all, and whatever came after it in the request ended in a 500. So after
+    one that timed out by itself, which may have cut off its own query."""
+    from sqlalchemy import text
+
+    end: HookEnd = "done"
     try:
         async with db.begin_nested():
-            async with supervisor.guard(plugin_id, "lifecycle", record_only=True):
-                await plugin_instance.on_upgrade(from_version, _UpgradeHookSession(db))
+            try:
+                async with supervisor.guard(
+                    plugin_id, "lifecycle", timeout=timeout, record_only=True
+                ) as limit:
+                    await call(_UpgradeHookSession(db, hook))
+                    # A hook that caught its cancellation and returned was "done", with
+                    # half its work: no timeout is raised for it.
+                    if limit.expired():
+                        raise TimeoutError
+            except TimeoutError:
+                end = "cut off" if limit.expired() else "timed out"
+                raise
+            # A hook that caught its own database error leaves the transaction aborted, and
+            # a savepoint cannot be released then, only rolled back: the install or the
+            # uninstall ended in a 500, at every attempt (E1005). This fails in its place.
+            await db.execute(text("SELECT 1"))
     except Exception as exc:
-        logger.warning("Plugin %s on_upgrade raised: %s", plugin_id, exc)
+        if end == "done":
+            end = "raised"
+        why = "did not finish in time" if end == "cut off" else str(exc) or type(exc).__name__
+        logger.warning("Plugin %s %s raised: %s", plugin_id, hook, why)
+    if end in _ROLLED_BACK:
+        await db.rollback()
+    return end
 
 
-async def run_install_hook(plugin_id: str, plugin_instance: Any, db: AsyncSession) -> None:
+async def run_upgrade_hook(
+    plugin_id: str,
+    plugin_instance: Any,
+    from_version: str,
+    db: AsyncSession,
+    *,
+    timeout: float | None = None,
+) -> HookEnd:
+    """Run ``on_upgrade`` in a savepoint: a hook that raised has what it wrote rolled
+        back. The route commits the session before the plugin starts (an unsigned install's
+        audit row), so a raised hook's partial writes were kept, even when the start then
+        failed (12-18 recheck, Medium). The hook gets the session through
+        :class:`_UpgradeHookSession`: its own commit or rollback reached past the savepoint
+    . The caller undoes the upgrade unless the hook is done (E983)."""
+    return await _run_hook(
+        plugin_id,
+        "on_upgrade",
+        db,
+        lambda session: plugin_instance.on_upgrade(from_version, session),
+        timeout=timeout,
+    )
+
+
+async def run_install_hook(plugin_id: str, plugin_instance: Any, db: AsyncSession) -> HookEnd:
     """Run ``on_install`` in a savepoint, as :func:`run_upgrade_hook` runs its hook. A
     database error in it is logged and the install goes on, but it had ended the install's
     transaction, so the commit that followed failed: 500, at every attempt (E404)."""
+    return await _run_hook(plugin_id, "on_install", db, plugin_instance.on_install)
+
+
+async def run_uninstall_hook(
+    plugin_id: str, plugin_instance: Any, db: AsyncSession, *, timeout: float | None = None
+) -> HookEnd:
+    """Run ``on_uninstall`` in a savepoint, as :func:`run_install_hook` runs its hook. A
+    database error in it was logged and the uninstall went on, but it had ended the
+    transaction: the files were deleted and the commit then failed, so the plugin stayed
+    listed as installed without them (E902)."""
+    return await _run_hook(
+        plugin_id, "on_uninstall", db, plugin_instance.on_uninstall, timeout=timeout
+    )
+
+
+#: How long the on_stop hooks of a plugin being updated or uninstalled may run, all
+#: together, before they are cancelled; and how long the cancelled ones get to end. Half of
+#: the web server's 60 s for an answer in all (frontend/nginx, ``proxy_read_timeout``): at 60
+#: the page was told that an update had failed which then succeeded.
+STOP_HOOK_SECONDS = 25.0
+STOP_CANCEL_SECONDS = 5.0
+
+#: How long an uninstall's hooks may run in all: on_uninstall gets what the on_stop hooks
+#: left of it. Each with its own limit, two that hang took the web server's whole 60 s.
+UNINSTALL_HOOK_SECONDS = 50.0
+
+#: How long the on_start of the version before may run, for all organizations together, when
+#: a failed update puts it back. It runs under the plugin's lifecycle lock. The on_start of a
+#: version just installed has as long, in the same request.
+START_AGAIN_SECONDS = 30.0
+
+#: How long an update's hooks may run in all: on_stop, on_upgrade (the supervisor's 30 s at
+#: most) and the on_start after them, of the new version or, when the update is undone, of
+#: the one before. It has its share in any case.
+#: Each with its own limit they took 90 s, and the page never got the answer (E982). The
+#: on_stop hooks have what the other two leave: cut off, they cost the plugin its clean-up,
+#: a step that is cut off costs the update.
+UPGRADE_HOOK_SECONDS = 50.0
+UPGRADE_STOP_SECONDS = 10.0
+START_AGAIN_SHARE = 10.0
+
+
+#: What the locks are on: a file in the plugin folder, not the folder. On NFS a lock on a
+#: folder is one inside that host only, and another host with the same folder undid an update
+#: that ran; one on a file opened for writing is the server's (E1025). It is never deleted: a
+#: lock on a deleted file is seen by nobody. A plugin's id cannot begin with a dot.
+LOCK_FILE = ".updates.lock"
+
+#: What is answered where that lock cannot be had at all, unlike one that somebody else holds:
+#: a file system without locks, or a lock file this process may not write.
+_NO_FILE_LOCKS = {
+    errno.EACCES,
+    errno.EBADF,
+    errno.EINVAL,
+    errno.ENOLCK,
+    errno.EOPNOTSUPP,
+    errno.EPERM,
+    errno.EROFS,
+}
+
+#: There an update counts as cut off once it is this old. None that goes on is: installing
+#: its Python dependencies takes 210 s at most, its hooks 50 s.
+UNDO_WITHOUT_LOCKS_AFTER = timedelta(minutes=15)
+
+
+def _open_lock_file() -> int:
+    PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
+    return os.open(PLUGIN_DIR / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+
+
+@contextlib.asynccontextmanager
+async def _update_under_way() -> AsyncIterator[None]:
+    """Hold a shared lock on :data:`LOCK_FILE` for as long as an update runs, its way back
+    included: any API process sees by it that the update goes on
+    (:meth:`PluginLoader.undo_interrupted_updates`). An uninstall holds it too, so that no
+    files are put back under it. The kernel lets go of it when the process ends, however
+    it ends."""
+    lock = None
     try:
-        async with db.begin_nested():
-            async with supervisor.guard(plugin_id, "lifecycle", record_only=True):
-                await plugin_instance.on_install(_UpgradeHookSession(db, "on_install"))
-    except Exception as exc:
-        logger.warning("Plugin %s on_install raised: %s", plugin_id, exc)
+        with contextlib.suppress(OSError):  # without locks here, the update's age tells
+            lock = _open_lock_file()
+            # In a thread: a start-up that is at it holds the lock for a moment.
+            await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_SH)
+        yield
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def _holds(folder: Path, plugin_id: str, version: str) -> bool:
+    """Whether ``folder`` has the files of this version of the plugin."""
+    try:
+        found = PluginManifest.from_yaml(str(folder / "plugin.yaml"))
+    except Exception:
+        return False
+    return (found.id, found.version) == (plugin_id, version)
+
+
+def _put_back(plugin_id: str, version: str) -> bool:
+    """The files of ``version`` in their place: an update that ended with its process had
+    not come to them, or set them aside (the newest such folder; one from an older failure
+    may be there too). False when they are gone."""
+    plugin_dir = PLUGIN_DIR / plugin_id
+    aside = sorted(PLUGIN_DIR.glob(f".{plugin_id}-rollback-*"), key=lambda d: -d.stat().st_mtime)
+    if not _holds(plugin_dir, plugin_id, version):
+        previous = (folder / "previous" for folder in aside)
+        kept = next((folder for folder in previous if _holds(folder, plugin_id, version)), None)
+        if kept is None:
+            return False
+        if plugin_dir.exists():
+            shutil.rmtree(plugin_dir)
+        kept.rename(plugin_dir)
+    for folder in aside:
+        if not (folder / "previous").exists():  # nothing but a copy of the new version
+            shutil.rmtree(folder, ignore_errors=True)
+    return True
 
 
 class PluginStartSuperseded(PluginLoadError):
     """A stop came while the plugin's on_start ran (a disable, an upgrade, an
     uninstall): the start was undone and nothing was published. The stop wins."""
+
+
+class PluginStartTooSlow(Exception):
+    """An on_start did not finish within the time its request has for it. It was cut off and
+    nothing was published; nothing is broken either, and the next reconcile pass starts the
+    plugin again, without a request that waits for it."""
+
+
+@contextlib.asynccontextmanager
+async def _start_limit(plugin_id: str, until: float | None) -> AsyncIterator[None]:
+    """Cut the body off at ``until`` (the event loop's time; None: not at all) with a
+    :class:`PluginStartTooSlow`."""
+    limit = asyncio.timeout_at(until)
+    try:
+        async with limit:
+            yield
+            if limit.expired():  # it caught its cancellation and returned
+                raise TimeoutError
+    except TimeoutError as exc:
+        if not limit.expired():
+            raise
+        raise PluginStartTooSlow(f"Plugin '{plugin_id}' did not start in time") from exc
+
+
+class _UpgradeStepNotDone(PluginLoadError):
+    """An on_upgrade that raised or did not finish: the update is undone."""
 
 
 class _Undone(Exception):
@@ -318,6 +542,12 @@ class PluginLoader:
         #: has seen: a start that a stop overtook is not published.
         self._stop_marks: dict[tuple[str, UUID], int] = {}
         self._plugin_stop_marks: dict[str, int] = {}
+        #: When the time of a plugin's last install is up, all its hooks together (start_until).
+        self._hooks_until: dict[str, float] = {}
+        #: Said once that no lock can be had on the lock file (undo_interrupted_updates).
+        self._said_no_locks = False
+        #: The runtimes (their ``id``) whose on_stop runs now, and its session (finish_stop).
+        self._stopping: dict[int, AsyncSession | None] = {}
         # Track sys.path entries added per plugin for cleanup
         self._plugin_paths: dict[str, list[str]] = {}
         self._registered_routes: set[str] = set()
@@ -403,16 +633,19 @@ class PluginLoader:
         expected_version: str | None = None,
         before_mutation: Callable[[], Awaitable[None]] | None = None,
         keep_disabled: bool = False,
+        upgrade_from: str | None = None,
+        refuse_version: str | None = None,
     ) -> InstalledPlugin:
         """
         Install a plugin from a ZIP archive (``keep_disabled``: an upgrade of a plugin
-        turned off for everyone leaves it off, as an install over one does).
+        turned off for everyone leaves it off, as an install over one does;
+        ``upgrade_from``: the version an upgrade replaces, for its on_upgrade).
 
         1. Extract to temp dir, parse plugin.yaml, validate
         2. Check FreeSDN core version compatibility
         3. Create isolated venv, pip install python_dependencies
         4. Copy to PLUGIN_DIR/{plugin_id}/
-        5. Load plugin class, call plugin.on_install(db)
+        5. Load plugin class, call plugin.on_install(db), or on_upgrade for an upgrade
         6. Register in DB
         """
         from app.models.plugins import InstalledPlugin
@@ -477,6 +710,11 @@ class PluginLoader:
                     f"requested version '{expected_version}'"
                 )
             _check_core_compatibility(manifest)
+            if manifest.version == refuse_version:
+                raise PluginAlreadyCurrent(
+                    f"'{manifest.id}' is already on {manifest.version}. To install changed "
+                    "code, give it a new version in plugin.yaml."
+                )
             if manifest.python_dependencies and not settings.PLUGIN_ALLOW_RUNTIME_PYTHON_DEPS:
                 raise PluginLoadError(
                     "Plugin declares python_dependencies but runtime dependency "
@@ -502,10 +740,13 @@ class PluginLoader:
                         f"Plugin '{manifest.id}' is already installed. "
                         "Use upgrade_plugin() to upgrade."
                     )
+                if existing_db and existing_db.status == "upgrading" and upgrade_from is None:
+                    raise PluginBeingUpdated(manifest.id)
                 # A ZIP over a plugin turned off for everyone switched it on again.
                 keep_disabled = keep_disabled or (
                     existing_db is not None and existing_db.status == "disabled"
                 )
+                step_limit = supervisor.DEFAULT_TIMEOUT_SECONDS
 
                 PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
                 async with self._preserve_installation(manifest.id, plugin_dest, db) as (
@@ -516,13 +757,22 @@ class PluginLoader:
                     if expected_plugin_id is not None:
                         # Only validated archives reach shutdown; prior files stay
                         # recoverable until the install transaction commits.
-                        await self.stop_plugin_everywhere(manifest.id, db)
+                        clock = asyncio.get_running_loop().time
+                        step_limit = clock() + UPGRADE_HOOK_SECONDS - START_AGAIN_SHARE
+                        await self.stop_plugin_everywhere(
+                            manifest.id, db, seconds=UPGRADE_STOP_SECONDS
+                        )
+                        step_limit = min(step_limit - clock(), supervisor.DEFAULT_TIMEOUT_SECONDS)
                     promote()
 
                     # Install python dependencies into isolated venv (in thread to avoid
                     # blocking the event loop) only when explicitly enabled.
                     if manifest.python_dependencies:
+                        began = asyncio.get_running_loop().time()
                         await _await_python_deps(plugin_dest, manifest.python_dependencies)
+                        # Not the hooks' time: the start after it had its share only.
+                        took = asyncio.get_running_loop().time() - began
+                        self._hooks_until[manifest.id] += took
 
                     # Load the plugin class
                     plugin_instance, plugin_cls, added_paths = _load_plugin_class(
@@ -562,7 +812,26 @@ class PluginLoader:
                     # uninstall, whose on_uninstall may have dropped what it made) only.
                     # It ran at every upgrade too and seeded its rows again (E404).
                     if existing_db is None or existing_db.status == "uninstalled":
-                        await run_install_hook(manifest.id, plugin_instance, db)
+                        if await run_install_hook(manifest.id, plugin_instance, db) in _ROLLED_BACK:
+                            # Its rollback took back what was read here.
+                            existing_db = await _get_installed_plugin(db, manifest.id)
+                    elif upgrade_from is not None:
+                        # Before the new version is committed: from then on the reconciler
+                        # of any worker starts it, and it did while this hook still ran.
+                        # Without the step it is not installed: nothing would say later
+                        # that it is missing, and from which version it has to go. One
+                        # that raised was only logged, and the reply said upgraded (E983).
+                        step = await run_upgrade_hook(
+                            manifest.id, plugin_instance, upgrade_from, db, timeout=step_limit
+                        )
+                        if step != "done":
+                            why = "failed (the server log gives the reason)"
+                            if step == "cut off":
+                                why = f"did not finish within {round(step_limit, 1):g} s"
+                            raise _UpgradeStepNotDone(f"its upgrade step (on_upgrade) {why}")
+                    # A hook may take its time, and a rollback gives up what this locked.
+                    if before_mutation is not None:
+                        await before_mutation()
 
                     # Save to DB
                     # Register in memory (must happen before any return)
@@ -571,6 +840,14 @@ class PluginLoader:
                         manifest.version,
                         install_identity(plugin_dest),
                     )
+
+                    if upgrade_from is not None:
+                        # Read again, and locked until the commit below: a disable (or an
+                        # enable) on another worker while the hooks ran was written over
+                        # with what the row said before the update (E984).
+                        existing_db = await _get_installed_plugin(db, manifest.id, for_update=True)
+                        if existing_db is not None and existing_db.status != "upgrading":
+                            keep_disabled = existing_db.status == "disabled"
 
                     if existing_db:
                         # Everything a new row gets: the plugin kept its old name,
@@ -656,6 +933,8 @@ class PluginLoader:
         import_paths = set(sys.path)
         promoted = previous_moved = False
         retain_recovery = False
+        now = asyncio.get_running_loop().time
+        self._hooks_until[plugin_id] = now() + UPGRADE_HOOK_SECONDS
 
         def promote() -> None:
             nonlocal promoted, previous_moved
@@ -703,34 +982,72 @@ class PluginLoader:
                 retain_recovery = True
                 logger.exception("Could not restore plugin %s files or code", plugin_id)
             if not retain_recovery:
+                start_until = self.start_until(plugin_id)
                 for org_id, runtime in previous_runtimes.items():
                     if self._active.get((plugin_id, org_id)) is runtime:
                         continue
+                    if id(runtime) in self._stopping:
+                        # Its on_stop goes on though it was cancelled, and what a start gives
+                        # this runtime, the SDK's on_stop at its end takes away again. The
+                        # reconciler starts a new one.
+                        logger.warning(
+                            "Plugin %s: on_stop for org %s still runs; the next reconcile pass "
+                            "starts the version before",
+                            plugin_id,
+                            org_id,
+                        )
+                        setattr(original_error, "plugin_starts_later", True)  # noqa: B010
+                        continue
+                    limit = asyncio.timeout_at(start_until)
                     try:
                         # Reuse the prior instance so its in-memory counters
                         # survive; recreate contexts/subscriptions closed by stop.
                         runtime._init_context(org_id, db)
-                        await runtime.on_start(org_id, db)
+                        async with limit:
+                            await runtime.on_start(org_id, db)
+                            await db.commit()  # what it wrote, as after any start
                         runtime.bind_event_subscriptions()
                         self._active[(plugin_id, org_id)] = runtime
                         # As a normal start does: what on_start registered stays hidden
                         # until then, and the restored version ran without its AI
                         # tools, triggers and actions until a restart (E403).
                         self._publish_bridges(plugin_id, runtime)
+                        setattr(original_error, "plugin_runs_again", True)  # noqa: B010
                     except BaseException:
-                        retain_recovery = True
+                        slow = limit.expired()
                         self._release_bridges(plugin_id, runtime)
+                        # What it wrote until then went with the next organization's commit.
+                        # Cut off in a query, it took the connection with it.
                         with contextlib.suppress(BaseException):
-                            await runtime.on_stop(org_id, db)
+                            await db.rollback()
+                        with contextlib.suppress(BaseException):
+                            await self._run_stop_hooks(
+                                plugin_id, [(org_id, runtime)], now() + STOP_CANCEL_SECONDS
+                            )
+                        if slow:
+                            # Nothing is broken: its files and its row are back. The
+                            # reconciler starts it, and the organizations after this one,
+                            # without holding the plugin's lifecycle lock for it.
+                            logger.warning(
+                                "Plugin %s: the version before did not start again in time for "
+                                "org %s; the next reconcile pass starts it",
+                                plugin_id,
+                                org_id,
+                            )
+                            setattr(original_error, "plugin_starts_later", True)  # noqa: B010
+                            break
+                        retain_recovery = True
                         logger.exception(
                             "Could not restore plugin %s runtime for org %s", plugin_id, org_id
                         )
             if retain_recovery:
                 # The upgrade caller must not advertise a restored healthy row
-                # when any part of recovery failed. Keep recoverable old files.
-                setattr(original_error, "plugin_recovery_failed", True)  # noqa: B010 - runtime recovery marker
+                # when any part of recovery failed. Keep recoverable old files, and
+                # tell it where: they go when the plugin was uninstalled meanwhile.
+                setattr(original_error, "plugin_recovery_files", rollback_root)  # noqa: B010
                 with contextlib.suppress(BaseException):
-                    await self.stop_plugin_everywhere(plugin_id, db)
+                    left = max(0.0, self._hooks_until[plugin_id] - now())
+                    await self.stop_plugin_everywhere(plugin_id, db, seconds=left)
                 logger.error(
                     "Plugin %s recovery incomplete; retained files at %s", plugin_id, rollback_root
                 )
@@ -749,6 +1066,16 @@ class PluginLoader:
                         exc_info=True,
                     )
 
+    def start_until(self, plugin_id: str) -> float:
+        """When (the event loop's time) the on_start that follows an install is cut off, for
+        all organizations together. It has what the install's other hooks left of their time,
+        and its share in any case: without a limit, the page got no answer about an update
+        that was done (E1021). That share is what a plugin has when the API starts, too."""
+        now = asyncio.get_running_loop().time()
+        left = self._hooks_until.get(plugin_id, now) - now
+        return now + min(START_AGAIN_SECONDS, max(START_AGAIN_SHARE, left))
+
+    @_update_under_way()
     async def uninstall_plugin(
         self,
         plugin_id: str,
@@ -761,8 +1088,9 @@ class PluginLoader:
 
         1. Call on_uninstall lifecycle hook
         2. Remove from memory
-        3. Delete plugin dir
+        3. Set the plugin dir aside
         4. Mark DB record as uninstalled
+        5. Delete the plugin dir, or put it back when 4 could not be committed
         """
         # NOTE: serialise per-plugin lifecycle (see install_plugin).
         lifecycle_lock = await self._lock_for(plugin_id)
@@ -773,16 +1101,19 @@ class PluginLoader:
             if not record:
                 raise PluginLoadError(f"Plugin '{plugin_id}' is not installed")
 
+            now = asyncio.get_running_loop().time
+            hooks_until = now() + UNINSTALL_HOOK_SECONDS
             await self.stop_plugin_everywhere(plugin_id, db)
 
             # Call lifecycle hook if loaded
             plugin_instance = self._loaded.get(plugin_id)
             if plugin_instance:
-                try:
-                    async with supervisor.guard(plugin_id, "lifecycle", record_only=True):
-                        await plugin_instance.on_uninstall(db)
-                except Exception as exc:
-                    logger.warning("Plugin %s on_uninstall raised: %s", plugin_id, exc)
+                left = min(supervisor.DEFAULT_TIMEOUT_SECONDS, hooks_until - now())
+                ended = await run_uninstall_hook(plugin_id, plugin_instance, db, timeout=left)
+                if ended in _ROLLED_BACK:
+                    record = await _get_installed_plugin(db, plugin_id)
+                    if not record:
+                        raise PluginLoadError(f"Plugin '{plugin_id}' is not installed")
 
                 if plugin_id in self._registered_routes:
                     # Its handlers are still mounted and still closed over this
@@ -812,15 +1143,34 @@ class PluginLoader:
                 with contextlib.suppress(ValueError):
                     sys.path.remove(p)
 
-            # Remove directory
-            plugin_dir = Path(record.plugin_dir)
-            if plugin_dir.exists():
-                shutil.rmtree(plugin_dir, ignore_errors=True)
-
             record.status = "uninstalled"
             record.is_active = False
-            await db.commit()
+            await db.flush()
 
+            # Remove directory, once the removal is recorded: deleted before it, a commit
+            # that failed left a plugin listed as installed without its files (E902). It is
+            # renamed before it, not deleted after it under its own name: from the commit on
+            # another worker may install the plugin again, into that directory.
+            plugin_dir = Path(record.plugin_dir)
+            doomed = plugin_dir
+            if plugin_dir.exists():
+                aside = plugin_dir.with_name(f".{plugin_dir.name}-removed-{uuid4().hex}")
+                try:
+                    doomed = plugin_dir.rename(aside)
+                except OSError:
+                    logger.warning(
+                        "Plugin %s: its directory could not be set aside", plugin_id, exc_info=True
+                    )
+            try:
+                await db.commit()
+            except BaseException:
+                if doomed != plugin_dir:
+                    doomed.rename(plugin_dir)
+                raise
+            if doomed.exists():
+                shutil.rmtree(doomed, ignore_errors=True)
+
+    @_update_under_way()
     async def upgrade_plugin(
         self,
         plugin_id: str,
@@ -833,11 +1183,19 @@ class PluginLoader:
         source_url: str | None = None,
     ) -> InstalledPlugin:
         """Upgrade an installed plugin to a new version (``source_url``: where it came
-        from; None for an uploaded archive)."""
+        from; None for an uploaded archive). One whose on_upgrade raises or does not
+        finish is undone, as one that cannot be loaded is."""
 
-        existing = await _get_installed_plugin(db, plugin_id)
+        if before_mutation is not None:
+            await before_mutation()
+        # Locked until the commit below: of two updates on two workers the second finds
+        # "upgrading". Both went on, and when the first was then undone its old files
+        # stood under the row of the second.
+        existing = await _get_installed_plugin(db, plugin_id, for_update=True)
         if not existing:
             raise PluginLoadError(f"Plugin '{plugin_id}' is not installed")
+        if existing.status == "upgrading":
+            raise PluginBeingUpdated(plugin_id)
         if existing.status == "uninstalled":
             # Its files are gone and its row is only a memory: an upgrade put it back in
             # use without the install it needs.
@@ -855,11 +1213,20 @@ class PluginLoader:
         # dropped at every subsequent startup: a single bad upload permanently
         # disabled a working plugin, and the only visible symptom was that it
         # stopped existing.
-        if before_mutation is not None:
-            await before_mutation()
         previous_status = existing.status
         previous_active = existing.is_active
         previous_manifest = existing.manifest_cache
+        # A script that sends an update again after a 5xx (the plugin was updated and did not
+        # start) made the whole update again. Taken where there is something to repair: a
+        # plugin in "error", one turned off, one whose files are gone or do not load here: not
+        # when the API started, or not in place of an older version (:meth:`forget_code`). An
+        # older version still loaded here is no sign of it: the update may have been made on
+        # another worker a moment ago, and be the one that is sent again.
+        in_place = (
+            _holds(PLUGIN_DIR / plugin_id, plugin_id, from_version)
+            and self._loaded_from.get(plugin_id, _FORGOTTEN) != _FORGOTTEN
+        )
+        current = from_version if previous_status == "installed" and in_place else None
         existing.status = "upgrading"
         await db.commit()
 
@@ -873,22 +1240,53 @@ class PluginLoader:
                 expected_version=expected_version,
                 before_mutation=before_mutation,
                 keep_disabled=previous_status == "disabled",
+                upgrade_from=from_version,
+                refuse_version=current,
             )
         except BaseException as original_error:
             # Put the row back the way we found it, then let the caller see the
             # real error. Best-effort: a rollback failure must not mask the
             # original exception.
+            state: str | None = None  # what the version before is now, once it is back
+            broken = False  # it is not: the plugin is in "error"
             try:
                 await db.rollback()
-                stale = await _get_installed_plugin(db, plugin_id)
+                # Only a row that still says "upgrading" is this update's to put back. The
+                # lifecycle lock is this worker's own, and released by now: a disable or an
+                # uninstall that came meanwhile was written over, and the plugin ran again,
+                # or read "error" without its files (E984). Locked until the commit, so that
+                # none comes in between. A runtime started again for a plugin that is off
+                # now is stopped by the reconciler, as after any change on another worker.
+                stale = await _get_installed_plugin(db, plugin_id, for_update=True)
                 if stale is not None:
-                    recovery_failed = getattr(original_error, "plugin_recovery_failed", False)
-                    stale.status = "error" if recovery_failed else previous_status
-                    stale.is_active = False if recovery_failed else previous_active
-                    stale.version = from_version
-                    stale.manifest_cache = previous_manifest
+                    kept_files = getattr(original_error, "plugin_recovery_files", None)
+                    if stale.status == "upgrading":
+                        # One turned off for everyone stays so: in "error", the update that
+                        # repaired it switched it on. An upload repairs it as it is, off.
+                        broken = kept_files is not None and previous_status != "disabled"
+                        stale.status = "error" if broken else previous_status
+                        stale.is_active = False if kept_files is not None else previous_active
+                        stale.version = from_version
+                        stale.manifest_cache = previous_manifest
+                    elif stale.status != "uninstalled" and _holds(
+                        PLUGIN_DIR / plugin_id, plugin_id, from_version
+                    ):
+                        # An uninstall elsewhere ended the "upgrading", and an install there
+                        # went through. The files of this version are back in its place, so
+                        # the row says so too.
+                        stale.version = from_version
+                        stale.manifest_cache = previous_manifest
+                    left_as = str(stale.status)
                     await db.commit()
+                    if left_as == "uninstalled":
+                        # Nobody comes back for these. The plugin's own folder is not
+                        # touched: the uninstall took it, and a new install may be there.
+                        if kept_files is not None:
+                            shutil.rmtree(kept_files, ignore_errors=True)
+                    elif kept_files is None:
+                        state = left_as
             except Exception:
+                broken = False
                 logger.error(
                     "Could not restore plugin %s to status=%r after a failed upgrade; "
                     "it may need to be re-enabled by hand",
@@ -896,22 +1294,101 @@ class PluginLoader:
                     previous_status,
                     exc_info=True,
                 )
+            if state is not None and isinstance(original_error, _UpgradeStepNotDone):
+                if state == "installed":
+                    # What this worker knows: the plugin may run on the others.
+                    now = "is back, but is not running on this worker yet"
+                    if getattr(original_error, "plugin_starts_later", False):
+                        now = "is back and starts again shortly"
+                    elif getattr(original_error, "plugin_runs_again", False):
+                        now = "runs again"
+                elif state == previous_status:
+                    now = "is back as it was"
+                else:
+                    now = f"is back, and was {state} meanwhile"
+                raise PluginLoadError(
+                    f"{original_error}, so the update was undone. Version {from_version} {now}."
+                ) from original_error
+            if broken and isinstance(original_error, _UpgradeStepNotDone):
+                raise PluginLoadError(
+                    f"{original_error}, and version {from_version} could not be started again. "
+                    "The plugin is in error and turned off for everyone: enable it to try "
+                    "again, or update it."
+                ) from original_error
             raise
-
-        # Call upgrade hook
-        plugin_instance = self._loaded.get(plugin_id)
-        if plugin_instance:
-            await run_upgrade_hook(plugin_id, plugin_instance, from_version, db)
 
         return record
 
     # ── Loading at startup ────────────────────────────────────────────────────
+
+    async def undo_interrupted_updates(self, db: AsyncSession) -> None:
+        """Put back the version before of a plugin whose update ended with its API process:
+        its row said "upgrading" for good, with the new files in place and without their
+        upgrade step (E987). A start does it, and a reconcile pass for what a start left.
+        Nothing is touched while an update or an uninstall runs in any API process, or
+        another one is at this: each holds a lock on :data:`LOCK_FILE`, and this raises
+        BlockingIOError. Where there are no such locks, only an update is undone that is too
+        old to go on (:data:`UNDO_WITHOUT_LOCKS_AFTER`); the lock on its row keeps two
+        processes from undoing it together."""
+        from sqlalchemy import func, select
+
+        from app.models.plugins import InstalledPlugin
+
+        interrupted = select(InstalledPlugin).where(InstalledPlugin.status == "upgrading")
+        if not (await db.execute(interrupted)).scalars().all():
+            return
+        lock = None
+        try:
+            try:
+                lock = _open_lock_file()
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno not in _NO_FILE_LOCKS:
+                    raise
+                if not self._said_no_locks:
+                    self._said_no_locks = True
+                    logger.warning(
+                        "No lock can be had on %s (%s): a plugin update that was cut off is "
+                        "undone %d minutes after it began, not at once",
+                        PLUGIN_DIR / LOCK_FILE,
+                        exc.strerror,
+                        UNDO_WITHOUT_LOCKS_AFTER.total_seconds() // 60,
+                    )
+                interrupted = interrupted.where(
+                    InstalledPlugin.updated_at < func.now() - UNDO_WITHOUT_LOCKS_AFTER
+                )
+            now = interrupted.with_for_update().execution_options(populate_existing=True)
+            for row in (await db.execute(now)).scalars().all():
+                back = _put_back(row.plugin_id, row.version)
+                # An update leaves is_active as it was until it is done.
+                row.status = ("installed" if row.is_active else "disabled") if back else "error"
+                row.is_active = row.is_active and back
+                logger.error(
+                    "Plugin %s: its update ended with the API process. %s",
+                    row.plugin_id,
+                    f"Version {row.version} is back."
+                    if back
+                    else f"Version {row.version} is gone: update the plugin again, or uninstall "
+                    "it and install it again.",
+                )
+            await db.commit()
+        finally:
+            if lock is not None:
+                os.close(lock)
 
     async def load_all_plugins(self, db: AsyncSession) -> list[FreeSDNPlugin]:
         """Called at app startup. Load all active installed plugins from DB."""
         from sqlalchemy import select
 
         from app.models.plugins import InstalledPlugin
+
+        try:
+            await self.undo_interrupted_updates(db)
+        except BlockingIOError:
+            logger.info("Interrupted plugin updates are left to a later pass: one still runs")
+        except Exception:
+            await db.rollback()
+            logger.exception("An interrupted plugin update could not be undone")
 
         result = await db.execute(
             select(InstalledPlugin).where(
@@ -1149,7 +1626,8 @@ class PluginLoader:
     def forget_code(self, plugin_id: str) -> None:
         """The plugin was uninstalled on another worker: what is installed next is loaded
         again here, the same version in a directory that took the old one's numbers
-        too."""
+        too. Or the version installed there cannot be loaded here: the same version may be
+        sent again, to repair it (:meth:`upgrade_plugin`)."""
         if plugin_id in self._loaded:
             self._loaded_from[plugin_id] = _FORGOTTEN
 
@@ -1174,18 +1652,7 @@ class PluginLoader:
         kept = self._plugin_paths.get(plugin_id, [])
         self._plugin_paths[plugin_id] = kept + [path for path in added_paths if path not in kept]
         self._plugin_classes[plugin_id] = plugin_cls
-        self._restart_required.discard(plugin_id)
-        if plugin_id in self._registered_routes:
-            bound = self.mounted_template(plugin_id)
-            if bound is None:
-                self._restart_required.add(plugin_id)
-            else:
-                self._loaded[plugin_id] = bound
-                if not self.adopt_new_code(plugin_id, plugin_instance):
-                    self._restart_required.add(plugin_id)
-                plugin_instance = self._loaded[plugin_id]
-            self._orphaned_template.pop(plugin_id, None)
-        self._loaded[plugin_id] = plugin_instance
+        self._loaded[plugin_id] = self._behind_mounted_routes(plugin_id, plugin_instance)
         self._loaded_from[plugin_id] = (version, identity)
         if manifest.version != version:
             logger.warning(
@@ -1196,8 +1663,29 @@ class PluginLoader:
             )
         return detached
 
+    def _behind_mounted_routes(self, plugin_id: str, loaded: FreeSDNPlugin) -> FreeSDNPlugin:
+        """The template to go on with after ``loaded``: where the plugin's routes are mounted,
+        the one they are closed over, which takes over the new code. As an install does on
+        its own worker."""
+        self._restart_required.discard(plugin_id)
+        if plugin_id not in self._registered_routes:
+            return loaded
+        bound = self.mounted_template(plugin_id)
+        self._orphaned_template.pop(plugin_id, None)
+        if bound is None:
+            self._restart_required.add(plugin_id)
+            return loaded
+        self._loaded[plugin_id] = bound
+        if not self.adopt_new_code(plugin_id, loaded):
+            self._restart_required.add(plugin_id)
+        return bound
+
     async def load_plugin(self, plugin_id: str, db: AsyncSession) -> FreeSDNPlugin:
-        """Load a single installed plugin into memory."""
+        """Load a single installed plugin into memory. Whatever is wrong with its files is a
+        :class:`PluginLoadError`: an enable tells by it that the plugin needs a repair, and
+        left one with a broken plugin.yaml or a refused import "installed" (E951)."""
+        from app.plugins.sandbox import PluginSecurityError
+
         record = await _get_installed_plugin(db, plugin_id)
         if not record or record.status == "uninstalled":
             raise PluginLoadError(f"Plugin '{plugin_id}' is not installed")
@@ -1211,14 +1699,27 @@ class PluginLoader:
                 f"Plugin files for '{plugin_id}' are missing on disk. Reinstall the plugin."
             )
 
-        manifest = PluginManifest.from_yaml(str(plugin_dir / "plugin.yaml"))
+        try:
+            manifest = PluginManifest.from_yaml(str(plugin_dir / "plugin.yaml"))
+        except Exception as exc:
+            # The reason names the server's path: for the log, not for the caller.
+            logger.error("Plugin %s: its plugin.yaml cannot be read", plugin_id, exc_info=True)
+            raise PluginLoadError(
+                f"The plugin.yaml of '{plugin_id}' is missing or not valid. Reinstall the plugin."
+            ) from exc
         # Serialize the load + registry mutation under the per-plugin lifecycle
         # lock so a concurrent install/upgrade/uninstall of the same plugin can't
         # interleave and corrupt the _loaded/_plugin_classes/_plugin_paths maps.
         lifecycle_lock = await self._lock_for(plugin_id)
         async with lifecycle_lock:
             identity = install_identity(plugin_dir)
-            plugin_instance, plugin_cls, added_paths = _load_plugin_class(plugin_dir, manifest)
+            try:
+                plugin_instance, plugin_cls, added_paths = _load_plugin_class(plugin_dir, manifest)
+            except PluginSecurityError as exc:
+                raise PluginLoadError(str(exc)) from exc
+            # Uninstalled here and installed again on another worker: the routes mounted
+            # here stayed with the old code (E933).
+            plugin_instance = self._behind_mounted_routes(plugin_id, plugin_instance)
             self._loaded[plugin_id] = plugin_instance
             self._plugin_classes[plugin_id] = plugin_cls
             self._plugin_paths[plugin_id] = added_paths
@@ -1234,9 +1735,11 @@ class PluginLoader:
         *,
         marks: tuple[int, int] | None = None,
         created: list[tuple[UUID, FreeSDNPlugin]] | None = None,
+        until: float | None = None,
     ) -> FreeSDNPlugin:
         """Start a loaded plugin for a specific organization. ``created`` gets the
-        organization and the runtime when this call made it (not one already running).
+        organization and the runtime when this call made it (not one already running). At
+        ``until`` (the event loop's time) it gives up with :class:`PluginStartTooSlow`.
 
         One start per plugin and organization at a time: a route's start and the
         reconciler's (app.plugins.reconcile) could both find it not running and both
@@ -1254,25 +1757,42 @@ class PluginLoader:
         if existing is not None:
             return existing
         guard = self._start_guards.setdefault(key, asyncio.Lock())
-        async with guard:
+        async with _start_limit(plugin_id, until):
+            await guard.acquire()
+        try:
             existing = self._active.get(key)
             if existing is not None:
                 return existing
             if self.stop_marks(plugin_id, organization_id) != marks:
                 raise PluginStartSuperseded(f"Plugin '{plugin_id}' was stopped before it started")
             try:
-                runtime = await self._start_for_org(plugin_id, organization_id, db, marks)
+                runtime = await self._start_for_org(plugin_id, organization_id, db, marks, until)
             except _Undone as caught:
                 undone = caught
             else:
                 if created is not None:
                     created.append((organization_id, runtime))
                 return runtime
+        finally:
+            guard.release()
+        if isinstance(undone.error, PluginStartSuperseded):
+            # It had started, and is stopped now: its on_stop finds what its on_start wrote.
+            with contextlib.suppress(Exception):
+                await db.commit()
+        # What a failed on_start wrote until then goes: the next commit kept it. Cut off in a
+        # query, it took the connection with it.
+        with contextlib.suppress(Exception):
+            await db.rollback()
         # Its on_stop runs with this start's lock released: one that never returned
         # held every later start of the plugin for the organization, an enable's too
         # Its bridge registrations were taken back before it, its own only.
-        with contextlib.suppress(Exception):
-            await undone.runtime.on_stop(organization_id, db)
+        # A request waits for it, or the start of the whole API: it has the time a disable
+        # gives it, or what the start left of its own, and is given up when it goes on.
+        now = asyncio.get_running_loop().time()
+        stopped_by = now + STOP_HOOK_SECONDS
+        if until is not None:
+            stopped_by = max(until, now + STOP_CANCEL_SECONDS)
+        await self._run_stop_hooks(plugin_id, [(organization_id, undone.runtime)], stopped_by)
         # A stop that found this start under way left the plugin-wide cleanup to it
         # with no runtime of the plugin left, it runs now.
         self._clean_bridges_if_unused(plugin_id)
@@ -1284,6 +1804,7 @@ class PluginLoader:
         organization_id: UUID,
         db: AsyncSession,
         marks: tuple[int, int],
+        until: float | None,
     ) -> FreeSDNPlugin:
         key = (plugin_id, organization_id)
         template = self._loaded.get(plugin_id)
@@ -1299,7 +1820,8 @@ class PluginLoader:
         # forget super().on_start() still get a working context.
         runtime_instance._init_context(organization_id, db)
         try:
-            await runtime_instance.on_start(organization_id, db)
+            async with _start_limit(plugin_id, until):
+                await runtime_instance.on_start(organization_id, db)
             runtime_instance.bind_event_subscriptions()
             # A stop that came while on_start ran found nothing published to stop:
             # published now, this runtime ran on for an organization that turned the
@@ -1360,6 +1882,7 @@ class PluginLoader:
                 )
         self._release_bridges(plugin_id, runtime_instance)
         self._clean_bridges_if_unused(plugin_id)
+        plugin_scheduler.cancel_runs_of(runtime_instance)
         return runtime_instance
 
     def _clean_bridges_if_unused(self, plugin_id: str) -> None:
@@ -1411,9 +1934,51 @@ class PluginLoader:
         runtime_instance: FreeSDNPlugin,
         db: AsyncSession | None = None,
     ) -> None:
-        """The other half of a stop: the plugin's own on_stop."""
-        await runtime_instance.on_stop(organization_id, db)
+        """The other half of a stop: the plugin's own on_stop. The runtime's context goes
+        with it in any case: an on_stop that raised, or was cut off, before it called the
+        SDK's left it, and a task the plugin had started worked on with it, beside the
+        version an update started next.
+
+        The SDK works in ``db`` too. It took the session of the start, which is one for all
+        plugins when the API starts: of two stops at the same time, one lost what it wrote."""
+        self._stopping[id(runtime_instance)] = db
+        bound = contextlib.nullcontext() if db is None else bind_plugin_session(db)
+        try:
+            with bound:
+                await runtime_instance.on_stop(organization_id, db)
+        finally:
+            self._stopping.pop(id(runtime_instance), None)
+            runtime_instance.ctx = None
         logger.info("Stopped plugin %s for org %s", plugin_id, organization_id)
+
+    async def give_up_stop(self, plugin_id: str, runtime: FreeSDNPlugin) -> None:
+        """An on_stop goes on though it was cancelled: it loses the runtime's context and
+        its database connection, which it kept until it ended by itself. A few disables of
+        such a plugin left the API without connections (E986). The connection is dropped,
+        not returned: a query of the hook may run on it. The session is one that stays
+        closed (``close_resets_only=False``), or the hook's next query took another."""
+        runtime.ctx = None
+        logger.error("Plugin %s: an on_stop goes on though it was cancelled", plugin_id)
+        db = self._stopping.get(id(runtime))
+        if db is not None:
+            try:
+                await db.invalidate()
+            except Exception:
+                logger.warning(
+                    "Plugin %s: that on_stop keeps its database connection",
+                    plugin_id,
+                    exc_info=True,
+                )
+
+    async def take_back(self, plugin_id: str, made: list[tuple[UUID, FreeSDNPlugin]]) -> None:
+        """Stop the runtimes a start ``made`` when what their on_start wrote could not be
+        committed: a duplicate that it added shows only there, and they were published by
+        then. They ran on while the start was reported as failed. Not one that was taken out
+        meanwhile. Their on_stop has the time a disable gives it."""
+        taken = [each for each in made if self.detach_if_current(plugin_id, *each)]
+        if taken:
+            until = asyncio.get_running_loop().time() + STOP_HOOK_SECONDS
+            await self._run_stop_hooks(plugin_id, taken, until)
 
     async def stop_for_org(
         self,
@@ -1447,15 +2012,82 @@ class PluginLoader:
         self,
         plugin_id: str,
         db: AsyncSession | None = None,
+        *,
+        seconds: float | None = None,
     ) -> None:
-        """Stop a plugin for every org it is currently active in."""
-        # Counted for the starts under way too: they are undone.
-        self._plugin_stop_marks[plugin_id] = self._plugin_stop_marks.get(plugin_id, 0) + 1
-        active_org_ids = [
-            org_id for active_plugin_id, org_id in self._active if active_plugin_id == plugin_id
+        """Stop a plugin for every org it is currently active in.
+
+        An on_stop that raises is logged, and one that has not returned after
+        :data:`STOP_HOOK_SECONDS` is cancelled, as a disable's is: raised here, it refused
+        every update of the plugin, and one that hung kept the plugin's lifecycle lock
+        for good (E903). Every runtime is taken out first (:meth:`detach_everywhere`), so
+        none runs on beside the version an update starts next. That is done again after the
+        hooks, until nothing is left: a start may have been published while they ran. The
+        time is for all of it together, ``seconds`` when that is less.
+
+        Each hook gets a session of its own, as a disable's does, not ``db``: an error in
+        it, or its cancellation, ended the transaction of the caller."""
+        limit = STOP_HOOK_SECONDS if seconds is None else min(seconds, STOP_HOOK_SECONDS)
+        until = asyncio.get_running_loop().time() + limit
+        while detached := self.detach_everywhere(plugin_id):
+            await self._run_stop_hooks(plugin_id, detached, until)
+
+    async def stop_all_plugins(self) -> None:
+        """Stop what runs here when the API ends, as an update stops a plugin: each on_stop in
+        a session of its own, which is committed. They shared one that never was, and what
+        they wrote was lost. All plugins together, in an update's time: what is stopped after
+        them must end within gunicorn's 62 s, of which open requests may take 30."""
+        running = {plugin_id for plugin_id, _ in self._active}
+        stops = [
+            self.stop_plugin_everywhere(plugin_id, seconds=UPGRADE_STOP_SECONDS)
+            for plugin_id in running
         ]
-        for org_id in active_org_ids:
-            await self.stop_for_org(plugin_id, org_id, db)
+        await asyncio.gather(*stops)
+
+    async def _run_stop_hooks(
+        self, plugin_id: str, detached: list[tuple[UUID, FreeSDNPlugin]], until: float
+    ) -> None:
+        """The on_stop of each runtime in ``detached``, all together, cancelled at ``until``
+        (the event loop's time)."""
+        now = asyncio.get_running_loop().time
+        hooks = {
+            asyncio.create_task(self._stop_hook(plugin_id, org_id, runtime)): (org_id, runtime)
+            for org_id, runtime in detached
+        }
+        try:
+            _, late = await asyncio.wait(hooks, timeout=max(0.0, until - now()))
+            for hook in late:
+                logger.warning(
+                    "Plugin %s: on_stop for org %s did not return in time; cancelled",
+                    plugin_id,
+                    hooks[hook][0],
+                )
+                hook.cancel()
+            if late:
+                # At least a moment, for those of a start published after ``until``.
+                grace = max(0.5, until + STOP_CANCEL_SECONDS - now())
+                _, stuck = await asyncio.wait(late, timeout=grace)
+                for hook in stuck:
+                    await self.give_up_stop(plugin_id, hooks[hook][1])
+        finally:
+            for hook in hooks:
+                hook.cancel()  # nothing for one that ended; the others when this wait is cancelled
+
+    async def _stop_hook(
+        self, plugin_id: str, organization_id: UUID, runtime: FreeSDNPlugin
+    ) -> None:
+        """One on_stop in its own session. Its failure is logged: the plugin is off either
+        way."""
+        from app.db import async_session_factory
+
+        try:
+            async with async_session_factory(close_resets_only=False) as stop_db:
+                await self.finish_stop(plugin_id, organization_id, runtime, stop_db)
+                await stop_db.commit()
+        except Exception:  # noqa: BLE001 - a hook's failure does not undo the stop
+            logger.warning(
+                "Plugin %s: on_stop failed for org %s", plugin_id, organization_id, exc_info=True
+            )
 
     def stop_marks(self, plugin_id: str, organization_id: UUID) -> tuple[int, int]:
         """How many stops were counted for this plugin and organization, and for the
@@ -1498,6 +2130,7 @@ class PluginLoader:
                 unbind()
         self._release_bridges(plugin_id, runtime)
         self._clean_bridges_if_unused(plugin_id)
+        plugin_scheduler.cancel_runs_of(runtime)
         return True
 
     def is_active_for_org(self, plugin_id: str, organization_id: UUID) -> bool:
@@ -1783,7 +2416,9 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
     request indefinitely and never be quarantined, because nothing was counting.
 
     An ``HTTPException`` below 500 is the plugin's answer, not its failure: five 404s
-    in a row quarantined a healthy plugin for two minutes (E405). A plain ``def``
+    in a row quarantined a healthy plugin for two minutes (E405). Nor is it one that the
+    SDK refused what a person asked for (:class:`RequestRefused`). That was a 500, and a
+    person without the right had the plugin paused for everybody (E1040). A plain ``def``
     endpoint runs in the threadpool, where FastAPI runs one; its result was awaited, so
     every call of it failed.
     """
@@ -1799,7 +2434,12 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
             continue
 
         @functools.wraps(endpoint)
-        async def supervised(*args: Any, __endpoint: Any = endpoint, **kwargs: Any) -> Any:
+        async def supervised(
+            *args: Any,
+            __endpoint: Any = endpoint,
+            __path: str = getattr(route, "path", ""),
+            **kwargs: Any,
+        ) -> Any:
             answer: AnyHTTPException | None = None
             result: Any = None
             try:
@@ -1815,6 +2455,10 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
                         if exc.status_code >= 500:
                             raise
                         answer = exc
+                    except RequestRefused as exc:
+                        said = reply_text(exc)
+                        logger.info("Plugin %s: route %s refused: %r", plugin_id, __path, said)
+                        answer = HTTPException(status_code=exc.http_status, detail=said)
             except PluginNotReady as exc:
                 # 503, not 500. The platform did not break -- the thing this
                 # plugin talks to is unavailable, and a caller told "internal
@@ -1844,12 +2488,18 @@ plugin_loader = PluginLoader()
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
 
-async def _get_installed_plugin(db: AsyncSession, plugin_id: str) -> InstalledPlugin | None:
+async def _get_installed_plugin(
+    db: AsyncSession, plugin_id: str, *, for_update: bool = False
+) -> InstalledPlugin | None:
     from sqlalchemy import select
 
     from app.models.plugins import InstalledPlugin
 
-    result = await db.execute(select(InstalledPlugin).where(InstalledPlugin.plugin_id == plugin_id))
+    query = select(InstalledPlugin).where(InstalledPlugin.plugin_id == plugin_id)
+    if for_update:
+        # As it stands now, not as this session read it earlier.
+        query = query.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(query)
     return result.scalar_one_or_none()
 
 

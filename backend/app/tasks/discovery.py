@@ -44,12 +44,39 @@ from app.models.devices import (
     device_was_seen,
     normalize_device_type,
 )
+from app.models.enterprise import LifecycleState
 from app.services.adapter_factory import build_adapter_for_controller, upstream_sites
 from app.services.controller_sync import deep_sync_controller
 from app.services.device_sync import apply_source_name
-from app.services.ztp import SITE_ASSIGNED, says_waiting
+from app.services.managed_devices import waits_for_adoption
+from app.services.ztp import (
+    SITE_ASSIGNED,
+    ZTPEngine,
+    awaits_adoption,
+    being_adopted_there,
+    managed_elsewhere,
+    says_waiting,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _said_of(device: Device) -> tuple[str, ...]:
+    """What ``device.updated`` is about: the parts of a device's record that a person or an
+    automation asks after. Not what every run measures anew (uptime, load, last seen), and
+    not the status, which has an event of its own."""
+    return tuple(
+        str(value or "")
+        for value in (
+            device.name,
+            device.ip_address,
+            device.mac_address,
+            device.model,
+            device.firmware_version,
+            device.controller_id,
+            device.site_id,
+        )
+    )
 
 
 def _status_text(status: Any) -> str:
@@ -310,20 +337,32 @@ def _follow_the_mapping(device: Device, site_id: UUID | None, live_sites: set[UU
         device.site_id = site_id
 
 
+#: In ``Device.device_metadata``: since when the site that is stored with a waiting device
+#: could not be read. After this long another site that lists the device counts.
+_UNREAD_SINCE = "_omada_site_unread_since"
+_UNREAD_FOR = timedelta(hours=1)
+
+
 async def _one_listing_each(
     session: Any,
     found: list[Any],
     controller: Controller,
     own_sites: Any,
     not_read: Collection[str],
-) -> list[Any]:
+) -> tuple[list[Any], dict[str, dict[UUID, dict[str, Any]]]]:
     """``found`` with one listing of each device that waits to be adopted. Several sites of
     an Omada controller can list such a device. Each listing counted, and the last one moved
     the device to its site, away from the one that a rule had been made for (E671).
 
     The one that counts is of the site that is stored with the device, else of one that is
-    its site here, else the first. None does when another site has adopted the device, nor
-    when the stored site is one of ``not_read``: that one may still list it."""
+    its site here, else the first. None does when another site has adopted the device. When
+    the stored site is one of ``not_read``, which may still list it, another listing says
+    how the device is, and not where, for ``_UNREAD_FOR``: left out, a device whose site can
+    never be read had no updates and could not be adopted (E721). But one that is in use
+    there, for all anyone knows, is left out for as long as that takes: it read "adopting",
+    moved, and a pre-registration adopted it anew (E748).
+
+    Also what each site here is told of a device that several of them list, by its MAC."""
     listings: dict[str, list[Any]] = {}
     for device in found:
         if (device.raw_data or {}).get("_omada_site_id") and (mac := _real_mac(device.mac_address)):
@@ -334,13 +373,9 @@ async def _one_listing_each(
         if len(rows) > 1 or not_read
     }
     if not any(waiting.values()):
-        return found
+        return found, {}
     known = await session.execute(
-        select(
-            Device.mac_address,
-            Device.site_id,
-            Device.device_metadata["_omada_site_id"].astext.label("upstream"),
-        ).where(
+        select(Device.mac_address, Device.site_id, Device.is_adopted, Device.device_metadata).where(
             device_mac_column().in_([mac for mac, rows in waiting.items() if rows]),
             Device.site_id.in_(own_sites),
             Device.deleted_at.is_(None),
@@ -348,19 +383,143 @@ async def _one_listing_each(
     )
     stored = {_real_mac(row.mac_address): row for row in known}
     mappings: dict[str, str] = controller.site_mappings or {}
+    now = datetime.now(UTC)
+    listed_in: dict[str, dict[UUID, dict[str, Any]]] = {}
     left_out: set[int] = set()
     for mac, rows in waiting.items():
         at = stored.get(mac)
+        sites = [(_resolve_device_site_id(device, controller, mappings), device) for device in rows]
         counts = rows[0] if rows else None
-        if len(rows) < len(listings[mac]) or (at and at.upstream in not_read):
+        if len(rows) < len(listings[mac]):
             counts = None
-        elif at:
-            near = [d for d in rows if d.raw_data["_omada_site_id"] == at.upstream] or [
-                d for d in rows if _resolve_device_site_id(d, controller, mappings) == at.site_id
-            ]
-            counts = next(iter(near), counts)
+        elif at and counts:
+            was = at.device_metadata or {}
+            upstream = was.get("_omada_site_id")
+            since = was.get(_UNREAD_SINCE) or now.isoformat()
+            if upstream in not_read and (at.is_adopted or not says_waiting(was)):
+                counts = None
+            elif upstream in not_read and now - datetime.fromisoformat(since) < _UNREAD_FOR:
+                counts.raw_data = {
+                    **counts.raw_data,
+                    "_omada_site_id": upstream,
+                    "_omada_site_name": was.get("_omada_site_name"),
+                    _UNREAD_SINCE: since,
+                }
+            else:
+                near = [d for d in rows if d.raw_data["_omada_site_id"] == upstream] or [
+                    device for site_id, device in sites if site_id == at.site_id
+                ]
+                counts = next(iter(near), counts)
+        elif counts:
+            listed_in[mac] = {}
+            for site_id, device in sites:
+                if site_id:
+                    listed_in[mac].setdefault(site_id, device.raw_data)
         left_out.update(id(device) for device in rows if device is not counts)
-    return [device for device in found if id(device) not in left_out]
+    return [device for device in found if id(device) not in left_out], listed_in
+
+
+def _hold_on(status: object, raw: dict[str, Any]) -> int:
+    """How much of a device a controller has, by what it says of it: 3 when it sees it, 2 when
+    it lists it as waiting and "offline", as UniFi does (E810), 1 when it sees it and another
+    controller manages it (E809), 0 when it has lost it."""
+    if device_was_seen(status):
+        return 1 if managed_elsewhere(raw) else 3
+    return 2 if "adopted" in raw and says_waiting(raw) else 0
+
+
+#: In ``Device.discovery_data``: the controller that did not list the device any more.
+_UNLISTED_BY = "unlisted_by"
+#: A controller is not read any more when no discovery of it got through for this long, and
+#: for two of its own intervals.
+_NOT_READ_AFTER = timedelta(minutes=30)
+
+
+def _is_read(read_at: datetime, interval_seconds: int, others_read_at: datetime | None) -> bool:
+    """Whether a controller's discovery still gets through, as it did at ``read_at``. That of
+    one that is unreachable, not synced automatically or at a site that is switched off does
+    not (E842).
+
+    By ``others_read_at``, when the one that asks was read before this run, and not by the
+    clock: after a night with FreeSDN switched off, no controller has been read for hours."""
+    from app.schemas.core import sync_interval_that_applies
+
+    if others_read_at is None:
+        return True
+    interval = timedelta(seconds=sync_interval_that_applies(interval_seconds) or 0)
+    return others_read_at - read_at <= max(_NOT_READ_AFTER, 2 * interval)
+
+
+async def _stays_with_another(
+    session: Any, device: Device, controller: Controller, found: Any
+) -> bool:
+    """Whether a device that this controller lists stays with another one that has more of it.
+    A controller goes on listing a device that was moved away from it, and took the record
+    back at every run (E794).
+
+    One that was deleted has no devices, and one that has not seen the device for half an
+    hour has it no more: the device reads "offline" by then, whether that controller still
+    lists it or not (``mark_stale_devices_offline``).
+
+    When neither sees it, or it waits for its adoption at both, it stays where it is: they
+    took it from each other at every run (E834). But not with one that is switched off, is
+    not read any more, or does not list it any more (:func:`_note_unlisted`)."""
+    if device.controller_id in (None, controller.id):
+        return False
+    stored, says = device.device_metadata or {}, found.raw_data or {}
+    there, here = _hold_on(device.status, stored), _hold_on(found.status, says)
+    both_wait = (
+        there > 1 and says_waiting(stored) and says_waiting(says) and not being_adopted_there(says)
+    )
+    if there <= here and not (there == here < 3 or both_wait):
+        return False
+    unsure = there < 3 or both_wait
+    unlisted_by = (device.discovery_data or {}).get(_UNLISTED_BY)
+    if unsure and unlisted_by == str(device.controller_id):
+        return False
+    found_other = await session.execute(
+        select(
+            Controller.is_active,
+            func.coalesce(Controller.last_sync, Controller.created_at).label("read_at"),
+            Controller.sync_interval_seconds,
+        ).where(Controller.id == device.controller_id, Controller.deleted_at.is_(None))
+    )
+    other = found_other.first()
+    if other is None or not unsure:
+        return other is not None
+    return bool(other.is_active) and _is_read(
+        other.read_at, other.sync_interval_seconds, controller.last_sync
+    )
+
+
+async def _note_unlisted(
+    session: Any, controller: Controller, listed: Collection[str], not_read: Collection[str]
+) -> None:
+    """Note on a device of this controller that it does not list it any more. "Offline" does
+    not say so: a controller goes on listing a device that it lost. One at a site that could
+    not be read may still be there, as may one whose site is not known, and one without a MAC
+    address is not looked for by it. The next run that lists the device takes the note off."""
+    read: list[Any] = []
+    if not_read:  # NULL, no site, is not "not in" either
+        read = [Device.device_metadata["_omada_site_id"].astext.not_in({"", *not_read})]
+    # One with a NUL is no stored device's, and would fail the statement.
+    told = {"", *_PLACEHOLDER_MACS, *(mac for mac in listed if "\x00" not in mac)}
+    gone = await session.scalars(
+        select(Device)
+        .where(
+            Device.controller_id == controller.id,
+            Device.deleted_at.is_(None),
+            device_mac_column().not_in(told),
+            Device.discovery_data[_UNLISTED_BY].astext.is_distinct_from(str(controller.id)),
+            *read,
+        )
+        .with_for_update(skip_locked=True)
+    )
+    for device in gone.all():
+        device.discovery_data = {
+            **(device.discovery_data or {}),
+            _UNLISTED_BY: str(controller.id),
+        }
 
 
 #: How long one run holds its controller, at most: the hard time limit of its task.
@@ -659,6 +818,7 @@ async def _discover_devices_for_controller_impl(
         )
 
         sync_start = time.monotonic()
+        stored = False
         try:
             # Build the adapter through the shared helper rather than
             # re-deriving per-vendor credentials here.
@@ -684,11 +844,9 @@ async def _discover_devices_for_controller_impl(
                 site_mappings: dict[str, str] = controller.site_mappings or {}
 
                 # Discover devices (returns DiscoveredDevice objects)
-                discovered_devices = [
-                    found
-                    for found in await adapter.discover_devices()
-                    if not _is_recorder_channel(found)
-                ]
+                listing = await adapter.discover_devices()
+                listed = {_real_mac(found.mac_address) for found in listing}
+                discovered_devices = [found for found in listing if not _is_recorder_channel(found)]
                 not_read: Collection[str] = getattr(adapter, "sites_not_read", ())
 
             # Recheck after adapter I/O, then hold shared authority row locks
@@ -751,9 +909,12 @@ async def _discover_devices_for_controller_impl(
                     )
                     continue
                 storable.append(discovered)
-            discovered_devices = await _one_listing_each(
+            discovered_devices, listed_in = await _one_listing_each(
                 session, storable, controller, own_sites, not_read
             )
+            # In one order: a run of another controller that finds the same new devices waits
+            # for each that this one stores first, and this one waited for it in turn (E834).
+            discovered_devices.sort(key=lambda found: _real_mac(found.mac_address))
 
             gateway_box_host = await _gateway_box_host(session, controller)
 
@@ -768,16 +929,18 @@ async def _discover_devices_for_controller_impl(
             existing_devices_map: dict[str, Device] = {}
             # MACs a live row, of any organization, holds in this spelling already.
             spelled: set[str] = set()
+            # Those of this organization's rows, in any spelling.
+            known_macs: set[str] = set()
             if all_macs:
-                spelled = set(
-                    (
-                        await session.scalars(
-                            select(Device.mac_address).where(
-                                Device.mac_address.in_(all_macs), Device.deleted_at.is_(None)
-                            )
-                        )
-                    ).all()
-                )
+                rows = (
+                    await session.execute(
+                        select(
+                            Device.mac_address, Device.site_id.in_(own_sites).label("own")
+                        ).where(device_mac_column().in_(all_macs), Device.deleted_at.is_(None))
+                    )
+                ).all()
+                spelled = set(all_macs).intersection(mac for mac, _ in rows)
+                known_macs = {_real_mac(mac) for mac, own in rows if own}
                 existing_result = await session.execute(
                     select(Device)
                     .where(
@@ -820,10 +983,16 @@ async def _discover_devices_for_controller_impl(
                 if fkey and fkey not in macless_map:
                     macless_map[fkey] = dev
 
-            # Status changes, announced after the batch's commit (G05-1): one announced
-            # before a commit that failed was stored, and a pattern rule counted a change
-            # the device never made.
-            status_changes: list[dict[str, Any]] = []
+            # What is announced of the devices, after the batch's commit (G05-1): a status
+            # change announced before a commit that failed was stored, and a pattern rule
+            # counted a change the device never made. And who asked for a new device at once
+            # was told that there is none.
+            announcements: list[tuple[EventType, dict[str, Any]]] = []
+            # Those that had a record already: they wait to be adopted, or are in use.
+            known_waiting: list[Device] = []
+            known_in_use: list[Device] = []
+            # In use, and this controller listed them as waiting the time before.
+            adopted_there: list[Device] = []
 
             # Process discovered devices (DiscoveredDevice objects)
             for device_data in discovered_devices:
@@ -871,11 +1040,25 @@ async def _discover_devices_for_controller_impl(
                     # The gateway's own device stands for this box. A copy made
                     # before (a tunnel may name it) is still kept up to date above.
                     continue
+                if existing_device is None and mac_upper in known_macs:
+                    # Somebody else is changing it. Taken for a new device, it was waited for,
+                    # with all the others of this run locked: who changed it could wait for one
+                    # of those. The next run stores what this one leaves out.
+                    logger.info(
+                        "Discovery of controller %s left out one device that is being changed",
+                        controller_id,
+                    )
+                    continue
                 raw = _without_nul(device_data.raw_data or {})
                 if not _names_a_place(raw.get("location")):
                     raw.pop("location", None)  # none said: the stored one stays
                 if existing_device:
+                    if await _stays_with_another(session, existing_device, controller, device_data):
+                        continue
                     previous_status = existing_device.status
+                    said_before = _said_of(existing_device)
+                    same_controller = existing_device.controller_id == controller.id
+                    waited_here = same_controller and awaits_adoption(existing_device)
                     try:
                         # In a SAVEPOINT, as a new one below: a value the table refuses
                         # leaves out this device and not the controller's others.
@@ -894,6 +1077,10 @@ async def _discover_devices_for_controller_impl(
                             # rename it (R5, B28's rule): the controller's name went over a local
                             # rename at every run.
                             apply_source_name(existing_device, device_data.name)
+                            if _UNLISTED_BY in (known_data := existing_device.discovery_data or {}):
+                                existing_device.discovery_data = {
+                                    k: v for k, v in known_data.items() if k != _UNLISTED_BY
+                                }
                             existing_device.ip_address = device_data.ip_address
                             existing_device.model = device_data.model
                             existing_device.firmware_version = device_data.firmware_version
@@ -905,10 +1092,9 @@ async def _discover_devices_for_controller_impl(
                                 # A new dictionary: changed in place, the stored one was never
                                 # written again. The controller's ``location`` counts too: the
                                 # access point's page stores only one it has sent there.
-                                existing_device.device_metadata = {
-                                    **(existing_device.device_metadata or {}),
-                                    **raw,
-                                }
+                                kept = dict(existing_device.device_metadata or {})
+                                kept.pop(_UNREAD_SINCE, None)
+                                existing_device.device_metadata = {**kept, **raw}
                                 # Populate runtime stats from raw Omada data
                                 if raw.get("uptimeLong"):
                                     existing_device.uptime_seconds = raw["uptimeLong"]
@@ -927,43 +1113,52 @@ async def _discover_devices_for_controller_impl(
                         continue
                     resolved_site_str = str(existing_device.site_id)
                     updated_count += 1
+                    if says_waiting(raw):
+                        known_waiting.append(existing_device)
+                    elif existing_device.lifecycle_state != LifecycleState.ERROR:
+                        # Why no rule adopts it: somebody did that on the controller (E695).
+                        existing_device.lifecycle_error = None
+                    if not waits_for_adoption(existing_device):
+                        known_in_use.append(existing_device)
+                        if waited_here:
+                            adopted_there.append(existing_device)
 
-                    await publish_device_event(
-                        EventType.DEVICE_UPDATED,
-                        device_id=str(existing_device.id),
-                        data={"name": existing_device.name, "status": existing_device.status},
-                        device_type=existing_device.device_type,
-                        controller_id=str(controller.id),
-                        site_id=resolved_site_str,
-                        organization_id=str(controller.site.organization_id)
+                    about = {
+                        "device_id": str(existing_device.id),
+                        "device_type": existing_device.device_type,
+                        "controller_id": str(controller.id),
+                        "site_id": resolved_site_str,
+                        "organization_id": str(controller.site.organization_id)
                         if controller.site
                         else None,
-                    )
+                    }
+                    status = _status_text(existing_device.status)
+                    # Only when its record changed. It was sent for every device in every
+                    # run, so a webhook or an automation on it got them all every five minutes.
+                    if _said_of(existing_device) != said_before:
+                        announcements.append(
+                            (
+                                EventType.DEVICE_UPDATED,
+                                {**about, "data": {"name": existing_device.name, "status": status}},
+                            )
+                        )
                     # Discovery is where a controller-managed device's status is
                     # refreshed every five minutes, and it published only
-                    # device.updated, every run, for every device. A device
+                    # device.updated. A device
                     # going offline or coming back therefore never raised
                     # device.status.changed -- the event alert automations,
                     # webhooks and the n8n trigger default to -- unless the
                     # per-device status sync or the 30-minute stale sweep
                     # happened to notice it first.
-                    if _status_text(previous_status) != _status_text(existing_device.status):
-                        status_changes.append(
-                            {
-                                "device_id": str(existing_device.id),
-                                "data": {
-                                    "name": existing_device.name,
-                                    "old_status": _status_text(previous_status),
-                                    "new_status": _status_text(existing_device.status),
-                                    "reason": "controller_report",
-                                },
-                                "device_type": existing_device.device_type,
-                                "controller_id": str(controller.id),
-                                "site_id": resolved_site_str,
-                                "organization_id": str(controller.site.organization_id)
-                                if controller.site
-                                else None,
-                            }
+                    if _status_text(previous_status) != status:
+                        changed = {
+                            "name": existing_device.name,
+                            "old_status": _status_text(previous_status),
+                            "new_status": status,
+                            "reason": "controller_report",
+                        }
+                        announcements.append(
+                            (EventType.DEVICE_STATUS_CHANGED, {**about, "data": changed})
                         )
                 else:
                     # Create new device from DiscoveredDevice
@@ -1022,18 +1217,22 @@ async def _discover_devices_for_controller_impl(
                                 Device.site_id.in_(own_sites),
                                 Device.deleted_at.is_(None),
                             )
-                            .with_for_update()
+                            .with_for_update(skip_locked=True)
                         )
                         winner = conflict.scalar_one_or_none()
                         if winner is None:
                             # The global unique MAC backstop may belong to a
-                            # different tenant: never load/rehome it. This device is
+                            # different tenant: never load/rehome it. Nor is one waited for
+                            # that somebody else is changing, as above. This device is
                             # left out; the controller's others are stored.
                             logger.warning(
                                 "Discovery of controller %s left out one device: its MAC "
-                                "address is that of a device outside this organization",
+                                "address is that of a device outside this organization, or "
+                                "of one that is being changed",
                                 controller_id,
                             )
+                            continue
+                        if await _stays_with_another(session, winner, controller, device_data):
                             continue
                         winner.controller_id = controller.id
                         apply_source_name(winner, device_data.name)
@@ -1060,27 +1259,29 @@ async def _discover_devices_for_controller_impl(
                     if not mac_upper and macless_key:
                         macless_map[macless_key] = new_device
 
-                    await publish_device_event(
-                        EventType.DEVICE_DISCOVERED,
-                        device_id=str(new_device.id),
-                        data={
-                            "name": new_device.name,
-                            "type": new_device.device_type,
-                            "mac_address": new_device.mac_address,
-                        },
-                        device_type=new_device.device_type,
-                        controller_id=str(controller.id),
-                        site_id=resolved_site_str,
-                        organization_id=str(controller.site.organization_id)
-                        if controller.site
-                        else None,
+                    announcements.append(
+                        (
+                            EventType.DEVICE_DISCOVERED,
+                            {
+                                "device_id": str(new_device.id),
+                                "data": {
+                                    "name": new_device.name,
+                                    "type": new_device.device_type,
+                                    "mac_address": new_device.mac_address,
+                                },
+                                "device_type": new_device.device_type,
+                                "controller_id": str(controller.id),
+                                "site_id": resolved_site_str,
+                                "organization_id": str(controller.site.organization_id)
+                                if controller.site
+                                else None,
+                            },
+                        )
                     )
 
                     # ZTP: evaluate new device against adoption rules
                     try:
-                        from app.services.ztp import ZTPEngine
-
-                        ztp = ZTPEngine()
+                        ztp = ZTPEngine(listed_in.get(mac_upper))
                         adoption_job = await ztp.evaluate_device(new_device, session)
                         if adoption_job:
                             logger.info(
@@ -1092,26 +1293,22 @@ async def _discover_devices_for_controller_impl(
                     except Exception:
                         logger.debug("ZTP evaluation failed for %s", new_device.name, exc_info=True)
 
-            # Dispatch any pending adoption jobs after commit
-            adoption_jobs_to_dispatch: list[str] = []
-            try:
-                from app.models.ztp import AdoptionJob, AdoptionJobStatus
+            await _note_unlisted(session, controller, listed, not_read)
 
-                aj_result = await session.execute(
-                    select(AdoptionJob.id).where(
-                        AdoptionJob.status == AdoptionJobStatus.PENDING,
-                        AdoptionJob.device_id.in_(
-                            select(Device.id).where(Device.controller_id == controller.id)
-                        ),
+            if known_waiting or known_in_use:
+                await session.flush()  # what fails here is the inventory itself
+                try:
+                    async with session.begin_nested():
+                        await ZTPEngine().evaluate_known(
+                            known_waiting, known_in_use, session, adopted_there=adopted_there
+                        )
+                        await session.flush()
+                except Exception as exc:  # noqa: BLE001 - the next run asks again
+                    logger.warning(
+                        "The pre-registrations of controller %s were not looked at (%s)",
+                        controller_id,
+                        failure_name(exc),
                     )
-                )
-                adoption_jobs_to_dispatch = [str(jid) for jid in aj_result.scalars().all()]
-            except Exception:
-                logger.warning(
-                    "Failed to query pending adoption jobs for controller %s",
-                    controller.id,
-                    exc_info=True,
-                )
 
             # Update controller status
             controller.last_sync = datetime.now(UTC)
@@ -1119,22 +1316,13 @@ async def _discover_devices_for_controller_impl(
             controller.last_error = None
 
             await session.commit()
+            stored = True
 
-            for change in status_changes:
+            for event_type, told in announcements:
                 try:
-                    await publish_device_event(EventType.DEVICE_STATUS_CHANGED, **change)
-                except Exception as exc:  # noqa: BLE001 - committed; the next change is sent
-                    logger.warning(
-                        "A device status change was not announced (%s)", type(exc).__name__
-                    )
-
-            # Dispatch ZTP adoption jobs (after commit so device IDs are stable)
-            if adoption_jobs_to_dispatch:
-                from app.tasks.adoption import execute_adoption
-
-                for job_id in adoption_jobs_to_dispatch:
-                    execute_adoption.delay(job_id)
-                logger.info("ZTP: dispatched %d adoption jobs", len(adoption_jobs_to_dispatch))
+                    await publish_device_event(event_type, **told)
+                except Exception as exc:  # noqa: BLE001 - committed; the next one is sent
+                    logger.warning("%s was not announced (%s)", event_type, type(exc).__name__)
 
             # --- Deep sync: import ports, VLANs, SSIDs, LAGs, topology, clients ---
             deep_sync_summary: dict[str, Any] = {}
@@ -1323,6 +1511,43 @@ async def _discover_devices_for_controller_impl(
 
         finally:
             await device_slots.arelease(lease)
+            if stored:
+                await _start_adoptions(controller_id)
+
+
+async def _start_adoptions(controller_id: str) -> None:
+    """Start the adoption jobs that wait for a run on this controller's devices: those of
+    this discovery, and those that were put back because the controller was busy.
+
+    Only once the discovery has given the controller's turn back: a job waits a few seconds
+    for that, and a deep sync takes minutes (E1196). And not left to the pass every ten
+    minutes: that comes in the same minute as a scheduled discovery, so its jobs can find the
+    controller busy every time. What cannot be started here is left to it (E777)."""
+    from app.models.ztp import AdoptionJob, AdoptionJobStatus
+    from app.tasks.adoption import execute_adoption
+
+    try:
+        async with AsyncSessionLocal() as session:
+            found = await session.scalars(
+                select(AdoptionJob.id).where(
+                    AdoptionJob.status == AdoptionJobStatus.PENDING,
+                    AdoptionJob.device_id.in_(
+                        select(Device.id).where(
+                            Device.controller_id == controller_id, Device.deleted_at.is_(None)
+                        )
+                    ),
+                )
+            )
+            job_ids = found.all()
+        for job_id in job_ids:
+            execute_adoption.delay(str(job_id))
+    except Exception:  # noqa: BLE001 - what was discovered is stored
+        logger.warning(
+            "Could not start the adoption jobs of controller %s", controller_id, exc_info=True
+        )
+        return
+    if job_ids:
+        logger.info("ZTP: dispatched %d adoption jobs", len(job_ids))
 
 
 @celery_app.task(bind=True, max_retries=3, soft_time_limit=600, time_limit=720)

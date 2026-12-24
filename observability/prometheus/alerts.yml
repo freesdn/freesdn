@@ -153,7 +153,8 @@ groups:
     rules:
 
       - alert: FreeSDNPostgresDown
-        expr: pg_up == 0
+        # The log database's exporter sends pg_up too; it has the rule below.
+        expr: pg_up{job="postgres"} == 0
         for: 1m
         labels:
           severity: critical

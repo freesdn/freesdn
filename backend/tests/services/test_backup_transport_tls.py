@@ -187,14 +187,17 @@ async def test_real_ftps_round_trip_and_legacy_url(ftps_peer):
     )
     payload = b"encrypted-backup-payload\x00\xff" * 1000
     path = await backend.save("backup-id", payload, "backup.fsdn")
-    assert path.startswith("ftps://127.0.0.1:")
+    # E919: the name, not the address behind it today.
+    assert path.startswith(f"ftps://backup.test:{ftps_peer.port}/backups/")
     assert len(ftps_peer.files) == 1 and ".partial-" not in next(iter(ftps_peer.files))
     assert await backend.exists(path)
     assert await backend.get_size(path) == len(payload)
     assert await backend.load(path.replace("ftps://", "ftp://")) == payload
+    assert await backend.load(path.replace("backup.test", "127.0.0.1")) == payload
+    assert await backend.load(path.replace("backup.test", "8.8.8.8")) == payload
     assert await backend.delete(path)
     assert not ftps_peer.files
-    assert ftps_peer.protected_transfers == 2
+    assert ftps_peer.protected_transfers == 4
 
 
 @pytest.mark.parametrize("wrong_host", [False, True])

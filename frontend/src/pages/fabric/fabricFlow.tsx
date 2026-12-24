@@ -309,7 +309,9 @@ export function FabricFlowCanvas({
         })}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={{ padding: 0.1 }}
+        // At the library's 0.5 a flow of two steps did not fit on a phone: the trigger was cut off, also after "Fit view".
+        minZoom={0.2}
         nodesConnectable={false}
         proOptions={{ hideAttribution: true }}
         onNodeClick={(_e, node) => {

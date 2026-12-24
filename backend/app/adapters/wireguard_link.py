@@ -20,6 +20,7 @@ import base64
 import binascii
 import ipaddress
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,6 +77,12 @@ def _split_endpoint(value: Any) -> tuple[str, str]:
     return text, ""
 
 
+def is_port(value: Any) -> bool:
+    """Whether ``value`` is a port from 1 to 65535."""
+    text = str(value)
+    return re.fullmatch(r"[0-9]{1,5}", text) is not None and 0 < int(text) < 65536
+
+
 #: Added to a failed push that may have left part of the side on the device.
 UNSETTLED_SIDE = (
     "; part of this side may be on the device, so check it before pushing the tunnel again"
@@ -87,10 +94,12 @@ def push_unsettled(exc: BaseException, *, made: bool) -> bool:
     was made and not removed again, or the failure is not a refusal by the rule the
     write ledger counts writes with (``write_refused``): a connection that closed after
     a write left (``CloseError``) was taken for a refusal here while the ledger counted
-    the write as possibly made."""
-    from app.adapters.apply_context import write_refused
+    the write as possibly made. Not so a read that was lost before the first write: the
+    other side was then left with its new keys, though this one had kept its old ones
+    and the push could be undone (E1150)."""
+    from app.adapters.apply_context import nothing_sent, write_refused
 
-    return made or not write_refused(exc)
+    return made or not (nothing_sent(exc) or write_refused(exc))
 
 
 def replaced_note(
@@ -122,6 +131,37 @@ def replaced_note(
         f"; the side pushed before for this tunnel was removed, so this {box} has none now",
         False,
     )
+
+
+def peer_elsewhere(
+    box: str, name: str, places: Iterable[str], *, done: str = "pushed", moved: bool = False
+) -> str:
+    """Why nothing is ``done`` when ``box`` has no tunnel called ``name`` while the peer
+    FreeSDN calls so is on other tunnels (``places``). It was taken for one left without its
+    tunnel and deleted from the running tunnel an operator had renamed (E1065, E1102).
+    ``moved``: there is a tunnel of the name, and the peer is not on it."""
+    there = f"FreeSDN's peer {name} is on another WireGuard tunnel of this {box}, "
+    there += f"{', '.join(places)}, and "
+    if moved:
+        return (
+            f"{there}not on the tunnel {name}, so nothing was {done}. Put it back on the "
+            f"tunnel {name}, or remove it"
+        )
+    return (
+        f"{there}none is called {name}, so nothing was {done}. If that tunnel was renamed, "
+        f"call it {name} again; if it is not the one FreeSDN made, remove the peer {name} "
+        "from it"
+    )
+
+
+#: What a push that is done may have to say: somebody has to know it, or do something.
+SWITCHED_ON = "it was switched off before and is on now"
+KEY_LOST = "its peer was made new, so a preshared key set on it by hand has to be entered again"
+
+
+def to_act_on(message: str | None) -> str:
+    """Of the answer of a push, only that (E1103)."""
+    return "; ".join(note for note in (SWITCHED_ON, KEY_LOST) if note in (message or ""))
 
 
 def removal_unsettled(box: str, removed: list[str]) -> str:
@@ -191,6 +231,11 @@ def tunnel_side(config: dict[str, Any]) -> TunnelSide:
     if not 0 < port < 65536 or not networks:
         raise TunnelSideError("The tunnel has no listen port or no networks behind the other side")
     host, peer_port = _split_endpoint(config.get("peer_endpoint"))
+    if peer_port and not is_port(peer_port):
+        # RouterOS takes a larger one modulo 65536 and says nothing (E870).
+        raise TunnelSideError(
+            "The port of the other side's endpoint (peer_endpoint) is not one from 1 to 65535"
+        )
     return TunnelSide(
         name=name,
         private_key=private_key,

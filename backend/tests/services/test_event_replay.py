@@ -10,12 +10,15 @@ event as replayed all the same.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
+from app.api.v1.endpoints.events import ReplayRequest, replay_events
+from app.core.dependencies import CurrentUser
 from app.core.events import EventCategory, EventPriority
+from app.models.core import User
 from app.services.automation import _event_admitted, _occurred_at
 from app.services.event_service import EventService
 
@@ -88,3 +91,35 @@ async def test_an_event_that_kept_when_it_occurred_still_says_so():
 
     assert _occurred_at(event) == occurred
     assert event.correlation_id == str(record.id)
+
+
+async def test_a_replay_without_a_time_zone_is_in_utc(monkeypatch):
+    """E975: a time without a zone was compared with one that has one, and the request
+    answered 500."""
+    asked: dict[str, Any] = {}
+
+    async def _replayed(_self: Any, **window: Any) -> int:
+        asked.update(window)
+        return 0
+
+    monkeypatch.setattr(EventService, "replay_and_publish", _replayed)
+    monkeypatch.setattr("app.core.celery_app.acquire_solo_lock", lambda *_a, **_kw: "token")
+    monkeypatch.setattr("app.core.celery_app.release_solo_lock", lambda *_a: None)
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=2)
+    user = CurrentUser(
+        user=User(id=uuid4(), organization_id=uuid4(), role="org_admin", email="a@example.com"),
+        permissions=["*"],
+    )
+
+    for end in (None, start + timedelta(hours=1)):
+        request = ReplayRequest(
+            start_time=start.replace(tzinfo=None),
+            end_time=end.replace(tzinfo=None) if end else None,
+        )
+        await replay_events(request, session=None, current_user=user)
+        assert asked["start_time"] == start
+        assert end is None or asked["end_time"] == end
+
+    # One that names its zone keeps it.
+    elsewhere = start.astimezone(timezone(timedelta(hours=2)))
+    assert ReplayRequest(start_time=elsewhere).start_time == start

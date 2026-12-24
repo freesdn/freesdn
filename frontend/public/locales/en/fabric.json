@@ -72,7 +72,7 @@
       "stepParamsJson": "Step {{n}}: params must be a valid JSON object",
       "conditionsJson": "Conditions must be a valid JSON object",
       "conditionsShape": "These conditions are not complete",
-      "conditionsShapeHint": "The server would let every event through. Each condition needs field, operator and value, inside a \"conditions\" list.",
+      "conditionsShapeHint": "Each condition needs field, operator and value, inside a \"conditions\" list. Leave the box empty to match every event.",
       "savedDisabled": "It is disabled: enable it to let events run it.",
       "testStaged_one": "{{count}} change waits for sign-off in Pending changes.",
       "testStaged_other": "{{count}} changes wait for sign-off in Pending changes."
@@ -131,7 +131,8 @@
       "failed": "Failed",
       "trigger": "Trigger",
       "step": "Step {{n}}",
-      "staged": "Staged: {{id}}"
+      "staged": "Staged: {{id}}",
+      "detailsHidden": "Only an organization admin or the person who created this connection sees the steps and errors of a run."
     },
     "flow": {
       "trigger": "Trigger",

@@ -180,6 +180,7 @@ def test_a_restart_uses_the_files_of_the_installer(installation, monkeypatch, fl
         tier=None if "--dev" in flags else flags[1],
         dev="--dev" in flags,
         ha="--ha" in flags,
+        overlay=[],
         env_file=None,
         project=None,
     )
@@ -188,12 +189,20 @@ def test_a_restart_uses_the_files_of_the_installer(installation, monkeypatch, fl
     assert ("docker-compose.override.yml" in commands[0]) is override
 
 
+@pytest.mark.parametrize("development", [True, False])
 @pytest.mark.parametrize("override", [True, False])
-def test_the_reset_uses_the_files_of_this_folder(installation, override):
+def test_the_reset_uses_the_files_of_this_folder(installation, override, development):
     """Without -f Docker Compose takes the files of an exported COMPOSE_FILE: the reset then
-    stopped another stack, and started that one again in place of this."""
+    stopped another stack, and started that one again in place of this. E1124: it also
+    removed two volumes no stack has, and waited for ever for a container of that name. It
+    removes every volume now, so only of the development stack."""
     script = installation / "scripts/reset-dev.sh"
     script.write_text((ROOT / "scripts/reset-dev.sh").read_text())
+    if development:
+        shutil.copyfile(installation / ".env.dev.example", installation / ".env.dev")
+    (installation / ".env").write_text("COMPOSE_PROJECT_NAME=freesdn-pro\n")
+    docker = installation / "bin/docker"
+    docker.write_text(docker.read_text() + 'echo "project:$COMPOSE_PROJECT_NAME"\n')
     if override:
         (installation / "docker-compose.override.yml").write_text("services: {}\n")
     # It removes volumes, so it runs only where ``docker`` is the stand-in.
@@ -206,27 +215,192 @@ def test_the_reset_uses_the_files_of_this_folder(installation, override):
             "PATH": str(installation / "bin") + os.pathsep + os.environ["PATH"],
             "DOCKER_CALLS": str(installation / "docker-calls"),
             "COMPOSE_FILE": "/srv/another/docker-compose.yml",
+            "COMPOSE_PROJECT_NAME": "freesdn-pro",
         },
         check=False,
         capture_output=True,
         text=True,
         timeout=20,
     )
+    if not development:
+        assert result.returncode == 1
+        assert not (installation / "docker-calls").exists()
+        return
     assert result.returncode == 0, result.stderr
+    assert "project:freesdn-pro" not in result.stdout
     calls = (installation / "docker-calls").read_text().splitlines()
-    files = "-f docker-compose.yml" + (" -f docker-compose.override.yml" if override else "")
+    files = "--env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml"
+    files += " -f docker-compose.override.yml" if override else ""
     assert [c for c in calls if c.startswith("compose")] == [
-        f"compose {files} down",
+        f"compose {files} down --volumes",
         f"compose {files} up -d",
+        f"compose {files} exec -T postgres pg_isready -U freesdn",
     ]
+
+
+def test_the_reset_needs_the_name_of_the_development_stack(installation):
+    """E1124: without COMPOSE_PROJECT_NAME Compose takes the folder's name, which can be
+    another stack's, and the reset removes all volumes, the backups among them."""
+    script = installation / "scripts/reset-dev.sh"
+    script.write_text((ROOT / "scripts/reset-dev.sh").read_text())
+    example = (installation / ".env.dev.example").read_text()
+    assert "COMPOSE_PROJECT_NAME=freesdn-dev\n" in example
+    (installation / ".env.dev").write_text(example.replace("COMPOSE_PROJECT_NAME=", "# "))
+    result = subprocess.run(
+        [shutil.which("bash"), str(script)],
+        env={
+            **os.environ,
+            "PATH": str(installation / "bin") + os.pathsep + os.environ["PATH"],
+            "DOCKER_CALLS": str(installation / "docker-calls"),
+            "COMPOSE_PROJECT_NAME": "freesdn-pro",
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 1
+    assert "COMPOSE_PROJECT_NAME" in result.stdout
+    assert not (installation / "docker-calls").exists()
 
 
 def test_the_reset_on_windows_names_its_files_too():
     text = (ROOT / "scripts/reset-dev.ps1").read_text(encoding="utf-8")
     assert re.findall(r"^docker compose (.+?)(?: 2>.*)?$", text, re.MULTILINE) == [
-        "@ComposeArgs down",
+        "@ComposeArgs down --volumes",
         "@ComposeArgs up -d",
     ]
+    # E1124: of the development stack only, whatever the shell names.
+    assert '$ComposeArgs = @("--env-file", ".env.dev") + $ComposeArgs' in text
+    assert "$env:COMPOSE_PROJECT_NAME = $null" in text
+    refusal = text.index("if (-not $Project)")
+    assert text.index("env_value.py .env.dev COMPOSE_PROJECT_NAME") < refusal
+    assert refusal < text.index("down --volumes")
+
+
+@pytest.mark.parametrize("tier", ["pro", "max"])
+def test_without_a_tier_no_second_freesdn_is_made(installation, tier):
+    """E1118: ``./install.sh`` alone is Lite: on a Pro or Max host it made a second, empty
+    FreeSDN with volumes of its own, or failed on its ports."""
+    assert run(installation, "--tier", tier).returncode == 0
+    (installation / "docker-calls").unlink()
+    result = run(installation)
+    assert result.returncode == 3
+    assert f"--tier {tier}" in result.stderr
+    assert not (installation / ".env.lite").exists()
+    assert not (installation / "docker-calls").exists()
+    # Asked for by name it is made. Which of the two is meant is not guessed after that, as
+    # start.sh does not either.
+    assert run(installation, "--tier", "lite").returncode == 0
+    result = run(installation)
+    assert result.returncode == 3
+    assert f"(lite {tier})" in result.stderr
+    (installation / f".env.{tier}").unlink()
+    assert run(installation).returncode == 0
+
+
+def _docker(installation, body):
+    """The stand-in, which also answers."""
+    docker = installation / "bin/docker"
+    docker.write_text(docker.read_text() + body)
+
+
+def test_an_upgrade_that_would_drop_an_overlay_changes_nothing(installation):
+    """E1115: it took the VPN out of the running stack and reported success."""
+    for name in ("docker-compose.yml", "docker-compose.vpn.yml", "docker-compose.override.yml"):
+        (installation / name).write_text("services: {}\n")
+    assert run(installation, "--tier", "pro").returncode == 0
+    path = installation / ".env.pro"
+    before = path.read_text(), path.stat().st_mtime_ns
+    _docker(
+        installation,
+        f'[ "$1" = ps ] && echo "{installation}/docker-compose.yml,'
+        f'{installation}/docker-compose.vpn.yml"\nexit 0\n',
+    )
+    (installation / "docker-calls").unlink()
+
+    result = run(installation, "--tier", "pro")
+
+    assert result.returncode == 3
+    assert "--overlay docker-compose.vpn.yml" in result.stderr
+    assert (path.read_text(), path.stat().st_mtime_ns) == before
+    assert " build" not in (installation / "docker-calls").read_text()
+
+    # With what it says the overlay stays, and the override is still the last.
+    result = run(installation, "--tier", "pro", "--overlay", "docker-compose.vpn.yml")
+    assert result.returncode == 0, result.stderr
+    calls = (installation / "docker-calls").read_text().splitlines()
+    build = next(line for line in calls if " build " in line)
+    assert [word for word in build.split() if word.endswith(".yml")] == [
+        "docker-compose.yml",
+        "docker-compose.vpn.yml",
+        "docker-compose.override.yml",
+    ]
+
+
+def test_the_installer_remembers_an_overlay_after_a_stop(installation):
+    """E1115: with the containers taken down their labels are gone, and the next run of the
+    installer left the VPN out."""
+    (installation / "docker-compose.vpn.yml").write_text("services: {}\n")
+    started = subprocess.run(
+        [shutil.which("bash"), "install.sh", "--skip-prereqs"]
+        + ["--tier", "pro", "--overlay", "docker-compose.vpn.yml"],
+        cwd=installation,
+        env={
+            **{k: v for k, v in os.environ.items() if k not in _SHELL_SETTINGS},
+            "PATH": str(installation / "bin") + os.pathsep + os.environ["PATH"],
+            "DOCKER_CALLS": str(installation / "docker-calls"),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert "Stack started" in started.stdout
+    result = run(installation, "--tier", "pro")
+    assert result.returncode == 3
+    assert "--overlay docker-compose.vpn.yml" in result.stderr
+    kept = run(installation, "--tier", "pro", "--overlay", "docker-compose.vpn.yml")
+    assert kept.returncode == 0, kept.stderr
+
+
+def test_an_overlay_that_is_not_there_is_refused(installation):
+    result = run(installation, "--overlay", "docker-compose.vpn.yml")
+    assert result.returncode == 3
+    assert "docker-compose.vpn.yml" in result.stderr
+    assert not (installation / ".env.lite").exists()
+
+
+def test_a_start_that_fails_shows_what_failed(installation):
+    """E1117: whatever went wrong, the installer spoke of ports. It shows the containers and
+    the end of the API's log, where the migrations are, without a secret of the file."""
+    assert run(installation).returncode == 0
+    secret = values(installation / ".env.lite")["POSTGRES_PASSWORD"]
+    _docker(
+        installation,
+        'case " $* " in\n'
+        '  *" up -d "*) exit 1 ;;\n'
+        '  *" ps --all "*) echo "freesdn-lite-api-1 (unhealthy)" ;;\n'
+        f'  *" logs "*) echo "migration 081 failed for {secret}" ;;\n'
+        "esac\n",
+    )
+    result = subprocess.run(
+        [shutil.which("bash"), "install.sh", "--skip-prereqs"],
+        cwd=installation,
+        env={
+            **{k: v for k, v in os.environ.items() if k not in _SHELL_SETTINGS},
+            "PATH": str(installation / "bin") + os.pathsep + os.environ["PATH"],
+            "DOCKER_CALLS": str(installation / "docker-calls"),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 1
+    assert "freesdn-lite-api-1 (unhealthy)" in result.stdout
+    assert "migration 081 failed for ***" in result.stdout
+    assert secret not in result.stdout + result.stderr
 
 
 def test_without_an_override_file_nothing_is_said_or_added(installation):
@@ -376,7 +550,9 @@ def test_a_malformed_camera_subnet_stops_the_installer(installation, subnets, en
     assert f"ALLOWED_CAMERA_SUBNETS in .env.pro: entry {entry} is not a network" in result.stderr
     assert "Traceback" not in result.stderr
     assert path.read_bytes() == before
-    assert not (installation / "docker-calls").exists()
+    # Nothing was built: Docker was only asked what is running (E1115).
+    calls = (installation / "docker-calls").read_text().splitlines()
+    assert [line.split()[0] for line in calls] == ["ps"]
 
 
 def test_camera_subnets_that_can_be_read_are_accepted(installation):

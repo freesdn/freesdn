@@ -3,7 +3,7 @@
 /** Database-backup status and device config history, over the real Axios client. */
 import type { ReactNode } from 'react';
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ToastProvider } from '@/components/ui/toast';
@@ -126,6 +126,21 @@ describe('DatabaseBackupStatusCard', () => {
 });
 
 describe('DeviceConfigBackupsSection', () => {
+  it('offers a change only for the devices of a site the account may change (E1171)', async () => {
+    useAuthStore.setState({ user: { ...user('site_admin'), permissions: ['firewall.view', 'firewall.manage_rules'], site_access: { 'site-w': 'write', 'site-r': 'read' } } as User });
+    routes['GET /config-backups/'] = () => [200, [
+      { ...target, id: 'w', site_id: 'site-w', display_name: 'fw-write' },
+      { ...target, id: 'r', site_id: 'site-r', display_name: 'fw-read' },
+    ]];
+    renderWithClient(<DeviceConfigBackupsSection />);
+    const row = async (name: string) => within((await screen.findByText(name)).closest('tr') as HTMLElement);
+    expect((await row('fw-write')).getByRole('button', { name: 'Back up now' })).toBeEnabled();
+    expect((await row('fw-write')).getByRole('button', { name: 'Schedule' })).toBeEnabled();
+    expect((await row('fw-read')).getByRole('button', { name: 'Back up now' })).toBeDisabled();
+    expect((await row('fw-read')).getByRole('button', { name: 'Schedule' })).toBeDisabled();
+    expect((await row('fw-read')).getByRole('button', { name: 'History' })).toBeEnabled();
+  });
+
   it('lists devices and shows the REDACTED diff of the newest version', async () => {
     routes['GET /config-backups/'] = () => [200, [target]];
     routes[`GET /config-backups/${target.id}/versions/`] = () => [

@@ -175,6 +175,7 @@ _ACTION_LEVEL: dict[str, str] = {
     "import": "info",
     "backup": "info",
     "restore": "warning",
+    "sessions_ended": "warning",
 }
 
 # Action → source mapping
@@ -187,6 +188,8 @@ _ACTION_SOURCE: dict[str, str] = {
     "mfa_enable": "auth",
     "mfa_disable": "auth",
     "mfa_verify": "auth",
+    "mfa_change": "auth",
+    "sessions_ended": "auth",
     "adopt": "device",
     "provision": "device",
     "reboot": "device",

@@ -68,6 +68,8 @@ import {
 import { getRouterId } from './_shared';
 import { flagOn } from '@/lib/vendorFlag';
 
+import { ListCut } from './_shared/ListCut';
+import { RowStepsFoot, useRowSteps } from './_shared/RowSteps';
 import { pollUntilFinal } from '@/lib/api/liveRead';
 export interface MikroTikHotspotTabProps {
   controllerId: string;
@@ -424,6 +426,8 @@ export function MikroTikHotspotTab({
     else deleteProfileMut.mutate(id);
   }
 
+  const activeSteps = useRowSteps(activeRows);
+
   if (servers.isLoading && profiles.isLoading && active.isLoading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -674,6 +678,7 @@ export function MikroTikHotspotTab({
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <ListCut list={active.data?.data} />
           {active.isError ? (
             <ErrorState
               message={getApiErrorMessage(active.error, t('MikroTikHotspotTab.active.loadError'))}
@@ -699,7 +704,7 @@ export function MikroTikHotspotTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {activeRows.map((row, idx) => {
+                  {activeSteps.rows.map((row, idx) => {
                     const id = getRouterId(row) || String(idx);
                     return (
                       <tr key={id} className="border-b last:border-0">
@@ -722,6 +727,7 @@ export function MikroTikHotspotTab({
                     );
                   })}
                 </tbody>
+                <RowStepsFoot steps={activeSteps} />
               </table>
             </div>
           )}

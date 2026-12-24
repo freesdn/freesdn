@@ -1123,24 +1123,27 @@ async def test_access_events_masks_card_number(monkeypatch):
 
 
 def test_local_controller_public_host_detection(monkeypatch):
-    """The write-path helper flags a LOCAL-mode controller whose host resolves to a
+    """The write-path helpers flag a LOCAL-mode controller whose host resolves to a
     PUBLIC address (so create/update can gate it behind confirm_public_host).
-    Cloud-mode and private/on-prem hosts return None (no gate, no friction)."""
+    Cloud-mode and private/on-prem hosts are not flagged (no gate, no friction)."""
     import app.core.security_utils as su
-    from app.api.v1.endpoints.controllers import _local_controller_public_host
+    from app.core.device_address import host_addresses, in_the_vendors_cloud, public_addresses
 
-    # cloud mode is exempt (vendor cloud endpoint, gated separately by region/omada_id)
-    assert _local_controller_public_host("controller.example.com", "cloud") is None
+    # cloud mode is exempt (vendor cloud endpoint, gated separately by region/omada_id),
+    # for the one vendor that has a cloud (E831)
+    assert in_the_vendors_cloud("omada", "cloud") and in_the_vendors_cloud("tplink_omada", "cloud")
+    assert not in_the_vendors_cloud("omada", "local")
+    assert not in_the_vendors_cloud("proxmox", "cloud")
 
-    # local + private/on-prem host → None (allowed, no confirm needed)
-    monkeypatch.setattr(su, "resolve_and_pin_host", MagicMock(return_value="192.168.1.5"))
+    # local + private/on-prem host → none (allowed, no confirm needed)
+    monkeypatch.setattr(su, "_resolve_hostname", MagicMock(return_value=["192.168.1.5"]))
     monkeypatch.setattr(su, "is_private_ip", MagicMock(return_value=True))
-    assert _local_controller_public_host("nas.local", "local") is None
+    assert public_addresses(host_addresses("nas.local")) == []
 
     # local + public host → returns the resolved public IP (write path requires confirm)
-    monkeypatch.setattr(su, "resolve_and_pin_host", MagicMock(return_value="203.0.113.9"))
+    monkeypatch.setattr(su, "_resolve_hostname", MagicMock(return_value=["203.0.113.9"]))
     monkeypatch.setattr(su, "is_private_ip", MagicMock(return_value=False))
-    assert _local_controller_public_host("remote.example.com", "local") == "203.0.113.9"
+    assert public_addresses(host_addresses("remote.example.com")) == ["203.0.113.9"]
 
 
 @pytest.mark.asyncio

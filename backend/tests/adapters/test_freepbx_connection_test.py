@@ -140,3 +140,18 @@ async def test_the_pbx_page_shows_a_failed_test_with_its_reason(web_login) -> No
     assert result["status"] == "failed", result
     assert "All interfaces failed" in result["message"]
     assert "certificate refused" in result["message"]
+
+
+async def test_the_pbx_page_does_not_say_that_ami_answered_when_only_the_web_did(web_login) -> None:
+    """The reply had a tick for AMI in every test that passed."""
+    from app.modules.voip.service import VoIPService
+
+    web_login["error"] = None
+    service = VoIPService.__new__(VoIPService)
+    service.db = None
+    result = await service.test_pbx_connection(
+        pbx_type="freepbx", ip_address="10.0.0.20", api_username="admin", api_password="x"
+    )
+
+    assert result["status"] == "success", result
+    assert result["message"].endswith("AMI: ✗, ARI: ✗, REST: ✓")

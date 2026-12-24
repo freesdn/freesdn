@@ -53,7 +53,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
       <p>{t('SdnInspection.recovery')}</p>
     </div>
     {snapshot.isPending && controllerId && <Skeleton className="h-32" />}
-    {(snapshot.isError || (data && data.controller_id !== controllerId)) && <ErrorState message={t('SdnInspection.failed')} onRetry={() => void snapshot.refetch()} />}
+    {(snapshot.isError || (data && data.controller_id !== controllerId)) && <ErrorState error={snapshot.error} message={t('SdnInspection.failed')} onRetry={() => void snapshot.refetch()} />}
     {!snapshot.isError && data?.controller_id === controllerId && <>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Badge variant="outline">{t(`SdnInspection.pending.${data.pending_state}`)}</Badge>
@@ -62,8 +62,8 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
       </div>
       <p className="text-sm text-muted-foreground">{t('SdnInspection.permissions', {
         status: t(`SdnInspection.status.${data.permissions_status}`),
-        audit: data.audit_at_sdn == null ? t('SdnInspection.unknown') : String(data.audit_at_sdn),
-        allocate: data.allocate_at_sdn == null ? t('SdnInspection.unknown') : String(data.allocate_at_sdn),
+        audit: data.audit_at_sdn == null ? t('SdnInspection.unknown') : t(data.audit_at_sdn ? 'common:yes' : 'common:no'),
+        allocate: data.allocate_at_sdn == null ? t('SdnInspection.unknown') : t(data.allocate_at_sdn ? 'common:yes' : 'common:no'),
       })}</p>
       <p className="text-sm text-muted-foreground">{t('SdnInspection.unobserved', { resources: (data.unobserved_resources ?? []).join(', ') })}</p>
       {data.resources.map(resource => <section key={resource.resource} aria-label={t(`SdnInspection.resources.${resource.resource}`)} className="space-y-2">
@@ -101,7 +101,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
           }}>{t('SdnInspection.preview')}</Button>
         </div>
         {showPreview && preview.isFetching && <p>{t('SdnInspection.refreshing')}</p>}
-        {showPreview && (preview.isError || (dryRun && (dryRun.controller_id !== controllerId || dryRun.node !== requestedNode))) && <ErrorState message={t('SdnInspection.failed')} onRetry={() => void preview.refetch()} />}
+        {showPreview && (preview.isError || (dryRun && (dryRun.controller_id !== controllerId || dryRun.node !== requestedNode))) && <ErrorState error={preview.error} message={t('SdnInspection.failed')} onRetry={() => void preview.refetch()} />}
         {showPreview && !preview.isError && dryRun?.controller_id === controllerId && dryRun.node === requestedNode && <div className="space-y-2" role="status">
           <p>{requestedNode}: {t(`SdnInspection.status.${dryRun.status}`)}</p>
           {dryRun.status === 'available' && (['interfaces', 'frr'] as const).map(kind => {

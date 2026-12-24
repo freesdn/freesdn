@@ -7,7 +7,7 @@
  * classifies it as such) so the button does not stage anything.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -17,6 +17,7 @@ import {
   BarChart3,
   Users,
   Play,
+  RefreshCw,
 } from 'lucide-react';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
@@ -57,6 +58,10 @@ import { ObjectView } from '@/components/object-view/ObjectView';
 /** This page's tabs, first is the default (see useGatewayScope). */
 const SCOPE_TABS = ['speed', 'stats', 'active'] as const;
 
+/** A started speed test: how often its result is read, and for how long. */
+const SPEED_TEST_POLL_MS = 3_000;
+const SPEED_TEST_WAIT_MS = 60_000;
+
 export default function GatewayDiagnosticsPage() {
   const { t } = useTranslation('gateway');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -76,7 +81,7 @@ export default function GatewayDiagnosticsPage() {
   const gatewayReady = ready && !!gatewayMac;
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-diagnostics', selectedSiteId],
+    queryKey: ['controllers', 'for-diagnostics', selectedSiteId],
     // Gateway diagnostics methods only exist on the Omada client; a
     // non-Omada controllerId would 4xx at runtime. Constrain the picker.
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
@@ -218,19 +223,32 @@ function SpeedTestCard({
   const { t } = useTranslation('gateway');
   // The server's own rule for a speed test (adapter_omada_diagnostics.py).
   const mayWrite = useMayWrite('network:write');
+  // The result a started test is compared with, and when to stop asking: read once after three seconds, a slower test
+  // left the old numbers (or "no result yet") on the page.
+  const [wait, setWait] = useState<{ before: string; until: number } | null>(null);
+  const [timedOut, setTimedOut] = useState(false);
+  const resultOf = (data: unknown) => JSON.stringify((data as { data?: { data?: unknown } } | undefined)?.data?.data ?? {});
   const resultQuery = useQuery({
     queryKey: ['gw-diag-speed-result', controllerId, siteId, gatewayMac],
     queryFn: () =>
       gatewayDiagnosticsApi.getSpeedTestResult(controllerId, siteId, gatewayMac),
+    refetchInterval: wait ? SPEED_TEST_POLL_MS : false,
   });
+  const latest = resultOf(resultQuery.data);
+  useEffect(() => {
+    if (wait && latest !== wait.before) setWait(null);
+  }, [wait, latest]);
+  useEffect(() => {
+    if (!wait) return undefined;
+    const timer = setTimeout(() => { setWait(null); setTimedOut(true); }, Math.max(0, wait.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [wait]);
 
   const runMutation = useMutation({
     mutationFn: () =>
       gatewayDiagnosticsApi.runSpeedTest(controllerId, siteId, gatewayMac),
-    onSettled: () => {
-      // After a few seconds the result should be available, re-fetch.
-      setTimeout(() => resultQuery.refetch(), 3000);
-    },
+    onMutate: () => setTimedOut(false),
+    onSuccess: () => setWait({ before: latest, until: Date.now() + SPEED_TEST_WAIT_MS }),
   });
 
   const item =
@@ -246,29 +264,41 @@ function SpeedTestCard({
             {t('GatewayDiagnosticsPage.speedTest.description')}
           </CardDescription>
         </div>
+        <div className="flex items-center gap-1">
         <Button
           variant="default"
           size="sm"
           onClick={() => runMutation.mutate()}
-          disabled={!mayWrite || runMutation.isPending}
+          disabled={!mayWrite || runMutation.isPending || !!wait}
         >
           <Play className="mr-2 h-4 w-4" />
-          {runMutation.isPending
+          {runMutation.isPending || wait
             ? t('GatewayDiagnosticsPage.speedTest.running')
             : t('GatewayDiagnosticsPage.speedTest.run')}
         </Button>
+        <Button aria-label={t('common:refresh')} variant="ghost" size="sm" onClick={() => { setTimedOut(false); void resultQuery.refetch(); }}>
+          <RefreshCw className="h-4 w-4" />
+        </Button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
         {runMutation.isError && (
           <ErrorState
+            error={runMutation.error}
             message={t('GatewayDiagnosticsPage.speedTest.triggerError')}
             onRetry={() => runMutation.reset()}
           />
+        )}
+        {(wait || timedOut) && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t(wait ? 'GatewayDiagnosticsPage.speedTest.waiting' : 'GatewayDiagnosticsPage.speedTest.noNew')}
+          </p>
         )}
         {resultQuery.isLoading ? (
           <Skeleton className="h-32 w-full" />
         ) : resultQuery.isError ? (
           <ErrorState
+            error={resultQuery.error}
             message={
               isControllerUnreachable(resultQuery.error)
                 ? t('GatewayControllerSitePicker.unreachable')
@@ -326,6 +356,7 @@ function SessionStatsCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')
@@ -378,6 +409,7 @@ function ActiveSessionsCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')

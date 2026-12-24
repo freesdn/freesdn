@@ -39,6 +39,9 @@
       "noBackups": "No se encontraron copias para los criterios seleccionados."
     },
     "errors": {
+      "notRead": "No se pudo leer: {{places}}",
+      "storageOnNode": "{{storage}} en {{node}}",
+      "nodeList": "la lista de nodos",
       "loadBanner": "No se pudo cargar el informe de antigüedad de copias. Los datos siguientes pueden estar obsoletos o vacíos.",
       "loadReport": "No se pudo cargar el informe de antigüedad de copias",
       "selectNodeStorage": "Selecciona un nodo y almacenamiento",
@@ -242,9 +245,9 @@
       "message": "Mensaje"
     },
     "severity": {
-      "error": "error",
-      "warning": "advertencia",
-      "info": "info"
+      "error": "Error",
+      "warning": "Advertencia",
+      "info": "Info"
     }
   },
   "AddHypervisorDialog": {
@@ -455,11 +458,12 @@
       "guestAgent": "Agente invitado"
     },
     "fields": {
+      "coresNotSet": "Sin definir: el contenedor puede usar todos los núcleos del nodo.",
       "cpuCores": "Núcleos de CPU",
       "memory": "Memoria (MB)",
       "memoryGb": "{{gb}} GB",
       "balloon": "Memoria de globo (MB)",
-      "balloonHelp": "0 = desactivado. KSM/ballooning permite la asignación dinámica de memoria.",
+      "balloonHelp": "La memoria mínima que conserva la VM cuando al nodo le falta. 0 desactiva el dispositivo balloon. Vacío: sin definir, la VM conserva toda su memoria.",
       "tags": "Etiquetas",
       "tagsHelp": "Etiquetas separadas por punto y coma",
       "description": "Descripción",
@@ -477,6 +481,7 @@
       "configuration": "Configuración"
     },
     "agent": {
+      "notEnabled": "El agente invitado está desactivado en las opciones de esta VM. Actívalo en Proxmox, luego apaga la VM y vuelve a iniciarla.",
       "unavailable": "El agente invitado no está disponible. Instala qemu-guest-agent dentro de la VM.",
       "hostname": "Nombre de host",
       "os": "SO",
@@ -590,6 +595,7 @@
       "pending": "pendiente"
     },
     "cloudInit": {
+      "ipConfigHint": "Las partes que omitas se conservan, por ejemplo la puerta de enlace. Escribe gw= sin valor para quitarla.",
       "heading": "Configuración de Cloud-Init",
       "loadError": "No se pudo cargar la configuración de Cloud-Init.",
       "user": "Usuario",
@@ -1107,6 +1113,44 @@
       "active": "Activo",
       "inactive": "Inactivo",
       "unknown": "Desconocido"
+    },
+    "taskTypes": {
+      "start": "Iniciar",
+      "stop": "Detener",
+      "shutdown": "Apagar",
+      "reboot": "Reiniciar",
+      "reset": "Restablecer",
+      "suspend": "Suspender",
+      "resume": "Reanudar",
+      "create": "Crear",
+      "clone": "Clonar",
+      "migrate": "Migrar",
+      "destroy": "Eliminar",
+      "restore": "Restaurar desde copia",
+      "snapshot": "Crear instantánea",
+      "deleteSnapshot": "Eliminar instantánea",
+      "rollback": "Volver a la instantánea",
+      "config": "Cambiar ajustes",
+      "template": "Convertir en plantilla",
+      "moveDisk": "Mover disco",
+      "resizeDisk": "Redimensionar disco",
+      "backup": "Copia de seguridad",
+      "copyImage": "Copiar archivo al almacenamiento",
+      "deleteImage": "Eliminar archivo del almacenamiento",
+      "download": "Descargar al almacenamiento",
+      "updatePackages": "Actualizar lista de paquetes",
+      "console": "Consola",
+      "shell": "Shell",
+      "startAll": "Iniciar todos los invitados",
+      "stopAll": "Detener todos los invitados",
+      "migrateAll": "Migrar todos los invitados",
+      "suspendAll": "Suspender todos los invitados",
+      "serviceStart": "Iniciar servicio",
+      "serviceStop": "Detener servicio",
+      "serviceRestart": "Reiniciar servicio",
+      "serviceReload": "Recargar servicio",
+      "orderCertificate": "Solicitar certificado",
+      "renewCertificate": "Renovar certificado"
     },
     "taskStatus": {
       "completed": "Completadas",
@@ -1777,16 +1821,16 @@
     "logUnavailable": "El registro de la tarea no está disponible. Esto no significa que esté vacío."
   },
   "FirewallOps": {
-    "title": "Revisar operación de cortafuegos",
+    "title": "Revisar operación de firewall",
     "warning": "Los cambios pueden desconectar la administración y las cargas. Guardar la configuración no demuestra el filtrado efectivo ni la conectividad; no hay reversión automática.",
     "before": "Configuración actual",
     "desired": "Configuración esperada",
     "confirm": "Escribe el destino para confirmar: {{target}}",
     "recovery": "He verificado el acceso independiente a consola o recuperación fuera de banda.",
     "error": "No se pudo verificar la revisión o solicitud. Revisa Cambios pendientes antes de reintentar; no repitas una escritura incierta con otra solicitud.",
-    "review": "Revisar cambio de cortafuegos",
-    "submit": "Enviar solicitud de cortafuegos registrada",
-    "scope": "Ámbito del cortafuegos",
+    "review": "Revisar cambio de firewall",
+    "submit": "Enviar solicitud de firewall registrada",
+    "scope": "Ámbito del firewall",
     "cluster": "Clúster",
     "refresh": "Actualizar reglas",
     "pending": "Cambios pendientes",

@@ -329,15 +329,8 @@ export function UniFiWlansTab({
                   : t('UniFiWlansTab.dialog.disableTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiWlansTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.wlans.{confirm?.kind === 'password' ? 'password' : 'enable'}
-              </code>{' '}
-              {t('UniFiWlansTab.dialog.against')}{' '}
-              <code className="font-mono">{confirm?.label}</code>?
-              {confirm?.kind === 'password'
-                ? ` ${t('UniFiWlansTab.dialog.pskNote')}`
-                : ''}
+              {t('UniFiStage.update', { name: confirm?.label })}
+              {confirm?.kind === 'password' && <> {t('UniFiWlansTab.dialog.pskNote')}</>}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

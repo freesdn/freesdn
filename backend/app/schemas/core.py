@@ -8,10 +8,21 @@ Request/Response schemas for authentication and core entities.
 """
 
 from datetime import datetime
-from typing import Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 from app.core.controller_diagnostics import public_controller_error, public_controller_history
 from app.core.redaction import mask_config
@@ -42,6 +53,20 @@ class TimestampSchema(BaseSchema):
 
     created_at: datetime
     updated_at: datetime
+
+
+def directory_email(value: str) -> str:
+    """An address as an account of a directory may have it; ValueError when it is none.
+
+    ``EmailStr`` refuses domains that no mail from outside can reach, such as
+    ``jo@corp.local``. That is the usual kind in a directory (E1082). It has no option for
+    them, so the same check sees such a domain as part of a longer one.
+    """
+    check, longer = TypeAdapter(EmailStr).validate_python, ".example.com"
+    try:
+        return str(check(value))
+    except ValidationError:
+        return str(check(value + longer)).removesuffix(longer)
 
 
 class MessageResponse(BaseSchema):
@@ -174,7 +199,11 @@ class PasswordChangeRequest(BaseSchema):
 class PasswordResetRequestSchema(BaseSchema):
     """Request a password reset link."""
 
-    email: EmailStr
+    email: Annotated[
+        str,
+        AfterValidator(directory_email),
+        WithJsonSchema({"type": "string", "format": "email"}),
+    ]
 
 
 class PasswordResetConfirmSchema(BaseSchema):
@@ -208,15 +237,15 @@ class RegisterRequest(BaseSchema):
 
 
 class MfaSetupRequest(BaseSchema):
-    """Optional body for POST /auth/mfa/setup.
+    """Body for POST /auth/mfa/setup.
 
-       Fresh enrollment (MFA not yet enabled) needs no body. Re-enrolling on an
-       account that ALREADY has MFA enabled requires step-up re-authentication
-    — supply the account password here. The whole body is
-       optional so the fresh-enrollment flow is unchanged.
+    Supply the account password. An account without one (it signs in through SSO)
+    supplies in ``code`` a current TOTP or an unused recovery code when it already
+    has MFA. Its first setup needs no body, but a sign-in in the last 10 minutes.
     """
 
     password: str | None = None
+    code: str | None = Field(None, min_length=6, max_length=10)
 
 
 class MfaSetupResponse(BaseSchema):
@@ -234,9 +263,17 @@ class MfaEnableRequest(BaseSchema):
 
 
 class MfaDisableRequest(BaseSchema):
-    """Disable MFA (requires password confirmation)."""
+    """Disable MFA: the account's password, or in ``code`` a current TOTP or an unused
+    recovery code when the account has no password (it signs in through SSO)."""
 
-    password: str = Field(min_length=1)
+    password: str | None = Field(None, min_length=1)
+    code: str | None = Field(None, min_length=6, max_length=10)
+
+    @model_validator(mode="after")
+    def _one_of_them(self) -> "MfaDisableRequest":
+        if self.password is None and self.code is None:
+            raise ValueError("password is required, or code for an account without one")
+        return self
 
 
 class MfaLoginRequest(BaseSchema):
@@ -263,6 +300,15 @@ class ProfileUpdateRequest(BaseSchema):
     full_name: str | None = Field(None, max_length=255)
     username: str | None = Field(None, min_length=3, max_length=100)
     language: str | None = Field(None, min_length=2, max_length=10)
+
+    @field_validator("username", "language", mode="before")
+    @classmethod
+    def _not_null(cls, value: Any) -> Any:
+        """As in ``UserUpdate``: null was written to the account, and answered with a
+        username that is taken (E1050)."""
+        if value is None:
+            raise ValueError("leave it out to keep it; null is not a value")
+        return value
 
 
 # ───────────────────────────────────────────────────────────────────────
@@ -319,11 +365,17 @@ class UserCreate(UserBase):
         return _validate_password(v)
 
 
+_USERNAME_SCHEMA = WithJsonSchema({"type": "string", "minLength": 3, "maxLength": 100})
+
+
 class UserUpdate(BaseSchema):
     """User update schema."""
 
-    email: EmailStr | None = None
-    username: str | None = Field(None, min_length=3, max_length=100)
+    # Any text here: ``update_user`` checks one that differs from the stored one as
+    # ``UserBase`` does, which is what the schema says. An account of a directory may have
+    # an address or a name nobody could type, and could not be saved with it (E1082).
+    email: Annotated[str, WithJsonSchema({"type": "string", "format": "email"})] | None = None
+    username: Annotated[str, _USERNAME_SCHEMA] | None = None
     # Mirror UserBase / DB column (``core.users.full_name`` is
     # VARCHAR(255)). Previously unbounded — a 10 KB ``full_name``
     # reached the DB and bubbled
@@ -335,12 +387,34 @@ class UserUpdate(BaseSchema):
     language: str | None = Field(
         None, min_length=2, max_length=10, description="ISO language code (e.g., 'en', 'fr', 'zh')"
     )
+    organization_id: UUID | None = Field(
+        None,
+        description="Gives an account without an organization one (an unrestricted super "
+        "administrator only). An account that has one keeps it.",
+    )
+
+    @field_validator("role", "is_active", "email", "username", "language", mode="before")
+    @classmethod
+    def _not_null(cls, value: Any) -> Any:
+        """Left out is no change; null was written to the account, and answered with a
+        500 (E962) or with an email or username that is taken (E1008)."""
+        if value is None:
+            raise ValueError("leave it out to keep it; null is not a value")
+        return value
 
 
-class UserResponse(UserBase, TimestampSchema):
-    """User response schema."""
+class UserResponse(TimestampSchema):
+    """User response schema.
+
+    With its own email and names: the limits of ``UserBase`` are for what is typed. One
+    stored name of two letters, or an address such as ``jo@corp.local``, failed the whole
+    list of users, and that person's own page (E1049).
+    """
 
     id: UUID
+    email: str
+    username: str
+    full_name: str | None = None
     role: UserRole
     organization_id: UUID | None
     is_active: bool
@@ -356,9 +430,11 @@ class UserResponse(UserBase, TimestampSchema):
 class OwnUserResponse(UserResponse):
     """The signed-in user. ``site_access``: null for a user who is not limited to sites,
     else each site it was given with what it may do there. The role's permissions apply
-    besides."""
+    besides. ``has_local_password``: what a change of its MFA has to be confirmed with, the
+    password or (false: it signs in only through SSO or a directory) a code."""
 
     site_access: dict[UUID, Literal["read", "write", "admin"]] | None = None
+    has_local_password: bool
 
 
 class UserWithOrg(UserResponse):
@@ -428,10 +504,16 @@ class OrganizationUpdate(BaseSchema):
         return _validate_org_settings_size(v)
 
 
-class OrganizationResponse(OrganizationBase, TimestampSchema):
-    """Organization response schema."""
+class OrganizationResponse(TimestampSchema):
+    """Organization response schema. Without the limits of ``OrganizationBase``, which are
+    for what is typed, as in ``UserResponse`` (E1049)."""
 
     id: UUID
+    name: str
+    slug: str
+    description: str | None = None
+    contact_email: str | None = None
+    contact_phone: str | None = None
     is_active: bool
     settings: dict[str, Any]
 
@@ -538,9 +620,7 @@ def _validate_site_timezone(v: str | None) -> str | None:
 
     The Sites form takes free text and nothing checked it: a typo such as
     ``Mars/Base`` was saved (lab, 2026-12-10), and every reader of it (the site
-    clock in the UI, firmware schedules) quietly fell back to UTC, hours off. Only
-    for create and edit: ``SiteResponse`` inherits ``SiteBase``, so a check there
-    would make an existing row with an old bad value fail to read.
+    clock in the UI, firmware schedules) quietly fell back to UTC, hours off.
     """
     if v is None:
         return v
@@ -706,17 +786,48 @@ class SiteUpdate(BaseSchema):
         return str(addr)
 
 
-class SiteResponse(SiteBase, TimestampSchema):
-    """Site response schema."""
+class SiteSubnetOut(BaseSchema):
+    """A subnet of a site as it is stored."""
+
+    cidr: str = Field(description="CIDR notation, e.g. 192.168.1.0/24")
+    name: str = Field(default="", description="Friendly name, e.g. 'Management'")
+    vlan_id: int | None = Field(None, description="Optional VLAN tag")
+    description: str = ""
+
+
+class SiteResponse(TimestampSchema):
+    """Site response schema, without the limits of ``SiteBase``: what is stored is shown,
+    or one site an import wrote takes the whole list away (E1081)."""
 
     id: UUID
     organization_id: UUID
+    name: str
+    slug: str
+    description: str | None = None
+    address: str | None = None
+    city: str | None = None
+    country: str | None = None
+    timezone: str = Field(
+        default="UTC", description="IANA timezone (e.g., 'America/New_York', 'Europe/London')"
+    )
     is_active: bool
     settings: dict[str, Any]
     time_format: str = "24h"
     date_format: str = "YYYY-MM-DD"
-    subnets: list[SiteSubnet] = Field(default_factory=list)
+    subnets: list[SiteSubnetOut] = Field(default_factory=list)
     gateway_ip: str | None = None
+
+    @field_validator("subnets", mode="before")
+    @classmethod
+    def _entries_that_are_subnets(cls, v: Any) -> Any:
+        """An import could store any list here."""
+        subnets = []
+        for entry in v or []:
+            try:
+                subnets.append(SiteSubnetOut.model_validate(entry))
+            except ValidationError:
+                continue
+        return subnets
 
 
 class SiteWithStats(SiteResponse):
@@ -940,7 +1051,11 @@ class ControllerCreate(ControllerBase):
         return _validate_site_mappings(v) or {}
 
     # Cloud mode fields (Omada Cloud / OpenAPI)
-    connection_mode: str = Field(default="local", description="Connection mode: 'local' or 'cloud'")
+    connection_mode: str = Field(
+        default="local",
+        pattern=r"^(local|cloud)$",
+        description="Connection mode: 'local' or 'cloud'",
+    )
     client_id: str | None = Field(None, description="OAuth2 client ID for cloud mode")
     client_secret: str | None = Field(None, description="OAuth2 client secret for cloud mode")
     omada_id: str | None = Field(None, description="Omada controller ID (omadacId) for cloud mode")
@@ -1059,11 +1174,18 @@ class ControllerProbe(BaseSchema):
     )
 
 
-class ControllerResponse(ControllerBase, TimestampSchema):
-    """Controller response schema."""
+class ControllerResponse(TimestampSchema):
+    """Controller response schema, without the limits of ``ControllerBase`` (E1081)."""
 
     id: UUID
     site_id: UUID
+    name: str
+    description: str | None = None
+    controller_type: ControllerType | str
+    host: str
+    port: int
+    use_ssl: bool = True
+    verify_ssl: bool = True
     status: ControllerStatus
     last_sync: datetime | None
     last_error: str | None
@@ -1092,6 +1214,12 @@ class ControllerResponse(ControllerBase, TimestampSchema):
     )
 
     _interval = field_validator("sync_interval_seconds")(sync_interval_that_applies)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _stored_status(cls, v: Any) -> Any:
+        """The column holds any word, and an import could store one that is no status."""
+        return v if v in list(ControllerStatus) else ControllerStatus.UNKNOWN
 
     @model_validator(mode="after")
     def _redact_config_secrets(self) -> "ControllerResponse":

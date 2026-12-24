@@ -38,9 +38,9 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, StaleReadBanner, ReadProblem } from '@/components/ui/empty-state';
 import { isNotFoundError } from '@/lib/api/errors';
-import { isUpdateAvailable } from '@/lib/plugin-version';
+import { isUpdateAvailable, pluginUpdateOffer } from '@/lib/plugin-version';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -122,7 +122,7 @@ export default function PluginDetailPage() {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewTitle, setReviewTitle] = useState('');
 
-  const { data: plugin, isLoading, isError, error: pluginLoadError, refetch: refetchPlugin } = useQuery<PluginDetail>({
+  const { data: plugin, isLoading, isError, error: pluginLoadError, refetch: refetchPlugin, dataUpdatedAt: pluginUpdatedAt } = useQuery<PluginDetail>({
     queryKey: ['marketplace-plugin', slug],
     queryFn: () => api.get(`/marketplace/plugins/${slug}`).then((r) => r.data),
     enabled: !!slug,
@@ -134,11 +134,12 @@ export default function PluginDetailPage() {
     enabled: !!slug,
   });
 
-  const { data: reviews } = useQuery<{ reviews: Array<{ id: string; rating: number; title: string | null; body: string | null; created_at: string }> }>({
+  const reviewsRead = useQuery<{ reviews: Array<{ id: string; rating: number; title: string | null; body: string | null; created_at: string }> }>({
     queryKey: ['marketplace-plugin-reviews', slug],
     queryFn: () => api.get(`/marketplace/plugins/${slug}/reviews`).then((r) => r.data),
     enabled: !!slug,
   });
+  const reviews = reviewsRead.data;
 
   const installedQuery = useQuery<InstalledPlugin[]>({
     queryKey: ['plugins'],
@@ -154,16 +155,18 @@ export default function PluginDetailPage() {
 
   const installMutation = useMutation({
     mutationFn: () => api.post(`/marketplace/plugins/${slug}/install`),
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
       setRestartNote(res?.data?.restart_required ? (res.data.note ?? null) : null);
     },
   });
 
   const upgradeMutation = useMutation({
     mutationFn: () => api.post(`/marketplace/plugins/${slug}/upgrade`),
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
       setRestartNote(res?.data?.restart_required ? (res.data.note ?? null) : null);
     },
   });
@@ -171,12 +174,12 @@ export default function PluginDetailPage() {
   // An installed plugin the catalogue has moved past. Without this the page
   // showed "Installed v1.1.0" next to a catalogue entry reading v1.2.0 and
   // offered no way to close the gap.
-  // The server updates only a plugin that runs: a disabled one is enabled first.
+  // A disabled plugin is enabled before its update; one a failed update or start left in "error" is repaired by it.
   const runs = !installedPlugin || installedPlugin.status === 'installed';
   const newer =
     installedPlugin !== undefined &&
     isUpdateAvailable(installedPlugin?.version, plugin?.latest_version);
-  const updateAvailable = newer && runs;
+  const offer = pluginUpdateOffer(installedPlugin?.status, installedPlugin?.version, plugin?.latest_version);
 
   const submitReviewMutation = useMutation({
     mutationFn: () =>
@@ -208,7 +211,8 @@ export default function PluginDetailPage() {
     return <ErrorState error={pluginLoadError} onRetry={() => void refetchPlugin()} />;
   }
 
-  if (isError || !plugin) {
+  // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
+  if (!plugin || isNotFoundError(pluginLoadError)) {
     return (
       <Alert variant="destructive">
         <AlertCircle className="h-4 w-4" />
@@ -233,7 +237,7 @@ export default function PluginDetailPage() {
           </Link>
         }
         actions={
-          installedPlugin && !updateAvailable ? (
+          installedPlugin && !offer ? (
             <Button variant="outline" disabled>
               {runs ? <CheckCircle className="mr-2 h-4 w-4 text-success" /> : <CircleOff className="mr-2 h-4 w-4" />}
               {t(
@@ -245,7 +249,7 @@ export default function PluginDetailPage() {
                 { version: installedPlugin.version },
               )}
             </Button>
-          ) : !isSuperuser || !installedQuery.data ? null : updateAvailable && installedPlugin && plugin ? (
+          ) : !isSuperuser || !installedQuery.data ? null : offer && installedPlugin ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button disabled={upgradeMutation.isPending}>
@@ -254,21 +258,21 @@ export default function PluginDetailPage() {
                   ) : (
                     <ArrowUpCircle className="mr-2 h-4 w-4" />
                   )}
-                  {t('MarketplacePage.card.updateTo', { version: plugin.latest_version })}
+                  {t(offer === 'repair' ? 'MarketplacePage.card.reinstall' : 'MarketplacePage.card.updateTo', { version: plugin.latest_version })}
                 </Button>
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>{t('MarketplacePage.updateDialog.title')}</AlertDialogTitle>
+                  <AlertDialogTitle>{t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairTitle' : 'MarketplacePage.updateDialog.title')}</AlertDialogTitle>
                   <AlertDialogDescription>
-                    {t('MarketplacePage.updateDialog.body', {
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairBody' : 'MarketplacePage.updateDialog.body', {
                       name: plugin.name,
                       from: installedPlugin.version,
                       to: plugin.latest_version,
                     })}
                     <br />
                     <br />
-                    {t('MarketplacePage.updateDialog.warning')}
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairWarning' : 'MarketplacePage.updateDialog.warning')}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -276,7 +280,7 @@ export default function PluginDetailPage() {
                     {t('PluginDetailPage.installDialog.cancel')}
                   </AlertDialogCancel>
                   <AlertDialogAction onClick={() => upgradeMutation.mutate()}>
-                    {t('MarketplacePage.updateDialog.confirm')}
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairConfirm' : 'MarketplacePage.updateDialog.confirm')}
                   </AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
@@ -330,12 +334,16 @@ export default function PluginDetailPage() {
           )
         }
       />
+      <StaleReadBanner show={isError} updatedAt={pluginUpdatedAt} onRetry={() => void refetchPlugin()} />
 
       <FailedRead read={installedQuery} />
 
       {/* Metadata: badges + author / version / rating / downloads */}
       <div className="space-y-2">
-        {newer && !runs && (
+        {installedPlugin?.status === 'error' && offer && (
+          <p className="text-sm text-destructive">{t('PluginDetailPage.notRunningWithVersion', { version: installedPlugin.version })}</p>
+        )}
+        {newer && installedPlugin?.status === 'disabled' && (
           <p className="text-sm text-muted-foreground">
             {t('MarketplacePage.card.enableToUpdate', { version: plugin.latest_version })}
           </p>
@@ -463,6 +471,7 @@ export default function PluginDetailPage() {
       <div>
         <h2 className="mb-4 text-lg font-semibold">{t('PluginDetailPage.reviews')}</h2>
 
+        <ReadProblem read={reviewsRead} message={t('PluginDetailPage.reviewsLoadError')} />
         {reviews?.reviews.length === 0 && (
           <p className="text-sm text-muted-foreground">{t('PluginDetailPage.noReviews')}</p>
         )}

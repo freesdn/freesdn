@@ -740,9 +740,11 @@
       "viewPorts": "Ver puertos"
     },
     "list": {
+      "untagged": "{{count}} sin etiquetar",
+      "tagged": "{{count}} etiquetados",
+      "portsUnknown": "El controlador no dice en qué puertos",
       "title": "Configuración de VLAN",
       "description": "VLAN asignadas a los puertos de este switch",
-      "portCounts": "{{untagged}} sin etiquetar, {{tagged}} etiquetadas",
       "dhcp": "DHCP",
       "default": "Predeterminada",
       "vlanName": "VLAN {{vid}}"

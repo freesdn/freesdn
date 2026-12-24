@@ -85,7 +85,8 @@ export interface FabricRun {
   id: string;
   connection_id: string;
   source_event_type: string;
-  trigger_payload: Record<string, unknown>;
+  /** "[redacted]" for who is neither an organization admin nor the author: `steps` and `error` are left out too. */
+  trigger_payload: Record<string, unknown> | '[redacted]';
   success: boolean;
   steps: Array<Record<string, unknown>>;
   error: string | null;

@@ -59,6 +59,15 @@ def _stored_device_type(value: Any) -> Any:
     return known_device_type(value) or DeviceType.OTHER
 
 
+def _stored_status(value: Any) -> Any:
+    """A stored status as one this version knows, as for the type above."""
+    return value if value in list(DeviceStatus) else DeviceStatus.UNKNOWN
+
+
+def _stored_connection(value: Any) -> Any:
+    return value if value in list(ConnectionType) else None
+
+
 # ===========================================
 # Device Schemas
 # ===========================================
@@ -189,10 +198,21 @@ class DeviceUpdate(BaseSchema):
         return value
 
 
-class DeviceResponse(DeviceBase, TimestampSchema):
-    """Device response schema."""
+class DeviceResponse(TimestampSchema):
+    """Device response schema, without the limits of ``DeviceBase``: what is stored is
+    shown, or one device takes the whole list away (E1081)."""
 
     id: UUID
+    name: str
+    device_type: DeviceType
+    mac_address: str | None = None
+    ip_address: str | None = None
+    model: str | None = None
+    manufacturer: str | None = None
+    firmware_version: str | None = None
+    location: str | None = None
+    floor: str | None = None
+    room: str | None = None
     controller_id: UUID | None = None
     credential_id: UUID | None = None
     driver_id: str | None = None
@@ -218,6 +238,8 @@ class DeviceResponse(DeviceBase, TimestampSchema):
     lifecycle_error: str | None = None
 
     _read_stored_type = field_validator("device_type", mode="before")(_stored_device_type)
+    _read_stored_status = field_validator("status", mode="before")(_stored_status)
+    _read_stored_connection = field_validator("connection_type", mode="before")(_stored_connection)
 
 
 class DeviceWithStats(DeviceResponse):
@@ -228,6 +250,9 @@ class DeviceWithStats(DeviceResponse):
     client_count: int = 0
     metadata: dict[str, Any] = Field(default_factory=dict)
     capabilities: dict[str, Any] = Field(default_factory=dict)
+    #: Whether its page offers to have the controller adopt it (E773). The page asks itself
+    #: whether the user may, and whether FreeSDN is read-only.
+    can_be_adopted: bool
 
 
 class DeviceSummary(BaseSchema):
@@ -241,6 +266,7 @@ class DeviceSummary(BaseSchema):
     mac_address: str | None
 
     _read_stored_type = field_validator("device_type", mode="before")(_stored_device_type)
+    _read_stored_status = field_validator("status", mode="before")(_stored_status)
 
 
 # ===========================================

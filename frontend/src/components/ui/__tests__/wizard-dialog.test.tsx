@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { z } from 'zod';
 import { WizardDialog, type WizardStep } from '../wizard-dialog';
@@ -265,5 +265,23 @@ describe('WizardDialog', () => {
     // Click close in success view → onOpenChange(false)
     await user.click(screen.getByTestId('close-success'));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('stays on the step when the form was changed while it was checked', async () => {
+    const user = userEvent.setup();
+    let answer = (_: string | undefined) => {};
+    const validate = vi.fn(() => new Promise<string | undefined>((resolve) => { answer = resolve; }));
+    render(
+      <WizardDialog open onOpenChange={() => {}} title="Test" schema={schema} defaultValues={{ name: 'a', email: '', enabled: false }} steps={makeSteps({ validate })} onSubmit={() => {}} />,
+    );
+    await user.click(screen.getByRole('button', { name: /next/i }));
+    await user.type(screen.getByLabelText('Name'), 'b');
+    await act(async () => answer(undefined));
+    // What was checked was "a".
+    expect(screen.getByLabelText('Name')).toHaveValue('ab');
+    await user.click(screen.getByRole('button', { name: /next/i }));
+    await act(async () => answer(undefined));
+    expect(await screen.findByLabelText('Email')).toBeInTheDocument();
+    expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'ab' }));
   });
 });

@@ -43,6 +43,8 @@ class FakeSites(FakeLanController):
             return _ok([{**row, **self.status} for row in rows])
         if rest == "setting/dot1x":
             return _ok({**SETTINGS, "enable": True, "macFormat": int(site[-1])})
+        if rest == "setting/hotspot":  # read before a change of it, which is sent whole
+            return _ok({"enable": False})
         if rest == "setting/lan/networks":
             return _ok(_page([], params))
         return _err(-1600, "Unsupported request path.")

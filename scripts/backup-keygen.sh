@@ -94,7 +94,7 @@ if [[ -L "$KEY_PATH" ]]; then
     die 3 "$KEY_PATH is a symbolic link; refusing to write through it"
 fi
 if [[ -d "$KEY_PATH" ]]; then
-    die 3 "$KEY_PATH is a DIRECTORY. Docker created it because the file did not exist when the stack started. Remove it (sudo rmdir '$KEY_PATH'), run this helper again, then recreate pg-backup: docker compose --env-file $ENV_FILE up -d pg-backup"
+    die 3 "$KEY_PATH is a DIRECTORY. Docker created it because the file did not exist when the stack started. Remove it (sudo rmdir '$KEY_PATH'), run this helper again, then recreate pg-backup: docker compose --env-file $ENV_FILE up -d --no-deps pg-backup"
 fi
 if [[ -e "$KEY_PATH" && ! -f "$KEY_PATH" ]]; then
     die 3 "$KEY_PATH exists and is not a regular file"
@@ -124,7 +124,7 @@ if [[ -n "$RECIPIENT" ]]; then
     if [[ "$RECIPIENT" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]]; then
         UID_EMAIL="$RECIPIENT"
     else
-        RECIPIENT_NOTE="BACKUP_GPG_RECIPIENT in $ENV_FILE does not match the new key. Set it empty (BACKUP_GPG_RECIPIENT=) so pg-backup uses the key in the file, then recreate pg-backup: docker compose --env-file $ENV_FILE up -d pg-backup"
+        RECIPIENT_NOTE="BACKUP_GPG_RECIPIENT in $ENV_FILE does not match the new key. Set it empty (BACKUP_GPG_RECIPIENT=) so pg-backup uses the key in the file, then recreate pg-backup: docker compose --env-file $ENV_FILE up -d --no-deps pg-backup"
     fi
 fi
 

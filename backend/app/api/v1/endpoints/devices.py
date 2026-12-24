@@ -55,10 +55,23 @@ from app.services.adapter_factory import (
     choose_site_to_adopt,
 )
 from app.services.adapter_opnsense_firewall import refuse_a_held_restart
-from app.services.device_writes import device_action, within, write_device_config
+from app.services.device_writes import (
+    device_action,
+    within,
+    write_device_config,
+    yes_answers,
+)
 from app.services.discovered_hosts import free_hosts_of, hold_device, move_device
 from app.services.site_contents import hold_live_sites
-from app.services.ztp import NOT_ADOPTED_AGAIN, note_forgotten
+from app.services.ztp import (
+    NOT_ADOPTED_AGAIN,
+    adoptable,
+    hold_for_adoption,
+    hold_where_it_is,
+    note_adopted,
+    note_forgotten,
+    refuse_second_adoption,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +155,7 @@ async def list_devices(
         .offset((page - 1) * per_page)
         .limit(per_page)
     )
-    query = query.order_by(Device.name)
+    query = query.order_by(Device.name, Device.id)
 
     result = await session.execute(query)
     devices = result.scalars().all()
@@ -176,6 +189,7 @@ async def list_devices(
         )
         for did, online_clients in client_rows.all():
             client_counts[did] = int(online_clients)
+    to_adopt = await adoptable(session, devices)
 
     items: list[DeviceWithStats] = []
     for device in devices:
@@ -190,6 +204,7 @@ async def list_devices(
                 # What a controller reported may hold a login; every other way out hides it.
                 metadata=redact_secrets(device.device_metadata or {}),
                 capabilities=device.capabilities or {},
+                can_be_adopted=device.id in to_adopt,
             )
         )
 
@@ -265,6 +280,7 @@ async def get_device(
         client_count=int(client_count or 0),
         metadata=redact_secrets(device.device_metadata or {}),
         capabilities=device.capabilities or {},
+        can_be_adopted=device.id in await adoptable(session, [device]),
     )
 
 
@@ -1026,22 +1042,13 @@ async def adopt_device(
 ) -> dict[str, Any]:
     """Adopt a pending device into the controller."""
     device = await _load_device(device_id, current_user, session, permission="device:admin")
-    # Serialize concurrent adopts of the SAME device (mirrors discovery.py's
-    # FOR UPDATE): lock the row + re-read is_adopted so a second concurrent
-    # request waits, then bails with 409 — instead of both firing adopt at the
-    # controller and causing a duplicate enrollment / ownership conflict.
-    # Its controller is read again, too: reading the row anew forgets it.
-    await session.execute(
-        select(Device)
-        .options(selectinload(Device.controller))
-        .where(Device.id == device.id, Device.deleted_at.is_(None))
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if device.is_adopted:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Device already adopted")
+    await refuse_second_adoption(session, device)
     adapter = await _get_adapter_for_device(device)
     choose_site_to_adopt(adapter, device.controller, device, device.site_id)
+
+    async def adopt() -> Any:
+        await hold_for_adoption(session, device)
+        return await within(adapter, lambda: adapter.adopt_device(device.mac_address))
 
     try:
         result = await write_device_config(
@@ -1051,7 +1058,7 @@ async def adopt_device(
             feature="device.adopt",
             operation="create",
             payload={},
-            perform=lambda: within(adapter, lambda: adapter.adopt_device(device.mac_address)),
+            perform=adopt,
         )
     except HTTPException:
         raise
@@ -1065,9 +1072,7 @@ async def adopt_device(
         logger.error("Device adoption failed: %s", result.message)
         raise_for_adapter_result(result)
 
-    device.is_adopted = True
-    device.status = DeviceStatus.ADOPTING
-    device.adopted_at = datetime.now(UTC)
+    await note_adopted(session, Device.id == device.id)
     await session.commit()
 
     return {
@@ -1095,6 +1100,10 @@ async def forget_device(
     device = await _load_device(device_id, current_user, session, permission="device:admin")
     adapter = await _get_adapter_for_device(device)
 
+    async def forget() -> Any:
+        await hold_where_it_is(session, device)
+        return await within(adapter, lambda: adapter.forget_device(device.mac_address))
+
     try:
         result = await write_device_config(
             session,
@@ -1103,7 +1112,8 @@ async def forget_device(
             feature="device.forget",
             operation="delete",
             payload={},
-            perform=lambda: within(adapter, lambda: adapter.forget_device(device.mac_address)),
+            answers=yes_answers(confirmed=confirm),
+            perform=forget,
         )
     except HTTPException:
         raise
@@ -1156,6 +1166,7 @@ async def upgrade_device_firmware(
             feature="device.firmware_upgrade",
             operation="update",
             payload={},
+            answers=yes_answers(confirmed=confirm),
             perform=lambda: within(adapter, lambda: adapter.upgrade_firmware(device.mac_address)),
         )
     except HTTPException:
@@ -1345,6 +1356,14 @@ _CAP_CODE_BY_FLAG: dict[str, tuple[str, ...]] = {
 }
 
 
+#: The pages' own names of what they switch off, under which they look for the reason.
+_PAGE_NAME_BY_FLAG = {
+    "can_poe_control": "port.poe_control",
+    "can_port_control": "port.admin_control",
+    "can_vlan_config": "port.vlan_config",
+}
+
+
 async def _manifest_caps_for_device(device: Any, session: AsyncSession) -> dict[str, bool] | None:
     """
     Resolve a device's real capabilities from its controller's adapter manifest.
@@ -1445,6 +1464,19 @@ async def get_device_capabilities(
     # Build boolean convenience fields
     booleans = {k: stored.get(k, type_caps.get(k, v)) for k, v in _DEFAULT_CAPS.items()}
 
+    # Why the pages switch something off. This was empty, and the server's names of the
+    # capabilities are not the pages', so no reason was ever shown (E860).
+    restrictions: dict[str, str] = {}
+    for key, name in _PAGE_NAME_BY_FLAG.items():
+        if booleans[key]:
+            continue
+        if key in stored:
+            restrictions[name] = "It is switched off in FreeSDN's record of this device"
+        elif manifest_caps:
+            restrictions[name] = "FreeSDN cannot do this through the controller of this device"
+        else:
+            restrictions[name] = "A device of this type does not have it"
+
     supported_count = sum(1 for d in effective_caps.values() if d["supported"])
 
     return {
@@ -1453,12 +1485,12 @@ async def get_device_capabilities(
         "vendor": device.manufacturer or "",
         "firmware_version": device.firmware_version,
         "driver_base_caps": driver_base_caps,
-        "profile_restrictions": {},
+        "profile_restrictions": restrictions,
         "effective_caps": effective_caps,
         **booleans,
         "total_capabilities": len(effective_caps),
         "supported_capabilities": supported_count,
-        "restricted_capabilities": 0,
+        "restricted_capabilities": len(restrictions),
     }
 
 

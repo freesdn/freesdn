@@ -29,7 +29,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import (
@@ -38,6 +38,7 @@ from app.core.dependencies import (
     is_unscoped_org_admin,
     require_permissions,
 )
+from app.core.fabric.operations import site_need
 from app.core.site_access import reachable_site_ids, request_need_var
 from app.core.url_secrets import reply_text
 from app.db.session import get_session
@@ -73,13 +74,6 @@ async def get_fabric_catalog(
 
 class InvokeIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
-
-
-def _site_need(op: Any) -> str:
-    """The grant level an operation needs at a site: a write for a staged write or a
-    live action, a read for one that changes nothing. Every invocation is a POST, so
-    the method does not tell (S3-1: a read grant lost the reads)."""
-    return "write" if getattr(op, "write", False) or getattr(op, "live_action", False) else "read"
 
 
 @router.post("/operations/{operation_id}/invoke")
@@ -137,7 +131,7 @@ async def invoke_operation(
     # The level of the operation's kind holds for its whole run: the site list, and
     # the checks its handler makes (a camera snapshot asks for its site's grant: S3-1
     # ).
-    need = request_need_var.set(_site_need(op))
+    need = request_need_var.set(site_need(op))
     try:
         ctx = OperationContext(
             organization_id=org,
@@ -193,6 +187,15 @@ class ConnectionUpdate(BaseModel):
     conditions: dict[str, Any] | None = None
     enabled: bool | None = None
     cooldown_seconds: int | None = Field(default=None, ge=0, le=86_400)
+
+    @field_validator("name", "enabled", "cooldown_seconds")
+    @classmethod
+    def _required_fields_cannot_be_cleared(cls, v: Any) -> Any:
+        # Runs for a field that is sent, never for one left out. A connection always has
+        # these: a null answered 500 (E975).
+        if v is None:
+            raise ValueError("cannot be null; leave the field out to keep its value")
+        return v
 
 
 class TestRun(BaseModel):

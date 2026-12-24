@@ -59,6 +59,14 @@ export function useMayWrite(permission: string, siteId?: string | null, need?: S
   return useMayWriteAt()(permission, siteId, need);
 }
 
+/**
+ * Whether the account may read what the server gives only with `permission`; an account that may only look at its
+ * sites holds it too. A read that would be refused is not asked, and is not shown as a failure.
+ */
+export function useMayRead(permission: string): boolean {
+  return useMayWrite(permission, null, 'read');
+}
+
 /** For pages whose server part asks the role itself instead of a permission: only the level at the site. */
 export function useSiteAllows(need: SiteLevel, siteId?: string | null): boolean {
   const access = useAuthStore((s) => s.user?.site_access);
@@ -77,4 +85,17 @@ export function useWritableSites<T extends { id: string }>(sites: T[]): T[] {
 export function ViewOnlyNote({ show }: { show: boolean }) {
   const { t } = useTranslation('common');
   return show ? <p className="text-sm text-muted-foreground">{t('viewOnlyNote')}</p> : null;
+}
+
+/** Whether the AI providers in Settings open for the account: organization admins and who holds ai.admin (modules/ai/api.py). */
+export function useMaySetUpAi(): boolean {
+  return useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin || s.hasPermission('ai.admin'));
+}
+
+/**
+ * Whether the account may read a gateway's configuration as a file, or what changed in it: every secret of the gateway
+ * is in it, so the server gives it to super admins only (gateway_api.py, adapter_mikrotik_system.py).
+ */
+export function useMayExportConfig(): boolean {
+  return useAuthStore((s) => s.user?.role === 'super_admin' && s.hasPermission('controller:write'));
 }

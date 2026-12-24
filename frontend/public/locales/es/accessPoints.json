@@ -84,6 +84,7 @@
       "uptime": "Tiempo activo"
     },
     "detail": {
+      "onRecord": "El controlador no ha dado valores de este punto de acceso ahora. Esto es lo que FreeSDN tiene guardado.",
       "back": "Volver",
       "refresh": "Actualizar",
       "readFailed": "No se pudieron leer los detalles del punto de acceso: {{reason}}"
@@ -98,7 +99,7 @@
       "forget": "Olvidar",
       "forgetDevice": "Olvidar dispositivo",
       "viewDetails": "Ver detalles",
-      "reAdopt": "Readoptar",
+      "adopt": "Adoptar",
       "ledOn": "LED encendido",
       "ledOff": "LED apagado"
     },
@@ -147,6 +148,7 @@
       "noDataForAp": "No hay datos de radio disponibles para este punto de acceso."
     },
     "ssids": {
+      "notRead": "Las anulaciones no se han leído del controlador.",
       "overridesTitle": "Anulaciones de SSID",
       "overridesCardDescription": "Anulaciones de configuración de SSID por AP",
       "overridesTabDescription": "Las anulaciones de SSID por AP permiten personalizar los nombres de red y la configuración para este punto de acceso específico",
@@ -242,6 +244,7 @@
       }
     },
     "radioSettings": {
+      "shownSite": "El controlador tiene varios sitios. Estos son los ajustes de «{{name}}».",
       "noController": "No hay controlador disponible para la configuración de radio.",
       "loadError": "No se pudo cargar la configuración de radio. El controlador puede no estar accesible o esta función puede no ser compatible.",
       "noneTitle": "Sin configuración de radio",

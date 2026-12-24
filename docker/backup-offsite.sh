@@ -86,12 +86,20 @@ copy_and_verify() {
   write_status 0
 }
 
+# On a new installation the first dump is not finished yet when this starts: with the whole
+# interval to wait after a failure, the first copy came a day late. The wait doubles each
+# time, as a try downloads all archives to compare them.
+RETRY=600
 while true; do
+  WAIT=$INTERVAL_SECONDS
   if copy_and_verify; then
+    RETRY=600
     echo 'Off-site backup pairs copied and content-verified; completion recorded.'
   else
     write_status 1
-    echo 'ERROR: off-site completion not verified; previous success retained, retrying next cycle.'
+    [ "$RETRY" -ge "$INTERVAL_SECONDS" ] || WAIT=$RETRY
+    RETRY=$((WAIT * 2))
+    echo "ERROR: off-site completion not verified; previous success retained, retrying in $((WAIT / 60)) minutes."
   fi
-  sleep "$INTERVAL_SECONDS"
+  sleep "$WAIT"
 done

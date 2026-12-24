@@ -8,6 +8,7 @@ the live MSE relay does (tests/security/test_camera_mse_session_revalidation.py)
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -46,9 +47,7 @@ def feed(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         get_frame=lambda _key: None,
         wait_frame=_frame,
     )
-    monkeypatch.setattr(
-        cameras_api, "_authenticate_media_request", AsyncMock(return_value=viewer)
-    )
+    monkeypatch.setattr(cameras_api, "_authenticate_media_request", AsyncMock(return_value=viewer))
     monkeypatch.setattr(cameras_api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(
         cameras_api,
@@ -91,6 +90,29 @@ async def test_a_running_feed_ends_when_the_session_is_revoked(feed) -> None:
     assert feed.checks, "the session was rechecked while the feed ran"
     user_id, token_version, jti = feed.checks[-1]
     assert token_version == 3 and jti == "j1"
+
+
+async def test_a_running_feed_ends_at_once_when_the_sign_in_ends(
+    feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1086: the process is told, and the feed asks before its next interval."""
+    monkeypatch.setattr(realtime, "_WS_REVALIDATION_INTERVAL_SECONDS", 300)
+    frames = await _open(feed)
+    for _ in range(6):
+        await anext(frames)
+    assert len(feed.checks) == 1
+    feed.live = False
+    order = {"kind": "user_access_changed", "user_id": feed.checks[0][0]}
+    await realtime.handle_ws_control(order)
+    await asyncio.sleep(0.05)
+    rest = 0
+    async for _chunk in frames:
+        rest += 1
+        if rest > 30:
+            await frames.aclose()
+            break
+
+    assert rest <= 3
 
 
 async def test_a_live_session_keeps_its_feed(feed) -> None:

@@ -280,16 +280,9 @@ export function UniFiPortProfilesTab({
                 : t('UniFiPortProfilesTab.dialog.createTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiPortProfilesTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.portprofiles.
-                {confirm?.kind === 'delete' ? 'delete' : 'create'}
-              </code>{' '}
-              {t('UniFiPortProfilesTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.kind === 'delete' ? confirm.label : confirm?.name}
-              </code>
-              {t('UniFiPortProfilesTab.dialog.suffix')}
+              {confirm?.kind === 'delete'
+                ? t('UniFiStage.delete', { name: confirm.label })
+                : t('UniFiStage.create', { name: confirm?.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

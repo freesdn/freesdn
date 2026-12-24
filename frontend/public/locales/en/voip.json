@@ -201,7 +201,14 @@
       "online": "Accepts registration"
     },
     "callState": {
-      "up": "Up",
+      "ring": "Calling",
+      "dialing": "Dialing",
+      "offhook": "Off hook",
+      "reserved": "Setting up",
+      "down": "Setting up",
+      "busy": "Busy",
+      "unknown": "Unknown",
+      "up": "In call",
       "ringing": "Ringing"
     },
     "extDialog": {
@@ -1776,6 +1783,7 @@
       "pbxSystems": "PBX systems"
     },
     "distribution": {
+      "others": "Others ({{count}})",
       "vendor": "Vendor distribution",
       "model": "Model distribution",
       "firmware": "Firmware versions",
@@ -1789,6 +1797,10 @@
     }
   },
   "CallLogsPage": {
+    "importNone": "Calls on {{names}} are not in this list: the connection has no FreePBX Admin API (OAuth2) application, which gives the call records.",
+    "importFailed": "No call records could be read from {{name}}: {{reason}}",
+    "importFailedThrough": "The calls on {{name}} are complete only up to {{day}}. The last import failed: {{reason}}",
+    "importPartial": "{{name}} had more calls than an import takes on {{days}}. Some of them are missing here.",
     "title": "Call History",
     "subtitle": "{{count}} call records",
     "subtitle_one": "{{count}} call record",

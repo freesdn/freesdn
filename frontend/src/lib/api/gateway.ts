@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
-import { asked, startsHeldChanges } from './asked';
+import { asked, startsHeldChanges, toPublicHost, type Answer } from './asked';
 import type { components } from './generated/openapi';
 import type {
   GatewayConnection, GatewayConnectionCreate, GatewayConnectionUpdate,
@@ -31,7 +31,6 @@ import type {
   VLANTemplateCreate, VLANTemplateUpdate, VLANTemplateResponse,
   VLANTemplateListResponse, TemplateApplyResponse,
   GatewayPingRequest, GatewayTracerouteRequest, GatewayDNSLookupRequest,
-  GatewayServiceRestartRequest,
 } from './types';
 
 // Helper to encode path segments safely. All path-segment interpolations
@@ -64,11 +63,13 @@ export const gatewayApi = {
   getById: (id: string) =>
     api.get<GatewayConnection>(`/firewall/gateways/${enc(id)}`),
 
-  create: (data: GatewayConnectionCreate) =>
-    api.post<GatewayConnection>('/firewall/gateways', data),
+  // `create`, `update` and `testConnection` are asked about first when the login would go to a public address
+  // (`useLoginToHost`).
+  create: (data: GatewayConnectionCreate, confirmed = false) =>
+    api.post<GatewayConnection>('/firewall/gateways', data, toPublicHost(confirmed)),
 
-  update: (id: string, data: GatewayConnectionUpdate) =>
-    api.patch<GatewayConnection>(`/firewall/gateways/${enc(id)}`, data),
+  update: (id: string, data: GatewayConnectionUpdate, confirmed = false) =>
+    api.patch<GatewayConnection>(`/firewall/gateways/${enc(id)}`, data, toPublicHost(confirmed)),
 
   delete: (id: string) =>
     api.delete(`/firewall/gateways/${enc(id)}`),
@@ -78,8 +79,8 @@ export const gatewayApi = {
     api.get<GatewaySummary>('/firewall/gateways/summary', { params }),
 
   // Connection Test
-  testConnection: (data: GatewayTestRequest) =>
-    api.post<GatewayTestResponse>('/firewall/gateways/test', data),
+  testConnection: (data: GatewayTestRequest, confirmed = false) =>
+    api.post<GatewayTestResponse>('/firewall/gateways/test', data, toPublicHost(confirmed)),
 
   // The saved gateway, with its STORED credentials, at its SAVED address. Only Verify SSL can be overridden: the
   // server never sends stored credentials to an unsaved host or port, and ignores one sent here. A changed address
@@ -117,11 +118,11 @@ export const gatewayApi = {
     api.get(`/firewall/gateways/${enc(id)}/services`),
 
   // Rule Push
-  pushRule: (id: string, data: GatewayRulePushRequest, confirmed = false) =>
-    api.post(`/firewall/gateways/${enc(id)}/firewall-rules`, data, asked(confirmed)),
+  pushRule: (id: string, data: GatewayRulePushRequest, answer: Answer = false) =>
+    api.post(`/firewall/gateways/${enc(id)}/firewall-rules`, data, asked(answer)),
 
-  deleteVendorRule: (id: string, vendorRuleId: string, confirmed = false) =>
-    api.delete(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, asked(confirmed)),
+  deleteVendorRule: (id: string, vendorRuleId: string, answer: Answer = false) =>
+    api.delete(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, asked(answer)),
 
   // DNS Host Overrides
   getDNSOverrides: (id: string) =>
@@ -180,24 +181,24 @@ export const gatewayApi = {
     api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/port-forwards/${enc(vendorId)}`),
 
   // Source NAT
-  createSourceNATRule: (id: string, data: SourceNATRuleRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/source-nat`, data),
+  createSourceNATRule: (id: string, data: SourceNATRuleRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/source-nat`, data, startsHeldChanges(confirmed)),
 
-  deleteSourceNATRule: (id: string, vendorId: string) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/source-nat/${enc(vendorId)}`),
+  deleteSourceNATRule: (id: string, vendorId: string, confirmed = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/source-nat/${enc(vendorId)}`, startsHeldChanges(confirmed)),
 
   // Aliases
   getAliases: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/aliases`),
 
-  createAlias: (id: string, data: AliasRequest, confirmed = false) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases`, data, asked(confirmed)),
+  createAlias: (id: string, data: AliasRequest, answer: Answer = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases`, data, asked(answer)),
 
-  updateAlias: (id: string, vendorId: string, data: AliasRequest) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases/${enc(vendorId)}`, data),
+  updateAlias: (id: string, vendorId: string, data: AliasRequest, confirmed = false) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases/${enc(vendorId)}`, data, startsHeldChanges(confirmed)),
 
-  deleteAlias: (id: string, vendorId: string, confirmed = false) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases/${enc(vendorId)}`, asked(confirmed)),
+  deleteAlias: (id: string, vendorId: string, answer: Answer = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases/${enc(vendorId)}`, asked(answer)),
 
   // WireGuard
   getWireGuard: (id: string) =>
@@ -346,9 +347,6 @@ export const gatewayApi = {
   firmwareCheck: (id: string) =>
     api.post(`/firewall/gateways/${enc(id)}/firmware/check`),
 
-  firmwareUpdate: (id: string) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/firmware/update`),
-
   getFirmwareUpgradeStatus: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/firmware/upgrade-status`),
 
@@ -375,27 +373,17 @@ export const gatewayApi = {
   getVIPStatus: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/vips`),
 
-  // Firewall rule extras (toggle, update)
-  // enabled is the target state: the route defaults to true, so without it
-  // a "toggle" could only ever enable.
-  toggleFirewallRule: (id: string, vendorRuleId: string, enabled: boolean) =>
-    api.post<GatewayWriteResponse>(
-      `/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}/toggle`,
-      null,
-      { params: { enabled } },
-    ),
-
   updateFirewallRule: (
     id: string,
     vendorRuleId: string,
     data: GatewayRuleUpdateRequest & { opened?: Record<string, unknown> },
-    confirmed = false,
+    answer: Answer = false,
   ) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, data, asked(confirmed)),
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, data, asked(answer)),
 
   // Source NAT update
-  updateSourceNATRule: (id: string, vendorId: string, data: Partial<SourceNATRuleRequest> & { opened?: Record<string, unknown> }) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/source-nat/${enc(vendorId)}`, data),
+  updateSourceNATRule: (id: string, vendorId: string, data: Partial<SourceNATRuleRequest> & { opened?: Record<string, unknown> }, confirmed = false) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/source-nat/${enc(vendorId)}`, data, startsHeldChanges(confirmed)),
 
   // DNS extras (Unbound status)
   getUnboundStatus: (id: string) =>
@@ -613,10 +601,6 @@ export const gatewayApi = {
   getNetFlowStatus: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/netflow`),
 
-  // Cross-cutting: Bulk Rule Operations
-  bulkRuleOperation: (id: string, action: 'enable' | 'disable' | 'delete', ruleUuids: string[]) =>
-    api.post(`/firewall/gateways/${enc(id)}/rules/bulk`, { action, rule_uuids: ruleUuids }),
-
   // Cross-cutting: Config Diff
   getConfigDiff: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/config/diff`),
@@ -744,8 +728,6 @@ export const gatewayOrchApi = {
     api.post('/firewall/diagnostics/backup', null, { params: { gateway_id: gatewayId } }),
   getFirmware: (gatewayId: string) =>
     api.get(`/firewall/diagnostics/firmware/${enc(gatewayId)}`),
-  restartService: (data: GatewayServiceRestartRequest) =>
-    api.post('/firewall/diagnostics/restart-service', data),
 
   // Reconciliation, mounted at /firewall/* because Gateway was
   // merged into the Firewall module (backend code stays in

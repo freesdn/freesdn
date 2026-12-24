@@ -37,6 +37,9 @@ export const deviceControlApi = {
   reboot: (deviceId: string) =>
     api.post<ActionResult>(`/devices/${deviceId}/reboot?confirm=true`),
 
+  /** Has the device's controller adopt it. Offered while the device says `can_be_adopted`. */
+  adopt: (deviceId: string) => api.post<ActionResult>(`/devices/${deviceId}/adopt`),
+
   locate: (deviceId: string, enable?: boolean, durationSeconds?: number) =>
     api.post<ActionResult>(`/devices/${deviceId}/locate`, {
       enable: enable ?? true,

@@ -7,10 +7,11 @@
  * file of unknown size was "0 B".
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
+import { firmwareApi } from '@/lib/api';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 import { makeUser } from '@/test-utils/factories';
@@ -144,6 +145,26 @@ it('does not give a file of unknown size a size, and names the kind of release',
   expect(screen.getByText('Hotfix')).toBeInTheDocument();
 }, 15_000);
 
+it('counts and checks only the ticked devices the search leaves showing', async () => {
+  const user = userEvent.setup();
+  const check = vi.spyOn(firmwareApi, 'checkUpdates').mockResolvedValue({ data: {} } as never);
+  let names = ['CORE-SW', 'EDGE-SW'];
+  answer = (path, res) => (isDevices(path)
+    ? devices(res, names.map((name) => ({ ...res.data.items[0], device_id: `id-${name}`, device_name: name, update_available: false })))
+    : res);
+  render();
+  for (const name of names) {
+    await user.click(within((await screen.findByText(name)).closest('tr') as HTMLElement).getByRole('checkbox'));
+  }
+  expect(screen.getByText('2 selected')).toBeInTheDocument();
+  names = ['EDGE-SW'];
+  await user.type(screen.getByPlaceholderText('Search devices…'), 'edge');
+  const bar = (await screen.findByText('1 selected')).parentElement?.parentElement as HTMLElement;
+  await user.click(within(bar).getByRole('button', { name: 'Check for updates' }));
+  await waitFor(() => expect(check).toHaveBeenCalledWith({ device_ids: ['id-EDGE-SW'] }));
+  check.mockRestore();
+}, 20_000);
+
 it('offers no change to an account that is no organization admin', async () => {
   const before = useAuthStore.getState().user;
   const user = userEvent.setup();
@@ -161,3 +182,19 @@ it('offers no change to an account that is no organization admin', async () => {
     act(() => useAuthStore.setState({ user: before }));
   }
 }, 15_000);
+
+it('reads the devices and the counts again when an upgrade has ended', async () => {
+  let status = 'running';
+  const asked: string[] = [];
+  answer = (path, res) => {
+    asked.push(path);
+    if (!/\/firmware\/jobs\/?$/.test(path)) return res;
+    return { ...res, data: { ...res.data, items: [{ ...res.data.items[0], status }], total: 1 } };
+  };
+  render();
+  await waitFor(() => expect(asked.filter((path) => /\/firmware\/jobs\/?$/.test(path))).toHaveLength(1));
+  await waitFor(() => expect(asked.filter(isDevices)).toHaveLength(1));
+  status = 'completed';
+  await waitFor(() => expect(asked.filter(isDevices)).toHaveLength(2), { timeout: 9_000 });
+  expect(asked.filter((path) => path.includes('/firmware/summary'))).toHaveLength(2);
+}, 30_000);

@@ -224,7 +224,7 @@ async def _through_go2rtc(rtsp_url: str, *, once: bool = False) -> AsyncIterator
 # without checking against loopback / metadata / link-local ranges.
 # This is the same validator the cameras schemas use; we re-use it
 # here to keep one source of truth.
-def _validate_host_not_ssrf(host: str | None) -> str:
+def _validate_host_not_ssrf(host: str | None, *, resolve: bool = True) -> str:
     """Reject loopback / metadata / link-local hosts.
 
     Delegates to the cameras-schema validator so both layers share
@@ -238,7 +238,7 @@ def _validate_host_not_ssrf(host: str | None) -> str:
             _validate_host_not_ssrf as _schema_validator,
         )
 
-        return _schema_validator(host)
+        return _schema_validator(host, resolve=resolve)
     except ValueError as exc:
         raise AdapterError(str(exc), adapter_id="hikvision") from exc
 
@@ -370,6 +370,14 @@ def _find_first(element: ET.Element, *paths: str) -> ET.Element | None:
         if found is not None:
             return found
     return None
+
+
+def _list_in(element: ET.Element, tag: str) -> ET.Element:
+    """The ``tag`` list of ``element``, or ``element`` itself where the document has no
+    such list. Not ``_find(...) or element``: a list without entries is falsy, so an area
+    without points got its new ones beside its empty list (E1066)."""
+    found = _find(element, tag)
+    return element if found is None else found
 
 
 # Where cameras keep motion detection's sensitivity and grid: both lab cameras
@@ -650,7 +658,7 @@ def _isapi_read_error(response: Any) -> dict[str, Any]:
 def _unknown_id_refusal(
     what: str, asked: list[dict[str, Any]], known: Mapping[int, Any]
 ) -> dict[str, Any] | None:
-    """The refusal of a write that names a mask or rule the camera does not have.
+    """The refusal of a write that names a mask, rule or day the camera does not have.
 
     A camera has a fixed set of them, and one it did not list was skipped: the others
     were written back and success answered, so a new privacy mask read as saved while
@@ -667,6 +675,76 @@ def _unknown_id_refusal(
         "unknown_ids": unknown,
         "error": f"The camera has no {what} {named} (it has: {has}). Nothing was changed.",
     }
+
+
+# What FreeSDN writes a privacy mask with. Ours: no camera's answer seen so far names a
+# smallest number.
+_MASK_POINTS = 4
+
+
+def _too_few_points_refusal(
+    what: str,
+    least: int,
+    asked: list[dict[str, Any]],
+    known: Mapping[int, ET.Element],
+    point: str = "RegionCoordinates",
+) -> dict[str, Any] | None:
+    """The refusal of a mask, line or area with too few points, before anything is sent.
+
+    The page draws a mask with three, and it was left out of the write while the save was
+    answered as done: the area stayed in view (E1073). A line with one point and an area
+    with one or two went the same way (E1087). As many as the camera itself holds are
+    enough: the page sends every one back with each save. ``point`` names the element of
+    one point; its list has the same name with "List".
+    """
+    for entry in asked:
+        count = len(entry.get("coordinates") or ())
+        held = len(_findall(_list_in(known[entry["id"]], f"{point}List"), point))
+        if 0 < count < min(least, held or least):
+            return {
+                "success": False,
+                "too_few_points": entry["id"],
+                "error": (
+                    f"{what} {entry['id']} needs at least {least} points, "
+                    f"or none to clear it (it has {count}). Nothing was changed."
+                ),
+            }
+    return None
+
+
+# The words FreeSDN sends for a line's direction. "any" is what every camera recorded so far
+# holds; the others were here before and are in no recording.
+_LINE_DIRECTIONS = ("any", "both", "left-right", "right-left", "A-B", "B-A")
+
+
+def _unknown_direction_refusal(
+    asked: list[dict[str, Any]], known: Mapping[int, ET.Element]
+) -> dict[str, Any] | None:
+    """The refusal of a line with a direction that would not be sent, before anything is.
+
+    It was left out of the write, and the save was answered as done (E1095). The camera's
+    own word passes, whatever it is: the page sends every line back with each save. A line
+    without a direction is read as "both", and there is nowhere to write another one.
+    """
+    for entry in asked:
+        line, direction = known[entry["id"]], entry.get("direction")
+        if direction is None or direction == _findtext(line, "directionSensitivity", "both"):
+            continue
+        if _find(line, "directionSensitivity") is None:
+            error = f"The camera has no direction for line {entry['id']}."
+        elif direction not in _LINE_DIRECTIONS:
+            error = (
+                f"Line {entry['id']} has a direction FreeSDN does not know "
+                f"(it knows: {', '.join(_LINE_DIRECTIONS)})."
+            )
+        else:
+            continue
+        return {
+            "success": False,
+            "unknown_direction": entry["id"],
+            "error": f"{error} Nothing was changed.",
+        }
+    return None
 
 
 _HOLIDAY_DAYS = {
@@ -993,9 +1071,10 @@ class HikvisionAdapter(BaseAdapter):
             parsed_host = urlparse(host).hostname
             if parsed_host:
                 host_to_check = parsed_host
-        _validate_host_not_ssrf(host_to_check)
+        _validate_host_not_ssrf(host_to_check, resolve=False)  # the lookup: at the connect
 
         super().__init__(host, username, password, **kwargs)
+        self._checked_host = host_to_check
         # ``port`` is the device's web port (an NVR's ``port``; 80 for a standalone
         # camera, whose stored port is its RTSP port): it was ignored, so an NVR on
         # any other web port could not be reached.
@@ -1031,8 +1110,17 @@ class HikvisionAdapter(BaseAdapter):
             )
         return _CountedHttp(self._client)
 
+    async def _refuse_a_blocked_name(self) -> None:
+        """The cameras' own rules for where the name leads: BLOCK_PRIVATE_CAMERA_SUBNETS
+        refuses addresses that the check of each connection allows."""
+        await asyncio.to_thread(_validate_host_not_ssrf, self._checked_host)
+
     async def test_connection(self) -> AdapterResult:
         """Test if Hikvision device is reachable."""
+        try:
+            await self._refuse_a_blocked_name()
+        except AdapterError as e:
+            return AdapterResult.fail(e.message, error_code="CONN_FAILED")
         try:
             async with build_async_client(auth=self.auth, timeout=10.0) as client:
                 response = await client.get(urljoin(self.base_url, "/ISAPI/System/deviceInfo"))
@@ -1054,6 +1142,7 @@ class HikvisionAdapter(BaseAdapter):
 
     async def connect(self) -> bool:
         """Connect to Hikvision device using Digest authentication."""
+        await self._refuse_a_blocked_name()
         client = build_async_client(
             auth=self.auth,
             timeout=30.0,
@@ -2089,6 +2178,7 @@ class HikvisionAdapter(BaseAdapter):
         info["system_status"] = sys_status
         info["time"] = time_info
         info["network_interfaces"] = net_ifaces
+        storage.pop("unsupported", None)  # for the storage read's own 501
         info["storage"] = storage
         info["recording_tracks"] = rec_tracks
 
@@ -3024,7 +3114,7 @@ class HikvisionAdapter(BaseAdapter):
                 "subscribe_events: callback_url must be http(s)://",
                 adapter_id="hikvision",
             )
-        _validate_host_not_ssrf(parsed.hostname)
+        await asyncio.to_thread(_validate_host_not_ssrf, parsed.hostname)
 
         if not self._connected or not self._client:
             await self.connect()
@@ -3558,7 +3648,7 @@ class HikvisionAdapter(BaseAdapter):
             response = await self._http.get(url, timeout=10.0)
 
             if response.status_code != 200:
-                return {"error": f"HTTP {response.status_code}"}
+                return _isapi_read_error(response)
 
             root = _parse_xml(response.text)
             if root is None:
@@ -3567,7 +3657,7 @@ class HikvisionAdapter(BaseAdapter):
             disks: list[dict[str, Any]] = []
 
             # May be wrapped in <storage> → <hddList> → <hdd>, or just <hdd> children
-            hdd_list_el = _find(root, "hddList") or root
+            hdd_list_el = _list_in(root, "hddList")
             for hdd_el in _findall(hdd_list_el, "hdd"):
                 d: dict[str, Any] = {
                     "id": _disk_id(hdd_el),
@@ -3643,7 +3733,7 @@ class HikvisionAdapter(BaseAdapter):
             # Build lookup by HDD id
             disk_map = {d["id"]: d for d in disks if d["id"] is not None}
 
-            hdd_list_el = _find(root, "hddList") or root
+            hdd_list_el = _list_in(root, "hddList")
             for hdd_el in _findall(hdd_list_el, "hdd"):
                 hdd_id = _disk_id(hdd_el)
                 disk = disk_map.get(hdd_id) if hdd_id is not None else None
@@ -3667,8 +3757,8 @@ class HikvisionAdapter(BaseAdapter):
                 # Temperature — may be nested in <smartInfo> or direct
                 temp_val = _findtext(hdd_el, "temperature", "")
                 if not temp_val:
-                    smart_el = _find(hdd_el, "smartInfo") or _find(hdd_el, "SMARTInfo")
-                    if smart_el:
+                    smart_el = _find_first(hdd_el, "smartInfo", "SMARTInfo")
+                    if smart_el is not None:
                         temp_val = _findtext(smart_el, "temperature", "")
                 if temp_val:
                     disk["temperature_c"] = _safe_int(temp_val)
@@ -3732,12 +3822,10 @@ class HikvisionAdapter(BaseAdapter):
 
                 # Parse S.M.A.R.T. attribute list if present
                 attrs: list[dict[str, Any]] = []
-                attr_list_el = (
-                    _find(root, "SMARTAttributeList")
-                    or _find(root, "smartAttributeList")
-                    or _find(root, "attributeList")
+                attr_list_el = _find_first(
+                    root, "SMARTAttributeList", "smartAttributeList", "attributeList"
                 )
-                if attr_list_el:
+                if attr_list_el is not None:
                     for attr_el in list(attr_list_el):
                         attr: dict[str, Any] = {
                             "id": _safe_int(
@@ -3914,12 +4002,12 @@ class HikvisionAdapter(BaseAdapter):
             enabled = _findtext(root, "enabled", "false").lower() == "true"
             sw, sh = _normalized_screen(root)
             regions: list[dict[str, Any]] = []
-            region_list = _find(root, "PrivacyMaskRegionList") or root
+            region_list = _list_in(root, "PrivacyMaskRegionList")
             for region_el in _findall(region_list, "PrivacyMaskRegion"):
                 rid = _safe_int(_findtext(region_el, "id", "0"))
                 region_enabled = _findtext(region_el, "enabled", "true").lower() == "true"
                 # Scale device coords → fixed 0–10000 editor space.
-                rect_el = _find(region_el, "RegionCoordinatesList") or region_el
+                rect_el = _list_in(region_el, "RegionCoordinatesList")
                 coords = []
                 for pt in _findall(rect_el, "RegionCoordinates"):
                     x = _safe_int(_findtext(pt, "positionX", "0"))
@@ -3937,10 +4025,14 @@ class HikvisionAdapter(BaseAdapter):
         channel: int = 1,
         *,
         force: bool = False,
+        undo: bool = False,
     ) -> dict[str, Any]:
         """
         Write privacy mask config.  *config* keys: ``enabled``,
         ``regions`` (list of ``{id, enabled, coordinates: [{x,y}…]}``)
+
+        ``undo``: *config* is what the camera held before a save, so it is written back as
+        it is, also with fewer points than a save may have.
 
         write — gated; channel validated.
         """
@@ -3974,7 +4066,7 @@ class HikvisionAdapter(BaseAdapter):
             # Patch privacy regions (nested under <PrivacyMaskRegionList>).
             if "regions" in config and config["regions"]:
                 existing_regions = _findall(
-                    _find(root, "PrivacyMaskRegionList") or root, "PrivacyMaskRegion"
+                    _list_in(root, "PrivacyMaskRegionList"), "PrivacyMaskRegion"
                 )
                 region_map = {}
                 for r_el in existing_regions:
@@ -3982,6 +4074,10 @@ class HikvisionAdapter(BaseAdapter):
                     region_map[rid] = r_el
 
                 refusal = _unknown_id_refusal("privacy mask", config["regions"], region_map)
+                if refusal is None and not undo:
+                    refusal = _too_few_points_refusal(
+                        "Privacy mask", _MASK_POINTS, config["regions"], region_map
+                    )
                 if refusal is not None:
                     return refusal
 
@@ -3994,10 +4090,10 @@ class HikvisionAdapter(BaseAdapter):
                         if en_el is not None:
                             en_el.text = "true" if region_data["enabled"] else "false"
 
-                    # Patch region coordinates
+                    # Patch region coordinates: an empty list clears them
                     coords = region_data.get("coordinates")
-                    if coords and len(coords) >= 4:
-                        coord_list_el = _find(r_el, "RegionCoordinatesList") or r_el
+                    if coords is not None:
+                        coord_list_el = _list_in(r_el, "RegionCoordinatesList")
                         # Remove existing coordinate children
                         for old_pt in _findall(coord_list_el, "RegionCoordinates"):
                             coord_list_el.remove(old_pt)
@@ -4049,14 +4145,14 @@ class HikvisionAdapter(BaseAdapter):
             # LineItems are nested under <LineItemList> — _findall only matches
             # direct children, so look there (root-level returned nothing → the
             # editor saw zero slots even though the device exposes a fixed set).
-            item_list = _find(root, "LineItemList") or root
+            item_list = _list_in(root, "LineItemList")
             for rule_el in _findall(item_list, "LineItem"):
                 rid = _safe_int(_findtext(rule_el, "id", "0"))
                 rule_enabled = _findtext(rule_el, "enabled", "false").lower() == "true"
                 sensitivity = _safe_int(_findtext(rule_el, "sensitivityLevel", "50"))
                 direction = _findtext(rule_el, "directionSensitivity", "both")
                 coords = []
-                coord_list = _find(rule_el, "CoordinatesList") or rule_el
+                coord_list = _list_in(rule_el, "CoordinatesList")
                 for pt in _findall(coord_list, "Coordinates"):
                     x = _safe_int(_findtext(pt, "positionX", "0"))
                     y = _safe_int(_findtext(pt, "positionY", "0"))
@@ -4081,10 +4177,14 @@ class HikvisionAdapter(BaseAdapter):
         channel: int = 1,
         *,
         force: bool = False,
+        undo: bool = False,
     ) -> dict[str, Any]:
         """
         Write line-crossing detection config.  *config* keys: ``enabled``,
         ``rules`` (list of ``{id, enabled, sensitivity, direction, coordinates}``)
+
+        ``undo``: *config* is what the camera held before a save, so it is written back as
+        it is, also with fewer points than a save may have.
 
         write — gated; channel validated.
         """
@@ -4114,13 +4214,19 @@ class HikvisionAdapter(BaseAdapter):
 
             # Patch individual rules (LineItems live under <LineItemList>).
             if "rules" in config and config["rules"]:
-                existing_rules = _findall(_find(root, "LineItemList") or root, "LineItem")
+                existing_rules = _findall(_list_in(root, "LineItemList"), "LineItem")
                 rule_map = {}
                 for r_el in existing_rules:
                     rid = _safe_int(_findtext(r_el, "id", "0"))
                     rule_map[rid] = r_el
 
                 refusal = _unknown_id_refusal("line", config["rules"], rule_map)
+                if refusal is None and not undo:
+                    refusal = _too_few_points_refusal(
+                        "Line", 2, config["rules"], rule_map, "Coordinates"
+                    )
+                if refusal is None and not undo:
+                    refusal = _unknown_direction_refusal(config["rules"], rule_map)
                 if refusal is not None:
                     return refusal
 
@@ -4138,16 +4244,15 @@ class HikvisionAdapter(BaseAdapter):
                         if sens_el is not None:
                             sens_el.text = str(max(0, min(100, int(rule_data["sensitivity"]))))
 
-                    if "direction" in rule_data:
+                    if rule_data.get("direction") is not None:
                         dir_el = _find(r_el, "directionSensitivity")
-                        _valid_dirs = {"both", "A-B", "B-A", "left-right", "right-left"}
-                        if dir_el is not None and str(rule_data["direction"]) in _valid_dirs:
+                        if dir_el is not None:
                             dir_el.text = str(rule_data["direction"])
 
-                    # Patch line coordinates
+                    # Patch line coordinates: an empty list clears them
                     coords = rule_data.get("coordinates")
-                    if coords and len(coords) >= 2:
-                        coord_list_el = _find(r_el, "CoordinatesList") or r_el
+                    if coords is not None:
+                        coord_list_el = _list_in(r_el, "CoordinatesList")
                         for old_pt in _findall(coord_list_el, "Coordinates"):
                             coord_list_el.remove(old_pt)
                         for pt in coords[:2]:  # Lines have exactly 2 points
@@ -4194,14 +4299,14 @@ class HikvisionAdapter(BaseAdapter):
             enabled = _findtext(root, "enabled", "false").lower() == "true"
             sw, sh = _normalized_screen(root)
             rules: list[dict[str, Any]] = []
-            region_list = _find(root, "FieldDetectionRegionList") or root
+            region_list = _list_in(root, "FieldDetectionRegionList")
             for rule_el in _findall(region_list, "FieldDetectionRegion"):
                 rid = _safe_int(_findtext(rule_el, "id", "0"))
                 rule_enabled = _findtext(rule_el, "enabled", "false").lower() == "true"
                 sensitivity = _safe_int(_findtext(rule_el, "sensitivityLevel", "50"))
                 time_threshold = _safe_int(_findtext(rule_el, "timeThreshold", "0"))
                 coords = []
-                coord_list = _find(rule_el, "RegionCoordinatesList") or rule_el
+                coord_list = _list_in(rule_el, "RegionCoordinatesList")
                 for pt in _findall(coord_list, "RegionCoordinates"):
                     x = _safe_int(_findtext(pt, "positionX", "0"))
                     y = _safe_int(_findtext(pt, "positionY", "0"))
@@ -4226,10 +4331,14 @@ class HikvisionAdapter(BaseAdapter):
         channel: int = 1,
         *,
         force: bool = False,
+        undo: bool = False,
     ) -> dict[str, Any]:
         """
         Write intrusion (field) detection config.  *config* keys: ``enabled``,
         ``rules`` (list of ``{id, enabled, sensitivity, time_threshold, coordinates}``)
+
+        ``undo``: *config* is what the camera held before a save, so it is written back as
+        it is, also with fewer points than a save may have.
 
         write — gated; channel validated.
         """
@@ -4260,7 +4369,7 @@ class HikvisionAdapter(BaseAdapter):
             # Patch field-detection regions (nested under <FieldDetectionRegionList>).
             if "rules" in config and config["rules"]:
                 existing_rules = _findall(
-                    _find(root, "FieldDetectionRegionList") or root, "FieldDetectionRegion"
+                    _list_in(root, "FieldDetectionRegionList"), "FieldDetectionRegion"
                 )
                 rule_map = {}
                 for r_el in existing_rules:
@@ -4268,6 +4377,10 @@ class HikvisionAdapter(BaseAdapter):
                     rule_map[rid] = r_el
 
                 refusal = _unknown_id_refusal("intrusion area", config["rules"], rule_map)
+                if refusal is None and not undo:
+                    refusal = _too_few_points_refusal(
+                        "Intrusion area", 3, config["rules"], rule_map
+                    )
                 if refusal is not None:
                     return refusal
 
@@ -4289,10 +4402,10 @@ class HikvisionAdapter(BaseAdapter):
                         if tt_el is not None:
                             tt_el.text = str(max(0, min(10, int(rule_data["time_threshold"]))))
 
-                    # Patch polygon coordinates
+                    # Patch polygon coordinates: an empty list clears them
                     coords = rule_data.get("coordinates")
-                    if coords and len(coords) >= 3:
-                        coord_list_el = _find(r_el, "RegionCoordinatesList") or r_el
+                    if coords is not None:
+                        coord_list_el = _list_in(r_el, "RegionCoordinatesList")
                         for old_pt in _findall(coord_list_el, "RegionCoordinates"):
                             coord_list_el.remove(old_pt)
                         for pt in coords:
@@ -4417,11 +4530,12 @@ class HikvisionAdapter(BaseAdapter):
                         did = _safe_int(_findtext(d_el, "id", "0"))
                         day_map[did] = d_el
 
+                    refusal = _unknown_id_refusal("schedule day", config["days"], day_map)
+                    if refusal is not None:
+                        return refusal
+
                     for day_data in config["days"]:
-                        did = day_data.get("id")
-                        if did is None or did not in day_map:
-                            continue
-                        d_el = day_map[did]
+                        d_el = day_map[day_data["id"]]
 
                         # Patch time blocks
                         time_blocks = day_data.get("time_blocks")
@@ -5126,15 +5240,18 @@ class HikvisionAdapter(BaseAdapter):
                     did = _safe_int(_findtext(d_el, "id", "0"))
                     day_map[did] = d_el
 
+                refusal = _unknown_id_refusal("schedule day", config["days"], day_map)
+                if refusal is not None:
+                    return refusal
+
                 for day_data in config["days"]:
-                    did = day_data.get("id")
-                    if did is None or did not in day_map:
-                        continue
-                    d_el = day_map[did]
+                    d_el = day_map[day_data["id"]]
+                    if day_data.get("time_blocks") is None:
+                        continue  # not named: the day keeps its blocks
                     for block_list_el in _findall(d_el, "TimeBlockList"):
                         for old_tb in list(_findall(block_list_el, "TimeBlock")):
                             block_list_el.remove(old_tb)
-                        for tb_data in day_data.get("time_blocks", []):
+                        for tb_data in day_data["time_blocks"]:
                             tb_el = ET.SubElement(block_list_el, "TimeBlock")
                             bt = ET.SubElement(tb_el, "beginTime")
                             bt.text = tb_data.get("begin_time", "00:00")

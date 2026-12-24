@@ -87,6 +87,9 @@ def service(loc):
     db = AsyncMock()
     db.get.return_value = loc
     db.add = MagicMock()
+    # A change of the configuration reads the location again, under a lock.
+    db.begin_nested = MagicMock()
+    db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=loc))
     return BackupService(db)
 
 

@@ -51,7 +51,7 @@ import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
-import { FailedRead } from '@/components/ui/empty-state';
+import { FailedRead, ReadProblem } from '@/components/ui/empty-state';
 
 interface Props {
   siteId?: string;
@@ -123,6 +123,9 @@ function HistoryDialog({
       return resp.data;
     },
     enabled: !!schedule && open,
+    // A run may start or end while the dialog is open.
+    staleTime: 0,
+    refetchInterval: 15_000,
   });
   const { data: runs = [], isLoading } = runsQuery;
 
@@ -217,7 +220,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [historyFor, setHistoryFor] = useState<AgentSchedule | null>(null);
 
-  const { data: schedules = [], isLoading, isError, refetch } = useQuery({
+  const read = useQuery({
     queryKey: ['agent-schedules', siteId],
     queryFn: async () => {
       const resp = await agentSchedulesApi.list({ site_id: siteId });
@@ -225,6 +228,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
     },
     enabled: !!siteId,
   });
+  const { data: schedules = [], isLoading, refetch } = read;
 
   const mayWrite = useMayWrite('discovery:write');
   const createMutation = useMutation({
@@ -441,6 +445,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                         <Label className="text-xs">{t('AgentSchedulesPanel.notifications.alertNewHosts')}</Label>
                         <IntegerInput aria-label={t('AgentSchedulesPanel.notifications.alertNewHosts')}
                           min={0}
+                          max={10000}
                           value={form.notify_on_new_devices}
                           onValueChange={(n) =>
                             setForm({
@@ -474,11 +479,8 @@ export function AgentSchedulesPanel({ siteId }: Props) {
         </div>
       </CardHeader>
       <CardContent>
-        {isError ? (
-          <div className="text-sm text-destructive p-4">
-            {t('AgentSchedulesPanel.loadError')}
-          </div>
-        ) : isLoading ? (
+        <ReadProblem read={read} message={t('AgentSchedulesPanel.loadError')} className="mb-3" />
+        {read.isError && !read.data ? null : isLoading ? (
           <div className="text-sm text-muted-foreground p-4">{t('AgentSchedulesPanel.loading')}</div>
         ) : schedules.length === 0 ? (
           <div className="text-sm text-muted-foreground p-4">
@@ -493,7 +495,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                 <TableHead>{t('AgentSchedulesPanel.columns.type')}</TableHead>
                 <TableHead>{t('AgentSchedulesPanel.columns.targets')}</TableHead>
                 <TableHead>{t('AgentSchedulesPanel.columns.lastFired')}</TableHead>
-                <TableHead></TableHead>
+                <TableHead aria-label={t('common:actions')} />
               </TableRow>
             </TableHeader>
             <TableBody>

@@ -39,7 +39,7 @@
       "security": "安全",
       "error": "错误",
       "anomaly": "异常",
-      "incident": "事件"
+      "incident": "事故"
     },
     "charts": {
       "noData": "无数据",
@@ -59,7 +59,7 @@
         "warnings": "警告",
         "critical": "严重",
         "successRate": "成功率",
-        "openIncidents": "未结事件",
+        "openIncidents": "未解决事故",
         "failedLogins24h": "登录失败 (24 小时)",
         "ipBlocksActive": "活动 IP 封锁",
         "avgResponse": "平均响应",
@@ -96,7 +96,7 @@
         "title": "快速链接",
         "description": "跳转到专用页面",
         "securityOps": "安全运营",
-        "incidentMgmt": "事件管理",
+        "incidentMgmt": "事故管理",
         "alertTriage": "告警分流",
         "analyticsDashboard": "分析仪表板"
       }

@@ -34,7 +34,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Select,
@@ -103,6 +103,9 @@ export default function DriversPage() {
     data: driversData,
     isLoading,
     error,
+    isLoadingError,
+    isRefetchError,
+    dataUpdatedAt,
     refetch,
   } = useQuery({
     queryKey: ['drivers'],
@@ -298,7 +301,7 @@ export default function DriversPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -331,6 +334,7 @@ export default function DriversPage() {
           },
         ]}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       {/* Stats */}
       <StatsGrid
@@ -378,7 +382,7 @@ export default function DriversPage() {
           className="w-full sm:w-auto"
         />
         <Select value={vendorFilter} onValueChange={setVendorFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]">
             <SelectValue placeholder={t('DriversPage.filters.allVendors')} />
           </SelectTrigger>
           <SelectContent>
@@ -394,7 +398,7 @@ export default function DriversPage() {
           value={deviceTypeFilter}
           onValueChange={setDeviceTypeFilter}
         >
-          <SelectTrigger aria-label={t('common:filterLabels.deviceType')} className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.deviceType')} className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]">
             <SelectValue placeholder={t('DriversPage.filters.allDeviceTypes')} />
           </SelectTrigger>
           <SelectContent>

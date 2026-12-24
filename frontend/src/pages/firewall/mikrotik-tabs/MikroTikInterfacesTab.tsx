@@ -66,6 +66,11 @@ const ETHERNET_KEY = (cid: string) => ['mikrotik', cid, 'ethernet'];
 const BRIDGES_KEY = (cid: string) => ['mikrotik', cid, 'bridges'];
 const ALL_IFACE_KEY = (cid: string) => ['mikrotik', cid, 'interfaces'];
 
+/** The bytes of an Ethernet port: this menu calls them rx-bytes, or driver-rx-byte on a port without its own counter. */
+function portBytes(row: MikroTikEthernetInterface, way: 'rx' | 'tx'): unknown {
+  return row[`${way}-bytes`] ?? row[`driver-${way}-byte`] ?? row[`${way}-byte`];
+}
+
 function fmtNumber(value: unknown): string {
   if (value === undefined || value === null || value === '') return '-';
   const num = typeof value === 'number' ? value : Number(value);
@@ -371,8 +376,8 @@ export function MikroTikInterfacesTab({
                           {isEnabled(row) ? t('MikroTikInterfacesTab.common.yes') : t('MikroTikInterfacesTab.common.no')}
                         </Badge>
                       </td>
-                      <td className="px-3 py-2 text-right font-mono">{fmtNumber(row['rx-byte'])}</td>
-                      <td className="px-3 py-2 text-right font-mono">{fmtNumber(row['tx-byte'])}</td>
+                      <td className="px-3 py-2 text-right font-mono">{fmtNumber(portBytes(row, 'rx'))}</td>
+                      <td className="px-3 py-2 text-right font-mono">{fmtNumber(portBytes(row, 'tx'))}</td>
                       <td className="px-3 py-2 text-xs text-muted-foreground">{asStr(row.comment)}</td>
                     </tr>
                   ))}

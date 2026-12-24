@@ -50,13 +50,16 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTranslation } from 'react-i18next';
 import { controllersApi, type TestConnectionResult, type ControllerMetadata } from '@/lib/api';
+import { forgetControllerLists } from '@/lib/api/deviceLists';
 import { cn, formatRelativeTime, formatUptime, formatWatts } from '@/lib/utils';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { deviceCounts } from '@/lib/deviceCounts';
+import { EmptyState, ErrorState, StaleReadBanner, ReadProblem } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { useModuleStore } from '@/stores/moduleStore';
 import { useConfirm } from '@/hooks';
 import { CopyButton } from '@/components/ui/copy-button';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
+import { pollUntilFinal } from '@/lib/api/liveRead';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { statusText, statusTone, STATUS_TONE_TEXT, STATUS_TONE_DOT } from '@/lib/statusText';
@@ -152,6 +155,7 @@ interface Controller {
   connection_mode?: string;
   site_id: string;
   device_count?: number;
+  unknown_device_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -177,21 +181,21 @@ export default function ControllerDetailPage() {
   const mayDelete = useMayWrite('controller:delete');
   const firewallOn = useModuleStore((s) => s.enabledModules.includes('firewall'));
 
-  // Reset transient state when navigating between controllers
   const controllerId = id;
-  useState(() => { setTestResult(null); setShowErrorHistory(false); });
 
   // Fetch controller
-  const { data: controllerRes, isLoading, isError, error: controllerLoadError, refetch: refetchController } = useQuery({
+  const { data: controllerRes, isLoading, isError, error: controllerLoadError, refetch: refetchController, dataUpdatedAt: controllerUpdatedAt } = useQuery({
     queryKey: ['controller', controllerId],
     queryFn: () => controllersApi.getById(controllerId!),
     enabled: !!controllerId,
+    // A sync runs in the background: without this the page kept the status and the last sync from before it.
+    refetchInterval: pollUntilFinal(30_000),
   });
   const controller = controllerRes?.data as Controller | undefined;
   usePageSite(controller?.site_id);
 
   // Fetch metadata
-  const { data: meta, isLoading: metaLoading, isError: metaError } = useQuery({
+  const metaRead = useQuery({
     queryKey: ['controller-metadata', controllerId],
     queryFn: async () => {
       const response = await controllersApi.getMetadata(controllerId!);
@@ -199,7 +203,9 @@ export default function ControllerDetailPage() {
     },
     enabled: !!controllerId,
     staleTime: 30000,
+    refetchInterval: pollUntilFinal(30_000),
   });
+  const { data: meta, isLoading: metaLoading, isError: metaError } = metaRead;
 
   // Mutations
   const syncMutation = useMutation({
@@ -228,13 +234,18 @@ export default function ControllerDetailPage() {
         error: getApiErrorMessage(axiosErr),
       });
     },
+    // The server keeps the outcome as the controller's status and last error.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['controller', controllerId] });
+      queryClient.invalidateQueries({ queryKey: ['controllers'] });
+    },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (cId: string) => controllersApi.delete(cId),
     onSuccess: () => {
       // The list it returns to is cached for 5 minutes; without this it still showed the deleted controller.
-      queryClient.invalidateQueries({ queryKey: ['controllers'] });
+      forgetControllerLists(queryClient);
       navigate('/controllers');
     },
     onError: (err) => {
@@ -261,7 +272,8 @@ export default function ControllerDetailPage() {
     return <ErrorState error={controllerLoadError} onRetry={() => void refetchController()} />;
   }
 
-  if (isError || !controller) {
+  // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
+  if (!controller || isNotFoundError(controllerLoadError)) {
     return (
       <div className="p-6 flex flex-col items-center justify-center h-[60vh] space-y-4">
         <AlertCircle className="h-12 w-12 text-destructive" />
@@ -278,7 +290,15 @@ export default function ControllerDetailPage() {
   const controllerUrl = hostUrl(controller.use_ssl ? 'https' : 'http', controller.host, controller.port) ?? '';
   const runtime = meta?.runtime_status || {};
   const dc = meta?.device_counts;
+  // The metadata's `offline` is total minus online; how many of those nobody has asked yet comes with the controller.
+  const { notOnline, unknown } = deviceCounts({
+    device_count: dc?.total ?? 0, online_device_count: dc?.online ?? 0, unknown_device_count: controller.unknown_device_count,
+  });
+  const split = t('ControllersPage.onlineSplit', { online: dc?.online ?? 0, notOnline })
+    + (unknown > 0 ? `, ${t('ControllersPage.unknownDevices', { count: unknown })}` : '');
   const poe = meta?.poe_budget;
+  // No bar without a total: an empty green one said that nothing is drawn.
+  const share = poe?.total_consumed_watts != null && poe.total_budget_watts ? poe.total_consumed_watts / poe.total_budget_watts : null;
   const fw = meta?.firmware;
   const fwStates = (fw?.devices ?? []).map((d) => firmwareState(d, controller.controller_type));
   const fwCurrent = fwStates.filter((s) => s === 'current').length;
@@ -350,6 +370,8 @@ export default function ControllerDetailPage() {
           </>
         }
       />
+      <StaleReadBanner show={isError} updatedAt={controllerUpdatedAt} onRetry={() => void refetchController()} />
+      <StaleReadBanner show={!isError && metaError && !!meta} updatedAt={metaRead.dataUpdatedAt} onRetry={() => void metaRead.refetch()} />
 
       <ViewOnlyNote show={!mayUpdate && !mayDelete} />
 
@@ -398,15 +420,15 @@ export default function ControllerDetailPage() {
             {metaLoading ? <Skeleton className="h-8 w-20" /> : (
               <div className="flex items-baseline gap-2">
                 <span className="text-2xl font-bold">{dc?.total ?? controller.device_count ?? '-'}</span>
-                {/* The server's `offline` is total minus online: degraded and adopting devices are in it. */}
                 {dc && (
                   <span
                     className="text-sm text-muted-foreground"
-                    title={t('ControllersPage.onlineSplit', { online: dc.online, notOnline: dc.offline })}
+                    title={split}
                   >
-                    <span className="sr-only">{t('ControllersPage.onlineSplit', { online: dc.online, notOnline: dc.offline })}</span>
+                    <span className="sr-only">{split}</span>
                     <span aria-hidden="true">
-                      <span className="text-success">{dc.online}</span> / <span className={dc.offline > 0 ? 'text-warning' : ''}>{dc.offline}</span>
+                      <span className="text-success">{dc.online}</span> / <span className={notOnline > 0 ? 'text-warning' : ''}>{notOnline}</span>
+                      {unknown > 0 && ` / ${unknown}`}
                     </span>
                   </span>
                 )}
@@ -476,14 +498,19 @@ export default function ControllerDetailPage() {
                 <CardTitle className="text-base">{t('ControllerDetailPage.health.title')}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                {metaLoading ? <Skeleton className="h-20 w-full" /> : metaError ? (
-                  <p className="text-sm text-destructive">{t('ControllerDetailPage.health.loadError')}</p>
-                ) : (runtime.cpu_util != null || runtime.mem_util != null) ? (
+                {metaLoading ? <Skeleton className="h-20 w-full" /> : metaError && !meta ? (
+                  <ReadProblem read={metaRead} message={t('ControllerDetailPage.health.loadError')} />
+                ) : (runtime.cpu_util != null || runtime.mem_util != null || runtime.uptime != null) ? (
                   <>
-                    <UtilBar label={t('ControllerDetailPage.health.cpu')} icon={Cpu} value={runtime.cpu_util}
-                      color={runtime.cpu_util && runtime.cpu_util > 80 ? 'bg-destructive' : 'bg-success'} />
-                    <UtilBar label={t('ControllerDetailPage.health.memory')} icon={MemoryStick} value={runtime.mem_util}
-                      color={runtime.mem_util && runtime.mem_util > 80 ? 'bg-destructive' : 'bg-info'} />
+                    {/* An OC300 on 6.3 gives its uptime and no CPU or memory figures. */}
+                    {(runtime.cpu_util != null || runtime.mem_util != null) && (
+                      <>
+                        <UtilBar label={t('ControllerDetailPage.health.cpu')} icon={Cpu} value={runtime.cpu_util}
+                          color={runtime.cpu_util && runtime.cpu_util > 80 ? 'bg-destructive' : 'bg-success'} />
+                        <UtilBar label={t('ControllerDetailPage.health.memory')} icon={MemoryStick} value={runtime.mem_util}
+                          color={runtime.mem_util && runtime.mem_util > 80 ? 'bg-destructive' : 'bg-info'} />
+                      </>
+                    )}
                     {runtime.disk_util != null && (
                       <UtilBar label={t('ControllerDetailPage.health.disk')} icon={HardDrive} value={runtime.disk_util}
                         color={runtime.disk_util > 90 ? 'bg-destructive' : 'bg-info'} />
@@ -507,14 +534,11 @@ export default function ControllerDetailPage() {
                 <CardTitle className="text-base">{t('ControllerDetailPage.breakdown.title')}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                {metaLoading ? <Skeleton className="h-20 w-full" /> : metaError ? (
-                  <div className="text-center py-8 text-destructive">
-                    <AlertCircle className="h-8 w-8 mx-auto mb-2 opacity-60" />
-                    <p>{t('ControllerDetailPage.devices.loadError')}</p>
-                  </div>
+                {metaLoading ? <Skeleton className="h-20 w-full" /> : metaError && !meta ? (
+                  <ReadProblem read={metaRead} message={t('ControllerDetailPage.devices.loadError')} />
                 ) : dc ? (
                   <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className={cn('grid grid-cols-1 sm:grid-cols-2 gap-3', unknown > 0 ? 'md:grid-cols-4' : 'md:grid-cols-3')}>
                       <div className="rounded-lg border p-3 text-center">
                         <div className="text-2xl font-bold">{dc.total}</div>
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.total')}</div>
@@ -524,9 +548,15 @@ export default function ControllerDetailPage() {
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.online')}</div>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
-                        <div className={cn('text-2xl font-bold', dc.offline > 0 ? 'text-warning' : 'text-muted-foreground')}>{dc.offline}</div>
+                        <div className={cn('text-2xl font-bold', notOnline > 0 ? 'text-warning' : 'text-muted-foreground')}>{notOnline}</div>
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.notOnline')}</div>
                       </div>
+                      {unknown > 0 && (
+                        <div className="rounded-lg border p-3 text-center">
+                          <div className="text-2xl font-bold text-muted-foreground">{unknown}</div>
+                          <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.unknown')}</div>
+                        </div>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {dc.switches > 0 && <Badge variant="outline" className="gap-1.5"><Router className="h-3 w-3" /> {t('ControllerDetailPage.breakdown.switches', { count: dc.switches })}</Badge>}
@@ -552,18 +582,20 @@ export default function ControllerDetailPage() {
                     <span className="text-muted-foreground">{t('ControllerDetailPage.poe.consumedBudget')}</span>
                     <span className="font-medium">{formatWatts(poe.total_consumed_watts)} / {formatWatts(poe.total_budget_watts)}</span>
                   </div>
-                  <div className="h-3 rounded-full bg-muted overflow-hidden">
-                    <div
-                      className={cn(
-                        'h-full rounded-full transition-all',
-                        poe.total_budget_watts > 0 && (poe.total_consumed_watts / poe.total_budget_watts) > 0.85
-                          ? 'bg-destructive' : 'bg-success'
-                      )}
-                      style={{ width: `${poe.total_budget_watts > 0 ? Math.min(100, (poe.total_consumed_watts / poe.total_budget_watts) * 100) : 0}%` }}
-                    />
-                  </div>
+                  {share != null && (
+                    <div className="h-3 rounded-full bg-muted overflow-hidden">
+                      <div
+                        className={cn(
+                          'h-full rounded-full transition-all',
+                          share > 0.85
+                            ? 'bg-destructive' : 'bg-success'
+                        )}
+                        style={{ width: `${Math.min(100, share * 100)}%` }}
+                      />
+                    </div>
+                  )}
                   <div className="text-sm text-muted-foreground">
-                    {poe.switches_with_poe === 1
+                    {poe.total_remaining_watts == null ? t('common:ControllerDetailsSheet.poe.noTotal') : poe.switches_with_poe === 1
                       ? t('ControllerDetailPage.poe.remainingOne', { watts: formatWatts(poe.total_remaining_watts) })
                       : t('ControllerDetailPage.poe.remainingOther', { watts: formatWatts(poe.total_remaining_watts), count: poe.switches_with_poe })}
                   </div>
@@ -640,11 +672,8 @@ export default function ControllerDetailPage() {
             <CardContent>
               {metaLoading ? (
                 <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-12" />)}</div>
-              ) : metaError ? (
-                <div className="text-center py-8 text-destructive">
-                  <AlertCircle className="h-8 w-8 mx-auto mb-2 opacity-60" />
-                  <p>{t('ControllerDetailPage.devices.loadError')}</p>
-                </div>
+              ) : metaError && !meta ? (
+                <ReadProblem read={metaRead} message={t('ControllerDetailPage.devices.loadError')} />
               ) : meta && meta.devices.length > 0 ? (
                 <>
                 {/* The server sends the first 50. */}
@@ -725,11 +754,8 @@ export default function ControllerDetailPage() {
             <CardContent>
               {metaLoading ? (
                 <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-10" />)}</div>
-              ) : metaError ? (
-                <div className="text-center py-8 text-destructive">
-                  <AlertCircle className="h-8 w-8 mx-auto mb-2 opacity-60" />
-                  <p>{t('ControllerDetailPage.devices.loadError')}</p>
-                </div>
+              ) : metaError && !meta ? (
+                <ReadProblem read={metaRead} message={t('ControllerDetailPage.devices.loadError')} />
               ) : fw && fw.devices.length > 0 ? (
                 <>
                   <div className="flex flex-wrap gap-4 mb-4">

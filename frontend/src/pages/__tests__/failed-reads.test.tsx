@@ -91,7 +91,7 @@ it('the page that asks for a site does not say that there are none', async () =>
 
 it('a camera grant says why no user can be chosen', async () => {
   const user = userEvent.setup();
-  fail(/^\/users/);
+  fail(/^\/cameras\/access\/people/);
   renderWithProviders(<CameraAccessPanel cameraId="cam-1" cameraName="Lobby" />);
   await user.click((await screen.findAllByRole('button', { name: /Grant access|Add/ }))[0]);
   expect(await screen.findByText(REASON)).toBeInTheDocument();

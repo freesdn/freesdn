@@ -68,6 +68,10 @@ class TopologyGraphResponse(BaseModel):
     site_id: UUID | None = None
     generated_at: datetime
     stats: TopologyStats
+    # The map holds at most ``max_nodes`` devices, network gear first; ``truncated`` says
+    # that there are more.
+    truncated: bool = False
+    max_nodes: int | None = None
 
 
 class TopologyStats(BaseModel):

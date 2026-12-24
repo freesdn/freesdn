@@ -14,7 +14,10 @@ import inspect
 import itertools
 import logging
 import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -23,8 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.base import OUTCOME_UNKNOWN_ANSWER, UNUSABLE_ID, AdapterResult
+from app.adapters.wireguard_link import TunnelSide, side_name, to_act_on, tunnel_side
 from app.core.tls_errors import failure_name
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.models.core import Controller, Site
 from app.models.devices import Device
 from app.models.vpn import SiteToSiteTunnel, VPNTunnelTemplate
@@ -259,6 +263,13 @@ def _wireguard_ids(answer: Any) -> list[Any]:
     return [made.get("uuid") if isinstance(made, dict) else made for made in found]
 
 
+def _put_back(answer: Any) -> bool:
+    """Whether the recorded answer of a push's undo says that the side is there again as it
+    was before that push (an adapter's ``undo_vpn_push``), and not removed."""
+    data = answer.get("data") if isinstance(answer, dict) else None
+    return isinstance(data, dict) and data.get("put_back") is True
+
+
 #: An id the change ledger may have changed when it stored it, or could not keep.
 _CHANGED_WHEN_STORED = re.compile(r"[\x00\ud800-\udfff\ufffd]")
 #: What the ledger keeps of an unknown outcome's text that is no id (adapter_staging's
@@ -366,6 +377,26 @@ def push_payload(config: dict[str, Any], tunnel_id: str) -> dict[str, Any]:
     return payload
 
 
+def _pushed_side(config: dict[str, Any] | None, tunnel_id: str) -> TunnelSide | None:
+    """The side a push of ``config`` makes; None: the push refuses it, and writes nothing."""
+    try:
+        return tunnel_side(push_payload(config or {}, tunnel_id))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class _Push:
+    """What a push of a tunnel does, seen from one of its two gateways."""
+
+    #: The public keys the tunnel has then: the other side's and this gateway's.
+    keys: tuple[Any, Any]
+    #: This gateway's side; None: it is left as it is.
+    side: TunnelSide | None = None
+    #: Whether the push changes the other gateway's side; None: it is left as it is.
+    other_changes: Callable[[], Awaitable[bool]] | None = None
+
+
 AWAITS_KEYS = "Not pushed yet: generate the tunnel's keys, then enable it."
 
 
@@ -431,6 +462,9 @@ class VPNOrchestrationService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
+        #: What the gateways said of the last push, done on every side, that somebody has to
+        #: know or do (``_push_to_gateways``).
+        self.push_notes = ""
 
     # ──────────────────────────────────────────────────────────────────────
     # Templates
@@ -880,37 +914,131 @@ class VPNOrchestrationService:
         )
 
     async def _may_cut_off(
-        self, adapter: Any, ctrl: Any, tunnel_id: str, *, confirmed: bool
+        self,
+        adapter: Any,
+        ctrl: Any,
+        tunnel_id: str,
+        *,
+        confirmed: bool,
+        push: _Push | None = None,
     ) -> list[str]:
-        """What taking the tunnel's side off a MikroTik may do to FreeSDN's own connection to
-        that router, which may come in by it; an ``HTTPException`` when it surely ends it.
-        A push takes the side of the push before off first, and what makes it anew would
-        not arrive any more (E258). No other vendor's side is looked at."""
+        """What a push of the tunnel, or without ``push`` its removal, may do to FreeSDN's own
+        connection to a MikroTik gateway of it, which may come in by the tunnel; an
+        ``HTTPException`` when it surely ends it. No other vendor's gateway is looked at.
+
+        A push changes a side in place. With other keys on one side the tunnel is down until
+        the other one has them too, and what gives them to it would not arrive any more
+        (E258). With the keys it has, it should come back: a question (E691), and another
+        one when what the push changes on this side may keep FreeSDN out after that. A push
+        that changes nothing asks nothing."""
+        from fastapi import HTTPException
+
         from app.adapters.mikrotik.adapter import MikroTikAdapter
-        from app.adapters.wireguard_link import side_name
-        from app.services.adapter_mikrotik_reach import tunnel_side_writes, what_writing_could_cut
+        from app.services.adapter_mikrotik_reach import (
+            CutOffError,
+            TunnelRows,
+            what_writing_could_cut,
+        )
 
         if not isinstance(adapter, MikroTikAdapter):
             return []
         async with adapter:
             client = adapter._api
-            writes = await tunnel_side_writes(client, ctrl.id, side_name(tunnel_id))
-            return await what_writing_could_cut(self.db, client, writes, confirmed=confirmed)
+            judged = partial(what_writing_could_cut, self.db, client, confirmed=confirmed)
+            rows = await TunnelRows.read(client, ctrl.id, side_name(tunnel_id))
+            if push is None:
+                return await judged(rows.ends())
+            keeps_keys = rows.has_keys(*push.keys)
+            edits = [] if push.side is None else rows.edits(push.side)
+            new_keys = edits is None or (push.side is not None and not keeps_keys)
+            if not new_keys and (lasting := await judged(edits or [])):
+                return lasting  # the tunnel's return would not answer this one
+            doubts: list[str] = []
+            refused = None
+            if new_keys or push.other_changes is not None:
+                try:
+                    own = push.keys[1]
+                    doubts = await judged(rows.ends() if edits is None else rows.touched(own))
+                except HTTPException as exc:
+                    refused = exc
+            if (doubts or refused) and not new_keys and push.other_changes is not None:
+                if not await push.other_changes():
+                    doubts, refused = [], None
+            if isinstance(refused, CutOffError):
+                if not keeps_keys:
+                    raise CutOffError(refused.way, "new keys for the tunnel")
+                if not confirmed:
+                    again = "the tunnel keeps its keys, so it should come back"
+                    if push.other_changes is not None:
+                        # The other gateway's side is not judged here.
+                        again += (
+                            ", unless FreeSDN's way in needs something set by hand on the "
+                            "other gateway, which the push sets back"
+                        )
+                    doubts = [f"{refused.way}; {again}"]
+            elif refused is not None and not (keeps_keys and confirmed):
+                raise refused  # confirmed, a tunnel that comes back need not be read (E692)
+            if doubts or not new_keys:
+                return doubts
+            return await judged(edits or [])
+
+    async def _side_changes(
+        self, router: tuple[Device, Controller] | None, side: TunnelSide | None, tunnel_id: str
+    ) -> bool:
+        """Whether a push of ``side`` changes anything on its gateway. ``router``: that
+        gateway when it is a MikroTik; any other vendor's side is replaced, and what is not
+        read may change."""
+        from app.adapters.mikrotik.wireguard import OwnPeerError
+        from app.services.adapter_mikrotik_reach import TunnelRows
+
+        if router is None:
+            return True
+        if side is None:
+            return False
+        try:
+            adapter = self._gateway_adapter(*router)
+            async with adapter:
+                rows = await TunnelRows.read(adapter._api, router[1].id, side_name(tunnel_id))
+                return rows.edits(side) != []
+        except OwnPeerError:
+            return False  # its push is refused
+        except Exception as exc:  # noqa: BLE001 - unread is not "it does not"
+            logger.warning(
+                "What a push of tunnel %s changes was not read (%s)", tunnel_id, failure_name(exc)
+            )
+            return True
 
     async def cut_off_by(
-        self, adapter: Any, ctrl: Any, tunnel_id: str, *, confirmed: bool
+        self,
+        adapter: Any,
+        ctrl: Any,
+        tunnel_id: str,
+        *,
+        confirmed: bool,
+        pushed: dict[str, Any] | None = None,
     ) -> str | None:
         """:meth:`_may_cut_off` for a side about to be written, with the router's turn held:
-        why it is not, or None."""
+        why it is not, or None. ``pushed``: the side's config, for a push."""
         from fastapi import HTTPException
 
+        from app.adapters.mikrotik.wireguard import OwnPeerError
         from app.core.url_secrets import JudgedText
         from app.services.adapter_mikrotik_reach import in_one_text
 
+        push = None
+        if pushed is not None:
+            side = _pushed_side(pushed, tunnel_id)
+            if side is None:
+                return None  # the push says why it writes nothing
+            push = _Push((side.peer_public_key, side.public_key), side)
         try:
-            doubts = await self._may_cut_off(adapter, ctrl, tunnel_id, confirmed=confirmed)
+            doubts = await self._may_cut_off(
+                adapter, ctrl, tunnel_id, confirmed=confirmed, push=push
+            )
         except HTTPException as exc:
             return str(exc.detail)
+        except OwnPeerError:
+            return None  # so does this one
         except Exception as exc:  # noqa: BLE001 - unread is not "it does not"
             return (
                 f"the router's WireGuard tunnels could not be read ({failure_name(exc)}), so "
@@ -924,26 +1052,44 @@ class VPNOrchestrationService:
         )
 
     async def ask_before_cutting_off(
-        self, tunnel: SiteToSiteTunnel, *, confirmed: bool, push: bool
+        self,
+        tunnel: SiteToSiteTunnel,
+        *,
+        confirmed: bool,
+        push: bool,
+        only: str | None = None,
     ) -> None:
         """Before a push or a removal of the tunnel: refuse (409) what surely cuts FreeSDN
         off from the MikroTik of a side, and ask (409, answered by ``confirmed=true``) about
         what may. Both sides are looked at, whichever is written: FreeSDN may reach the one
         gateway through the tunnel that ends on the other. One that does not answer is asked
         about as well (E686): left out, FreeSDN could lose it without a word. Once that is
-        confirmed, the change's own preflight says what a side it writes needs."""
+        confirmed, the change's own preflight says what a side it writes needs.
+
+        ``only``: the one side that is pushed. The other one is left as it is there."""
         from fastapi import HTTPException
 
+        from app.adapters.mikrotik.wireguard import OwnPeerError
         from app.core.url_secrets import JudgedText
-        from app.services.adapter_mikrotik_reach import in_one_text
+        from app.services.adapter_mikrotik_reach import NotAnsweredError, in_one_text
         from app.services.adapter_preflight_common import confirmation_required
         from app.services.adapter_staging import AdapterStagingService
 
         if await AdapterStagingService(self.db).read_only_now():
             return  # refused for that, and nothing is written
-        first = "a push takes the tunnel down first. " if push else ""
+        first = "a push changes the tunnel. " if push else ""
         asked: list[str] = []
-        for side, gw_id in (("a", tunnel.gateway_a_device_id), ("b", tunnel.gateway_b_device_id)):
+        # Each side has the other's public key.
+        theirs = {
+            "a": (tunnel.config_a or {}).get("peer_public_key"),
+            "b": (tunnel.config_b or {}).get("peer_public_key"),
+        }
+        configs = {"a": tunnel.config_a, "b": tunnel.config_b}
+        gateways = {"a": tunnel.gateway_a_device_id, "b": tunnel.gateway_b_device_id}
+        written = {s for s, gw in gateways.items() if push and gw and only in (None, s)}
+        tunnel_id = str(tunnel.id)
+        routers: dict[str, tuple[Device, Controller]] = {}
+        for side, gw_id in gateways.items():
             if not gw_id:
                 continue
             device = (
@@ -956,10 +1102,33 @@ class VPNOrchestrationService:
             ctrl = await self.side_controller(device, tunnel.organization_id)
             if device is None or ctrl is None or str(ctrl.controller_type) != "mikrotik":
                 continue
+            routers[side] = device, ctrl
+        for side, (device, ctrl) in routers.items():
+            left_alone = only not in (None, side)
+            other = "a" if side == "b" else "b"
+            changes = partial(
+                self._side_changes,
+                routers.get(other),
+                _pushed_side(configs[other], tunnel_id) if other in written else None,
+                tunnel_id,
+            )
+            pushed = _Push(
+                keys=(theirs[side], theirs[other]),
+                side=_pushed_side(configs[side], tunnel_id) if side in written else None,
+                other_changes=changes if other in written else None,
+            )
             try:
                 adapter = self._gateway_adapter(device, ctrl)
-                doubts = await self._may_cut_off(adapter, ctrl, str(tunnel.id), confirmed=confirmed)
+                doubts = await self._may_cut_off(
+                    adapter, ctrl, tunnel_id, confirmed=confirmed, push=pushed if push else None
+                )
+            except OwnPeerError as exc:
+                # Refused by the push too, but then the other side is written already.
+                reason = reply_text(exception_text(exc))
+                raise HTTPException(409, detail=JudgedText(f"Side {side}: {reason}")) from None
             except HTTPException as exc:
+                if left_alone and isinstance(exc, NotAnsweredError):
+                    continue  # asked about, as one that does not answer at all
                 reason = reply_text(str(exc.detail))
                 raise HTTPException(
                     409, detail=JudgedText(f"Side {side}: {first}{reason}")
@@ -987,7 +1156,8 @@ class VPNOrchestrationService:
                 JudgedText(
                     f"{'. '.join(asked)}. Nothing was changed; send it again with "
                     "confirmed=true to proceed"
-                )
+                ),
+                confirm_with="confirmed",
             )
 
     async def _push_to_gateways(self, tunnel: SiteToSiteTunnel, *, confirmed: bool = False) -> bool:
@@ -1010,7 +1180,11 @@ class VPNOrchestrationService:
         (:meth:`ask_before_cutting_off`, which asks before this).
         """
         from app.services.adapter_staging import GroupMember
-        from app.services.device_writes import apply_group_through_staging, request_actor_id
+        from app.services.device_writes import (
+            apply_group_through_staging,
+            request_actor_id,
+            yes_answers,
+        )
         from app.services.vpn_key_exchange import OTHER_SIDE_LEFT_HERE
 
         sides = [
@@ -1047,6 +1221,11 @@ class VPNOrchestrationService:
         devices_by_id = {dev.id: dev for dev in dev_result.scalars().all()}
         tunnel_id = str(tunnel.id)
         members: list[GroupMember] = []
+        #: What a gateway says of a side it put back, and what somebody has to know or do
+        #: about one it took, by its member's key.
+        undone: dict[str, str] = {}
+        notes: dict[str, str] = {}
+        self.push_notes = ""
         identities: dict[str, str | None] = {}
         planned: list[tuple[str, Any, dict[str, Any], Any, Any]] = []
         for side, gw_id, config_dict in sides:
@@ -1142,7 +1321,9 @@ class VPNOrchestrationService:
                     return AdapterResult.fail(moved)
                 if await self.other_side_left_on(tunnel, side, identity):
                     return AdapterResult.fail(f"{OTHER_SIDE_LEFT_HERE}, so nothing was pushed")
-                cut = await self.cut_off_by(adapter, ctrl, tunnel_id, confirmed=confirmed)
+                cut = await self.cut_off_by(
+                    adapter, ctrl, tunnel_id, confirmed=confirmed, pushed=config
+                )
                 if cut:
                     return AdapterResult.fail(cut)
                 held = await self.held_when_written(tunnel, device, ctrl, identity, adapter)
@@ -1151,9 +1332,11 @@ class VPNOrchestrationService:
                 # The tunnel's id goes with the config: the gateway marks what it
                 # makes with it, so remove_vpn_config (delete, undo) finds it again.
                 async with adapter:
-                    return await adapter.push_vpn_config(
+                    answer = await adapter.push_vpn_config(
                         device.mac_address, push_payload(config, tunnel_id)
                     )
+                    notes[f"Side {side}"] = to_act_on(answer.message)
+                    return await self.once_looked_after(device, ctrl, adapter, answer)
 
             async def _undo(
                 _result: Any,
@@ -1163,34 +1346,51 @@ class VPNOrchestrationService:
                 config: Any = config_dict,
                 identity: str | None = identity,
                 sites: tuple[Any, Any] = sites,
+                key: str = f"Side {side}",
             ) -> Any:
-                from app.adapters.wireguard_link import pushed_vpn_type
+                from app.adapters.wireguard_link import is_tunnel_side, pushed_vpn_type
 
                 moved = await self._side_moved(device.id, tunnel.organization_id, identity, sites)
                 if moved:
                     return AdapterResult.fail(moved)
-                cut = await self.cut_off_by(adapter, ctrl, tunnel_id, confirmed=True)
-                if cut:
-                    return AdapterResult.fail(cut)
+                service = pushed_vpn_type(config)
+                # A side that was there before the push gets its values back: by name, the
+                # undo removed one that worked (E762, E1065). Only a side in FreeSDN's own
+                # shape is changed in place: OPNsense makes a template's sections new.
+                puts_back = (
+                    service == "wireguard"
+                    and is_tunnel_side(config)
+                    and _implements(adapter, "undo_vpn_push")
+                )
+                if not puts_back or adapter.undo_ends_the_side(tunnel_id):
+                    cut = await self.cut_off_by(adapter, ctrl, tunnel_id, confirmed=True)
+                    if cut:
+                        return AdapterResult.fail(cut)
                 # The undo applies the service too: another tunnel's write left there
                 # meanwhile, unsettled, would go live with it.
-                held = await self.held_when_written(tunnel, device, ctrl, identity, adapter)
+                held = await self.held_when_written(
+                    tunnel, device, ctrl, identity, adapter, undoes=True
+                )
                 if held:
                     return AdapterResult.fail(f"{held}, so the side was not undone")
                 async with adapter:
+                    if puts_back:
+                        answer = await adapter.undo_vpn_push(device.mac_address, tunnel_id)
+                        undone[key] = answer.message or ""
+                        return await self.once_looked_after(device, ctrl, adapter, answer)
                     # Only the service this push wrote (the
                     # undo of a WireGuard push applied an OpenVPN instance still running
                     # by the tunnel's name). With nothing of the side saved, the gateway
                     # applies only what runs the side by its name, or by the id this
                     # push's answer gave it (``made``); a running state it cannot tell
                     # keeps the undo unsettled (``AdapterBase.remove_vpn_config``).
-                    service = pushed_vpn_type(config)
-                    return await adapter.remove_vpn_config(
+                    answer = await adapter.remove_vpn_config(
                         device.mac_address,
                         tunnel_id,
                         *_removal_service(adapter, service),
                         **_removal_made(adapter, _pushed_ids(_result), vpn_type=service),
                     )
+                    return await self.once_looked_after(device, ctrl, adapter, answer)
 
             can_undo = adapter is not None and _implements(adapter, "remove_vpn_config")
             member = GroupMember(
@@ -1210,6 +1410,7 @@ class VPNOrchestrationService:
                     "config": config_dict,
                     "destination": identity,
                 },
+                own_payload=yes_answers(confirmed=confirmed),
                 perform=_push,
                 preflight=_preflight,
                 compensate=_undo,
@@ -1249,13 +1450,22 @@ class VPNOrchestrationService:
             tunnel.error_message = None
             for member in outcome.members:
                 logger.info("VPN config pushed to gateway (%s)", member.key)
+            self.push_notes = ". ".join(
+                f"{member.key}: {notes[member.key]}"
+                for member in outcome.members
+                if notes.get(member.key)
+            )
             return True
         failures = []
         for member in outcome.members:
             if member.status == "applied" and not member.reason:
                 continue
-            # A side kept because the other's outcome is unknown says so too.
-            failures.append(f"{member.key}: {member.reason or member.status}")
+            # A side kept because the other's outcome is unknown says so too, and one put
+            # back what somebody has to set on it again (E1065).
+            said = (undone if member.status == "compensated" else notes).get(member.key)
+            failures.append(
+                f"{member.key}: {member.reason or member.status}" + (f" ({said})" if said else "")
+            )
         if outcome.preflight_refused:
             failures.append("nothing was pushed to either gateway")
         tunnel.error_message = "; ".join(failures)[:500]
@@ -1733,7 +1943,7 @@ class VPNOrchestrationService:
         A row that recorded no hardware is matched by where
                 its own controller points now, not by where any of the side's controllers do:
                 a removal through a controller at other hardware proves nothing about this one
-        ."""
+        . An undo that put back what was there before its push removed nothing."""
         from app.models.staging import AdapterPendingChange
 
         if identity is None:
@@ -1747,6 +1957,7 @@ class VPNOrchestrationService:
                     AdapterPendingChange.status,
                     AdapterPendingChange.controller_id,
                     AdapterPendingChange.payload,
+                    AdapterPendingChange.applied_response,
                 )
                 .where(
                     AdapterPendingChange.feature.in_(SIDE_WRITE_FEATURES),
@@ -1790,8 +2001,8 @@ class VPNOrchestrationService:
             pushes = row.feature.removesuffix(".compensate") in PUSH_FEATURES
             if pushes != undo:  # a push, or the undo of a removal: it may be there
                 left = True
-            elif row.status == "applied":  # a removal, or the undo of a push
-                left = False
+            elif row.status == "applied" and not _put_back(row.applied_response):
+                left = False  # a removal, or the undo of a push that made the side
         return left
 
     async def held_when_written(
@@ -1801,6 +2012,8 @@ class VPNOrchestrationService:
         ctrl: Any,
         identity: str | None,
         adapter: Any = None,
+        *,
+        undoes: bool = False,
     ) -> str | None:
         """Why a side's gateway is not written now (a push, a removal, the undo of
         either), checked right before it is, under the device's turn: another tunnel's
@@ -1815,7 +2028,8 @@ class VPNOrchestrationService:
         other transactions, and recovery took a claim over meanwhile while the write
         went on to the device; it raises when the claim is no
         longer the request's, and nothing is sent. ``adapter``: the side's, asked which
-        staged firewall changes run already."""
+        staged firewall changes run already. ``undoes``: the undo of a push in the same
+        request, which an alias that waits does not hold up (E1033)."""
         from app.services.adapter_staging import claim_renewed
 
         held = await self.gateways_held_by_others(
@@ -1823,13 +2037,29 @@ class VPNOrchestrationService:
         )
         if held:
             return HELD_BY_ANOTHER_TUNNEL
-        if waits := await self._rules_wait_there(tunnel, device, ctrl, adapter):
+        if waits := await self._rules_wait_there(tunnel, device, ctrl, adapter, undoes=undoes):
             return waits
         await claim_renewed()
         return None
 
+    async def once_looked_after(self, device: Any, ctrl: Any, adapter: Any, answer: Any) -> Any:
+        """``answer`` of a write to a side, once FreeSDN looked whether it still gets in there
+        (``look_after_a_load``, E1033). The answer stands when it does not, and an alert says
+        so: the side is as it was asked to be, and undoing it would take the other one apart."""
+        from app.services.adapter_opnsense_firewall import look_after_a_load
+
+        client = getattr(adapter, "client", None)
+        await look_after_a_load(self.db, gateway_key(device, ctrl), client)
+        return answer
+
     async def _rules_wait_there(
-        self, tunnel: SiteToSiteTunnel, device: Any, ctrl: Any, adapter: Any
+        self,
+        tunnel: SiteToSiteTunnel,
+        device: Any,
+        ctrl: Any,
+        adapter: Any,
+        *,
+        undoes: bool = False,
     ) -> str | None:
         """Why a side's OPNsense may not reload its firewall rules now, as it does with
         WireGuard (E503) and OpenVPN (E709). Asked before the first side is written too:
@@ -1849,6 +2079,8 @@ class VPNOrchestrationService:
             if client is not None:
                 # The write opens its own connection.
                 await client.close()
+        if undoes and waits and waits.held and not waits.cut_off:
+            return None  # an alias saved since: the push to undo filled the tables already
         return f"{waits.reason}; {waits.way_on}" if waits else None
 
     async def held_for_a_vpn_write(self, key: Any, identity: str | None) -> str | None:
@@ -1932,7 +2164,11 @@ class VPNOrchestrationService:
         from fastapi import HTTPException
 
         from app.services.adapter_staging import GroupMember
-        from app.services.device_writes import apply_group_through_staging, request_actor_id
+        from app.services.device_writes import (
+            apply_group_through_staging,
+            request_actor_id,
+            yes_answers,
+        )
 
         sides = [
             (side, gw_id)
@@ -2035,11 +2271,15 @@ class VPNOrchestrationService:
             async def _preflight(
                 adapter: Any = adapter, device: Any = device, ctrl: Any = ctrl
             ) -> str | None:
+                renamed: str | None = None
                 try:
                     async with adapter:
-                        pass
+                        if _implements(adapter, "side_renamed"):
+                            renamed = await adapter.side_renamed(tunnel_id)
                 except Exception as exc:  # noqa: BLE001 - the reason is the answer
                     return f"the gateway did not answer ({failure_name(exc)})"
+                if renamed:
+                    return renamed
                 waits = await self._rules_wait_there(tunnel, device, ctrl, adapter)
                 return f"{waits}, so nothing was removed" if waits else None
 
@@ -2068,11 +2308,12 @@ class VPNOrchestrationService:
                     # answers); where it cannot tell, the removal fails and the record
                     # stays (no ledger row says enough to apply
                     # a whole service on a guess; nor does a description).
-                    return await adapter.remove_vpn_config(
+                    answer = await adapter.remove_vpn_config(
                         device.mac_address,
                         tunnel_id,
                         **_removal_made(adapter, made, made_wireguard),
                     )
+                    return await self.once_looked_after(device, ctrl, adapter, answer)
 
             members.append(
                 GroupMember(
@@ -2091,6 +2332,7 @@ class VPNOrchestrationService:
                         "gateway_id": str(gw_id),
                         "destination": side_identity(ctrl),
                     },
+                    own_payload=yes_answers(confirmed=confirmed),
                     perform=_remove,
                     preflight=_preflight,
                 )

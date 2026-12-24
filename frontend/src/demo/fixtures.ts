@@ -89,6 +89,8 @@ export const sites = [
     site_type: 'campus',
     address: '100 Market Street, Austin, TX',
     timezone: 'America/Chicago',
+    time_format: '24h',
+    date_format: 'YYYY-MM-DD',
     organization_id: demoIds.org,
     is_active: true,
     device_count: 42,
@@ -107,6 +109,8 @@ export const sites = [
     site_type: 'branch',
     address: '45 Hudson Ave, Denver, CO',
     timezone: 'America/Denver',
+    time_format: '24h',
+    date_format: 'YYYY-MM-DD',
     organization_id: demoIds.org,
     is_active: true,
     device_count: 19,
@@ -125,6 +129,8 @@ export const sites = [
     site_type: 'datacenter',
     address: '1 Technology Way, Ashburn, VA',
     timezone: 'America/New_York',
+    time_format: '24h',
+    date_format: 'YYYY-MM-DD',
     organization_id: demoIds.org,
     is_active: true,
     device_count: 31,
@@ -178,22 +184,22 @@ export const cameras = [
 
 
 export const modules = [
-  // Categories as in the manifests (backend/app/modules/*/module.py).
-  ['network', 'Network management', 'core'],
-  ['cameras', 'Video surveillance', 'surveillance'],
-  ['voip', 'VoIP and telephony', 'communication'],
-  ['firewall', 'Firewall', 'security'],
-  ['access_control', 'Access control', 'security'],
-  ['backup', 'Configuration backup', 'system'],
-  ['ai', 'AI assistant', 'system'],
-  ['collector', 'Observability', 'system'],
-  ['hypervisor', 'Hypervisor', 'system'],
-  ['storage', 'Storage', 'system'],
-].map(([id, name, category], index) => ({
+  // Categories and descriptions as in the manifests (backend/app/modules/*/module.py).
+  ['network', 'Network management', 'core', 'Core networking functionality including VLANs, WiFi, PoE, and switch management'],
+  ['cameras', 'Video surveillance', 'surveillance', 'IP camera management, live streaming, and recording playback'],
+  ['voip', 'VoIP and telephony', 'communication', 'IP phone fleet management: discovery, provisioning, PBX integration, firmware compliance, and call management'],
+  ['firewall', 'Firewall', 'security', 'Firewall rules, NAT, VPN, IDS/IPS, gateway integrations, and cross-gateway orchestration with drift detection'],
+  ['access_control', 'Access control', 'security', 'Physical access control, door management, and credential management'],
+  ['backup', 'Configuration backup', 'system', 'Portable configuration snapshot (sites, controllers, devices, users, automation). Not a full-system backup: for disaster recovery see docs.freesdn.org and the pg-backup container.'],
+  ['ai', 'AI assistant', 'system', 'AI-powered network assistant with multi-provider LLM support'],
+  ['collector', 'Observability', 'system', 'SNMP traps, Syslog, and NetFlow collection with log aggregation and traffic analytics'],
+  ['hypervisor', 'Hypervisor', 'system', 'Proxmox VE hypervisor and virtual machine management'],
+  ['storage', 'Storage', 'system', 'Storage Fabric participant: health reads across every registered storage vendor, plus staged writes on TrueNAS appliances'],
+].map(([id, name, category, description], index) => ({
   id,
   name,
   version: DEMO_PLATFORM_VERSION,
-  description: `${name} module fixture for the read-only demo.`,
+  description,
   category,
   icon: id,
   color: 'blue',
@@ -4774,20 +4780,67 @@ export const demoStorageInventory = {
 
 export const demoStorageLocations = [
   { id: 'c0000000-0000-4000-8000-000000000001', name: 'Appliance volume', description: 'Local NVMe volume on the FreeSDN controller. Fast, but not off-box.', storage_type: 'local', is_active: true, is_default: true, last_test_at: iso(180), last_test_status: 'success', last_test_message: 'Wrote and removed a 4 MiB probe file in 41 ms.', created_at: iso(60 * 24 * 26), updated_at: iso(180) },
-  { id: 'c0000000-0000-4000-8000-000000000002', name: 'TrueNAS offsite-stage', description: 'SMB share on tank-backup/offsite-stage, replicated nightly to the DR site.', storage_type: 'sftp', is_active: true, is_default: false, last_test_at: iso(184), last_test_status: 'success', last_test_message: 'Connected and listed the remote path in 118 ms.', created_at: iso(60 * 24 * 24), updated_at: iso(184) },
+  { id: 'c0000000-0000-4000-8000-000000000002', name: 'TrueNAS offsite-stage', description: 'Datasets under tank-backup/offsite-stage, replicated nightly to the DR site.', storage_type: 'truenas', is_active: true, is_default: false, last_test_at: iso(184), last_test_status: 'success', last_test_message: 'Connected and listed the remote path in 118 ms.', created_at: iso(60 * 24 * 24), updated_at: iso(184) },
   { id: 'c0000000-0000-4000-8000-000000000003', name: 'Object storage (S3 compatible)', description: 'Versioned bucket with a 180 day lifecycle rule for weekly vault backups.', storage_type: 's3', is_active: true, is_default: false, last_test_at: iso(190), last_test_status: 'success', last_test_message: 'PutObject / GetObject / DeleteObject round trip in 612 ms.', created_at: iso(60 * 24 * 21), updated_at: iso(190) },
   { id: 'c0000000-0000-4000-8000-000000000004', name: 'DR site SFTP', description: 'Standby controller at the branch office. Currently failing its connection test.', storage_type: 'sftp', is_active: true, is_default: false, last_test_at: iso(2885), last_test_status: 'failed', last_test_message: 'Host key for the DR host changed since it was enrolled. Re-verify the fingerprint before re-enabling uploads.', created_at: iso(60 * 24 * 18), updated_at: iso(2885) },
-  { id: 'c0000000-0000-4000-8000-000000000005', name: 'Legacy NAS (retired)', description: 'Kept for read-only restores of pre-migration archives.', storage_type: 'nfs', is_active: false, is_default: false, last_test_at: iso(60 * 24 * 40), last_test_status: 'success', last_test_message: 'Mount succeeded.', created_at: iso(60 * 24 * 40), updated_at: iso(60 * 24 * 12) },
+  { id: 'c0000000-0000-4000-8000-000000000005', name: 'Legacy NAS (retired)', description: 'Kept for read-only restores of pre-migration archives.', storage_type: 'webdav', is_active: false, is_default: false, last_test_at: iso(60 * 24 * 40), last_test_status: 'success', last_test_message: 'Connected.', created_at: iso(60 * 24 * 40), updated_at: iso(60 * 24 * 12) },
 ];
 
+// The kinds of storage the server offers (backend/app/services/backup.py), with its texts. NFS is not one of them.
 export const demoBackupStorageTypes = {
   types: [
-    { id: 'local', name: 'Local filesystem', description: 'A directory on the FreeSDN controller itself. Fastest, but shares the fate of the appliance.', icon: 'hard-drive', fields: [{ name: 'path', type: 'string', label: 'Directory path', required: false, default: '/var/lib/freesdn/backups', placeholder: '/var/lib/freesdn/backups' }] },
-    { id: 's3', name: 'S3 compatible object storage', description: 'Any S3 API endpoint: AWS S3, MinIO, Ceph RGW, Backblaze B2.', icon: 'cloud', fields: [{ name: 'bucket', type: 'string', label: 'Bucket', required: true, placeholder: 'freesdn-backups' }, { name: 'region', type: 'string', label: 'Region', required: false, placeholder: 'us-east-1' }, { name: 'endpoint_url', type: 'string', label: 'Endpoint URL', required: false, placeholder: 'https://s3.example.internal' }, { name: 'access_key', type: 'string', label: 'Access key ID', required: true }, { name: 'secret_key', type: 'password', label: 'Secret access key', required: true }, { name: 'path_prefix', type: 'string', label: 'Path prefix', required: false, placeholder: 'controllers/hq' }] },
-    { id: 'sftp', name: 'SFTP', description: 'Upload over SSH to any reachable host. Password or private key.', icon: 'server', fields: [{ name: 'host', type: 'string', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false, default: '22' }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: false }, { name: 'private_key_path', type: 'string', label: 'Private key path', required: false }, { name: 'remote_path', type: 'string', label: 'Remote path', required: false, placeholder: '/srv/backups/freesdn' }] },
-    { id: 'ftp', name: 'FTP / FTPS', description: 'Legacy FTP target. Use FTPS unless the network is fully trusted.', icon: 'folder-sync', fields: [{ name: 'host', type: 'string', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false, default: '21' }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: true }, { name: 'use_tls', type: 'boolean', label: 'Require TLS (FTPS)', required: false, default: 'true' }] },
-    { id: 'nfs', name: 'NFS export', description: 'Mounted NFS export, typically from a TrueNAS or other NAS appliance.', icon: 'database', fields: [{ name: 'host', type: 'string', label: 'Server', required: true }, { name: 'remote_path', type: 'string', label: 'Export path', required: true, placeholder: '/mnt/tank-backup/freesdn-config' }] },
-    { id: 'webdav', name: 'WebDAV', description: 'Nextcloud, ownCloud, or any WebDAV endpoint.', icon: 'cloud', fields: [{ name: 'url', type: 'string', label: 'WebDAV URL', required: true }, { name: 'username', type: 'string', label: 'Username', required: true }, { name: 'password', type: 'password', label: 'Password', required: true }, { name: 'path', type: 'string', label: 'Remote folder', required: false }] },
+    { id: 'local', name: 'Local Storage', description: 'Store backups on the server\'s local filesystem', icon: 'HardDrive', fields: [
+      { name: 'path', type: 'text', label: 'Storage Path', required: false, default: '/data/backups', placeholder: '/data/backups' },
+    ] },
+    { id: 's3', name: 'Amazon S3 / S3-Compatible', description: 'Store backups in S3 or S3-compatible storage (MinIO, etc.)', icon: 'Cloud', fields: [
+      { name: 'bucket', type: 'text', label: 'Bucket Name', required: true, placeholder: 'my-backups' },
+      { name: 'region', type: 'text', label: 'Region', required: false, default: 'us-east-1', placeholder: 'us-east-1' },
+      { name: 'endpoint_url', type: 'text', label: 'Endpoint URL (for S3-compatible)', required: false, placeholder: 'https://s3.example.com' },
+      { name: 'access_key', type: 'text', label: 'Access Key', required: true, placeholder: 'AKIA...' },
+      { name: 'secret_key', type: 'password', label: 'Secret Key', required: true },
+      { name: 'path_prefix', type: 'text', label: 'Path Prefix', required: false, default: 'backups', placeholder: 'backups' },
+    ] },
+    { id: 'sftp', name: 'SFTP', description: 'Store backups on a remote server via SFTP', icon: 'Server', fields: [
+      { name: 'host_key_sha256', type: 'text', label: 'Trusted server fingerprint (obtain from server administrator)', required: true, placeholder: 'SHA256:...' },
+      { name: 'host', type: 'text', label: 'Host', required: true, placeholder: 'sftp.example.com' },
+      { name: 'port', type: 'number', label: 'Port', required: false, default: '22', placeholder: '22' },
+      { name: 'username', type: 'text', label: 'Username', required: true, placeholder: 'backup-user' },
+      { name: 'password', type: 'password', label: 'Password', required: false },
+      { name: 'private_key_path', type: 'text', label: 'Private Key Path', required: false, placeholder: '/path/to/key' },
+      { name: 'remote_path', type: 'text', label: 'Remote Path', required: false, default: '/backups', placeholder: '/backups' },
+    ] },
+    { id: 'ftp', name: 'FTPS (TLS required)', description: 'Authenticated TLS for control and data; plaintext FTP is disabled', icon: 'FolderSync', fields: [
+      { name: 'host', type: 'text', label: 'Host', required: true, placeholder: 'ftp.example.com' },
+      { name: 'port', type: 'number', label: 'Port', required: false, default: '21', placeholder: '21' },
+      { name: 'username', type: 'text', label: 'Username', required: true, placeholder: 'backup-user' },
+      { name: 'password', type: 'password', label: 'Password', required: true },
+      { name: 'remote_path', type: 'text', label: 'Remote Path', required: false, default: '/backups', placeholder: '/backups' },
+      { name: 'use_tls', type: 'boolean', label: 'TLS required (trusted server certificate)', required: true, default: 'true' },
+    ] },
+    { id: 'google_drive', name: 'Google Drive', description: 'Store backups in Google Drive', icon: 'CloudCog', fields: [
+      { name: 'credentials_json', type: 'textarea', label: 'Service Account JSON', required: false, placeholder: 'Paste the downloaded service account key JSON here' },
+      { name: 'folder_id', type: 'text', label: 'Folder ID', required: false, placeholder: '1abc...xyz' },
+      { name: 'client_id', type: 'text', label: 'OAuth Client ID', required: false },
+      { name: 'client_secret', type: 'password', label: 'OAuth Client Secret', required: false },
+      { name: 'refresh_token', type: 'password', label: 'OAuth Refresh Token', required: false },
+    ] },
+    { id: 'dropbox', name: 'Dropbox', description: 'Store backups in Dropbox', icon: 'Box', fields: [
+      { name: 'access_token', type: 'password', label: 'Access Token', required: false },
+      { name: 'refresh_token', type: 'password', label: 'Refresh Token', required: false },
+      { name: 'app_key', type: 'text', label: 'App Key', required: false },
+      { name: 'app_secret', type: 'password', label: 'App Secret', required: false },
+      { name: 'folder_path', type: 'text', label: 'Folder Path', required: false, default: '/freesdn-backups', placeholder: '/freesdn-backups' },
+    ] },
+    { id: 'truenas', name: 'TrueNAS (managed appliance)', description: 'Store backups on a TrueNAS appliance FreeSDN already manages. Uses the controller\'s existing credentials, nothing to retype, nothing extra to rotate. Requires SCALE 25.04+ (the WS JSON-RPC API). Each backup is stored as its own child dataset under the path you choose, so retention prunes it by destroying that dataset, clean, and you get per-backup ZFS visibility as a side effect.', icon: 'Server', fields: [
+      { name: 'controller_id', type: 'controller', controller_type: 'truenas', label: 'TrueNAS Appliance', required: true, placeholder: 'Select a managed TrueNAS' },
+      { name: 'dataset_path', type: 'text', label: 'Dataset Path', required: true, default: '/mnt/tank/freesdn-backups', placeholder: '/mnt/tank/freesdn-backups' },
+    ] },
+    { id: 'webdav', name: 'WebDAV', description: 'Store backups via WebDAV (Nextcloud, ownCloud, etc.)', icon: 'Globe', fields: [
+      { name: 'url', type: 'text', label: 'WebDAV URL', required: true, placeholder: 'https://nextcloud.example.com/remote.php/dav/files/user/' },
+      { name: 'username', type: 'text', label: 'Username', required: true, placeholder: 'admin' },
+      { name: 'password', type: 'password', label: 'Password', required: true },
+      { name: 'path', type: 'text', label: 'Path', required: false, default: '/backups', placeholder: '/backups' },
+    ] },
   ],
 };
 
@@ -4943,8 +4996,9 @@ export const demoFleetByManufacturer = Object.entries(
 
 /** Client population the wireless roll-ups and the client curve share. */
 export const demoClientTotals = {
-  total: 512,
-  online: 486,
+  total: 561,
+  online: 538,
+  wired: 52,
   band_2g: 78,
   band_5g: 312,
   band_6g: 96,
@@ -6116,6 +6170,8 @@ export const enterpriseAnalytics = {
     band_2g: demoClientTotals.band_2g,
     band_5g: demoClientTotals.band_5g,
     band_6g: demoClientTotals.band_6g,
+    band_unknown: 0,
+    wired: demoClientTotals.wired,
     avg_signal_dbm: -56,
     total_tx_bytes: Math.round(demoTxBytes24h * 0.58),
     total_rx_bytes: Math.round(demoRxBytes24h * 0.61),

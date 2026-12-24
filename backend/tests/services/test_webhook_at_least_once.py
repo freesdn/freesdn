@@ -346,3 +346,43 @@ def test_a_claimed_event_the_broker_refuses_is_reported_and_released(monkeypatch
     assert redis.keys == {}, "the claim must be released"
     assert forwarder.enqueue_failed == 1 and forwarder.enqueued == 0
     assert "NOT queued" in caplog.text and "evt-1" in caplog.text
+
+
+async def test_a_delivered_row_keeps_no_error(webhook, receiver, queued):
+    """E970: a delivery that got through on its second attempt still said "HTTP 503"."""
+    receiver.status = 503
+    await _dispatch(_envelope(webhook.org), webhook.org)
+    (row,) = await _rows(webhook.id)
+    assert (row.response_code, row.error_message) == (503, "HTTP 503")
+
+    receiver.status = 200
+    await _run(webhook_tasks.retry_webhook_delivery, str(row.id))
+
+    (row,) = await _rows(webhook.id)
+    assert (row.status, row.response_code) == (DeliveryStatus.DELIVERED, 200)
+    assert row.error_message is None
+
+
+async def test_an_attempt_without_an_answer_shows_no_code(webhook, receiver, queued, monkeypatch):
+    """E970: the 503 of the attempt before stood beside "connection refused"."""
+    receiver.status = 503
+    await _dispatch(_envelope(webhook.org), webhook.org)
+    (row,) = await _rows(webhook.id)
+    async with CelerySessionLocal() as db:
+        await db.execute(
+            update(WebhookDelivery)
+            .where(WebhookDelivery.id == row.id)
+            .values(attempt_number=webhook_tasks.MAX_ATTEMPTS - 1)
+        )
+        await db.commit()
+
+    async def _no_answer(*_args, **_kw):
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr("app.core.security_utils.safe_http_request", _no_answer)
+    await _run(webhook_tasks.retry_webhook_delivery, str(row.id))
+
+    (row,) = await _rows(webhook.id)
+    assert row.status == DeliveryStatus.FAILED
+    assert "connection refused" in row.error_message
+    assert row.response_code is None

@@ -60,15 +60,30 @@ class _FakeRedis:
         self._counters = counters
         self._broken = broken
 
-    async def incr(self, key: str) -> int:
-        if self._broken:
-            raise ConnectionError("redis down")
-        self._counters[key] = self._counters.get(key, 0) + 1
-        return self._counters[key]
+    def pipeline(self, *, transaction: bool) -> _FakeRedis:
+        assert transaction
+        return self
 
-    async def expire(self, key: str, ttl: int) -> None:
+    async def __aenter__(self) -> _FakeRedis:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    def set(self, key: str, value: int, *, nx: bool, ex: int) -> None:
+        assert nx and ex > 0
+        self._counters.setdefault(key, value)
+
+    def incr(self, key: str) -> None:
+        self._counters[key] += 1
+
+    def ttl(self, key: str) -> None:
+        self._asked = key
+
+    async def execute(self) -> list[int]:
         if self._broken:
             raise ConnectionError("redis down")
+        return [1, self._counters[self._asked], 300]
 
     async def aclose(self) -> None:
         return None

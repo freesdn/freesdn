@@ -177,7 +177,7 @@
       "eventTypePlaceholder": "例如 device.status.changed、camera.alert.tamper",
       "minimumCount": "最小次数",
       "timeWindow": "时间窗口（秒）",
-      "anomalyDescription": "将指标的最新读数与近期读数比较，当其偏离平均值超过您设置的偏差时触发。",
+      "anomalyDescription": "将每台设备与其自身的历史读数比较，当连续两次读数偏离平均值超过您设置的偏差时发出告警。",
       "timingBehavior": "时间与行为",
       "checkInterval": "检查间隔（秒）",
       "checkIntervalHint": "评估频率",
@@ -605,8 +605,8 @@
       }
     },
     "measurementCoverage": "{{measured}} / {{total}} 条健康记录具有测量数据",
-    "unmeasured_one": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量生命周期状态为“已纳管”的设备。",
-    "unmeasured_other": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量生命周期状态为“已纳管”的设备。",
+    "unmeasured_one": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量一次由它管理的设备，但不包括等待纳管、正在维护、已停用或未被纳管的设备。",
+    "unmeasured_other": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量一次由它管理的设备，但不包括等待纳管、正在维护、已停用或未被纳管的设备。",
     "unmeasuredLink": "查看生命周期状态"
   },
   "IncidentsPage": {
@@ -669,6 +669,7 @@
       "closed": "已关闭"
     },
     "severity": {
+      "info": "信息",
       "critical": "严重",
       "high": "高",
       "medium": "中",
@@ -760,7 +761,7 @@
     "unnamed": "未命名",
     "states": {
       "discovered": "已发现",
-      "adopting": "采纳中",
+      "adopting": "纳管中",
       "provisioning": "配置中",
       "managed": "已纳管",
       "updating": "更新中",
@@ -807,7 +808,7 @@
       "cancel": "取消"
     },
     "bulkActions": {
-      "approve": "标记为采纳中",
+      "approve": "标记为纳管中",
       "reject": "忽略",
       "decommission": "下线"
     },
@@ -844,6 +845,40 @@
     }
   },
   "NotificationProvidersPage": {
+    "fields": {
+      "smtp_host": "SMTP 服务器",
+      "port": "端口",
+      "username": "用户名",
+      "password": "密码",
+      "from_email": "发件人邮箱",
+      "from_email_sender_signature": "发件人邮箱（发件人签名）",
+      "from_email_verified": "发件人邮箱（已验证）",
+      "gmail_address": "Gmail 地址",
+      "from_name": "发件人名称",
+      "from_number": "发送号码",
+      "whatsapp_number": "WhatsApp 号码",
+      "use_tls": "使用 TLS",
+      "default_channel": "默认频道",
+      "bot_name": "机器人名称",
+      "icon_emoji": "图标表情",
+      "theme_color": "主题颜色",
+      "display_name": "显示名称",
+      "server_url": "服务器 URL",
+      "topic": "主题",
+      "access_token": "访问令牌",
+      "application_token": "应用令牌",
+      "endpoint_url": "端点 URL",
+      "custom_headers": "自定义请求头",
+      "http_method": "HTTP 方法",
+      "webhook_url": "Webhook 地址",
+      "sending_domain": "发送域名",
+      "region": "区域",
+      "aws_region": "AWS 区域",
+      "api_key": "API 密钥",
+      "app_password": "应用专用密码",
+      "hmac_secret": "HMAC 密钥",
+      "server_api_token": "服务器 API 令牌"
+    },
     "typeNames": {
       "smtp": "SMTP 电子邮件",
       "slack_webhook": "Slack Webhook",
@@ -853,6 +888,7 @@
       "twilio_whatsapp": "Twilio WhatsApp"
     },
     "common": {
+      "noLimit": "不限制",
       "default": "默认",
       "never": "从不",
       "cancel": "取消",
@@ -955,6 +991,8 @@
       "setDefaultFailed": "设置默认失败"
     },
     "form": {
+      "notInAlertRules": "告警规则目前还不能发送到 {{channel}}。只有测试消息和 API 会使用此提供商。",
+      "rateHint": "最多发送的消息数。0 表示不限制。",
       "title": {
         "edit": "编辑提供商",
         "selectType": "选择提供商类型",
@@ -1042,6 +1080,7 @@
       "viewConfig": "查看配置（已脱敏）"
     },
     "channels": {
+      "whatsapp": "WhatsApp",
       "email": "电子邮件",
       "slack": "Slack",
       "sms": "短信",
@@ -1109,6 +1148,7 @@
       "failed": "无法加载解析后配置。"
     },
     "inspector": {
+      "pushError": "上次推送失败：{{reason}}",
       "title": "配置检查器",
       "description": "{{name}} 的三态配置模型",
       "loading": "正在加载配置…",
@@ -1140,28 +1180,28 @@
     "limitedNote": "站点组可以包含任何站点，因此仅限部分站点的账户无法创建、更改或删除站点组。您可以添加或移除自己的站点。",
     "header": {
       "title": "分组",
-      "description": "通过站点分组和设备分组组织基础设施，构建模板层级"
+      "description": "通过站点组和设备组组织基础设施，构建模板层级"
     },
     "tabs": {
-      "siteGroups": "站点分组",
-      "deviceGroups": "设备分组"
+      "siteGroups": "站点组",
+      "deviceGroups": "设备组"
     },
     "stats": {
       "siteGroups": {
-        "title": "站点分组",
-        "description": "已配置的站点分组"
+        "title": "站点组",
+        "description": "已配置的站点组"
       },
       "deviceGroups": {
-        "title": "设备分组",
-        "description": "已配置的设备分组"
+        "title": "设备组",
+        "description": "已配置的设备组"
       },
       "rootGroups": {
         "title": "根分组",
         "description": "顶层"
       },
       "activeDeviceGroups": {
-        "title": "活动设备分组",
-        "description": "活动的设备分组"
+        "title": "活动设备组",
+        "description": "活动的设备组"
       }
     },
     "columns": {
@@ -1177,8 +1217,8 @@
       "inactive": "未激活"
     },
     "actions": {
-      "newSiteGroup": "新建站点分组",
-      "newDeviceGroup": "新建设备分组",
+      "newSiteGroup": "新建站点组",
+      "newDeviceGroup": "新建设备组",
       "clearFilters": "清除筛选",
       "delete": "删除",
       "save": "保存",
@@ -1186,39 +1226,39 @@
       "sites": "站点"
     },
     "search": {
-      "siteGroups": "搜索站点分组…",
-      "deviceGroups": "搜索设备分组…"
+      "siteGroups": "搜索站点组…",
+      "deviceGroups": "搜索设备组…"
     },
     "itemName": {
-      "siteGroup": "站点分组",
-      "siteGroups": "站点分组",
-      "deviceGroup": "设备分组",
-      "deviceGroups": "设备分组"
+      "siteGroup": "站点组",
+      "siteGroups": "站点组",
+      "deviceGroup": "设备组",
+      "deviceGroups": "设备组"
     },
     "confirm": {
-      "deleteSiteGroup": "删除站点分组“{{name}}”？",
-      "deleteDeviceGroup": "删除设备分组“{{name}}”？",
-      "bulkDeleteSiteGroups": "删除 {{count}} 个站点分组？",
-      "bulkDeleteDeviceGroups": "删除 {{count}} 个设备分组？",
+      "deleteSiteGroup": "删除站点组“{{name}}”？",
+      "deleteDeviceGroup": "删除设备组“{{name}}”？",
+      "bulkDeleteSiteGroups": "删除 {{count}} 个站点组？",
+      "bulkDeleteDeviceGroups": "删除 {{count}} 个设备组？",
       "deleteSiteGroupDescription": "其站点将与该分组解除关联（不会被删除），其子分组将移至顶层。",
-      "deleteSiteGroupAction": "删除站点分组",
+      "deleteSiteGroupAction": "删除站点组",
       "bulkDeleteSiteGroupsDescription": "其站点将与这些分组解除关联（不会被删除），其子分组将移至顶层。",
-      "bulkDeleteSiteGroupsAction": "删除站点分组",
+      "bulkDeleteSiteGroupsAction": "删除站点组",
       "deleteDeviceGroupDescription": "其设备将移出该分组，不会删除任何设备。该分组的 PoE 计划会随之删除，被这些计划关闭的端口将恢复供电。",
-      "deleteDeviceGroupAction": "删除设备分组",
+      "deleteDeviceGroupAction": "删除设备组",
       "bulkDeleteDeviceGroupsDescription": "其设备将移出这些分组，不会删除任何设备。这些分组的 PoE 计划会随之删除，被这些计划关闭的端口将恢复供电。",
-      "bulkDeleteDeviceGroupsAction": "删除设备分组"
+      "bulkDeleteDeviceGroupsAction": "删除设备组"
     },
     "dialogs": {
       "siteGroup": {
-        "createTitle": "创建站点分组",
-        "editTitle": "编辑站点分组",
-        "description": "站点分组用于组织站点以实现模板继承。"
+        "createTitle": "创建站点组",
+        "editTitle": "编辑站点组",
+        "description": "站点组用于组织站点以实现模板继承。"
       },
       "deviceGroup": {
-        "createTitle": "创建设备分组",
-        "editTitle": "编辑设备分组",
-        "description": "设备分组用于在站点内组织设备以进行模板定位。"
+        "createTitle": "创建设备组",
+        "editTitle": "编辑设备组",
+        "description": "设备组用于在站点内组织设备以进行模板定位。"
       }
     },
     "fields": {
@@ -1259,12 +1299,12 @@
     },
     "errors": {
       "unknown": "未知错误",
-      "createSiteGroup": "创建站点分组失败",
-      "updateSiteGroup": "更新站点分组失败",
-      "deleteSiteGroup": "删除站点分组失败",
-      "createDeviceGroup": "创建设备分组失败",
-      "updateDeviceGroup": "更新设备分组失败",
-      "deleteDeviceGroup": "删除设备分组失败",
+      "createSiteGroup": "创建站点组失败",
+      "updateSiteGroup": "更新站点组失败",
+      "deleteSiteGroup": "删除站点组失败",
+      "createDeviceGroup": "创建设备组失败",
+      "updateDeviceGroup": "更新设备组失败",
+      "deleteDeviceGroup": "删除设备组失败",
       "addSite": "添加站点失败",
       "removeSite": "移出站点失败"
     },
@@ -1535,7 +1575,6 @@
       "createFailed": "创建模板失败",
       "updateFailed": "更新模板失败",
       "deleteFailed": "删除模板失败",
-      "duplicateFailed": "复制模板失败",
       "loadFailed": "加载配置模板失败"
     },
     "tableItemName": "模板"
@@ -1549,6 +1588,7 @@
       "loadFailed": "无法加载拓扑数据。请重试。"
     },
     "stats": {
+      "cut": "此地图未显示全部设备。最多显示 {{max}} 台，网关、交换机和接入点优先。上方数字只统计已显示的设备；如果相邻设备不在地图上，某台设备可能看起来没有连接。",
       "devices": "设备",
       "links": "链路",
       "orphans": "孤立节点",

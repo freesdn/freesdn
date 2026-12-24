@@ -308,8 +308,10 @@ class PluginSupervisor:
         *,
         timeout: float | None = None,
         record_only: bool = False,
-    ) -> AsyncIterator[None]:
-        """Wrap one call into plugin-authored code.
+    ) -> AsyncIterator[asyncio.Timeout]:
+        """Wrap one call into plugin-authored code. Yields the call's time limit: code
+        that catches its cancellation and returns raises nothing, and only the limit's
+        ``expired()`` tells that it was cut off.
 
         Args:
             plugin_id: whose code is about to run.
@@ -341,12 +343,18 @@ class PluginSupervisor:
             # An asyncio timeout only interrupts at an await point. Plugin code
             # that never yields is not stopped by this, which is the honest
             # limit of in-process supervision.
-            async with asyncio.timeout(timeout):
-                yield
-        except TimeoutError:
-            outcome = "timeout"
-            op.timeouts += 1
-            self._failure(health, op, operation, f"timed out after {timeout}s", record_only)
+            async with asyncio.timeout(timeout) as limit:
+                yield limit
+        except TimeoutError as exc:
+            if limit.expired():
+                outcome = "timeout"
+                op.timeouts += 1
+                reason = f"timed out after {timeout}s"
+            else:
+                # The plugin's own, of a request it made: an error like any other.
+                outcome = "error"
+                reason = f"{type(exc).__name__}: {exception_text(exc)}"
+            self._failure(health, op, operation, reason, record_only)
             raise
         except PluginQuarantined:
             raise

@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '../alert-dialog';
 import {
   Dialog,
   DialogContent,
@@ -16,6 +17,21 @@ import {
   SheetTitle,
   SheetDescription,
 } from '../sheet';
+
+// A plain grid column grows with its widest child (a table, a long tab row): on a phone 11 dialogs ran past their right
+// edge, one by 725px. jsdom has no layout, so this checks the rule itself.
+describe('the width of a dialog', () => {
+  it('is its own, not that of its widest content', () => {
+    render(
+      <>
+        <Dialog open><DialogContent><DialogTitle>Results</DialogTitle><DialogDescription>Found phones</DialogDescription></DialogContent></Dialog>
+        <AlertDialog open><AlertDialogContent><AlertDialogTitle>Delete it?</AlertDialogTitle><AlertDialogDescription>For good</AlertDialogDescription></AlertDialogContent></AlertDialog>
+      </>,
+    );
+    expect(screen.getByRole('dialog', { hidden: true })).toHaveClass('grid-cols-[minmax(0,1fr)]');
+    expect(screen.getByRole('alertdialog', { hidden: true })).toHaveClass('grid-cols-[minmax(0,1fr)]');
+  });
+});
 
 describe('Dialog · accessibility', () => {
   it('renders with a DialogTitle (Radix a11y requirement)', () => {

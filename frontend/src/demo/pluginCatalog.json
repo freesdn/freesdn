@@ -14,11 +14,11 @@
       "baseline",
       "staged-changes"
     ],
-    "latest_version": "2.1.1",
+    "latest_version": "2.1.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/config-drift-guard",
-    "download_url": "https://registry.freesdn.org/dl/config-drift-guard-2.1.1.zip",
-    "checksum_sha256": "aec90e96097ad1cc72702d0da5a3acd0e1bfd0618cb010d6bf8221e8895b5f70"
+    "download_url": "https://registry.freesdn.org/dl/config-drift-guard-2.1.2.zip",
+    "checksum_sha256": "9677241df56fdadf1afa0808099a54faaa4dd50c442d0f9993cb427c55deb16e"
   },
   {
     "plugin_id": "hello-world",
@@ -54,11 +54,11 @@
       "sensors",
       "self-hosted"
     ],
-    "latest_version": "1.0.1",
+    "latest_version": "1.0.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/home-assistant-bridge",
-    "download_url": "https://registry.freesdn.org/dl/home-assistant-bridge-1.0.1.zip",
-    "checksum_sha256": "7e6e6f90f8fabb402c0c257835d8e7897a6358451e131ee201cf8dd103080855"
+    "download_url": "https://registry.freesdn.org/dl/home-assistant-bridge-1.0.2.zip",
+    "checksum_sha256": "25aefdf8abb7b636f3dc53a0e7ff08d598169810fec785a98273cfc7f0fc253e"
   },
   {
     "plugin_id": "jira-tickets",
@@ -75,11 +75,11 @@
       "itsm",
       "alerting"
     ],
-    "latest_version": "1.0.4",
+    "latest_version": "1.0.5",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/jira-tickets",
-    "download_url": "https://registry.freesdn.org/dl/jira-tickets-1.0.4.zip",
-    "checksum_sha256": "7dcee5dc89d15a53894fa1677722b3bc3670af17d0c11ef02accdd8b49b4a15a"
+    "download_url": "https://registry.freesdn.org/dl/jira-tickets-1.0.5.zip",
+    "checksum_sha256": "0994b54e7b076adc6dfcd69a86a4bcb04275910e9f852ddedd356dc285088574"
   },
   {
     "plugin_id": "librenms-sync",
@@ -96,11 +96,11 @@
       "inventory",
       "observability"
     ],
-    "latest_version": "1.0.1",
+    "latest_version": "1.0.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/librenms-sync",
-    "download_url": "https://registry.freesdn.org/dl/librenms-sync-1.0.1.zip",
-    "checksum_sha256": "8ce8150c3fed81d1bb69f8e12a76a523ead49cef24c12dc85f5dfa94072ee7d0"
+    "download_url": "https://registry.freesdn.org/dl/librenms-sync-1.0.2.zip",
+    "checksum_sha256": "a4de095a618988ac5a679a3b6834eb6114b40f3184b6d0f059666b6bf0ea6110"
   },
   {
     "plugin_id": "netbox-sync",
@@ -117,11 +117,11 @@
       "inventory",
       "source-of-truth"
     ],
-    "latest_version": "3.1.1",
+    "latest_version": "3.1.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/netbox-sync",
-    "download_url": "https://registry.freesdn.org/dl/netbox-sync-3.1.1.zip",
-    "checksum_sha256": "45fc5d36b77ee6ca7e352cf01628e51997555d3012df515583076dae51fdb55d"
+    "download_url": "https://registry.freesdn.org/dl/netbox-sync-3.1.2.zip",
+    "checksum_sha256": "c2f4e138e1ae51715ab9fd9773161119946138e81ad06598bc50bd8191fc2831"
   },
   {
     "plugin_id": "new-device-watch",
@@ -137,11 +137,11 @@
       "rogue-detection",
       "alerting"
     ],
-    "latest_version": "2.2.1",
+    "latest_version": "2.2.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/new-device-watch",
-    "download_url": "https://registry.freesdn.org/dl/new-device-watch-2.2.1.zip",
-    "checksum_sha256": "b17c300fef4f4031cdf2729ad01d6e831466742834f517f46531310580f44f34"
+    "download_url": "https://registry.freesdn.org/dl/new-device-watch-2.2.2.zip",
+    "checksum_sha256": "492980e4888dc0088b21b9a01e3bb85fe56c951e2f9b06944c2a513ecd3dc34d"
   },
   {
     "plugin_id": "pagerduty-incidents",
@@ -158,11 +158,11 @@
       "incident-response",
       "alerting"
     ],
-    "latest_version": "1.0.2",
+    "latest_version": "1.0.3",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/pagerduty-incidents",
-    "download_url": "https://registry.freesdn.org/dl/pagerduty-incidents-1.0.2.zip",
-    "checksum_sha256": "a59a9e01f1348a880f132defe244225db81a35a523d0c6d910ee29a2022b4f30"
+    "download_url": "https://registry.freesdn.org/dl/pagerduty-incidents-1.0.3.zip",
+    "checksum_sha256": "e176fd5dcf27add4a605d3c50882edc9a608dc440528aef905d9f0dae8d91558"
   },
   {
     "plugin_id": "port-hygiene",
@@ -179,11 +179,11 @@
       "vlan",
       "hygiene"
     ],
-    "latest_version": "1.0.1",
+    "latest_version": "1.0.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/port-hygiene",
-    "download_url": "https://registry.freesdn.org/dl/port-hygiene-1.0.1.zip",
-    "checksum_sha256": "6819870ee20560f13fe67c445e7324525407fc9099a8a2de9b00bacae7625be3"
+    "download_url": "https://registry.freesdn.org/dl/port-hygiene-1.0.2.zip",
+    "checksum_sha256": "bc15f7f082032837a2ec3efe44d50ee1d882157727adae0dbeb372b93c705c96"
   },
   {
     "plugin_id": "servicenow-incidents",
@@ -200,11 +200,11 @@
       "itsm",
       "alerting"
     ],
-    "latest_version": "1.0.4",
+    "latest_version": "1.0.5",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/servicenow-incidents",
-    "download_url": "https://registry.freesdn.org/dl/servicenow-incidents-1.0.4.zip",
-    "checksum_sha256": "0a0f8a64b2a27742d736e9af0f07fe4481ab31f65e42ca7fd981f39d68ffae26"
+    "download_url": "https://registry.freesdn.org/dl/servicenow-incidents-1.0.5.zip",
+    "checksum_sha256": "fa570f59afc4ff40e52635b0681c8cb1d7e2c1e393082023a711cc2fe7a27eb1"
   },
   {
     "plugin_id": "snipe-it-sync",
@@ -221,11 +221,11 @@
       "warranty",
       "itam"
     ],
-    "latest_version": "1.0.1",
+    "latest_version": "1.0.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/snipe-it-sync",
-    "download_url": "https://registry.freesdn.org/dl/snipe-it-sync-1.0.1.zip",
-    "checksum_sha256": "e1a7597753d2a2d4a2b6a09d3df2dbefa3bd8d7c54d7f1febd58c84eea1193c8"
+    "download_url": "https://registry.freesdn.org/dl/snipe-it-sync-1.0.2.zip",
+    "checksum_sha256": "fa1bb045e614e1c21153f3eba269e4fb31338203cddfc8251bef962ecd4ec1c7"
   },
   {
     "plugin_id": "zabbix-sync",
@@ -242,10 +242,10 @@
       "inventory",
       "observability"
     ],
-    "latest_version": "1.0.1",
+    "latest_version": "1.0.2",
     "min_core_version": "26.06.1",
     "homepage_url": "https://registry.freesdn.org/p/zabbix-sync",
-    "download_url": "https://registry.freesdn.org/dl/zabbix-sync-1.0.1.zip",
-    "checksum_sha256": "46796db93cf4e98f97d666a6b19949a475949179b2368d3929b4df33b5b4604d"
+    "download_url": "https://registry.freesdn.org/dl/zabbix-sync-1.0.2.zip",
+    "checksum_sha256": "6f917a0b4e637de90209120d63f65f09d372e84016e3a8df820c6a5f7103b5d3"
   }
 ]

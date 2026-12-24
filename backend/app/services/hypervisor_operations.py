@@ -187,7 +187,7 @@ class HypervisorOperationService:
 
         if body.confirmed is not True:
             raise AdapterConfirmationRequiredError(
-                "Deletion requires confirmed=true", adapter_id="proxmox"
+                "Deletion requires confirmed=true", adapter_id="proxmox", confirm_with="confirmed"
             )
         return await self._submit(
             controller_id,
@@ -264,6 +264,7 @@ class HypervisorOperationService:
             raise AdapterConfirmationRequiredError(
                 "Snapshot deletion/rollback requires confirmed=true",
                 adapter_id="proxmox",
+                confirm_with="confirmed",
             )
         options: dict[str, Any] = {"snapname": snapname, "vm_type": vm_type}
         if action == "create":

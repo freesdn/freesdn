@@ -112,7 +112,8 @@ async def answer_within[R](seconds: float, ask: Callable[[], Coroutine[Any, Any,
 
     ``ask`` gets a thread and an event loop of its own. After ``seconds`` (TimeoutError) both
     are left behind: nothing waits for them, not even the end of the process. So this is for a
-    question only, and it may not use anything that belongs to this event loop.
+    question, or for a change that may also be made later or not at all, and it may not use
+    anything that belongs to this event loop.
     """
     answer: Future[R] = Future()
     answer.set_running_or_notify_cancel()  # so that a late answer finds it open

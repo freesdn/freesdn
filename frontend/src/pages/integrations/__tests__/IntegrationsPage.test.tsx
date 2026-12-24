@@ -38,16 +38,18 @@ const TEMPLATES = [
 const oldAdapter = api.defaults.adapter;
 let testStatus: string;
 let applied: unknown;
+let lastDelivery: Record<string, unknown>;
 
 beforeEach(() => {
   testStatus = 'delivered';
   applied = undefined;
+  lastDelivery = {};
   api.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
     const path = (config.url ?? '').replace(/\/$/, '');
     const reply = (data: unknown) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
     if (path.endsWith('/test')) return reply({ status: testStatus, error: 'refused' });
     if (path.endsWith('/apply')) applied = JSON.parse(String(config.data));
-    if (path === '/integrations') return reply({ items: [row('a', 'On-call flow'), row('b', 'Change board')], total: 2 });
+    if (path === '/integrations') return reply({ items: [{ ...row('a', 'On-call flow'), ...lastDelivery }, row('b', 'Change board')], total: 2 });
     if (path === '/integrations/types') return reply({ types: TYPES });
     if (path === '/integrations/event-categories') return reply({ categories: [{ name: 'Alert Events', events: ['alert.fired'] }] });
     if (path === '/integrations/templates') return reply({ templates: TEMPLATES });
@@ -148,4 +150,22 @@ it('writes the type as n8n does', async () => {
   renderWithProviders(<IntegrationsPage />);
   const cell = (await screen.findByText('On-call flow')).closest('td') as HTMLElement;
   expect(within(cell).getByText('n8n')).toBeInTheDocument();
+});
+
+it.each(['failed', 'retrying'])('marks an integration whose newest delivery is %s', async (last_delivery_status) => {
+  lastDelivery = { is_enabled: true, last_delivery_status };
+  renderWithProviders(<IntegrationsPage />);
+  const line = (await screen.findByText('On-call flow')).closest('tr') as HTMLElement;
+  expect(line).toHaveTextContent('Last failed');
+  const failing = screen.getAllByTestId('stat-card-body').find((b) => within(b).queryByText('Failing')) as HTMLElement;
+  expect(failing).toHaveTextContent('1');
+});
+
+it('shares the list of events with the automation rule form', async () => {
+  const { queryClient } = renderWithProviders(<IntegrationsPage />);
+  await screen.findByText('On-call flow');
+  queryClient.setQueryDefaults(['event-categories'], { gcTime: Infinity });
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Add integration' }));
+  // The rule form maps over what is stored under this key.
+  await waitFor(() => expect(queryClient.getQueryData(['event-categories'])).toEqual([{ name: 'Alert Events', events: ['alert.fired'] }]));
 });

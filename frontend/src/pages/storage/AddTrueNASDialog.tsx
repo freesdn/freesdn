@@ -29,7 +29,8 @@ import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { CONTROLLER_SYNC_FLOOR } from '@/lib/syncFloor';
 import { FailedRead } from '@/components/ui/empty-state';
-import { useAskedRequest } from '@/hooks/useAskedRequest';
+import { useLoginToHost } from '@/hooks/useLoginToHost';
+import { useTestResult } from '@/hooks/useTestResult';
 
 interface AddTrueNASDialogProps {
   open: boolean;
@@ -73,6 +74,17 @@ const defaultValues: TrueNASFormValues = {
   api_key: '',
 };
 
+/** What a connection test sends. */
+const connectionOf = (v: TrueNASFormValues): Record<string, unknown> => ({
+  controller_type: 'truenas',
+  host: v.host.trim(),
+  port: v.port,
+  username: v.username,
+  password: v.api_key,
+  use_ssl: true,
+  verify_ssl: v.verify_ssl,
+});
+
 export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) {
   const { t } = useTranslation('storage');
   // Start on the site picked in the header (All Sites leaves it to the user).
@@ -80,7 +92,7 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
   const schema = useMemo(() => buildSchema(t), [t]);
   const queryClient = useQueryClient();
   const [showKey, setShowKey] = useState(false);
-  const [testResult, setTestResult] = useState<TestResult | null>(null);
+  const test = useTestResult<TestResult>();
   const [isTesting, setIsTesting] = useState(false);
 
   const sitesQuery = useQuery({
@@ -92,10 +104,11 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
   });
   const sites = useWritableSites<{ id: string; name: string }>(sitesQuery.data?.items || []);
 
-  const ask = useAskedRequest();
+  // One yes to a public address counts for the test and for adding it.
+  const login = useLoginToHost();
   const createMutation = useMutation({
     mutationFn: (data: TrueNASFormValues) =>
-      ask((confirmed) => controllersApi.create({
+      login.send(data.host.trim(), (confirmed) => controllersApi.create({
         name: data.name,
         site_id: data.site_id,
         controller_type: 'truenas',
@@ -113,8 +126,8 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
     onSuccess: (saved) => {
       // Asked about a public address, and the answer was no: the dialog keeps what was filled in.
       if (!saved) return;
+      login.forget();
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
-      queryClient.invalidateQueries({ queryKey: ['storage-devices'] });
       onOpenChange(false);
     },
   });
@@ -122,7 +135,8 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
       setShowKey(false);
-      setTestResult(null);
+      test.clear();
+      login.forget();
       setIsTesting(false);
     }
     onOpenChange(next);
@@ -145,33 +159,27 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
       {(form) => {
         const handleTestConnection = async () => {
           const v = form.getValues();
-          if (!v.host?.trim() || !v.username?.trim() || !v.api_key) {
-            setTestResult({ success: false, message: t('addDialog.testNeedsFields') });
+          const connection = connectionOf(v);
+          if (!v.host.trim() || !v.username.trim() || !v.api_key) {
+            test.set(connection, { success: false, message: t('addDialog.testNeedsFields') });
             return;
           }
           // A URL or host:port in the host field fails the test with an error that does not say why; show the field's.
           if (!(await form.trigger('host'))) return;
           setIsTesting(true);
-          setTestResult(null);
+          test.clear();
           try {
-            const res = await controllersApi.testConnection({
-              controller_type: 'truenas',
-              host: v.host.trim(),
-              port: v.port,
-              username: v.username,
-              password: v.api_key,
-              use_ssl: true,
-              verify_ssl: v.verify_ssl,
-            });
-            setTestResult(res.data);
+            const res = await login.send(v.host.trim(), (confirmed) => controllersApi.testConnection(connection, confirmed));
+            if (res) test.set(connection, res.data);
           } catch (err: unknown) {
             const detail = getApiErrorMessage(err, t('addDialog.testFailed'));
-            setTestResult({ success: false, message: detail, error: detail });
+            test.set(connection, { success: false, message: detail, error: detail });
           } finally {
             setIsTesting(false);
           }
         };
 
+        const testResult = test.of(connectionOf(form.watch()));
         const host = form.watch('host');
         const username = form.watch('username');
         const apiKey = form.watch('api_key');

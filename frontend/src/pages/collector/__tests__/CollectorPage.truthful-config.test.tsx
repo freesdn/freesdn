@@ -157,3 +157,45 @@ it('a receiver that is on but not listening says so, and the empty list names it
   expect(await screen.findByText('On, but not listening')).toBeInTheDocument();
   expect(await screen.findByText('No events in the last hour')).toBeInTheDocument();
 });
+
+it.each(['Log retention', 'Flow retention'])('refuses more days than the server keeps: %s', async (name) => {
+  const user = userEvent.setup();
+  renderWithProviders(<CollectorPage />);
+  await openConfigure(user);
+  const field = screen.getByRole('spinbutton', { name: new RegExp(name) });
+  await user.clear(field);
+  await user.type(field, '4000');
+  expect(field).toBeInvalid();
+  await user.clear(field);
+  await user.type(field, '3650');
+  expect(field).toBeValid();
+});
+
+it('says that traps were refused for their community', async () => {
+  answers[1] = [/\/collector\/status$/, { services: { ...status.services, snmp_trap: { running: true, port: 162, rejected: 0, rejected_community: 12 } } }];
+  renderWithProviders(<CollectorPage />);
+  expect(await screen.findByText('12 traps refused: wrong community')).toBeInTheDocument();
+  expect(screen.queryByText(/packets refused/)).not.toBeInTheDocument();
+});
+
+it('counts every severity, also the rare emergencies', async () => {
+  const names = ['info', 'notice', 'debug', 'warning', 'error', 'critical', 'alert', 'emergency'];
+  answers.push([/\/collector\/logs\/stats/, {
+    total_logs: 5000, logs_last_24h: 1000, logs_last_hour: 10, top_sources: [], by_type: [],
+    by_severity: names.map((severity, i) => ({ severity, count: 801 - i * 100 })),
+  }]);
+  renderWithProviders(<CollectorPage />);
+  expect(await screen.findByText('801')).toBeInTheDocument();
+  expect(screen.getByText('101')).toBeInTheDocument();
+});
+
+it('says why a receiver that runs stored nothing (E1155)', async () => {
+  answers = [
+    [/\/collector\/config$/, config],
+    [/\/collector\/status$/, { services: { ...status.services, syslog: { running: true, port: 514, dropped_unknown_source: 120, dropped_ambiguous_source: 1, dropped_overload: 0 } } }],
+  ];
+  renderWithProviders(<CollectorPage />);
+  expect(await screen.findByText("120 packets dropped: no device has the sender's address")).toBeInTheDocument();
+  expect(screen.getByText("1 packet dropped: devices of several sites have the sender's address")).toBeInTheDocument();
+  expect(screen.queryByText(/too many at once/)).toBeNull();
+});

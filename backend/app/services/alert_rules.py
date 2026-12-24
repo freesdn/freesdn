@@ -23,7 +23,7 @@ import math
 import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence, Set
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
@@ -58,6 +58,7 @@ from sqlalchemy.exc import DBAPIError, InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.config import settings
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
 from app.core.site_access import reachable_site_ids, site_scope_filter
 from app.core.task_time_limit import time_limit_in
@@ -78,6 +79,7 @@ from app.models.alert_rules import (
     RESOLUTION_ATTEMPTS_KEY,
     RESOLUTION_CLAIM_KEY,
     RESOLUTION_SENT_KEY,
+    UNRECORDED_CHANGE_KEY,
     Alert,
     AlertRule,
     AlertRuleStatus,
@@ -385,6 +387,50 @@ ANOMALY_SERIES_PAGE = 1000
 #: every series the rule reads (owner decision 2026-12-19, B13).
 ANOMALY_OWN_BASELINE_MIN = 30
 
+#: Samples the default window holds beyond those: a reading missed now and then does not
+#: put a device back on the baseline of all.
+ANOMALY_BASELINE_SPARE = 6
+
+#: The most readings in a row that are judged together, against the window without any of
+#: them. Two have to be off; at its third and later readings a lasting change has some of
+#: its own in the baseline, and past a certain threshold it could never be reported again
+#: after a check that was missed or an alert that was held back. Eight are over an hour.
+ANOMALY_RUN_MAX = 8
+
+#: The fewest other samples an anomaly is measured by. Two are close to each other by
+#: chance: with two, one in ten judgements of an ordinary device was an anomaly at the
+#: usual three deviations, with five one in a hundred.
+ANOMALY_OTHERS_MIN = 5
+
+#: How often the scheduler looks for a controller due for a sync (``discover-all-devices``
+#: in core/celery_app.py), and how often readings are recorded.
+SYNC_LOOK_SECONDS = 300
+
+#: The widest window a rule without one of its own gets: how long readings are kept
+#: unless a metric's definition says otherwise (``retention_hours``, 7 days).
+ANOMALY_DEFAULT_WINDOW_MAX_SECONDS = 7 * 86_400
+
+#: The metrics counted in whole units (percent, degrees, clients), and the spread their
+#: baseline has at least. A memory reading that went from 40 to 41 % after hours at 40
+#: was seven standard deviations away, and an alert.
+ANOMALY_LEAST_SPREAD = 1
+_WHOLE_UNIT_METRICS = frozenset(
+    {"device.cpu_usage", "device.memory_usage", "device.temperature", "device.clients"}
+)
+
+#: The most devices an anomaly alert's details name.
+ANOMALY_DEVICES_NAMED = 20
+
+#: How old a series' newest sample may be, past the rule's check interval, to raise an
+#: anomaly alert: a reading is recorded up to 15 minutes after it was measured
+#: (``_FRESH_FOR`` in tasks/analytics.py). An older one belongs to a series that stopped
+#: reporting, still in the baseline window (days, for a wide one): no news.
+ANOMALY_READING_MAX_AGE_SECONDS = 900
+
+#: The most series a threshold check reads whatever their value; past it, the breaching
+#: ones are read on their own.
+LATEST_SERIES_READ = 1000
+
 #: A recorded breach series the check does not read (no sample in its window) and not
 #: seen breaching for this long no longer has to read clear for its alert to resolve:
 #: one that stopped reporting (a device or an interface removed or renamed) held its
@@ -600,13 +646,15 @@ class _Baseline:
     recovered).
     """
 
-    def __init__(self, count: int, total: Any, squares: Any) -> None:
+    def __init__(self, count: int, total: Any, squares: Any, least: int = 0) -> None:
         self.count = count
         self.total = Fraction(total or 0)
         self.squares = Fraction(squares or 0)
+        #: The smallest standard deviation a sample is judged with.
+        self.least = least
 
     @classmethod
-    def from_parts(cls, parts: Any) -> "_Baseline":
+    def from_parts(cls, parts: Any, least: int = 0) -> "_Baseline":
         """The window from the sums the database makes of its samples' binary parts
         (:func:`_float_parts`): per exponent field, how many samples, the sum of their
         signed significands and the sum of their squares. Each sum is an integer, and
@@ -618,28 +666,47 @@ class _Baseline:
             count += int(samples)
             total += Fraction(significands or 0) * scale
             squares += Fraction(squared or 0) * scale * scale
-        return cls(count, total, squares)
+        return cls(count, total, squares, least)
 
-    def without(self, value: Fraction) -> tuple[Fraction, Fraction]:
-        """The mean and sample variance of the other samples (two or more)."""
-        others = self.count - 1
-        rest = self.total - value
+    def without(self, *run: Fraction) -> tuple[Fraction, Fraction]:
+        """The mean and sample variance of the samples other than ``run`` (two or more)."""
+        others = self.count - len(run)
+        rest = self.total - sum(run)
         mean = rest / others
-        return mean, (self.squares - value * value - rest * mean) / (others - 1)
+        squares = self.squares - sum(value * value for value in run)
+        return mean, (squares - rest * mean) / (others - 1)
 
-    def normal(self, value: Fraction, threshold: float) -> bool:
+    def judged(self, *run: Fraction) -> tuple[Fraction, Fraction]:
+        """:meth:`without`, the variance at least that of the smallest spread."""
+        mean, variance = self.without(*run)
+        return mean, max(variance, Fraction(self.least**2))
+
+    def normal(self, value: Fraction, threshold: float, run: Sequence[Fraction] = ()) -> bool:
         """Whether ``value``, one of the samples, is within ``threshold`` standard
         deviations of the others, measured exactly (a zero spread needs it equal to
-        their mean; fewer than two others is no baseline)."""
-        if self.count < 3:
+        their mean; fewer than two others is no baseline). ``run``: the samples judged
+        together, ``value`` one of them; the others are those outside it."""
+        run = run or (value,)
+        if self.count - len(run) < 2:
             return False
-        mean, variance = self.without(value)
+        mean, variance = self.judged(*run)
         if variance == 0:
             return value == mean
         if math.isinf(threshold):
             return True
         deviation = value - mean
         return deviation * deviation <= Fraction(threshold) ** 2 * variance
+
+
+class _Judgement(NamedTuple):
+    """What a series' newest samples are (:meth:`_SeriesBaselines.judge`), and what an
+    anomaly was measured by: the mean and variance of ``others`` samples."""
+
+    #: None: neither can be said. It raises no alert and is no recovery.
+    anomalous: bool | None
+    mean: Fraction = Fraction(0)
+    variance: Fraction = Fraction(0)
+    others: int = 0
 
 
 class _SeriesBaselines:
@@ -653,19 +720,20 @@ class _SeriesBaselines:
         self.own = own
 
     @classmethod
-    def from_parts(cls, rows: Any) -> "_SeriesBaselines":
+    def from_parts(cls, rows: Any, least: int = 0) -> "_SeriesBaselines":
         """From the window's sums per series and exponent field: (series, field,
         samples, sum of significands, sum of squares), as :meth:`_Baseline.from_parts`
-        reads them without the series."""
+        reads them without the series. ``least``: the smallest spread of each."""
         rows = list(rows)
         by_series: dict[str, list[Any]] = {}
         for series, *part in rows:
             by_series.setdefault(str(series), []).append(part)
-        own = {series: _Baseline.from_parts(parts) for series, parts in by_series.items()}
+        own = {s: _Baseline.from_parts(parts, least) for s, parts in by_series.items()}
         shared = _Baseline(
             sum(b.count for b in own.values()),
             sum((b.total for b in own.values()), Fraction(0)),
             sum((b.squares for b in own.values()), Fraction(0)),
+            least,
         )
         return cls(shared, own)
 
@@ -675,6 +743,77 @@ class _SeriesBaselines:
 
     def kind(self, series: str) -> str:
         return "device" if self.of(series) is not self.shared else "shared"
+
+    def judge(self, series: str, recent: Sequence[Fraction], threshold: float) -> _Judgement:
+        """``series`` by its newest samples (``recent``, newest first), for firing and for
+        recovery alike. Two in a row have to be anomalous: of a hundred healthy devices,
+        one has a single sample three deviations off in every third round. An anomaly is
+        measured by :data:`ANOMALY_OTHERS_MIN` samples at least."""
+        baseline = self.of(series)
+        if baseline.count < 3:
+            return _Judgement(None)
+        if baseline is self.shared and len(self.own) > 1:
+            found = self._among_others(recent, threshold)
+        else:
+            found = self._among_its_own(baseline, recent, threshold)
+        few = found.anomalous and found.others < ANOMALY_OTHERS_MIN
+        return _Judgement(None) if few else found
+
+    def left_its_level_lately(self, series: str, recent: Sequence[Fraction]) -> bool:
+        """Whether ``series`` still has a reading near the level it had, among its newest
+        (``recent``): without one its change has lasted, and it has a level of its own."""
+        baseline = self.of(series)
+        if baseline.count < 3:
+            return False
+        mean, _variance = baseline.judged(recent[0])
+        return self._nearer(mean, recent) > 0
+
+    @staticmethod
+    def _nearer(mean: Fraction, recent: Sequence[Fraction]) -> int:
+        """How many of the samples before the newest two are less than half as far from
+        ``mean`` as the newest: near the level before it."""
+        return sum(2 * abs(value - mean) < abs(recent[0] - mean) for value in recent[2:])
+
+    @staticmethod
+    def _among_its_own(
+        baseline: _Baseline, recent: Sequence[Fraction], threshold: float
+    ) -> _Judgement:
+        """Samples of one series: those off in a row are judged against the window without
+        any of them. With one in the baseline of the other, the deviation cannot pass
+        about the root of the number of samples however far the device jumped: a
+        threshold of 6 never fired over 36 samples, nor did 3 over 8. A run is at most a
+        quarter of the samples: what is left of a small window is no measure of more. Of
+        three samples, two taken out leave one, no baseline: each is judged against the
+        two others."""
+        longest = max(2, min(ANOMALY_RUN_MAX, baseline.count // 4))
+        for length in range(2, min(longest, len(recent)) + 1):
+            run, others = recent[:length], baseline.count - length
+            apart = run if others >= 2 else ()
+            if any(baseline.normal(value, threshold, apart) for value in run):
+                continue
+            if others < 2:
+                return _Judgement(None)
+            return _Judgement(True, *baseline.judged(*run), others)
+        return _Judgement(False)
+
+    def _among_others(self, recent: Sequence[Fraction], threshold: float) -> _Judgement:
+        """A series with too few samples of its own, among those of every series. Its own
+        stay in the baseline, but for the one judged: at a small site they are all there
+        is to say that a device's level is ordinary. So with few devices no jump reaches
+        a large threshold (6, among four) before the device has a baseline of its own.
+
+        And it has to have changed: of its samples before those two (of its newest
+        :data:`ANOMALY_RUN_MAX`), half or more were less than half as far from the mean. A
+        device that has read so since its first sample has a level of its own, or was
+        always offline; it was an anomaly for as long as it had no baseline. A window of
+        one or two samples a device shows no change, and raises nothing."""
+        if any(self.shared.normal(value, threshold) for value in recent[:2]):
+            return _Judgement(False)
+        mean, variance = self.shared.judged(recent[0])
+        earlier = len(recent[2:])
+        if not earlier or 2 * self._nearer(mean, recent) < earlier:
+            return _Judgement(None)
+        return _Judgement(True, mean, variance, self.shared.count - 1)
 
 
 #: A double as IEEE 754 binary64 stores it: a sign bit, an 11-bit exponent field
@@ -1087,6 +1226,10 @@ class AlertRuleService:
         # where the check knows it (an anomaly's series): each series recovers past its
         # own (gate 11, High 2).
         self._breach_at: dict[str, dict[str, float]] = {}
+        # Per fingerprint, the recorded series the running check found to hold an alert
+        # open still, read or not: those alerts keep them (_record_breaches), and are not
+        # clear when another one of the fingerprint is (_mark_clear).
+        self._breach_held: dict[str, set[str]] = {}
         # What the running check saw breach, kept until its savepoint commits: a check
         # (or its writes) that fails has them recorded by the pass once it is undone
         # (_take_unsaved_breaches).
@@ -3263,12 +3406,14 @@ class AlertRuleService:
         *,
         only: set[str] | None = None,
         where: Any | None = None,
+        breaching: tuple[str, Any] | None = None,
         now: datetime | None = None,
     ) -> list[Any]:
         """Latest value of every series of ``metric`` in the rule's org and scope (at
-        most 1000 series), or of every series in ``only`` (read in batches: a held breach
-        is never cut off), or of every series matching ``where`` (no cap). A series is
-        :meth:`_series_key`."""
+        most :data:`LATEST_SERIES_READ` series), or of every series in ``only`` (read in
+        batches: a held breach is never cut off), or of every series matching ``where``
+        (no cap), or of every series whose latest value breaches ``breaching`` (operator
+        and threshold; no cap). A series is :meth:`_series_key`."""
         if not metric:
             return []
         from app.models.analytics import MetricDataPoint
@@ -3306,8 +3451,14 @@ class AlertRuleService:
                 .order_by(points.c.series, points.c.time.desc())
             )
 
-        if only is None:
-            batches = [latest().limit(1000) if where is None else latest()]
+        if breaching is not None:
+            # The comparison outside the DISTINCT ON: inside, it would pick the latest
+            # breaching sample of a series that has recovered since.
+            last = latest().subquery()
+            breach = self._breach_sql(last.c.value, *breaching)
+            batches = [select(last).where(breach)] if breach is not None else []
+        elif only is None:
+            batches = [latest().limit(LATEST_SERIES_READ) if where is None else latest()]
         else:
             keys = sorted(only)
             batches = [
@@ -3628,6 +3779,12 @@ class AlertRuleService:
                         if held
                         else []
                     )
+            elif len(series) >= LATEST_SERIES_READ:
+                # The read above may have stopped at its cap: a device past it never
+                # raised an alert (E978).
+                series = await self._latest_metric_series(
+                    logdb_factory, rule, metric, scope_sites, breaching=(operator, threshold)
+                )
             return await self._fire_for_series(rule, metric, operator, threshold, series)
         if duration > 0:
             # The event fallback below sees single events, so it cannot hold a
@@ -4715,16 +4872,67 @@ class AlertRuleService:
             return 3.0
         return deviation if deviation > 0 else 3.0
 
+    async def _slowest_sync(
+        self, rule: AlertRule, metric: str, scope_sites: list[Any] | None
+    ) -> int:
+        """The longest sync interval among the controllers of the rule's devices that
+        report ``metric``, in seconds; 0 without one. A controller synced by hand only
+        has no pace, nor has a metric a sync does not measure (a device's status and
+        clients are recorded every five minutes). A phone system synced once a day has no
+        processor reading: counted, it gave the switches' rule a window of a week."""
+        from app.core.tenancy import tenant_filter
+        from app.models.core import Controller
+        from app.models.devices import RESOURCE_MEASURED_AT, Device
+        from app.tasks.analytics import _RESOURCE_COLUMNS
+
+        column = dict(_RESOURCE_COLUMNS).get(metric)
+        if column is None:
+            return 0
+        measured_at = getattr(Device, RESOURCE_MEASURED_AT[column])
+        kept = timedelta(seconds=ANOMALY_DEFAULT_WINDOW_MAX_SECONDS)
+        slowest = await self.db.scalar(
+            select(func.max(Controller.sync_interval_seconds))
+            .join(Device, Device.controller_id == Controller.id)
+            .where(
+                tenant_filter(Device, self._rule_owner(rule)),
+                Device.alive(),
+                measured_at >= datetime.now(UTC) - kept,
+                Controller.alive(),
+                Controller.is_active.is_(True),
+                Controller.sync_enabled.is_(True),
+                *self._site_in(scope_sites, Device.site_id),
+                *self._device_in(rule, Device.id),
+            )
+        )
+        return int(slowest or 0)
+
     @staticmethod
-    def _anomaly_baseline_seconds(rule: AlertRule) -> int:
+    def _anomaly_baseline_seconds(rule: AlertRule, sync_seconds: int = 0) -> int:
         """An anomaly's baseline window: an explicit window, else a wide one derived
         from the check interval so there are enough samples for a meaningful mean and
-        deviation (one check interval is usually too short); five minutes at least, and
+        deviation (one check interval is usually too short), and wide enough for a device
+        to have a baseline of its own (B13); five minutes at least, and
         at most the longest metric retention a plan keeps. A longer stored window (10**15
         seconds, 1e300) overflowed the date arithmetic, so the rule failed and was tried
         again every minute."""
         conditions = rule.conditions or {}
-        derived = (rule.check_interval_seconds or 300) * 20
+        # A device's processor and memory are read by the sync of its controller: once per
+        # interval (``sync_seconds``, the slowest of the rule's; the floor at least), and a
+        # look later when the sync before took over half a minute.
+        # Twenty check intervals held about ten readings, so every device was judged
+        # against all of them, and a healthy one at a level of its own alerted (E963).
+        # Past the widest window a device has too few readings for a baseline of its own,
+        # and is judged against all of them.
+        a_reading_every = SYNC_LOOK_SECONDS + max(
+            settings.CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, sync_seconds
+        )
+        derived = max(
+            (rule.check_interval_seconds or 300) * 20,
+            min(
+                (ANOMALY_OWN_BASELINE_MIN + ANOMALY_BASELINE_SPARE) * a_reading_every,
+                ANOMALY_DEFAULT_WINDOW_MAX_SECONDS,
+            ),
+        )
         try:
             seconds = int(conditions.get("baseline_window_seconds") or derived)
         except (TypeError, ValueError, OverflowError):
@@ -4784,10 +4992,14 @@ class AlertRuleService:
         Reads ``conditions.metric`` (the metric_name in
         ``analytics.metric_data``) and an optional
         ``conditions.std_dev_threshold`` (default 3.0). Pulls recent
-        samples of that metric from the LogDB over a baseline window,
-        computes the mean + stddev of the baseline, then flags the
-        latest sample when it deviates by more than
-        ``std_dev_threshold * stddev`` from the mean.
+        samples of that metric from the LogDB over a baseline window and
+        judges each series (a device's metric) on its own newest samples: flagged
+        when two or more in a row deviate by more than ``std_dev_threshold *
+        stddev`` from the mean of its baseline
+        (:meth:`_SeriesBaselines.judge`). One alert
+        per site, about its most deviating series. Judged on the newest sample
+        of all, only the device that happened to be written last in a batch
+        ever raised one (E963).
 
         Defensive on purpose: missing metric, no samples, fewer than 2
         baseline samples, or a zero-variance baseline all return ``[]``
@@ -4801,8 +5013,6 @@ class AlertRuleService:
             return []
 
         std_dev_threshold = self._anomaly_deviation(conditions)
-        baseline_seconds = self._anomaly_baseline_seconds(rule)
-
         logdb_factory = self._logdb_factory()
         if logdb_factory is None:
             logger.debug("Skipping anomaly rule %s: LogDB not configured", rule.id)
@@ -4812,8 +5022,10 @@ class AlertRuleService:
         from app.models.analytics import MetricDataPoint
 
         now = datetime.now(UTC)
-        cutoff = now - timedelta(seconds=baseline_seconds)
         scope_sites = await self._resolve_scope_site_ids(rule)
+        slowest = await self._slowest_sync(rule, metric, scope_sites)
+        baseline_seconds = self._anomaly_baseline_seconds(rule, slowest)
+        cutoff = now - timedelta(seconds=baseline_seconds)
         field, whole, signed = _float_parts(MetricDataPoint.value)
         points = (
             select(
@@ -4852,8 +5064,7 @@ class AlertRuleService:
             for row in await self._anomaly_alerts(rule)
             if row[0] == self._generate_fingerprint(rule, {"site_id": row[3], "metric": metric})
         ]
-        # The window as sums, its newest sample and the newest sample of each series of
-        # the sites judged, from one snapshot.
+        # The window as sums and the newest sample of each series, from one snapshot.
         async with _one_snapshot(logdb_factory) as snapshot, snapshot() as logdb:
             # Per series and exponent field (at most 2,046 rows a series), the samples
             # and the integer sums of their significands and squares (G11-13): each
@@ -4869,27 +5080,38 @@ class AlertRuleService:
                     ).group_by(points.c.series, points.c.exponent_field)
                 )
             ).all()
-            newest = (
-                await logdb.execute(
-                    select(points.c.value, points.c.site_id, points.c.series, points.c.time)
-                    # The series breaks a tie in time, so a plan cannot pick another.
-                    .order_by(points.c.time.desc(), points.c.series.desc())
-                    .limit(1)
-                )
-            ).first()
-            if not parts or newest is None:
+            if not parts:
                 logger.debug("Anomaly rule %s: no samples for metric %s", rule.id, metric)
                 return []
-            sites = {site_id for _f, _s, _l, site_id, _b, _j in alerts} | {newest.site_id}
-            newest_of = await self._newest_of_series(logdb, points, sites)
-        baselines = _SeriesBaselines.from_parts(parts)
+            newest_of, recent = await self._newest_of_series(logdb, points)
+        baselines = _SeriesBaselines.from_parts(
+            parts, ANOMALY_LEAST_SPREAD if metric in _WHOLE_UNIT_METRICS else 0
+        )
+        # The oldest reading that is news (:data:`ANOMALY_READING_MAX_AGE_SECONDS`); the
+        # newest of all always is.
+        oldest = min(
+            max(at for _value, _site, at in newest_of.values()),
+            now
+            - timedelta(
+                seconds=(rule.check_interval_seconds or 300) + ANOMALY_READING_MAX_AGE_SECONDS
+            ),
+        )
 
         # Every series' newest sample was read (no cap: G11-3, High 3, a series
         # past one left a firing with part of its breaches). Judged before the returns
         # below: an anomaly back at a constant value has a flat baseline once its
         # anomalous reading leaves the window, and is judged clear then;
         # firing stays as it was.
-        await self._see_clear_anomalies(rule, alerts, newest_of, baselines, std_dev_threshold)
+        off_at = await self._see_clear_anomalies(
+            rule,
+            alerts,
+            newest_of,
+            baselines,
+            std_dev_threshold,
+            recent=recent,
+            oldest=oldest,
+            pace=timedelta(seconds=slowest),
+        )
 
         if baselines.shared.count < 3:
             # Need at least 2 baseline points + 1 candidate for a
@@ -4899,108 +5121,202 @@ class AlertRuleService:
             )
             return []
 
-        # The newest sample of all is the candidate; every other one is the baseline.
-        latest = Fraction(newest.value)
-        latest_site_id = newest.site_id
-        latest_series = str(newest.series)
-        baseline = baselines.of(latest_series)
-        exact_mean, variance = baseline.without(latest)
-        if variance == 0:
-            # Flat baseline — no variance, so z-score is undefined. Don't
-            # fire (avoids dividing by zero and spurious alerts on
-            # constant metrics).
-            logger.debug("Anomaly rule %s: zero-variance baseline", rule.id)
+        fresh = await self._new_anomalies(rule, metric, off_at, newest_of, oldest)
+        if not fresh:
             return []
-        if baseline.normal(latest, std_dev_threshold):
-            return []
-        mean = float(exact_mean)
-        # In decimal: a variance of 1e-400 is no float, and its root divided by zero.
-        with localcontext() as exact:
-            exact.prec = 40
-            spread = (Decimal(variance.numerator) / Decimal(variance.denominator)).sqrt()
-            off = abs(latest - exact_mean)
-            z = Decimal(off.numerator) / Decimal(off.denominator) / spread
-            # Each a finite float: infinity cannot be stored (G11-3, Medium 3).
-            stddev = float(min(spread, Decimal(sys.float_info.max)))
-            z_score = float(min(z, Decimal(sys.float_info.max)))
-        subject = self._generate_fingerprint(rule, {"site_id": latest_site_id, "metric": metric})
-        self._saw_breach(subject, latest_series, newest.time)
-        # Every series of the site whose newest sample is anomalous, not only the one
-        # that supplied the newest sample of all.
-        breaching = {latest_series} | {
-            series
-            for series, (value, site_id, _at) in newest_of.items()
-            if site_id == latest_site_id
-            and not baselines.of(series).normal(value, std_dev_threshold)
-        }
-        # The newest sample of each series of the site this check read: what firing
-        # judged (G11-7).
-        judged = {
-            series: at.timestamp()
-            for series, (_value, site_id, at) in newest_of.items()
-            if site_id == latest_site_id
-        }
+        names = await self._series_devices(rule, [s for site in fresh for s in off_at[site]])
+        # The newest sample of each series of a site this check read: what firing judged
+        # (G11-7).
+        judged: dict[Any, dict[str, float]] = {site_id: {} for site_id in fresh}
+        for series, (_value, site_id, at) in newest_of.items():
+            if site_id in judged:
+                judged[site_id][series] = at.timestamp()
 
         fired: list[Alert] = []
-        alert = await self._fire_alert(
-            rule,
-            {
-                "site_id": latest_site_id,
-                "metric": metric,
-                "breach_series": sorted(breaching),
-                "judged_at": judged,
-                "message": (
-                    f"{metric} = {float(latest):.4g} is anomalous "
-                    f"(z={z_score:.2f} > {std_dev_threshold}, "
-                    f"{baselines.kind(latest_series)} baseline mean={mean:.4g}, "
-                    f"stddev={stddev:.4g})"
-                ),
-                "details": {
+        for site_id in sorted(fresh, key=str):
+            subject = self._generate_fingerprint(rule, {"site_id": site_id, "metric": metric})
+            # The site's most deviating series is the one its alert is about (a constant
+            # metric that changed is the furthest there is); the name breaks a tie, so a
+            # plan cannot pick another.
+            most = (False, Fraction(-1), "")
+            for series in fresh[site_id]:
+                value, _site, at = newest_of[series]
+                self._saw_breach(subject, series, at)
+                found = baselines.judge(series, recent[series], std_dev_threshold)
+                off_by = (value - found.mean) ** 2 / (found.variance or 1)
+                most = max(most, (found.variance == 0, off_by, series))
+            worst = most[2]
+            latest = newest_of[worst][0]
+            _anomalous, exact_mean, variance, others = baselines.judge(
+                worst, recent[worst], std_dev_threshold
+            )
+            mean = float(exact_mean)
+            stddev = 0.0
+            scored: dict[str, float] = {}
+            against = f"constant at {mean:.4g} before, {baselines.kind(worst)} baseline"
+            if variance:
+                # In decimal: a variance of 1e-400 is no float, and its root divided by zero.
+                with localcontext() as exact:
+                    exact.prec = 40
+                    spread = (Decimal(variance.numerator) / Decimal(variance.denominator)).sqrt()
+                    off = abs(latest - exact_mean)
+                    z = Decimal(off.numerator) / Decimal(off.denominator) / spread
+                    # Each a finite float: infinity cannot be stored (G11-3, Medium 3).
+                    stddev = float(min(spread, Decimal(sys.float_info.max)))
+                    z_score = float(min(z, Decimal(sys.float_info.max)))
+                scored = {"z_score": z_score}
+                against = (
+                    f"z={z_score:.2f} > {std_dev_threshold}, "
+                    f"{baselines.kind(worst)} baseline mean={mean:.4g}, stddev={stddev:.4g}"
+                )
+            off_names = sorted({names[s] for s in off_at[site_id] if s in names})
+            alert = await self._fire_alert(
+                rule,
+                {
+                    "site_id": site_id,
                     "metric": metric,
-                    "value": float(latest),
-                    "z_score": z_score,
-                    "std_dev_threshold": std_dev_threshold,
-                    "baseline_mean": mean,
-                    "baseline_stddev": stddev,
-                    "baseline_samples": baseline.count - 1,
-                    "baseline_window_seconds": baseline_seconds,
+                    # Every series of the site whose newest sample is anomalous, not only
+                    # the one the alert is about.
+                    "breach_series": sorted(off_at[site_id]),
+                    "judged_at": judged[site_id],
+                    "message": (
+                        f"{f'{names[worst]}: ' if worst in names else ''}"
+                        f"{metric} = {float(latest):.4g} is anomalous ({against})"
+                    ),
+                    "details": {
+                        **({"device": names[worst]} if worst in names else {}),
+                        "devices": off_names[:ANOMALY_DEVICES_NAMED],
+                        "metric": metric,
+                        "value": float(latest),
+                        **scored,
+                        "std_dev_threshold": std_dev_threshold,
+                        "baseline_mean": mean,
+                        "baseline_stddev": stddev,
+                        "baseline_samples": others,
+                        "baseline_window_seconds": baseline_seconds,
+                    },
                 },
-            },
-        )
-        if alert:
-            fired.append(alert)
+            )
+            if alert:
+                # Counted on the site's open alert, a second device's anomaly named
+                # nothing: only the count went up.
+                told = [str(name) for name in (alert.details or {}).get("devices") or []]
+                more = [name for name in off_names if name not in told]
+                if more and len(told) < ANOMALY_DEVICES_NAMED:
+                    listed = [*told, *more][:ANOMALY_DEVICES_NAMED]
+                    alert.details = {**(alert.details or {}), "devices": listed}
+                fired.append(alert)
 
         return fired
 
+    async def _series_devices(self, rule: AlertRule, series: list[str]) -> dict[str, str]:
+        """The names of the devices of ``series`` (:meth:`_series_key`), by series; none
+        for one that is a site's or whose device is deleted."""
+        from app.core.tenancy import tenant_filter
+        from app.models.devices import Device
+
+        device_of = {name: name.split("|", 1)[0] for name in series}
+        ids = {UUID(device) for device in device_of.values() if device}
+        if not ids:
+            return {}
+        rows = await self.db.execute(
+            select(Device.id, Device.name).where(
+                self._any_of(Device.id, ids, PG_UUID(as_uuid=True)),
+                tenant_filter(Device, self._rule_owner(rule)),
+                Device.alive(),
+            )
+        )
+        name_of = {str(device_id): name for device_id, name in rows}
+        return {s: name_of[device] for s, device in device_of.items() if device in name_of}
+
+    async def _new_anomalies(
+        self,
+        rule: AlertRule,
+        metric: str,
+        off_at: dict[Any, list[str]],
+        newest_of: dict[str, tuple[Fraction, Any, datetime]],
+        oldest: datetime,
+    ) -> dict[Any, list[str]]:
+        """Of each site's anomalous series (``off_at``, none read before ``oldest``),
+        those with a reading newer than what the site's earlier
+        alerts of this rule judged of that series, whatever their status. One reading is
+        one occurrence: checked again while the device sends no other, it raised a new
+        alert after the first was resolved by hand or the dedupe window had passed."""
+        sites = {
+            self._generate_fingerprint(rule, {"site_id": site_id, "metric": metric}): site_id
+            for site_id in off_at
+        }
+        if not sites:
+            return {}
+        # An alert last seen before the oldest of these readings judged none of them. One
+        # that does not say what it judged was fired before that was recorded: it judged
+        # what there was when it was last seen.
+        earlier = await self.db.execute(
+            select(
+                Alert.fingerprint, Alert.last_occurrence_at, Alert.extra_metadata[JUDGED_AT_KEY]
+            ).where(
+                Alert.rule_id == rule.id,
+                self._any_of(Alert.fingerprint, sites, Text),
+                Alert.last_occurrence_at >= oldest,
+            )
+        )
+        judged: dict[Any, dict[str, float]] = {}
+        seen: dict[Any, float] = {}
+        for fingerprint, last_seen, recorded in earlier:
+            site_id = sites[fingerprint]
+            if not isinstance(recorded, dict):
+                seen[site_id] = max(seen.get(site_id, 0.0), last_seen.timestamp())
+                continue
+            times = judged.setdefault(site_id, {})
+            for series, stamp in _series_times(recorded).items():
+                times[series] = max(times.get(series, stamp), stamp)
+        fresh = {
+            site_id: [
+                series
+                for series in off_at[site_id]
+                if newest_of[series][2].timestamp()
+                > max(seen.get(site_id, -math.inf), judged.get(site_id, {}).get(series, -math.inf))
+            ]
+            for site_id in sites.values()
+        }
+        return {site_id: anomalous for site_id, anomalous in fresh.items() if anomalous}
+
     async def _newest_of_series(
-        self, logdb: Any, points: Any, sites: set[Any]
-    ) -> dict[str, tuple[Fraction, Any, datetime]]:
-        """The newest sample (exact value, site, time) of every series of ``sites`` in
-        the window ``points`` reads, :data:`ANOMALY_SERIES_PAGE` series at a time."""
-        known = [site_id for site_id in sites if site_id is not None]
-        # One array parameter: an IN list is one a value, and asyncpg takes 32,767.
-        at_sites = [self._any_of(points.c.site_id, known, PG_UUID(as_uuid=True))] if known else []
-        if None in sites:
-            at_sites.append(points.c.site_id.is_(None))
+        self, logdb: Any, points: Any
+    ) -> tuple[dict[str, tuple[Fraction, Any, datetime]], dict[str, list[Fraction]]]:
+        """The newest sample (exact value, site, time) of every series in the window
+        ``points`` reads, :data:`ANOMALY_SERIES_PAGE` series at a time, and the values of
+        its newest :data:`ANOMALY_RUN_MAX`, newest first."""
         newest_of: dict[str, tuple[Fraction, Any, datetime]] = {}
+        recent: dict[str, list[Fraction]] = {}
         after: Any = None
+        earlier = [
+            func.lag(points.c.value, back).over(
+                partition_by=points.c.series, order_by=points.c.time
+            )
+            for back in range(1, ANOMALY_RUN_MAX)
+        ]
         while True:
             page = (
                 await logdb.execute(
-                    select(points.c.series, points.c.value, points.c.site_id, points.c.time)
-                    .where(
-                        or_(*at_sites),
-                        *([points.c.series > after] if after is not None else []),
+                    select(
+                        points.c.series,
+                        points.c.value,
+                        points.c.site_id,
+                        points.c.time,
+                        *earlier,
                     )
+                    .where(*([points.c.series > after] if after is not None else []))
                     .distinct(points.c.series)
                     .order_by(points.c.series, points.c.time.desc())
                     .limit(ANOMALY_SERIES_PAGE)
                 )
             ).all()
-            for series, value, site_id, at in page:
+            for series, value, site_id, at, *others in page:
                 newest_of[str(series)] = (Fraction(value), site_id, at)
+                recent[str(series)] = [Fraction(v) for v in (value, *others) if v is not None]
             if len(page) < ANOMALY_SERIES_PAGE:
-                return newest_of
+                return newest_of, recent
             after = page[-1][0]
 
     async def _anomaly_alerts(self, rule: AlertRule) -> list[Any]:
@@ -5035,7 +5351,7 @@ class AlertRuleService:
         resolve its alert)."""
         now = datetime.now(UTC)
         rule_id = rule.id
-        self._unsaved_breaches = ({}, {})
+        self._unsaved_breaches, self._breach_held = ({}, {}), {}
         self._pattern_owed_kept = None
 
         try:
@@ -5187,12 +5503,21 @@ class AlertRuleService:
         for path, fingerprint in sorted(seen):
             if fingerprint not in breached:
                 by_path.setdefault(path, []).append(fingerprint)
+        # Two open alerts of one site and metric can record different series: the one whose
+        # device recovered is clear, and the other goes on (a series is of one site).
+        recovered = [self._series_recorded()]
+        held: set[str] = set()
+        for fingerprint in by_path.get(_BY_SERIES, []):
+            held |= self._breach_held.get(fingerprint, set())
+        if held:
+            series = Alert.extra_metadata[BREACH_SERIES_KEY]
+            recovered.append(~series.has_any(literal(sorted(held), ARRAY(Text))))
         # Each path marks only the alerts it judges: an event-born and a metric-born
         # alert can share a fingerprint, and one path's evidence marked both
         # (G11-11).
         born = {
             _BY_EVENTS: self._event_born(),
-            _BY_SERIES: [self._series_recorded()],
+            _BY_SERIES: recovered,
             _BY_WINDOW: [],
         }
         for path, fingerprints in by_path.items():
@@ -5232,7 +5557,9 @@ class AlertRuleService:
         alert records, on an alert born with them only (one fired without them has an
         unknown history). Also after a check that
         failed part way: the series it saw breach before failing must still recover
-        (High 5)."""
+        (High 5). A series that did not breach now and holds an alert open stays with the
+        alerts that record it: written to another device's, it kept that one open after
+        its own device had recovered."""
         if not breached:
             return
         known = await self._breach_records(rule_id)
@@ -5242,16 +5569,6 @@ class AlertRuleService:
             times = dict(known_times)
             for name, stamp in ((breach_at or {}).get(fingerprint) or {}).items():
                 times[name] = max(times.get(name, stamp), stamp)
-            series = self._kept_series(
-                rule_id, names | breached[fingerprint], breached[fingerprint], times, last, now
-            )
-            recorded: dict[str, Any] = {BREACH_SERIES_KEY: series}
-            if times:
-                # Only the kept series' times: the times grew with the series.
-                kept = set(series)
-                recorded[BREACH_AT_KEY] = {
-                    name: stamp for name, stamp in times.items() if name in kept
-                }
             where = [
                 Alert.rule_id == rule_id,
                 Alert.fingerprint == fingerprint,
@@ -5266,16 +5583,51 @@ class AlertRuleService:
                 .values(extra_metadata=unmark)
                 .execution_options(synchronize_session=False)
             )
-            await self.db.execute(
-                update(Alert)
-                .where(*where, self._series_recorded())
-                .values(
-                    extra_metadata=_with_metadata(literal(recorded, PG_JSONB)).op(
-                        "-", return_type=PG_JSONB
-                    )(literal(CLEAR_SEEN_KEY, Text))
+            where.append(self._series_recorded())
+            held = self._breach_held.get(fingerprint, set()) - breached[fingerprint]
+            for own, alerts in (await self._alerts_by_held(where, held)).items():
+                series = self._kept_series(
+                    rule_id,
+                    (names - held) | own | breached[fingerprint],
+                    breached[fingerprint],
+                    times,
+                    last,
+                    now,
+                    held=own,
                 )
-                .execution_options(synchronize_session=False)
-            )
+                recorded: dict[str, Any] = {BREACH_SERIES_KEY: series}
+                if times:
+                    # Only the kept series' times: the times grew with the series.
+                    kept = set(series)
+                    recorded[BREACH_AT_KEY] = {
+                        name: stamp for name, stamp in times.items() if name in kept
+                    }
+                await self.db.execute(
+                    update(Alert)
+                    .where(*where, *alerts)
+                    .values(
+                        extra_metadata=_with_metadata(literal(recorded, PG_JSONB)).op(
+                            "-", return_type=PG_JSONB
+                        )(literal(CLEAR_SEEN_KEY, Text))
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+
+    async def _alerts_by_held(
+        self, where: list[Any], held: set[str]
+    ) -> dict[frozenset[str], list[Any]]:
+        """The open alerts matching ``where``, by which of the ``held`` series each
+        records: the condition that finds them."""
+        if not held:
+            return {frozenset(): []}
+        rows = await self.db.execute(
+            select(Alert.id, Alert.extra_metadata[BREACH_SERIES_KEY]).where(*where)
+        )
+        found: dict[frozenset[str], list[UUID]] = {}
+        for alert_id, series in rows.all():
+            found.setdefault(frozenset(held.intersection(map(str, series))), []).append(alert_id)
+        by_id = PG_UUID(as_uuid=True)
+        return {own: [self._any_of(Alert.id, ids, by_id)] for own, ids in found.items()}
 
     @staticmethod
     def _kept_series(
@@ -5285,14 +5637,18 @@ class AlertRuleService:
         times: dict[str, float],
         last_occurrence: datetime | None,
         now: datetime,
+        *,
+        held: Set[str],
     ) -> list[str]:
         """The series an alert goes on recording: those seen breaching within
-        :data:`BREACH_SERIES_STALE_SECONDS` and the ones this check saw breach, at most
+        :data:`BREACH_SERIES_STALE_SECONDS`, the ones this check saw breach and those it
+        found to hold the alert open (``held``: a device synced once a day was dropped
+        just before its next reading when another one breached, E1076), at most
         :data:`BREACH_SERIES_KEPT` of them, the most recently breached first (the
         record grew with every series that ever breached: row 51). None is dropped as
         stale where none would be left: the subject is then still breaching or gone,
         and its alert keeps what it recorded. What is dropped is logged, as counts."""
-        stale = _stale_series(series - breached_now, times, last_occurrence, now)
+        stale = _stale_series(series - breached_now - held, times, last_occurrence, now)
         if stale == series:
             stale = set()
         live = series - stale
@@ -5430,7 +5786,11 @@ class AlertRuleService:
         newest_of: dict[str, tuple[Fraction, Any, datetime]],
         baselines: _SeriesBaselines,
         threshold: float,
-    ) -> None:
+        *,
+        recent: dict[str, list[Fraction]] | None = None,
+        oldest: datetime | None = None,
+        pace: timedelta = timedelta(0),
+    ) -> dict[Any, list[str]]:
         """Per series, each open alert of its site: a series whose newest sample, newer
         than the alert's last occurrence, is anomalous against the other samples of the
         window is a breach of the alert (its earlier clear mark goes, and the series
@@ -5440,17 +5800,52 @@ class AlertRuleService:
         is not anomalous. Another device of its site reading normal, or the sample that
         breached judged again as the baseline moves, is no evidence; an alert without
         its series recorded (fired before they were) is not judged: it resolves by
-        hand."""
+        hand.
+
+        Anomalous is one judgement, for firing and for recovery:
+        :meth:`_SeriesBaselines.judge` of the series' newest samples (``recent``).
+
+        A series that stopped reporting (newest sample before ``oldest``) and was not
+        normal is one no longer read: it holds its own alert for a day
+        (:data:`BREACH_SERIES_STALE_SECONDS`), not until its samples leave the window, a
+        week for a slow controller's. The day counts from that sample, when it is newer
+        than the last one judged a breach: one off for most of the window is neither
+        anomalous nor normal, and its alert was gone while it still read off (E1076).
+        That holds while a reading near its old level is among its newest
+        (:meth:`_SeriesBaselines.left_its_level_lately`). Without one the change is a
+        lasting one, and the day counts from the last breach: from each new reading, the
+        alert of a device with a new level never closed. Once its day is over, a newer
+        reading of its own is the evidence: alone at its site, no other device can give
+        it. ``pace``: the slowest sync
+        interval, on top of the day: the next sample of a device synced once a day comes
+        just after it.
+
+        Returns the anomalous series of each site, so firing judges none again; without
+        those that stopped: one such held the alert of another device of its site open."""
 
         # Each series judged once, and an alert looks only at its own site's anomalous
         # ones (G11-3, Medium 2: every series for every alert, a million
         # comparisons for a thousand of each).
-        verdicts: dict[str, bool] = {}
+        verdicts: dict[str, bool | None] = {}
+
+        def newest(series: str) -> list[Fraction]:
+            return (recent or {}).get(series) or [newest_of[series][0]]
+
+        def anomalous_now(series: str) -> bool | None:
+            if series not in verdicts:
+                verdicts[series] = baselines.judge(series, newest(series), threshold).anomalous
+            return verdicts[series]
 
         def normal(series: str) -> bool:
-            if series not in verdicts:
-                verdicts[series] = baselines.of(series).normal(newest_of[series][0], threshold)
-            return verdicts[series]
+            return anomalous_now(series) is False
+
+        def stopped(series: str) -> bool:
+            return oldest is not None and newest_of[series][2] < oldest and not normal(series)
+
+        def has_a_new_level(series: str) -> bool:
+            return anomalous_now(series) is None and not baselines.left_its_level_lately(
+                series, newest(series)
+            )
 
         off_at: dict[Any, list[str]] = {}
         # Per site, the newest sample of a series judged normal: the evidence of an
@@ -5458,7 +5853,8 @@ class AlertRuleService:
         normal_at: dict[Any, datetime] = {}
         for series, (_value, at_site, sampled) in newest_of.items():
             if not normal(series):
-                off_at.setdefault(at_site, []).append(series)
+                if anomalous_now(series) and not stopped(series):
+                    off_at.setdefault(at_site, []).append(series)
             elif at_site not in normal_at or sampled > normal_at[at_site]:
                 normal_at[at_site] = sampled
         now = datetime.now(UTC)
@@ -5494,26 +5890,39 @@ class AlertRuleService:
             ]
             for series in anomalous:
                 self._saw_breach(fingerprint, series, newest_of[series][2])
-            # A recorded series with no sample in the window that has not breached for a
-            # day no longer holds the alert open (row 51); where none is left, a newer
-            # normal sample of another series of its site is the evidence.
-            unread = {series for series in wanted if series not in newest_of}
-            live = wanted - _stale_series(unread, times, last_seen, now)
+            # A recorded series with no sample in the window, or stopped and not normal, or
+            # at a new level, that has not breached for a day no longer holds the alert open
+            # (row 51); where none is left, a newer normal sample of another series of its
+            # site is the evidence, or one of a recorded series at its new level. Two samples
+            # show no level yet.
+            settled = {s for s in wanted if s in newest_of and has_a_new_level(s)}
+            off = {s for s in wanted if s in newest_of and stopped(s)} - settled
+            off_until = dict(times)
+            for series in off:
+                breached_at = _breached_at(series, times, last_seen)
+                read_at = newest_of[series][2].timestamp()
+                off_until[series] = max(breached_at or read_at, read_at)
+            unread = (wanted - newest_of.keys()) | settled | off
+            live = wanted - _stale_series(unread, off_until, last_seen, now - pace)
+            holding = {
+                series
+                for series in live
+                if series not in newest_of
+                or newest_of[series][2] <= since(series)
+                or not normal(series)
+            }
+            self._breach_held.setdefault(fingerprint, set()).update(holding)
+            evidence = [newest_of[s][2] for s in settled if len(newest(s)) > 2]
+            if site_id in normal_at:
+                evidence.append(normal_at[site_id])
             if (
                 wanted
                 and not anomalous
-                and (
-                    all(
-                        series in newest_of
-                        and newest_of[series][2] > since(series)
-                        and normal(series)
-                        for series in live
-                    )
-                    if live
-                    else site_id in normal_at and normal_at[site_id] > last_seen
-                )
+                and not holding
+                and (live or any(sampled > last_seen for sampled in evidence))
             ):
                 self._clear_seen.add((_BY_SERIES, fingerprint))
+        return off_at
 
     async def _see_pattern_window(
         self,
@@ -5977,6 +6386,10 @@ class AlertRuleService:
             Alert.rule_id == rule.id,
             Alert.status.in_([AlertStatus.FIRING, AlertStatus.ACKNOWLEDGED]),
             Alert.last_occurrence_at < cutoff,
+            # Time does not settle what only a person can say is dealt with: the next change
+            # that is refused for it opened the alert again, and each pass announced its end
+            # again (E1012).
+            ~Alert.extra_metadata.has_key(UNRECORDED_CHANGE_KEY),
         ]
         if rule.rule_type in CHECKED_RULE_TYPES:
             # A checked rule's alert resolves on evidence about it: a check saw its

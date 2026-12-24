@@ -28,6 +28,10 @@ class AITool:
     handler: Callable[..., Any]  # async (user, db, **kwargs) -> dict
     permission: str | None = None  # FreeSDN permission required to execute
     module: str | None = None  # The module it reads; refused while that one is disabled
+    # The grant level its handler needs at a site. None: what the request needs, and a chat
+    # is a POST, so a write. A tool that only reads says "read" (E1211).
+    site_need: str | None = None
+    org_admin: bool = False  # Its page is for organization admins only (E1212)
 
 
 async def total_rows(db: AsyncSession, query: Select[Any], shown: int, limit: int) -> int:

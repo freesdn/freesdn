@@ -25,6 +25,11 @@ A MikroTik edit is a RouterOS PATCH of the fields that changed. Checked on Route
 So an edit of the features below that empties any other field is refused when it is
 staged (nothing stored) and again when it is applied (a change staged before this
 check). The pages send only the fields they changed and say the same before staging.
+
+A key that is no property's name is refused for every MikroTik feature, at the same two
+points (``refuse_odd_names``): ``!name``, one with a space, and what tells RouterOS which
+rows a request is for (``numbers``, ``.id``). So is a WireGuard port that RouterOS would
+store as another one (``refuse_other_ports``).
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import HTTPException
+
+from app.adapters.wireguard_link import is_port
 
 # Feature -> what the operator calls it, for the message.
 NO_CLEAR_FEATURES: dict[str, str] = {
@@ -56,6 +63,84 @@ CLEARABLE: dict[str, frozenset[str]] = {
     # An empty protocol list switches discovery off (RouterOS shows protocol "").
     "mikrotik.system.neighbor.settings": frozenset({"protocol"}),
 }
+
+
+def refuse_odd_names(feature: str, payload: dict[str, Any], *, staged: bool) -> None:
+    """Refuse a MikroTik change with a key that is no property's name (400).
+
+    RouterOS reads ``"!name": ""`` as "clear ``name``". What a change could cut off is
+    judged by the plain names, so a cleared match, gateway or peer address went to the
+    router without a question; beside a value for ``name`` the value wins, and for some
+    names RouterOS answers 200 and does nothing. An empty value says "clear it" already,
+    and no property's name holds a space.
+
+    ``numbers`` names the rows a ``set`` is for, and beside it RouterOS ignores ``.id``: the
+    change went to another rule than the one that was checked and asked about (RouterOS
+    7.25.3, lab CHR, E844). A name with a dot in front (``.id``, ``.proplist``, ``.query``) is
+    no property either.
+    """
+    if not feature.startswith("mikrotik."):
+        return
+    odd = sorted(k for k in payload if k.startswith("!") or any(c.isspace() for c in k))
+    rows = sorted(k for k in payload if k.startswith(".") or k.lower() == "numbers")
+    if not odd and not rows:
+        return
+    named = ", ".join(repr(key[:64]) for key in (odd or rows)[:5])
+    if odd:
+        again = "with the plain names"
+        why = (
+            f"RouterOS has no property named {named}: a name has no ! in front and no space "
+            "in it. To clear a property, send its name with an empty value"
+        )
+    else:
+        again = "without it"
+        why = (
+            f"{named} is no property: it tells RouterOS which rows a request is for, and a "
+            "change names its row by its target"
+        )
+    advice = (
+        "nothing was staged"
+        if staged
+        else f"nothing was written: discard this change and stage it again {again}"
+    )
+    raise HTTPException(400, detail=f"{why}; {advice}")
+
+
+#: The two ports RouterOS does not check.
+_WIREGUARD_PORTS = {
+    "mikrotik.vpn.wireguard.interface": "listen-port",
+    "mikrotik.vpn.wireguard.peer": "endpoint-port",
+}
+
+
+def refuse_other_ports(feature: str, payload: dict[str, Any], *, staged: bool) -> None:
+    """Refuse a WireGuard port that is none (400).
+
+    RouterOS takes a number above 65535 there modulo 65536 and answers 200: 99999 was stored
+    as 34463, and the change said applied. A listen port of 0 becomes a random one. For an
+    endpoint, 0 is how RouterOS says that there is no port, and it is stored as sent. The
+    firewall, IPsec, RADIUS and walled garden menus refuse a port out of range themselves
+    (7.25.3, lab CHR, E870). An empty value is left to the router.
+    """
+    name = _WIREGUARD_PORTS.get(feature, "")
+    value = payload.get(name)
+    if value is None or value == "" or is_port(value):
+        return
+    none = name == "endpoint-port"
+    if none and str(value) == "0":
+        return
+    advice = (
+        "nothing was staged"
+        if staged
+        else "nothing was written: discard this change and stage it again with a valid port"
+    )
+    raise HTTPException(
+        400,
+        detail=(
+            f"{name} must be a port from 1 to 65535{', or 0 for none' if none else ''}, not "
+            f"{str(value)[:32]!r}; {advice}"
+        ),
+    )
 
 
 def clearable(feature: str) -> frozenset[str]:

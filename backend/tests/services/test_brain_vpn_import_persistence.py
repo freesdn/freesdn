@@ -32,7 +32,7 @@ async def import_fixture(db_session, monkeypatch):
     adapter = SimpleNamespace(get_wireguard_servers=AsyncMock(return_value=SimpleNamespace(
         success=True, data={"servers": [{"uuid": "fixture-wg", "name": "wg0", "listen_port": 51820,
                                          "public_key": "synthetic-public-key"}]},
-    )), close=AsyncMock())
+    )), disconnect=AsyncMock())
     connect = AsyncMock(return_value=adapter)
     monkeypatch.setattr("app.services.brain_vpn._get_adapter_for_controller", connect)
     return BrainVPNService(db_session), org, site, controller, connect
@@ -129,3 +129,35 @@ async def test_an_import_with_a_long_protocol_or_server_name_is_stored(
     )
 
     assert (config.openvpn_protocol, config.vpn_endpoint) == (stored, host)
+
+
+@pytest.mark.parametrize("origin", ["manual", "brain"])
+async def test_a_changed_profile_is_unchecked_after_it_is_imported_again(
+    db_session, import_fixture, origin
+):
+    """It kept the "connected" of the profile that was tested before. The same server read
+    again from the site's gateway keeps its test."""
+    service, org, site, controller, connect = import_fixture
+
+    async def _import(port: int):
+        if origin == "manual":
+            return await service.import_openvpn_config(
+                site.id, org.id, CONFIG.replace("1194", str(port))
+            )
+        servers = connect.return_value.get_wireguard_servers.return_value.data["servers"]
+        servers[0]["listen_port"] = port
+        return await service.import_from_brain(
+            controller.id, org.id, VPNType.WIREGUARD, "fixture-wg"
+        )
+
+    config = await _import(51820)
+    config.status, config.last_health_check = "connected", datetime(2026, 12, 1, tzinfo=UTC)
+    await db_session.flush()
+
+    if origin == "brain":
+        assert (await _import(51820)).status == "connected"
+
+    again = await _import(51821)
+
+    assert again.id == config.id
+    assert (again.status, again.last_health_check) == ("not_configured", None)

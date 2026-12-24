@@ -780,3 +780,65 @@ def test_a_second_task_of_the_same_worker_reads_the_events_too():
             assert incident.event_count == expected
     finally:
         asyncio.run(_drop_lab(lab))
+
+
+# ── what a condition reads (E966) ───────────────────────────────────────────
+
+
+async def test_a_condition_reads_into_the_payload(lab):
+    """E966: a condition on "changes.status" was looked up as one key of that name, which
+    no event has, and the rule never fired. The same path works in an automation."""
+    kind = _kind()
+    await _events(lab, kind, 30, changes={"status": "offline"})
+    await _events(lab, kind, 20, changes={"status": "online"})
+    await _rule(lab, {"event_type": kind, "conditions": {"changes.status": "offline"}})
+
+    assert (await _pass(lab))["incidents_created"] == 1
+    (incident,) = await _incidents(lab)
+    assert incident.event_count == 1
+
+
+async def test_a_key_with_a_dot_in_its_name_is_read_first(lab):
+    """E966: a payload key that has the name of the condition whole is the one meant."""
+    kind = _kind()
+    await _events(lab, kind, 30, **{"a.b": 1, "a": {"b": 2}})
+    await _rule(lab, {"event_type": kind, "conditions": {"a.b": 1}}, name="whole")
+    await _rule(lab, {"event_type": kind, "conditions": {"a.b": 2}}, name="path")
+
+    assert (await _pass(lab))["incidents_created"] == 1
+
+
+# ── opened again (E972) ─────────────────────────────────────────────────────
+
+
+async def test_an_incident_opened_again_is_not_resolved_at_once(lab):
+    """E972: an operator opened a resolved incident again, and the next pass resolved it
+    from its old events and wrote over the notes."""
+    kind = _kind()
+    await _events(lab, kind, 30, 20)
+    await _rule(lab, {"event_type": kind, "min_count": 2}, auto_resolve_seconds=1200)
+    await _pass(lab)
+    (incident,) = await _incidents(lab)
+    await _linked_ago(incident, 1300)
+    assert await _resolve(lab) == 1
+
+    async with CelerySessionLocal() as db:
+        await EventCorrelationService(db).update_incident(
+            incident.id, {"status": "investigating", "resolution_notes": "Looking at the uplink"}
+        )
+        await db.commit()
+    assert await _resolve(lab) == 0
+    (stored,) = await _incidents(lab)
+    assert (stored.status, stored.resolution_notes) == ("investigating", "Looking at the uplink")
+
+    # Quiet for as long as the rule says since then: resolved, the notes kept.
+    async with CelerySessionLocal() as db:
+        await db.execute(
+            update(Incident)
+            .where(Incident.id == incident.id)
+            .values(updated_at=datetime.now(UTC) - timedelta(seconds=1300))
+        )
+        await db.commit()
+    assert await _resolve(lab) == 1
+    (stored,) = await _incidents(lab)
+    assert (stored.status, stored.resolution_notes) == ("resolved", "Looking at the uplink")

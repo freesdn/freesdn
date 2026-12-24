@@ -22,7 +22,6 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,6 +44,7 @@ from app.core.user_lifecycle import (
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 from app.models.core import User, UserRole
 from app.models.sso import SSOProtocol, SSOProvider, SSOProviderStatus, SSOSession
+from app.schemas.core import directory_email
 from app.schemas.sso import (
     SSOAuthorizeResponse,
     SSOCallbackResponse,
@@ -82,6 +82,11 @@ _OAUTH_ERROR_CODES = frozenset(
 
 # How long SSO sessions (state) live before expiry
 SSO_SESSION_TTL = timedelta(minutes=10)
+
+# How far the identity provider's clock may be from ours when an id_token is checked. A
+# provider one second ahead issued a token "in the future", and the sign-in failed as if
+# its signature were wrong (E957). An expired token is taken this much longer, no more.
+ID_TOKEN_LEEWAY_SECONDS = 30
 
 # Default access token expiry (seconds)
 ACCESS_TOKEN_TTL_SECONDS = 1800
@@ -903,6 +908,7 @@ class SSOService:
                     ],
                     "audience": provider.oidc_client_id,
                     "options": {"require": required_claims},
+                    "leeway": ID_TOKEN_LEEWAY_SECONDS,
                 }
                 # The configured issuer, else the one the discovery document named
                 # (used only when it matched its own URL): the token's iss is checked.
@@ -1540,10 +1546,15 @@ class SSOService:
         if not isinstance(email, str) or not email:
             raise SSOAuthError("No email claim in IdP response", why="account_without_email")
         try:
-            email = str(TypeAdapter(EmailStr).validate_python(email)).lower()
-        except ValidationError as exc:
+            email = directory_email(email).lower()
+        except ValueError as exc:
             raise SSOAuthError("Invalid email claim in IdP response") from exc
         username = user_attrs.get("username") or email.split("@")[0]
+        # An address that is not this person's own is no username: whoever has it could get
+        # no account here (E959). A directory often names people like that (a user principal
+        # name), so they get the part before the @ and are not refused (E1016).
+        if isinstance(username, str) and "@" in username and username.lower() != email:
+            username = username.split("@")[0].strip() or email.split("@")[0]
         full_name = user_attrs.get("full_name")
         if (
             not isinstance(username, str)
@@ -1679,7 +1690,9 @@ class SSOService:
                         .where(
                             User.id == original_id,
                         )
-                        .with_for_update()
+                        # Not against rows that only refer to the account, such as the
+                        # security event of another sign-in, which holds the audit chain.
+                        .with_for_update(key_share=True)
                         .execution_options(populate_existing=True)
                     )
                 ).scalar_one_or_none()
@@ -1694,7 +1707,7 @@ class SSOService:
                 matches = list(
                     (
                         await self.db.execute(
-                            stmt.with_for_update().execution_options(
+                            stmt.with_for_update(key_share=True).execution_options(
                                 populate_existing=True,
                             )
                         )
@@ -1709,8 +1722,11 @@ class SSOService:
             # Preserve existing security fields, grants, role and email. A
             # changed or absent email must not change which account signs in.
             user.last_login = datetime.now(UTC)
-            if user_attrs.get("full_name"):
-                user.full_name = user_attrs["full_name"]
+            # One that does not fit leaves the stored one. The person is who they were, so it
+            # does not refuse the sign-in; the database did, with a server error (E1082).
+            full_name = user_attrs.get("full_name")
+            if isinstance(full_name, str) and 0 < len(full_name) <= 255:
+                user.full_name = full_name
             await self.db.flush()
             return user
 
@@ -1719,6 +1735,7 @@ class SSOService:
         # Another account may have the name already: j.smith at two companies, or a local
         # account. That is no reason to refuse the person, so the name gets a suffix, as
         # at self-registration. An email is accepted at sign-in too, so it counts as well.
+        # One shorter than a username may be gets it too: the list of users did not open.
         name_taken = await self.db.scalar(
             select(User.id)
             .where(
@@ -1727,8 +1744,8 @@ class SSOService:
             )
             .limit(1)
         )
-        if name_taken is not None:
-            username = f"{username[:93]}_{secrets.token_hex(3)}"
+        if name_taken is not None or len(username) < 3:
+            username = f"{username.split('@')[0][:93]}_{secrets.token_hex(3)}"
 
         role_str = self._map_role(provider, raw_claims)
         # Validate against UserRole enum
@@ -1882,6 +1899,11 @@ class SSOService:
                     access_jti=_acc.get("jti"),
                     created_at=_now,
                     last_used_at=_now,
+                    # As ``_upsert_session`` does: without it the nightly cleanup took the
+                    # row of a live session after an idle day.
+                    expires_at=(
+                        datetime.fromtimestamp(_ref["exp"], UTC) if _ref.get("exp") else None
+                    ),
                     is_revoked=False,
                 )
             )
@@ -2168,6 +2190,13 @@ class SSOService:
                     "machine that puts itself in between can read the password of the search "
                     "account and of everybody who signs in. "
                     f"{await _ldap_checked_handshake(provider)}"
+                )
+            elif not server.ssl and not provider.ldap_use_tls:
+                message = (
+                    f"{message.rstrip('.')}. The connection to this server is not encrypted: a "
+                    "machine that can see the traffic can read the password of the search "
+                    'account and of everybody who signs in. Turn on "Use SSL/TLS" for this '
+                    "provider, or use an ldaps:// address."
                 )
             return SSOTestConnectionResponse(
                 success=finds_people,

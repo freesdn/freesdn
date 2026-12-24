@@ -76,8 +76,11 @@ describe('the sidebar as a drawer', () => {
 
   it('marks one entry as the open page', async () => {
     wide = true;
+    const before = useAuthStore.getState().user;
+    useAuthStore.setState({ user: makeUser({ permissions: ['collector.logs.read'] }) });
     renderWithProviders(<MainLayout><p>Page</p></MainLayout>, { initialPath: '/collector/logs' });
     await waitFor(() => expect([...drawer().querySelectorAll('nav [aria-current="page"]')].map((e) => e.textContent)).toEqual(['Log Explorer']));
+    useAuthStore.setState({ user: before });
   });
 
   it('names the recent pages in the language of today', async () => {

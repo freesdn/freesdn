@@ -32,6 +32,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useTranslation } from 'react-i18next';
+import { scanTypeText, statusText } from '@/lib/statusText';
 import { useToast } from '@/hooks/use-toast';
 import { agentsApi } from '@/lib/api/agents';
 import type { AgentTask } from '@/lib/api/types';
@@ -163,13 +164,13 @@ export function AdHocScansPanel({ agentId }: Props) {
                         <Ban className="h-4 w-4 text-muted-foreground" />
                       </span>
                     ) : (
-                      <span title={task.status}>
+                      <span title={statusText(t, task.status)}>
                         <Activity className="h-4 w-4 text-sky-600 animate-pulse" />
                       </span>
                     )}
                   </TableCell>
-                  <TableCell className="text-xs font-mono">
-                    {(task.task_data?.scan_type as string) || 'quick'}
+                  <TableCell className="text-xs">
+                    {scanTypeText(t, (task.task_data?.scan_type as string) || 'quick')}
                   </TableCell>
                   <TableCell className="text-xs">
                     {targets.length > 0 ? (

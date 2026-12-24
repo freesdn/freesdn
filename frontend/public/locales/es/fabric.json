@@ -72,7 +72,7 @@
       "stepParamsJson": "Paso {{n}}: los parámetros deben ser un objeto JSON válido",
       "conditionsJson": "Las condiciones deben ser un objeto JSON válido",
       "conditionsShape": "Estas condiciones no están completas",
-      "conditionsShapeHint": "El servidor dejaría pasar todos los eventos. Cada condición necesita field, operator y value, dentro de una lista \"conditions\".",
+      "conditionsShapeHint": "Cada condición necesita field, operator y value, dentro de una lista \"conditions\". Deja el cuadro vacío para que coincidan todos los eventos.",
       "savedDisabled": "Está desactivada: actívala para que los eventos la ejecuten.",
       "testStaged_one": "{{count}} cambio espera aprobación en Cambios pendientes.",
       "testStaged_other": "{{count}} cambios esperan aprobación en Cambios pendientes."
@@ -131,7 +131,8 @@
       "failed": "Fallida",
       "trigger": "Disparador",
       "step": "Paso {{n}}",
-      "staged": "En espera: {{id}}"
+      "staged": "En espera: {{id}}",
+      "detailsHidden": "Solo un administrador de la organización o quien creó esta conexión ve los pasos y errores de una ejecución."
     },
     "flow": {
       "trigger": "Disparador",

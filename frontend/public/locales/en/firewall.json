@@ -124,6 +124,7 @@
       "all": "All vendors"
     },
     "stats": {
+      "syncFailed": "{{count}} failed",
       "gateways": "Gateways",
       "online": "Online",
       "offline": "Offline",
@@ -957,6 +958,7 @@
     }
   },
   "MikroTikDnsTab": {
+    "pattern": "Pattern (regexp)",
     "loading": "Loading RouterOS DNS…",
     "entryFallback": "entry",
     "yes": "Yes",
@@ -997,6 +999,8 @@
       "emptyDescription": "No cached entries, RouterOS hasn't resolved anything recently."
     },
     "dialog": {
+      "patternLabel": "Pattern (regexp), not changed here",
+      "valueKept": "This form has no field for this type. Its value stays as it is: {{value}}",
       "editTitle": "Edit static DNS entry",
       "addTitle": "Add static DNS entry",
       "description": "Stage a change to RouterOS /ip/dns/static.",
@@ -1160,7 +1164,7 @@
     "empty": "No adopted devices on this controller. Use the \"Stage by MAC\" form above to stage actions against a specific device.",
     "subtitle": {
       "sitePrefix": "Site:",
-      "body": "· Stage restart / disable / PoE. Restart + disable are catastrophic, typed APPLY + site_admin required."
+      "body": "· Stage a restart, a disable or a PoE change. Applying a restart or a disable asks you to type APPLY and needs a site admin."
     },
     "stageByMac": {
       "label": "Stage by MAC"
@@ -1185,7 +1189,7 @@
       "unknown": "Unknown error"
     },
     "toast": {
-      "staged": "Device {{kind}} staged",
+      "staged": "Device change staged",
       "stageFailed": "Failed to stage change"
     },
     "operations": {
@@ -1196,13 +1200,8 @@
     },
     "dialog": {
       "title": "Stage {{operation}}?",
-      "bodyPrefix": "Stage",
-      "bodyAgainst": "against",
-      "bodySuffix": "?",
-      "catastrophicPrefix": "This is a",
-      "catastrophicWord": "catastrophic",
-      "catastrophicMid": "change, the drawer will require typing",
-      "catastrophicSuffix": "at apply time and the operator must hold site_admin."
+      "body": "This adds the change for {{name}} to Pending changes. Nothing happens on the device until it is applied there.",
+      "typed": "Applying it asks you to type APPLY and needs a site admin."
     }
   },
   "GatewayOverviewTab": {
@@ -1581,6 +1580,7 @@
       "keepCertificate": "Keep the current certificate"
     },
     "staticRoute": {
+      "gatewayHint": "The name of one of this firewall's gateways",
       "title": "New static route",
       "description": "Add a manually configured route.",
       "created": "Static route created",
@@ -1755,6 +1755,7 @@
   "MikroTikDhcpTab": {
     "loading": "Loading RouterOS DHCP…",
     "common": {
+      "after": "After {{time}}",
       "yes": "Yes",
       "no": "No"
     },
@@ -2519,11 +2520,7 @@
       "title": "Stage VLAN create?",
       "updateTitle": "Stage update?",
       "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "forVlan": "for VLAN",
-      "subnetLabel": "Subnet:",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "subnetLabel": "Subnet:"
     },
     "toast": {
       "staged": {
@@ -2575,8 +2572,6 @@
       "rotatePskTitle": "Rotate PSK?",
       "enableTitle": "Enable WLAN?",
       "disableTitle": "Disable WLAN?",
-      "stagePrefix": "Stage",
-      "against": "against",
       "pskNote": "The new PSK is sent over the same encrypted channel and is masked in the drawer payload."
     }
   },
@@ -2922,6 +2917,8 @@
       "confirmSuffix": "?"
     },
     "v3Dialog": {
+      "addressesEmptied": "To allow every address, enter 0.0.0.0/0.",
+      "noEncryption": "None (not encrypted)",
       "editTitle": "Edit SNMPv3 user",
       "addTitle": "Add SNMPv3 user",
       "description": "Passwords are write-only. On edit, leave the password fields empty to keep the existing values; type a new value to rotate.",
@@ -3576,15 +3573,13 @@
     "blocked": "blocked",
     "dialog": {
       "title": "Stage {{op}}?",
-      "descriptionPrefix": "Stage",
-      "descriptionAgainst": "against",
-      "descriptionSuffix": "? The change applies via the Pending Changes drawer.",
+      "body": "This adds the change for {{name}} to Pending changes. Nothing happens to the client until it is applied there.",
       "cancel": "Cancel",
       "confirm": "Stage {{op}}"
     },
     "toast": {
       "staged": {
-        "title": "Client {{op}} staged"
+        "title": "Client change staged"
       },
       "stageFailed": {
         "title": "Failed to stage change"
@@ -3644,10 +3639,7 @@
     },
     "dialog": {
       "createTitle": "Stage create?",
-      "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage delete?"
     },
     "toast": {
       "created": {
@@ -3704,10 +3696,7 @@
     },
     "dialog": {
       "createTitle": "Stage create?",
-      "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage delete?"
     },
     "toast": {
       "created": {
@@ -3757,10 +3746,7 @@
     },
     "dialog": {
       "createTitle": "Stage create?",
-      "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage delete?"
     },
     "toast": {
       "created": {
@@ -3802,10 +3788,7 @@
     },
     "dialog": {
       "createTitle": "Stage create?",
-      "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage delete?"
     },
     "toast": {
       "created": {
@@ -3845,10 +3828,7 @@
     },
     "dialog": {
       "createTitle": "Stage create?",
-      "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage delete?"
     },
     "toast": {
       "created": {
@@ -3863,10 +3843,15 @@
     },
     "createOnConsole": "A VPN needs its purpose and type as the controller names them, which this page does not collect yet. Create VPNs on the UniFi console; they are listed here and can be deleted."
   },
+  "UniFiStage": {
+    "create": "This adds the creation of {{name}} to Pending changes. Nothing happens on the controller until it is applied there.",
+    "update": "This adds the change of {{name}} to Pending changes. Nothing happens on the controller until it is applied there.",
+    "delete": "This adds the deletion of {{name}} to Pending changes. Nothing happens on the controller until it is applied there."
+  },
   "UniFiSwitchTab": {
     "title": "UniFi switch ports",
     "siteLabel": "Site:",
-    "description": "Stage per-port PoE, profile, rename and power-cycle. All actions stage against a switch MAC + port.",
+    "description": "Stage a change of one switch port: PoE, port profile, name or a power cycle.",
     "loading": "Loading…",
     "loadError": "Failed to load switches:",
     "unknownError": "Unknown error",
@@ -3907,16 +3892,11 @@
     },
     "dialog": {
       "title": "{{operation}}?",
-      "stagePrefix": "Stage",
-      "against": "against",
-      "onPort": "on port",
-      "suffix": ". The change applies via the Pending Changes drawer.",
-      "powerCyclePrefix": "This",
-      "powerCycleWord": "interrupts the link",
-      "powerCycleSuffix": "on that port and requires a typed APPLY in the drawer."
+      "body": "This adds the change for port {{port}} of {{name}} to Pending changes. Nothing happens on the switch until it is applied there.",
+      "powerCycle": "Once applied, it interrupts the link on that port."
     },
     "toast": {
-      "staged": "Switch {{kind}} staged",
+      "staged": "Switch change staged",
       "stageFailed": "Failed to stage change"
     }
   },
@@ -3942,10 +3922,7 @@
     },
     "dialog": {
       "createTitle": "Stage create?",
-      "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage delete?"
     },
     "toast": {
       "created": {
@@ -3962,7 +3939,7 @@
   "UniFiRadiosTab": {
     "title": "UniFi radios",
     "siteLabel": "Site:",
-    "description": "Stage per-radio channel, TX power and width on APs. Blank fields are omitted from the payload.",
+    "description": "Stage a new channel, transmit power or width for one radio of an access point. A field left blank stays as it is.",
     "loading": "Loading…",
     "loadError": "Failed to load radios:",
     "unknownError": "Unknown error",
@@ -3973,6 +3950,7 @@
       "6e": "6 GHz (6e)"
     },
     "fields": {
+      "channelProblem": "Enter auto or a channel number, for example 36.",
       "mac": "AP MAC",
       "band": "Band",
       "channel": "Channel",
@@ -3993,10 +3971,7 @@
       "cancel": "Cancel"
     },
     "dialog": {
-      "title": "Stage radio update?",
-      "stagePrefix": "Stage",
-      "against": "against",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "title": "Stage radio update?"
     },
     "toast": {
       "staged": {
@@ -4031,10 +4006,7 @@
     },
     "dialog": {
       "createTitle": "Stage create?",
-      "deleteTitle": "Stage delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": ". The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage delete?"
     },
     "toast": {
       "created": {
@@ -4162,10 +4134,7 @@
     },
     "dialog": {
       "createTitle": "Stage RADIUS user?",
-      "deleteTitle": "Stage RADIUS user delete?",
-      "stagePrefix": "Stage",
-      "against": "for",
-      "suffix": "? The change applies via the Pending Changes drawer."
+      "deleteTitle": "Stage RADIUS user delete?"
     }
   },
   "UniFiHotspotTab": {
@@ -4303,6 +4272,7 @@
     "unavailable": "IP services are unavailable."
   },
   "MikroTikEdit": {
+    "listCut": "The list is cut at {{shown}} rows: the router has {{total}}.",
     "cannotClearTitle": "This field cannot be cleared from here",
     "cannotClear": "RouterOS does not take {{fields}} empty: it refuses the value, or reads it as the start of a name. Nothing was staged: give a value, or change it on the router.",
     "nothingChanged": "Nothing changed, so nothing was staged"

@@ -304,6 +304,31 @@ def test_canonical_severity_reaches_the_query_unchanged() -> None:
     assert "severity = 'warning'" in _search_logs_sql("warning")
 
 
+@pytest.mark.parametrize(
+    ("asked", "stored"), [("info", "informational"), ("warn", "warning"), ("err", "error")]
+)
+async def test_the_assistant_finds_the_severity_it_asks_for(asked: str, stored: str) -> None:
+    """E1160: "info" found nothing in a store full of "informational" rows, and the assistant
+    said that there were no such logs."""
+    from app.modules.ai.tools import collector as tool
+
+    session = _CapturingSession()
+    user = SimpleNamespace(
+        organization_id=UUID("11111111-1111-1111-1111-111111111111"),
+        is_site_limited=False,
+        role="org_admin",
+        accessible_site_ids=set(),
+    )
+
+    await tool._search_logs(user, session, severity=asked)
+
+    asked_for = [
+        str(statement.compile(compile_kwargs={"literal_binds": True}))
+        for statement in session.statements
+    ]
+    assert asked_for and all(f"severity = '{stored}'" in sql for sql in asked_for)
+
+
 def test_every_severity_alias_resolves_to_a_storable_name() -> None:
     """An alias that maps to a name no receiver emits is a silent empty filter."""
     storable = set(SEVERITY_NAMES.values())

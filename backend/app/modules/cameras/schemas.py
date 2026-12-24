@@ -199,6 +199,8 @@ def _validate_host_not_ssrf(host: str, *, resolve: bool = True) -> str:
         # Resolve DNS and validate all resolved addresses. ``resolve=False``: the
         # caller resolves the name once itself and checks every address it gets
         # (``cameras.api._checked_and_pinned``); two lookups could answer differently.
+        # A request body is checked so as well: its validators run in the event loop,
+        # and its route asks for the rest in a thread (``cameras.api._refuse_blocked_names``).
         if not resolve:
             return host
         try:
@@ -242,7 +244,7 @@ class NVRConnectionTestRequest(BaseModel):
     @field_validator("host")
     @classmethod
     def validate_host(cls, v: str) -> str:
-        return _validate_host_not_ssrf(v)
+        return _validate_host_not_ssrf(v, resolve=False)
 
 
 class NVRConnectionTestResponse(BaseModel):
@@ -362,7 +364,7 @@ class NVRImportRequest(BaseModel):
     @field_validator("host")
     @classmethod
     def validate_host(cls, v: str) -> str:
-        return _validate_host_not_ssrf(v)
+        return _validate_host_not_ssrf(v, resolve=False)
 
     # every channel index that
     # eventually hits an ISAPI URL must be 1..256 (Hikvision's
@@ -420,7 +422,7 @@ class StandaloneCameraImportRequest(BaseModel):
     @field_validator("host")
     @classmethod
     def validate_host(cls, v: str) -> str:
-        return _validate_host_not_ssrf(v)
+        return _validate_host_not_ssrf(v, resolve=False)
 
 
 class StandaloneCameraImportResponse(BaseModel):
@@ -469,7 +471,7 @@ class CameraCreateRequest(BaseModel):
     @field_validator("ip_address")
     @classmethod
     def validate_ip(cls, v: str) -> str:
-        return _validate_host_not_ssrf(v)
+        return _validate_host_not_ssrf(v, resolve=False)
 
     vendor: str | None = Field(None, max_length=100)
     model: str | None = Field(None, max_length=100)
@@ -487,7 +489,7 @@ class CameraCreateRequest(BaseModel):
         # operator with cameras.manage could set rtsp_main_stream to
         # rtsp://127.0.0.1:6379/foo and use the HLS bridge to probe
         # internal services.
-        return _validate_url_not_ssrf(v)
+        return _validate_url_not_ssrf(v, resolve=False)
 
     has_ptz: bool = False
     has_audio: bool = False
@@ -513,7 +515,7 @@ class CameraUpdateRequest(BaseModel):
     @classmethod
     def validate_ip(cls, v: str | None) -> str | None:
         if v is not None:
-            return _validate_host_not_ssrf(v)
+            return _validate_host_not_ssrf(v, resolve=False)
         return v
 
     rtsp_main_stream: str | None = Field(None, max_length=500)
@@ -522,7 +524,7 @@ class CameraUpdateRequest(BaseModel):
     @field_validator("rtsp_main_stream", "rtsp_sub_stream")
     @classmethod
     def validate_rtsp(cls, v: str | None) -> str | None:
-        return _validate_url_not_ssrf(v)
+        return _validate_url_not_ssrf(v, resolve=False)
 
     has_ptz: bool | None = None
     has_audio: bool | None = None
@@ -746,7 +748,7 @@ class NVRCreateRequest(BaseModel):
     @field_validator("ip_address")
     @classmethod
     def validate_ip(cls, v: str) -> str:
-        return _validate_host_not_ssrf(v)
+        return _validate_host_not_ssrf(v, resolve=False)
 
 
 class NVRUpdateRequest(BaseModel):
@@ -770,7 +772,7 @@ class NVRUpdateRequest(BaseModel):
     @classmethod
     def validate_ip(cls, v: str | None) -> str | None:
         if v is not None:
-            return _validate_host_not_ssrf(v)
+            return _validate_host_not_ssrf(v, resolve=False)
         return v
 
 
@@ -1029,7 +1031,38 @@ class GroupUpdateRequest(BaseModel):
     description: str | None = Field(None, max_length=500)
     color: str | None = Field(None, max_length=7, pattern=r"^#[0-9a-fA-F]{6}$")
     icon: str | None = Field(None, max_length=50)
-    camera_ids: list[UUID] | None = None
+    camera_ids: list[UUID] | None = Field(
+        None,
+        description=(
+            "Replaces the cameras of the group that you can see, in this order. Cameras of "
+            "sites you cannot see stay in the group. Refused with 409 when you see more than 500."
+        ),
+    )
+    add_camera_ids: list[UUID] | None = Field(
+        None,
+        description=(
+            "Cameras to put into the group, behind the others. One that is in it stays where "
+            "it is. Not together with camera_ids."
+        ),
+    )
+    remove_camera_ids: list[UUID] | None = Field(
+        None,
+        description=(
+            "Cameras to take out of the group. One that is not in it, or that you cannot see, "
+            "changes nothing. Not together with camera_ids."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _one_way_to_change_the_cameras(self) -> GroupUpdateRequest:
+        added, removed = self.add_camera_ids, self.remove_camera_ids
+        if self.camera_ids is not None and (added is not None or removed is not None):
+            raise ValueError(
+                "Send either camera_ids or add_camera_ids and remove_camera_ids, not both"
+            )
+        if set(added or ()) & set(removed or ()):
+            raise ValueError("The same camera is in add_camera_ids and in remove_camera_ids")
+        return self
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1159,11 +1192,27 @@ class PrivacyMaskResponse(BaseModel):
     regions: list[PrivacyMaskRegion] = Field(default_factory=list)
 
 
+# The entries of a save have models of their own (E1091): with the defaults of a reply's
+# entry, the API said that one left without its settings is switched on, at 50 and cleared.
+class PrivacyMaskRegionUpdate(BaseModel):
+    """One mask in a save. The camera keeps what is left out."""
+
+    id: int | None = Field(None, description="The camera's id of it. Left out: refused")
+    enabled: bool | None = Field(None, description="Left out: kept")
+    coordinates: list[dict[str, Any]] | None = Field(
+        None,
+        description="List of {x, y} normalised coordinate pairs, at least 4. "
+        "Left out: kept. Empty: cleared",
+    )
+
+
 class PrivacyMaskUpdateRequest(BaseModel):
     """Set privacy mask configuration on a camera channel."""
 
     enabled: bool
-    regions: list[PrivacyMaskRegion] = Field(default_factory=list, max_length=8)
+    regions: list[PrivacyMaskRegionUpdate] = Field(
+        default_factory=list, max_length=8, description="A mask left out: kept"
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1171,13 +1220,21 @@ class PrivacyMaskUpdateRequest(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class LineCrossingRule(BaseModel):
+# A rule, holiday, patrol step or day "Out" is what the device answered. The class a request
+# has adds the limits: one value of the device outside them took the whole reply away (E1081).
+
+
+class LineCrossingRuleOut(BaseModel):
     """A single line-crossing detection rule."""
 
     id: int | None = None
     enabled: bool = True
-    sensitivity: int = Field(50, ge=0, le=100)
-    direction: str = Field("both", description="both | left-to-right | right-to-left")
+    sensitivity: int = 50
+    direction: str = Field(
+        "both",
+        description="The camera's own word: any | both | left-right | right-left | A-B | B-A. "
+        "A line without one: both",
+    )
     coordinates: list[dict] = Field(
         default_factory=list,
         description="Start/end points [{x,y}, {x,y}]",
@@ -1188,14 +1245,32 @@ class LineCrossingResponse(BaseModel):
     """Current line crossing detection configuration."""
 
     enabled: bool = False
-    rules: list[LineCrossingRule] = Field(default_factory=list)
+    rules: list[LineCrossingRuleOut] = Field(default_factory=list)
+
+
+class LineCrossingRuleUpdate(BaseModel):
+    """One line in a save. The camera keeps what is left out."""
+
+    id: int | None = Field(None, description="The camera's id of it. Left out: refused")
+    enabled: bool | None = Field(None, description="Left out: kept")
+    sensitivity: int | None = Field(None, ge=0, le=100, description="Left out: kept")
+    direction: str | None = Field(
+        None,
+        description="any | both | left-right | right-left | A-B | B-A, or the camera's own word. "
+        "Left out: kept. Another one: refused",
+    )
+    coordinates: list[dict[str, Any]] | None = Field(
+        None, description="Start/end points [{x,y}, {x,y}]. Left out: kept. Empty: cleared"
+    )
 
 
 class LineCrossingUpdateRequest(BaseModel):
     """Set line crossing detection configuration."""
 
     enabled: bool
-    rules: list[LineCrossingRule] = Field(default_factory=list, max_length=4)
+    rules: list[LineCrossingRuleUpdate] = Field(
+        default_factory=list, max_length=4, description="A line left out: kept"
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1203,13 +1278,13 @@ class LineCrossingUpdateRequest(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class IntrusionDetectionRule(BaseModel):
+class IntrusionDetectionRuleOut(BaseModel):
     """A single intrusion / field detection rule."""
 
     id: int | None = None
     enabled: bool = True
-    sensitivity: int = Field(50, ge=0, le=100)
-    time_threshold: int = Field(0, ge=0, le=10, description="Seconds before trigger")
+    sensitivity: int = 50
+    time_threshold: int = Field(0, description="Seconds before trigger")
     coordinates: list[dict] = Field(
         default_factory=list,
         description="Polygon [{x,y}, …]",
@@ -1220,14 +1295,31 @@ class IntrusionDetectionResponse(BaseModel):
     """Current intrusion (field) detection configuration."""
 
     enabled: bool = False
-    rules: list[IntrusionDetectionRule] = Field(default_factory=list)
+    rules: list[IntrusionDetectionRuleOut] = Field(default_factory=list)
+
+
+class IntrusionDetectionRuleUpdate(BaseModel):
+    """One area in a save. The camera keeps what is left out."""
+
+    id: int | None = Field(None, description="The camera's id of it. Left out: refused")
+    enabled: bool | None = Field(None, description="Left out: kept")
+    sensitivity: int | None = Field(None, ge=0, le=100, description="Left out: kept")
+    time_threshold: int | None = Field(
+        None, ge=0, le=10, description="Seconds before trigger. Left out: kept"
+    )
+    coordinates: list[dict[str, Any]] | None = Field(
+        None,
+        description="Polygon [{x,y}, …], at least 3 points. Left out: kept. Empty: cleared",
+    )
 
 
 class IntrusionDetectionUpdateRequest(BaseModel):
     """Set intrusion detection configuration."""
 
     enabled: bool
-    rules: list[IntrusionDetectionRule] = Field(default_factory=list, max_length=4)
+    rules: list[IntrusionDetectionRuleUpdate] = Field(
+        default_factory=list, max_length=4, description="An area left out: kept"
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1239,9 +1331,9 @@ class FaceDetectionResponse(BaseModel):
     """Current face detection configuration."""
 
     enabled: bool = False
-    sensitivity: int = Field(50, ge=0, le=100)
-    snap_interval: int = Field(0, ge=0, description="Snapshot capture interval (0=every frame)")
-    generation_speed: int = Field(3, ge=1, le=5)
+    sensitivity: int = 50
+    snap_interval: int = Field(0, description="Snapshot capture interval (0=every frame)")
+    generation_speed: int = 3
     min_width: int = 0
     min_height: int = 0
     max_width: int = 0
@@ -1249,12 +1341,12 @@ class FaceDetectionResponse(BaseModel):
 
 
 class FaceDetectionUpdateRequest(BaseModel):
-    """Set face detection configuration."""
+    """Set face detection configuration. The camera keeps what is left out."""
 
     enabled: bool
-    sensitivity: int = Field(50, ge=0, le=100)
-    snap_interval: int = Field(0, ge=0)
-    generation_speed: int = Field(3, ge=1, le=5)
+    sensitivity: int | None = Field(None, ge=0, le=100, description="Left out: kept")
+    snap_interval: int | None = Field(None, ge=0, description="Left out: kept")
+    generation_speed: int | None = Field(None, ge=1, le=5, description="Left out: kept")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1262,13 +1354,22 @@ class FaceDetectionUpdateRequest(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class HolidayEntry(BaseModel):
+class HolidayEntryOut(BaseModel):
     """A single NVR holiday definition."""
 
     id: int = 0
     enabled: bool = True
     name: str = ""
     mode: str = Field("date", description="date | week | month")
+    start_month: int = 1
+    start_day: int = 1
+    end_month: int = 1
+    end_day: int = 1
+
+
+class HolidayEntry(HolidayEntryOut):
+    """An NVR holiday definition in a request."""
+
     start_month: int = Field(1, ge=1, le=12)
     start_day: int = Field(1, ge=1, le=31)
     end_month: int = Field(1, ge=1, le=12)
@@ -1278,7 +1379,7 @@ class HolidayEntry(BaseModel):
 class HolidayListResponse(BaseModel):
     """List of NVR-level holidays."""
 
-    holidays: list[HolidayEntry] = Field(default_factory=list)
+    holidays: list[HolidayEntryOut] = Field(default_factory=list)
 
 
 class HolidayUpdateRequest(BaseModel):
@@ -1291,14 +1392,14 @@ class HolidayScheduleResponse(BaseModel):
     """Holiday recording schedule for a channel (same shape as weekly schedule)."""
 
     enabled: bool = False
-    days: list[ScheduleDay] = Field(default_factory=list)
+    days: list[ScheduleDayOut] = Field(default_factory=list)
 
 
 class HolidayScheduleUpdateRequest(BaseModel):
     """Set holiday recording schedule for a channel."""
 
     enabled: bool
-    days: list[ScheduleDay] = Field(default_factory=list)
+    days: list[ScheduleDayUpdate] = Field(default_factory=list, description="A day left out: kept")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1306,10 +1407,18 @@ class HolidayScheduleUpdateRequest(BaseModel):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class PTZPatrolAction(BaseModel):
+class PTZPatrolActionOut(BaseModel):
     """A single step in a PTZ patrol (visit a preset with dwell time)."""
 
     id: int = 0
+    preset_id: int
+    dwell: int = Field(10, description="Seconds to stay at preset")
+    speed: int = 50
+
+
+class PTZPatrolAction(PTZPatrolActionOut):
+    """A step of a PTZ patrol in a request."""
+
     preset_id: int = Field(..., ge=1, le=255)
     dwell: int = Field(10, ge=1, le=300, description="Seconds to stay at preset")
     speed: int = Field(50, ge=1, le=100)
@@ -1321,7 +1430,7 @@ class PTZPatrolResponse(BaseModel):
     id: int
     name: str = ""
     enabled: bool = True
-    actions: list[PTZPatrolAction] = Field(default_factory=list)
+    actions: list[PTZPatrolActionOut] = Field(default_factory=list)
 
 
 class PTZPatrolCreateRequest(BaseModel):
@@ -1370,12 +1479,24 @@ class ScheduleTimeBlock(BaseModel):
     record_type: str = Field("continuous", description="continuous | motion | alarm | none")
 
 
-class ScheduleDay(BaseModel):
+class ScheduleDayOut(BaseModel):
     """Single day schedule (NVR returns id 1=Mon … 7=Sun)."""
 
-    id: int = Field(0, ge=0, description="Day index from NVR (1=Mon … 7=Sun)")
+    id: int = Field(0, description="Day index from NVR (1=Mon … 7=Sun)")
     action_type: str = "record"
     time_blocks: list[ScheduleTimeBlock] = Field(default_factory=list)
+
+
+class ScheduleDayUpdate(BaseModel):
+    """One day in a save. The recorder keeps what is left out."""
+
+    id: int | None = Field(
+        None, ge=0, description="Day index from NVR (1=Mon … 7=Sun). Left out: refused"
+    )
+    action_type: str | None = Field(None, description="Not written: the recorder keeps its own")
+    time_blocks: list[ScheduleTimeBlock] | None = Field(
+        None, description="All blocks of the day. Left out: kept. Empty: none"
+    )
 
 
 class RecordingScheduleResponse(BaseModel):
@@ -1390,14 +1511,16 @@ class RecordingScheduleResponse(BaseModel):
 
     supported: bool = True
     enabled: bool = False
-    days: list[ScheduleDay] = Field(default_factory=list)
+    days: list[ScheduleDayOut] = Field(default_factory=list)
 
 
 class RecordingScheduleUpdateRequest(BaseModel):
     """Set recording schedule on a channel."""
 
     enabled: bool
-    days: list[ScheduleDay] = Field(default_factory=list, max_length=7)
+    days: list[ScheduleDayUpdate] = Field(
+        default_factory=list, max_length=7, description="A day left out: kept"
+    )
 
 
 class RecordingScheduleTemplateResponse(BaseModel):
@@ -1911,6 +2034,18 @@ class CameraAccessGrantListResponse(BaseModel):
     total: int = 0
 
 
+class CameraAccessPerson(BaseModel):
+    """Somebody a camera grant can be given to."""
+
+    id: UUID
+    # None: no name is entered for the account. Its username is not shown instead, it
+    # signs in with that.
+    name: str | None
+    role: str
+
+    model_config = {"from_attributes": True}
+
+
 class CameraAccessCheckResponse(BaseModel):
     """Result of checking a user's effective permissions on a camera."""
 
@@ -2149,7 +2284,7 @@ class LPRConfigRequest(BaseModel):
     @field_validator("api_url")
     @classmethod
     def validate_url(cls, v: str) -> str:
-        return _validate_url_not_ssrf(v) or ""
+        return _validate_url_not_ssrf(v, resolve=False) or ""
 
 
 class LPRConfigResponse(BaseModel):

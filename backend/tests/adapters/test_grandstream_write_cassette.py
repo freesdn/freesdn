@@ -387,7 +387,7 @@ async def test_scenarios_record_and_replay_against_a_fake_phone(
     monkeypatch.setenv("FREESDN_RECORD_SIP_SECRET", "lab-sip-secret")
     # The phone is on loopback here: allow it at setup (loopback_devices_allowed covers
     # connect time).
-    monkeypatch.setattr("app.adapters.base.validate_host", lambda host: host)
+    monkeypatch.setattr("app.adapters.base.validate_host", lambda host, **_kw: host)
     monkeypatch.setattr(GrandstreamAdapter, "_validate_phone_ip", lambda *_: None)
 
     # Without the explicit write target, recording refuses (skips) before any call.

@@ -80,6 +80,14 @@
   },
   "CollectorPage": {
     "status": {
+      "droppedUnknown": "{{n}} packets dropped: no device has the sender's address",
+      "droppedUnknown_one": "{{n}} packet dropped: no device has the sender's address",
+      "droppedAmbiguous": "{{n}} packets dropped: devices of several sites have the sender's address",
+      "droppedAmbiguous_one": "{{n}} packet dropped: devices of several sites have the sender's address",
+      "droppedOverload": "{{n}} packets dropped: too many at once",
+      "droppedOverload_one": "{{n}} packet dropped: too many at once",
+      "refusedCommunity": "{{n}} traps refused: wrong community",
+      "refusedCommunity_one": "{{n}} trap refused: wrong community",
       "running": "Running",
       "stopped": "Stopped",
       "unknown": "Unknown",

@@ -196,7 +196,28 @@ describe('topology positions', { timeout: 20_000 }, () => {
     renderWithProviders(<TopologyPage />, { initialPath: '/topology' });
     expect((await screen.findAllByRole('alert')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/No topology/i)).toBeNull();
+    // Once, on the map: the line above the toolbar is for a map that could not be read again.
+    expect(screen.queryByText(/Failed to load topology data/)).toBeNull();
   });
+});
+
+// The server sends 500 devices at most: phones without their switch looked like the whole network.
+it('says that the map does not hold every device', async () => {
+  const cut = graph(node('a', 10), node('b', 20));
+  Object.assign(cut.data, { truncated: true, max_nodes: 1500 });
+  api.getGraph.mockResolvedValue(cut as never);
+  renderWithProviders(<TopologyPage />, { initialPath: '/topology' });
+  expect(await screen.findByText(/Not every device is on this map. It holds 1,500 at most/)).toBeInTheDocument();
+  expect(screen.getByText('2+')).toBeInTheDocument();
+});
+
+it('says nothing of the kind about a whole map, or of a server that does not tell', async () => {
+  const older = graph(node('a', 10), node('b', 20));
+  delete (older.data as { truncated?: boolean }).truncated;
+  api.getGraph.mockResolvedValue(older as never);
+  renderWithProviders(<TopologyPage />, { initialPath: '/topology' });
+  expect(await screen.findByText('Devices')).toBeInTheDocument();
+  expect(screen.queryByText(/Not every device/)).toBeNull();
 });
 
 describe('link speed', () => {

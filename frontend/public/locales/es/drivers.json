@@ -1,9 +1,9 @@
 {
   "DriversPage": {
-    "title": "Controladores",
+    "title": "Controladores de dispositivo",
     "description": "Explora el catálogo de controladores de dispositivos compatibles.",
     "itemName": "controlador",
-    "itemNamePlural": "controladores",
+    "itemNamePlural": "controladores de dispositivo",
     "errors": {
       "loadFailed": "No se pudieron cargar los controladores"
     },

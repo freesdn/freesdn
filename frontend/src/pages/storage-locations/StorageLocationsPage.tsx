@@ -84,6 +84,7 @@ import { formatLocale } from '@/lib/formatLocale';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { changedDescription } from '@/lib/changedDescription';
+import { storageFieldLabel, storageFieldPlaceholder, storageTypeDescription, storageTypeName } from './storageText';
 
 // ─── Icon map for storage types ─────────────────────────────────────────────
 const STORAGE_ICONS: Record<string, React.ElementType> = {
@@ -160,7 +161,8 @@ function splitStorageValues(
   const plain: Record<string, string> = {};
   const secrets: Record<string, string> = {};
   for (const [key, value] of Object.entries(config)) {
-    if (value === undefined) continue;
+    // A field left blank is not sent. Stored as "" it hid the server's default: port "" failed every backup (E928).
+    if (!value?.trim()) continue;
     if (secretByName.get(key) || looksLikeCredentialKey(key)) {
       secrets[key] = value;
     } else {
@@ -202,6 +204,16 @@ const emptyDefaults: StorageFormValues = {
 const fieldDefaults = (fields: StorageTypeField[]): Record<string, string> =>
   Object.fromEntries(fields.filter((f) => f.default != null).map((f) => [f.name, String(f.default)]));
 
+/** The fields that say where a location is. The server wants the login again when one of them changes (E924). */
+const ADDRESS_FIELDS = ['host', 'port', 'url', 'endpoint_url'];
+
+/** Whether an edit names a new address without the login: the server refuses it if the location has one stored. */
+function needsLoginAgain(config: Record<string, string | undefined>, fields: StorageTypeField[]): boolean {
+  const filled = (name: string) => !!config[name]?.trim();
+  const secrets = fields.filter((f) => f.type === 'password');
+  return secrets.length > 0 && ADDRESS_FIELDS.some(filled) && !secrets.some((f) => filled(f.name));
+}
+
 /** Build the schema with mode-aware required-field validation, for the type that is selected at submit time. */
 function storageSchemaForMode(mode: 'create' | 'edit', fieldsOf: (type: string) => StorageTypeField[], t: TFunction) {
   return buildStorageFormSchema(t).superRefine((data, ctx) => {
@@ -217,7 +229,7 @@ function storageSchemaForMode(mode: 'create' | 'edit', fieldsOf: (type: string) 
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['config', field.name],
-          message: t('StorageLocationsPage.validation.fieldRequired', { field: field.label }),
+          message: t('StorageLocationsPage.validation.fieldRequired', { field: storageFieldLabel(t, data.storage_type, field) }),
         });
       }
     }
@@ -304,6 +316,8 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
     if (!pageCurrent()) throw new Error('Storage page context changed');
   };
   const locationsKey = ['storage-locations', ...cacheOwner];
+  // By the first word only: the backups page keeps a copy of this list under a key of its own.
+  const refreshLocations = () => void queryClient.invalidateQueries({ queryKey: ['storage-locations'] });
   const disposeProbe = useCallback(() => {
     const owned = probe.current;
     probe.current = null;
@@ -382,7 +396,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
     },
     onSuccess: () => {
       if (!pageCurrent()) return;
-      queryClient.invalidateQueries({ queryKey: locationsKey, exact: true });
+      refreshLocations();
       setCreateOpen(false);
       setCreatePrefilledType('');
       toast({ title: t('StorageLocationsPage.notifications.created.title'), description: t('StorageLocationsPage.notifications.created.message') });
@@ -402,7 +416,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
     },
     onSuccess: () => {
       if (!pageCurrent()) return;
-      queryClient.invalidateQueries({ queryKey: locationsKey, exact: true });
+      refreshLocations();
       setEditOpen(false);
       setSelectedLocation(null);
       toast({ title: t('StorageLocationsPage.notifications.updated.title'), description: t('StorageLocationsPage.notifications.updated.message') });
@@ -421,7 +435,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
     },
     onSuccess: () => {
       if (!pageCurrent()) return;
-      queryClient.invalidateQueries({ queryKey: locationsKey, exact: true });
+      refreshLocations();
       setDeleteOpen(false);
       setSelectedLocation(null);
       toast({ title: t('StorageLocationsPage.notifications.deleted.title'), description: t('StorageLocationsPage.notifications.deleted.message') });
@@ -459,7 +473,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
       setTestResult(response.data);
       setTestResultOpen(true);
       setTestingId(null);
-      void queryClient.invalidateQueries({ queryKey: locationsKey, exact: true });
+      refreshLocations();
     } catch (error: unknown) {
       if (!mounted.current || probe.current !== owned) return;
       clearProbe();
@@ -550,14 +564,14 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
           placeholder={t('StorageLocationsPage.filters.searchPlaceholder')}
         />
         <Select value={filterType} onValueChange={setFilterType}>
-          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-[200px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-auto min-w-[200px] max-w-[280px]">
             <SelectValue placeholder={t('StorageLocationsPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('StorageLocationsPage.filters.allTypes')}</SelectItem>
             {supportedTypes?.types?.map((type: StorageTypeInfo) => (
               <SelectItem key={type.id} value={type.id}>
-                {type.name}
+                {storageTypeName(t, type.id, type)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -625,16 +639,8 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                         <Icon className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h2 title={loc.name} className="font-semibold truncate">{loc.name}</h2>
-                          {loc.is_default && (
-                            <Badge variant="outline" className="text-xs shrink-0 gap-1 border-warning text-warning">
-                              <Star className="h-3 w-3" />
-                              {t('StorageLocationsPage.badges.default')}
-                            </Badge>
-                          )}
-                        </div>
-                        <p className="text-sm text-muted-foreground">{typeInfo?.name || loc.storage_type}</p>
+                        <h2 title={loc.name} className="font-semibold line-clamp-2 [overflow-wrap:anywhere]">{loc.name}</h2>
+                        <p className="text-sm text-muted-foreground">{storageTypeName(t, loc.storage_type, typeInfo)}</p>
                       </div>
                     </div>
                     <DropdownMenu>
@@ -668,6 +674,12 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
 
                   {/* Status badges */}
                   <div className="flex items-center gap-2 flex-wrap mb-3">
+                    {loc.is_default && (
+                      <Badge variant="outline" className="text-xs shrink-0 gap-1 border-warning text-warning">
+                        <Star className="h-3 w-3" />
+                        {t('StorageLocationsPage.badges.default')}
+                      </Badge>
+                    )}
                     <Badge variant={loc.is_active ? 'default' : 'secondary'} className="text-xs">
                       {loc.is_active ? t('StorageLocationsPage.status.active') : t('StorageLocationsPage.status.inactive')}
                     </Badge>
@@ -690,6 +702,10 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                       </Badge>
                     )}
                   </div>
+
+                  {loc.last_test_status === 'failed' && loc.last_test_message && (
+                    <p className="mb-3 break-words text-xs text-destructive">{t('StorageLocationsPage.status.failedReason', { reason: loc.last_test_message })}</p>
+                  )}
 
                   {/* Footer */}
                   <div className="flex items-center justify-between text-xs text-muted-foreground pt-3 border-t">
@@ -726,9 +742,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                     <div className="flex items-center justify-center h-9 w-9 rounded-md bg-primary/10 text-primary">
                       <Icon className="h-5 w-5" />
                     </div>
-                    <h3 className="font-medium text-sm">{type.name}</h3>
+                    <h3 className="font-medium text-sm">{storageTypeName(t, type.id, type)}</h3>
                   </div>
-                  <p className="text-xs text-muted-foreground">{type.description}</p>
+                  <p className="text-xs text-muted-foreground">{storageTypeDescription(t, type)}</p>
                 </div>
               );
             })}
@@ -1051,7 +1067,7 @@ function StorageLocationFormDialog({
                               <SelectItem key={type.id} value={type.id}>
                                 <span className="flex items-center gap-2">
                                   <Icon className="h-4 w-4" />
-                                  {type.name}
+                                  {storageTypeName(t, type.id, type)}
                                 </span>
                               </SelectItem>
                             );
@@ -1071,7 +1087,7 @@ function StorageLocationFormDialog({
                     const Icon = getStorageIcon(storageType);
                     return <Icon className="h-4 w-4" />;
                   })()}
-                  {getTypeInfo(storageType)?.name || storageType}
+                  {storageTypeName(t, storageType, getTypeInfo(storageType))}
                   <span className="text-xs">{t('StorageLocationsPage.form.cannotBeChanged')}</span>
                 </div>
               </div>
@@ -1109,6 +1125,7 @@ function StorageLocationFormDialog({
                 </div>
                 {currentFields.map((field) => (
                   <DynamicConfigField
+                    storageType={storageType}
                     key={field.name}
                     field={field}
                     mode={mode}
@@ -1117,6 +1134,9 @@ function StorageLocationFormDialog({
                     form={form}
                   />
                 ))}
+                {mode === 'edit' && needsLoginAgain(form.watch('config'), currentFields) && (
+                  <p role="status" className="text-sm text-warning">{t('StorageLocationsPage.form.loginAgain')}</p>
+                )}
               </div>
             )}
 
@@ -1179,6 +1199,7 @@ function ControllerPicker({ id, controllerType, placeholder, value, onChange, ..
 
 interface DynamicConfigFieldProps {
   field: StorageTypeField;
+  storageType: string;
   mode: 'create' | 'edit';
   idPrefix: string;
   showSecrets: boolean;
@@ -1186,7 +1207,7 @@ interface DynamicConfigFieldProps {
   form: any;
 }
 
-function DynamicConfigField({ field, mode, idPrefix, showSecrets, form }: DynamicConfigFieldProps) {
+function DynamicConfigField({ field, storageType, mode, idPrefix, showSecrets, form }: DynamicConfigFieldProps) {
   const { t } = useTranslation('backup');
   return (
     <FormField
@@ -1194,14 +1215,15 @@ function DynamicConfigField({ field, mode, idPrefix, showSecrets, form }: Dynami
       name={`config.${field.name}` as `config.${string}`}
       render={({ field: rhfField }) => {
         const value = (rhfField.value as string | undefined) ?? '';
+        const example = storageFieldPlaceholder(t, field);
         const placeholder = mode === 'edit'
-          ? (field.placeholder || t('StorageLocationsPage.dynamicField.leaveEmptyPlaceholder'))
-          : (field.placeholder || '');
+          ? (example || t('StorageLocationsPage.dynamicField.leaveEmptyPlaceholder'))
+          : example;
 
         return (
           <FormItem>
             <FormLabel className="text-sm" htmlFor={`${idPrefix}-${field.name}`}>
-              {field.label}
+              {storageFieldLabel(t, storageType, field)}
               {mode === 'create' && field.required && <span className="text-destructive ml-1">*</span>}
             </FormLabel>
             <FormControl>

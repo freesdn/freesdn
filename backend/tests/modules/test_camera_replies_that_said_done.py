@@ -8,10 +8,14 @@ E170: an NVR storage read that failed was shown as an NVR with no disks.
 E176: a long health history left out its newest part.
 E179: stopping two-way audio answered "stopped" when the camera refused.
 E633: recording tracks that could not be read were shown as a recorder with none.
+E1089: a Hikvision device without a storage read was shown as one that failed.
+E1099: a recorder of another kind was asked for its channels and its clock as a Hikvision one.
+E1100: one without holidays was shown as one that failed, and a change of them was staged.
 """
 
 from __future__ import annotations
 
+import inspect
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +34,11 @@ from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, CurrentUser
 from app.models.core import Organization, Site, User
 from app.modules.cameras import api
 from app.modules.cameras.models import Camera, CameraHealthSnapshot
-from app.modules.cameras.schemas import ThermalThresholdRequest, VideoExportRequest
+from app.modules.cameras.schemas import (
+    HolidayUpdateRequest,
+    ThermalThresholdRequest,
+    VideoExportRequest,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -142,12 +150,21 @@ async def test_a_thermal_alert_is_written_as_it_was_set(
 # ── E170, E633 ───────────────────────────────────────────────────────────────
 
 
-async def _asked(monkeypatch: pytest.MonkeyPatch, route: Any, adapter: Any, vendor: str) -> Any:
-    """What a recorder's page gets from ``route`` while the recorder is ``adapter``."""
+async def _asked(
+    monkeypatch: pytest.MonkeyPatch,
+    route: Any,
+    adapter: Any,
+    vendor: str,
+    stored: dict[str, Any] | None = None,
+    **named: Any,
+) -> Any:
+    """What a recorder's page gets from ``route`` while the recorder is ``adapter``.
+    ``stored``: what its row holds besides, or in place of the vendor."""
     adapter.connect = AsyncMock(return_value=True)
     adapter.disconnect = AsyncMock()
     nvr = SimpleNamespace(
         id=uuid4(),
+        organization_id=uuid4(),
         site_id=uuid4(),
         ip_address="192.0.2.9",
         port=80,
@@ -155,13 +172,22 @@ async def _asked(monkeypatch: pytest.MonkeyPatch, route: Any, adapter: Any, vend
         password_encrypted="x",
         vendor=vendor,
     )
+    vars(nvr).update(stored or {})
     monkeypatch.setattr(api, "decrypt_credential", lambda _v: "p")
     monkeypatch.setattr(api, "take_device_turn", AsyncMock())
     monkeypatch.setattr(api, "_pinned_camera_address", AsyncMock(return_value="192.0.2.9"))
-    service = SimpleNamespace(_create_adapter=lambda **_kw: adapter)
-    return await route(
-        nvr.id, _admin(), service, SimpleNamespace(get_nvr=AsyncMock(return_value=nvr))
-    )
+
+    def of_its_kind(**login: Any) -> Any:
+        assert login["vendor"] == vendor
+        return adapter
+
+    named |= {
+        "nvr_id": nvr.id,
+        "current_user": _admin(),
+        "service": SimpleNamespace(_create_adapter=of_its_kind),
+        "nvr_service": SimpleNamespace(get_nvr=AsyncMock(return_value=nvr), db=MagicMock()),
+    }
+    return await route(**{k: named[k] for k in inspect.signature(route).parameters if k in named})
 
 
 @pytest.mark.parametrize("vendor", ["hikvision", "onvif"])
@@ -169,7 +195,8 @@ async def test_a_storage_read_that_failed_is_not_an_nvr_without_disks(
     monkeypatch: pytest.MonkeyPatch, vendor: str
 ) -> None:
     """Fails on the old reply: 200 with no disks and 0 GB (Hikvision's error, or the
-    refusal ONVIF gives, passed on as the storage)."""
+    refusal ONVIF gives, passed on as the storage). ONVIF has no storage read: 501, as a
+    camera's read it does not offer, where a 502 said that the recorder failed."""
     if vendor == "hikvision":
         adapter: Any = _hikvision(lambda _r: httpx.Response(500))
     else:
@@ -177,7 +204,11 @@ async def test_a_storage_read_that_failed_is_not_an_nvr_without_disks(
 
     with pytest.raises(HTTPException) as failed:
         await _asked(monkeypatch, api.get_nvr_storage, adapter, vendor)
-    assert failed.value.status_code == 502
+    if vendor == "hikvision":
+        assert failed.value.status_code == 502
+    else:
+        assert failed.value.status_code == 501
+        assert failed.value.detail == "This recorder does not offer storage information"
 
 
 def _refusal(status: int, reason: str) -> httpx.Response:
@@ -186,6 +217,168 @@ def _refusal(status: int, reason: str) -> httpx.Response:
         text='<ResponseStatus xmlns="http://www.hikvision.com/ver20/XMLSchema">'
         f"<statusCode>4</statusCode><subStatusCode>{reason}</subStatusCode></ResponseStatus>",
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "answered"),
+    [
+        (403, "notSupport", 501),
+        (403, "invalidOperation", 501),
+        (404, "RequestUrlNotFound", 501),
+        # The login may not read it, or the recorder is busy: failures.
+        (403, "lowPrivilege", 502),
+        (503, "deviceBusy", 502),
+    ],
+)
+async def test_a_hikvision_device_without_a_storage_read_is_not_one_that_failed(
+    monkeypatch: pytest.MonkeyPatch, status: int, reason: str, answered: int
+) -> None:
+    """E1089: 502 for its own "I have no such thing"; 501 as for ONVIF, with the same text."""
+    adapter = _hikvision(lambda _r: _refusal(status, reason))
+    with pytest.raises(HTTPException) as failed:
+        await _asked(monkeypatch, api.get_nvr_storage, adapter, "hikvision")
+    text = {
+        501: "This recorder does not offer storage information",
+        502: "Failed to retrieve storage info from NVR",
+    }
+    assert (failed.value.status_code, failed.value.detail) == (answered, text[answered])
+
+
+def _no_hikvision_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any adapter but the recorder's own one gets no answer."""
+    unreachable = AsyncMock(side_effect=ConnectionError("a Hikvision request"))
+    monkeypatch.setattr(HikvisionAdapter, "connect", unreachable)
+
+
+@pytest.mark.parametrize(
+    ("route", "text"),
+    [
+        (api.get_nvr_channel_status, "This recorder does not offer channel status"),
+        (api.get_nvr_holidays, "This recorder does not offer holidays"),
+    ],
+    ids=["channel-status", "holidays"],
+)
+async def test_a_read_that_an_onvif_recorder_does_not_have_is_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch, route: Any, text: str
+) -> None:
+    """E1099, E1100: 502, as for a recorder that failed, each time the page asked."""
+    _no_hikvision_request(monkeypatch)
+    adapter = ONVIFAdapter(host="192.0.2.9", username="u", password="p", port=80)
+
+    with pytest.raises(HTTPException) as failed:
+        await _asked(monkeypatch, route, adapter, "onvif")
+
+    assert (failed.value.status_code, failed.value.detail) == (501, text)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {},
+        {"device_type": "hikvision", "vendor": None},
+        {"device_type": None, "vendor": "HIKVISION Digital Technology"},
+    ],
+    ids=["by-vendor", "by-device-type", "by-a-longer-name"],
+)
+async def test_a_hikvision_recorder_s_channels_are_read_as_before(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]
+) -> None:
+    """E1099: with the adapter of its own kind, however its row says that kind."""
+    _no_hikvision_request(monkeypatch)
+    adapter = _hikvision(
+        lambda _r: httpx.Response(
+            200,
+            text="<InputProxyChannelStatusList><InputProxyChannelStatus><id>1</id>"
+            "<online>true</online></InputProxyChannelStatus></InputProxyChannelStatusList>",
+        )
+    )
+
+    reply = await _asked(
+        monkeypatch, api.get_nvr_channel_status, adapter, "hikvision", stored=stored
+    )
+
+    assert [(channel.id, channel.online) for channel in reply.channels] == [(1, True)]
+
+
+async def test_holidays_of_a_recorder_without_any_are_not_staged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1100: the change was recorded as a failed write, and answered as a 502."""
+    staged: list[str] = []
+
+    async def write(_db: Any, **change: Any) -> Any:
+        staged.append(change["feature"])
+        return await change["perform"]()
+
+    monkeypatch.setattr(api, "write_through_staging", write)
+    adapter = ONVIFAdapter(host="192.0.2.9", username="u", password="p", port=80)
+    body = HolidayUpdateRequest.model_validate({"holidays": [{"id": 1, "name": "New Year"}]})
+
+    with pytest.raises(HTTPException) as failed:
+        await _asked(monkeypatch, api.set_nvr_holidays, adapter, "onvif", body=body)
+
+    assert (failed.value.status_code, failed.value.detail) == (
+        501,
+        "This recorder does not offer holidays",
+    )
+    assert staged == []
+    adapter.connect.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("device_type", "vendor", "asked"),
+    [
+        ("hikvision", None, True),
+        (None, "Hikvision", True),
+        (None, "HIKVISION Digital Technology", True),
+        ("hikvision", "Dahua", False),
+        # The polls read these over Hikvision's API; skipped, a wrong clock looked right.
+        ("hikvision", "Annke", True),
+        ("hikvision", "House brand", True),
+        (None, "Dahua", False),
+        (None, None, False),
+        ("onvif", "Hikvision", False),
+    ],
+)
+async def test_only_a_hikvision_recorder_is_asked_for_its_clock(
+    monkeypatch: pytest.MonkeyPatch, device_type: str | None, vendor: str | None, asked: bool
+) -> None:
+    """E1099: one without a device type was taken for a Hikvision one, whatever its vendor.
+    E1198: and one that names another vendor by the type a recorder gets without one."""
+    slow = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    connect = AsyncMock(return_value=True)
+    monkeypatch.setattr(HikvisionAdapter, "connect", connect)
+    monkeypatch.setattr(
+        HikvisionAdapter, "get_time_info", AsyncMock(return_value={"device_time": slow})
+    )
+    monkeypatch.setattr(api, "decrypt_credential", lambda _v: "p")
+    monkeypatch.setattr(api, "_pinned_camera_address", AsyncMock(return_value="192.0.2.9"))
+    nvr = SimpleNamespace(
+        id=uuid4(),
+        name="recorder",
+        ip_address="192.0.2.9",
+        port=80,
+        username="u",
+        password_encrypted="x",
+        device_type=device_type,
+        vendor=vendor,
+    )
+    found = MagicMock()
+    found.scalars.return_value.all.return_value = [nvr]
+    db = SimpleNamespace(execute=AsyncMock(return_value=found))
+
+    reply = await api.get_time_drift_summary(_admin(), db, threshold=30)
+
+    assert (connect.await_count, reply.drifted_count) == (int(asked), int(asked))
+
+
+async def test_the_system_info_s_storage_part_stays_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1089: the reason is for the storage read's own answer."""
+    adapter = _hikvision(lambda _r: _refusal(403, "notSupport"))
+    reply = await _asked(monkeypatch, api.get_nvr_system_info, adapter, "hikvision")
+    assert reply["data"]["storage"] == {"error": "HTTP 403"}
 
 
 def _onvif_that_refuses_its_recordings() -> ONVIFAdapter:

@@ -60,6 +60,7 @@ import {
   type ShaperPipeRequest,
   type ShaperRuleRequest,
 } from '@/lib/api';
+import type { Answer } from '@/lib/api/asked';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { Switch } from '@/components/ui/switch';
 import { emptyRuleForm, RULE_ACTIONS, RULE_PROTOCOLS, ruleEdits, ruleToForm, type RuleForm } from './gateway-tabs/gatewayRuleForm';
@@ -103,7 +104,7 @@ interface EditableDialogProps<T> extends BaseDialogProps {
 function useWriteMutation(
   gatewayId: string,
   // `confirmed` for the calls the server may ask about first; the others ignore it.
-  mutationFn: (confirmed: boolean) => Promise<any>,
+  mutationFn: (confirmed: boolean, answer: Answer) => Promise<any>,
   queryKeys: string[],
   successMsg: string,
   onClose: () => void,
@@ -172,7 +173,7 @@ export function DeleteResourceDialog({
 }: BaseDialogProps & {
   resourceLabel: string;
   resourceName: string;
-  deleteFn: (confirmed: boolean) => Promise<any>;
+  deleteFn: (confirmed: boolean, answer: Answer) => Promise<any>;
   queryKeys: string[];
 }) {
   const { t } = useTranslation('firewall');
@@ -241,10 +242,10 @@ export function FirewallRuleFormDialog({ open, onOpenChange, gatewayId, vendor, 
 
   const mutation = useWriteMutation(
     gatewayId,
-    (confirmed) => isEdit
+    (_confirmed, answer) => isEdit
       // D5: the rule as the list returned it, untouched, so the gateway refuses the edit if it changed since.
-      ? gatewayApi.updateFirewallRule(gatewayId, vendorRuleId!, { ...edits!, opened: rule as Record<string, unknown> }, confirmed)
-      : gatewayApi.pushRule(gatewayId, positioned && positionValue !== null ? { ...form, sequence: positionValue } : form, confirmed),
+      ? gatewayApi.updateFirewallRule(gatewayId, vendorRuleId!, { ...edits!, opened: rule as Record<string, unknown> }, answer)
+      : gatewayApi.pushRule(gatewayId, positioned && positionValue !== null ? { ...form, sequence: positionValue } : form, answer),
     ['firewall-rules'],
     isEdit ? t('GatewayResourceDialogs.rule.updated') : t('GatewayResourceDialogs.rule.successMsg'),
     () => onOpenChange(false),
@@ -629,9 +630,9 @@ export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item }: Edi
   const unchanged = !!changes && Object.keys(changes).length === 0;
   const mutation = useWriteMutation(
     gatewayId,
-    () => isEdit
-      ? gatewayApi.updateSourceNATRule(gatewayId, rowWriteId(item)!, { ...sourceNatChanges(initial, form), opened: item })
-      : gatewayApi.createSourceNATRule(gatewayId, form),
+    (confirmed) => isEdit
+      ? gatewayApi.updateSourceNATRule(gatewayId, rowWriteId(item)!, { ...sourceNatChanges(initial, form), opened: item }, confirmed)
+      : gatewayApi.createSourceNATRule(gatewayId, form, confirmed),
     ['nat-rules'],
     isEdit ? t('GatewayResourceDialogs.sourceNat.updated') : t('GatewayResourceDialogs.sourceNat.created'),
     () => onOpenChange(false),
@@ -746,12 +747,10 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item, vendor }:
         };
         let res: unknown;
         try {
-          if (isEdit) {
-            res = await gatewayApi.updateAlias(gatewayId, item.uuid || item.id, payload);
-          } else {
-            res = await ask((confirmed) => gatewayApi.createAlias(gatewayId, payload, confirmed));
-            if (res === undefined) return;
-          }
+          res = await ask((confirmed, answer) => isEdit
+            ? gatewayApi.updateAlias(gatewayId, item.uuid || item.id, payload, confirmed)
+            : gatewayApi.createAlias(gatewayId, payload, answer));
+          if (res === undefined) return;
         } finally {
           // Also after a refusal (404: the alias was deleted on the firewall), so the list shows what it now holds;
           // the dialog still shows the reason.
@@ -1161,8 +1160,10 @@ function withoutInterface(form: StaticRouteForm): StaticRouteForm {
 /**
  * `interfaces`: the router's logical networks (OpenWrt only). When given, the dialog asks which one the route
  * leaves through; a new route starts on lan, as the router would put it.
+ * `gatewayNames`: given for a firewall that takes the name of one of its gateways instead of an address (E1052).
  */
-export function StaticRouteFormDialog({ open, onOpenChange, gatewayId, item, interfaces }: EditableDialogProps<any> & { interfaces?: string[] }) {
+export function StaticRouteFormDialog({ open, onOpenChange, gatewayId, item, interfaces, gatewayNames }: EditableDialogProps<any> & { interfaces?: string[]; gatewayNames?: string[] }) {
+  const namesId = useId();
   const { t } = useTranslation('firewall');
   const isEdit = !!item;
   const enabledId = useId();
@@ -1199,7 +1200,14 @@ export function StaticRouteFormDialog({ open, onOpenChange, gatewayId, item, int
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
           <div><Label>{t('GatewayResourceDialogs.fields.destinationNetwork')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.destinationNetwork')} placeholder="10.0.0.0/8" value={form.network} onChange={(e) => set('network', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.gateway')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.gateway')} placeholder="192.168.1.1" value={form.gateway} onChange={(e) => set('gateway', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.gateway')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.gateway')} placeholder={gatewayNames ? gatewayNames[0] ?? 'WAN_GW' : '192.168.1.1'} list={gatewayNames && namesId} value={form.gateway} onChange={(e) => set('gateway', e.target.value)} />
+            {gatewayNames && (
+              <>
+                <datalist id={namesId}>{gatewayNames.map((name) => <option key={name} value={name} />)}</datalist>
+                <p className="mt-1 text-xs text-muted-foreground">{t('GatewayResourceDialogs.staticRoute.gatewayHint')}</p>
+              </>
+            )}
+          </div>
           {ifaceOptions && ifaceOptions.length > 0 && (
             <div>
               <Label>{t('GatewayResourceDialogs.fields.interface')}</Label>
@@ -1286,7 +1294,7 @@ export function ShaperPipeFormDialog({ open, onOpenChange, gatewayId, vendor, it
         <div className="space-y-3 py-2">
           <div><Label>{t('GatewayResourceDialogs.fields.description')}<RequiredMark /></Label><Input required aria-label={t('GatewayResourceDialogs.fields.description')} placeholder={t('GatewayResourceDialogs.placeholders.uploadLimit')} value={form.description ?? ''} onChange={(e) => set('description', e.target.value)} /></div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.bandwidth')}<RequiredMark /></Label><IntegerInput required aria-label={t('GatewayResourceDialogs.fields.bandwidth')} min={0} value={form.bandwidth} onValueChange={(n) => set('bandwidth', n)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.bandwidth')}<RequiredMark /></Label><IntegerInput required aria-label={t('GatewayResourceDialogs.fields.bandwidth')} min={1} value={form.bandwidth} onValueChange={(n) => set('bandwidth', n)} /></div>
             <div>
               <Label>{t('GatewayResourceDialogs.fields.unit')}</Label>
               <Select value={form.bandwidth_metric} onValueChange={(v) => set('bandwidth_metric', v)}>
@@ -1487,7 +1495,7 @@ export function ShaperRuleFormDialog({ open, onOpenChange, gatewayId, pipes, que
                 </SelectContent>
               </Select>
             </div>}
-            <div><Label>{t('GatewayResourceDialogs.fields.sequence')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.sequence')} min={1} value={form.sequence ?? 1} onValueChange={(n) => set('sequence', n)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.sequence')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.sequence')} min={1} max={999999} value={form.sequence ?? 1} onValueChange={(n) => set('sequence', n)} /></div>
           </div>
           {isEdit && <EnabledSwitch id={enabledId} checked={form.enabled ?? true} onChange={(v) => set('enabled', v)} label={t('GatewayResourceDialogs.fields.ruleEnabled')} />}
         </div>
@@ -1545,7 +1553,8 @@ export function IDSSettingsFormDialog({
       settings: { pattern_matcher: form.pattern_matcher },
       interfaces: form.interfaces.split(',').map((s) => s.trim()).filter(Boolean),
     }),
-    ['ids-settings'],
+    // Switching it on or off here starts or stops the service: the badge beside the title kept the old state.
+    ['ids-settings', 'ids-status'],
     t('GatewayResourceDialogs.ids.updated'),
     () => onOpenChange(false),
   );

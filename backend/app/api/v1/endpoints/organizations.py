@@ -63,6 +63,27 @@ def require_super_admin(current_user: User) -> User:
     return current_user
 
 
+async def _record_organization_change(
+    session: AsyncSession,
+    request: Request | None,
+    actor: User,
+    org: Organization,
+    action: str,
+    changes: dict[str, Any] | None = None,
+) -> None:
+    """Record who made, changed or deleted an organization: nothing did (E1006)."""
+    await log_request_change(
+        session,
+        request,
+        actor=actor,
+        action=f"organization.{action}",
+        resource_type=ResourceType.ORGANIZATION,
+        resource=org,
+        organization_id=org.id,
+        changes=changes,
+    )
+
+
 @router.get("/", response_model=PaginatedResponse)
 async def list_organizations(
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -145,6 +166,7 @@ async def create_organization(
     org_data: OrganizationCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Create a new organization (super admin only)."""
     require_super_admin(current_user)
@@ -186,6 +208,7 @@ async def create_organization(
             detail="Organization slug already exists",
         ) from exc
     await session.refresh(org)
+    await _record_organization_change(session, request, current_user, org, "create")
 
     return org
 
@@ -301,6 +324,7 @@ async def update_organization(
     org_data: OrganizationUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Update organization."""
     # Check access — super_admin OR (org_admin AND org matches).
@@ -372,9 +396,12 @@ async def update_organization(
         else:
             update_data.pop("settings")
 
+    changed = []
     for field, value in update_data.items():
         if field in _BLOCKED_ORG_FIELDS:
             continue
+        if getattr(org, field) != value:
+            changed.append(field)
         setattr(org, field, value)
 
     org.updated_by = current_user.id
@@ -385,6 +412,13 @@ async def update_organization(
         # an organization retired by a release that did not sign members out
         # still has live tokens from before, which must not come back.
         await sign_out_organization_members(session, org.id, readmitted=org.is_active)
+    # After the members' rows are locked: whoever holds one of them may wait for the audit
+    # chain. Names only, and for the switch which way it went.
+    changes: dict[str, Any] = {"changed": sorted(changed)}
+    if switching:
+        changes["is_active"] = org.is_active
+    await _record_organization_change(session, request, current_user, org, "update", changes)
+    if switching:
         # Committed before the sockets close, so their reconnect is refused.
         await session.commit()
         await close_retired_organization_sockets(org.id)
@@ -399,6 +433,7 @@ async def delete_organization(
     org_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> None:
     """Soft delete organization (super admin only).
 
@@ -417,7 +452,9 @@ async def delete_organization(
             Organization.id == org_id,
             Organization.deleted_at.is_(None),
         )
-        .with_for_update()
+        # Not against rows that only refer to it: a member's sign-in holds the audit chain,
+        # which the record below waits for, while its security event does that (E1006).
+        .with_for_update(key_share=True)
     )
     org = result.scalar_one_or_none()
 
@@ -447,6 +484,7 @@ async def delete_organization(
     org.is_active = False
     org.updated_by = current_user.id
     await sign_out_organization_members(session, org.id)
+    await _record_organization_change(session, request, current_user, org, "delete")
     await session.commit()
     await close_retired_organization_sockets(org.id)
 

@@ -500,39 +500,12 @@ export function UniFiNetworksTab({
                   : t('UniFiNetworksTab.dialog.title')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {confirm?.kind === 'create' ? (
-                <>
-                  {t('UniFiNetworksTab.dialog.stagePrefix')}{' '}
-                  <code className="font-mono">
-                    unifi.networks.create_vlan
-                  </code>{' '}
-                  {t('UniFiNetworksTab.dialog.forVlan')}{' '}
-                  <code className="font-mono">{confirm.form.vlan_id}</code> (
-                  <code className="font-mono">{confirm.form.name}</code>).
-                  {confirm.form.subnet ? (
-                    <>
-                      {' '}
-                      {t('UniFiNetworksTab.dialog.subnetLabel')}{' '}
-                      <code className="font-mono">{confirm.form.subnet}</code>.
-                    </>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  {t('UniFiNetworksTab.dialog.stagePrefix')}{' '}
-                  <code className="font-mono">
-                    unifi.networks.
-                    {confirm?.kind === 'delete' ? 'delete' : 'update'}
-                  </code>{' '}
-                  {t('UniFiNetworksTab.dialog.against')}{' '}
-                  <code className="font-mono">
-                    {confirm?.kind === 'delete'
-                      ? confirm.label
-                      : confirm?.form.targetId}
-                  </code>
-                  {t('UniFiNetworksTab.dialog.suffix')}
-                </>
-              )}
+              {confirm?.kind === 'create' && t('UniFiStage.create', {
+                name: t('UniFiNetworksTab.toast.staged.description', { vlanId: confirm.form.vlan_id, name: confirm.form.name }),
+              })}
+              {confirm?.kind === 'create' && confirm.form.subnet && <> {t('UniFiNetworksTab.dialog.subnetLabel')} {confirm.form.subnet}</>}
+              {confirm?.kind === 'update' && t('UniFiStage.update', { name: confirm.form.name || confirm.form.targetId })}
+              {confirm?.kind === 'delete' && t('UniFiStage.delete', { name: confirm.label })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

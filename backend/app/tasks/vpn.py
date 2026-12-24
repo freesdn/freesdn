@@ -77,6 +77,23 @@ def _health_target(conn: Any) -> tuple[str, str] | None:
     return (kind, host)
 
 
+async def _still_pinged_there(session: Any, conn: Any, target: str) -> bool:
+    """The record read again and held until ``session`` ends, after the pings. False when
+    somebody removed it, gave it another address or saves it now: the answer of the old
+    address was written over the new record (E885). It is due again at the next run."""
+    from sqlalchemy import select
+
+    from app.models.vpn import VPNConnectionRecord
+
+    current = await session.scalar(
+        select(VPNConnectionRecord)
+        .where(VPNConnectionRecord.id == conn.id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+    return current is not None and _health_target(current) == tuple(target.split(":", 1))
+
+
 async def _ping_targets(targets: list[str], ping: Any, holder: str) -> dict[str, Any]:
     """Ping each distinct target once, in its device's turn.
 
@@ -217,7 +234,11 @@ def check_vpn_health(self) -> dict[str, Any]:
                                 conn.extra_data["last_health_check_at"]
                             )
                             interval = conn.extra_data.get("health_check_interval", 300)
-                            if (now - last_check).total_seconds() < interval:
+                            # Half a minute of slack, as the gateway and controller syncs
+                            # have: a run that starts a moment sooner after its beat than
+                            # the last one did found 299.9 s of 300 and checked nothing
+                            # for ten minutes, about every third time (E1153).
+                            if (now - last_check).total_seconds() < interval - 30:
                                 continue
                         except (ValueError, TypeError):
                             pass
@@ -252,11 +273,37 @@ def check_vpn_health(self) -> dict[str, Any]:
                             continue  # not checked this cycle; due again next run
                         target = how_target.split(":", 1)[1]
                         try:
+                            if not await _still_pinged_there(session, conn, how_target):
+                                continue
                             latency = None if isinstance(ping_result, Exception) else ping_result
                             ping_decides = conn.vpn_type not in DAEMON_STATUS_VPN_TYPES
+                            failure = f"Ping to {target} failed"
+                            if (
+                                latency is not None
+                                and not ping_decides
+                                and conn.vpn_type != "tailscale"
+                                and conn.status != "connected"
+                            ):
+                                # The answer came another way, over the internet or a second
+                                # route: it recorded the tunnel as healthy, with that way's
+                                # round trip (E866). ``tailscale ping`` answers through the
+                                # tailnet only, so its answer is a tunnel that is up.
+                                latency = None
+                                failure = (
+                                    f"The tunnel is not up ({conn.status}); "
+                                    f"{target} answers another way"
+                                )
+                            # Only the far side's public endpoint is known: without its answer
+                            # the tunnel cannot be up, but it answers with the tunnel down too.
+                            # That was "connected"; nobody checked the tunnel (E866).
+                            endpoint_only = ping_decides and not conn.remote_ip
+                            unchecked = endpoint_only and latency is not None
+                            if unchecked:
+                                failure = f"{target} answers; the tunnel itself was not checked"
+                            found = "not_configured" if unchecked else "error"
                             # A tunnel its daemon reports up is healthy even when its far
                             # side drops pings; the record said "error" every cycle.
-                            is_healthy = latency is not None or (
+                            is_healthy = (latency is not None and not unchecked) or (
                                 not ping_decides and conn.status == "connected"
                             )
 
@@ -273,8 +320,8 @@ def check_vpn_health(self) -> dict[str, Any]:
                                 site_id=None,
                                 is_healthy=is_healthy,
                                 latency_ms=latency,
-                                status="connected" if is_healthy else "error",
-                                error_message=None if is_healthy else f"Ping to {target} failed",
+                                status="connected" if is_healthy else found,
+                                error_message=None if is_healthy else failure,
                                 rx_bytes=conn.rx_bytes or 0,
                                 tx_bytes=conn.tx_bytes or 0,
                             )
@@ -283,6 +330,22 @@ def check_vpn_health(self) -> dict[str, Any]:
                             # Track last check time (primary DB)
                             extra = dict(conn.extra_data or {})
                             extra["last_health_check_at"] = now.isoformat()
+                            # An endpoint that answered the last time may drop one ping: only
+                            # the second miss in a row is an outage.
+                            missed_before = extra.pop("endpoint_missed", False)
+                            missed_first = (
+                                endpoint_only
+                                and latency is None
+                                and (
+                                    was_healthy
+                                    or (
+                                        conn.status == "not_configured"
+                                        and conn.latency_ms is not None
+                                    )
+                                )
+                            )
+                            if missed_first:
+                                extra["endpoint_missed"] = True
                             conn.extra_data = extra
 
                             # Detect state transitions and fire alerts (primary DB).
@@ -294,7 +357,27 @@ def check_vpn_health(self) -> dict[str, Any]:
                             # (PersistentVPNService.sync_live_connections). Letting
                             # this ping decide flipped a working tunnel to "error"
                             # every cycle, and the sync flipped it back.
-                            if ping_decides and was_healthy and not is_healthy:
+                            if unchecked:
+                                if conn.status == "error":
+                                    await alert_svc.on_connection_restored(
+                                        conn,
+                                        latency_ms=latency,
+                                        message="the endpoint answers again; "
+                                        "the tunnel itself was not checked",
+                                    )
+                                    alerts_fired += 1
+                                conn.status = found
+                            elif missed_first:
+                                conn.status = "not_configured"
+                            elif endpoint_only and missed_before:
+                                conn.status = "error"
+                                await alert_svc.on_connection_down(
+                                    conn,
+                                    f"{target} did not answer two health checks in a row",
+                                    message="the endpoint does not answer",
+                                )
+                                alerts_fired += 1
+                            elif ping_decides and was_healthy and not is_healthy:
                                 conn.status = "error"
                                 await alert_svc.on_connection_down(
                                     conn,

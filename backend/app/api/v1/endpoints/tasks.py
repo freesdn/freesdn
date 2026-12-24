@@ -242,7 +242,7 @@ class TaskProgressResponse(BaseModel):
     task_id: str
     task_name: str
     status: TaskStatus
-    progress: int = Field(ge=0, le=100)
+    progress: int
     current: int = 0
     total: int = 0
     message: str = ""
@@ -446,6 +446,9 @@ async def revoke_task_endpoint(
     Args:
         task_id: ID of task to revoke
         terminate: If true, send SIGTERM to worker process
+
+    ``revoked`` is false when the task goes on or is over already: a running task is only
+    stopped with ``terminate``.
     """
     organization_id = _org_id(current_user)
     request = request or TaskRevokeRequest()
@@ -459,11 +462,11 @@ async def revoke_task_endpoint(
         )
     _check_task_org(progress, organization_id)
 
-    revoke_task(task_id, terminate=request.terminate)
+    revoked = revoke_task(task_id, terminate=request.terminate)
 
     return {
         "task_id": task_id,
-        "revoked": True,
+        "revoked": revoked,
         "terminated": request.terminate,
     }
 

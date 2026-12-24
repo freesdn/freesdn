@@ -10,6 +10,7 @@ fails at once now; the second is closed by the hourly cleanup, once no worker ca
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import threading
@@ -146,6 +147,51 @@ async def test_a_job_the_queue_did_not_take_fails_at_once(
     assert "could not be queued" in row.error_message
     assert f"Nothing was {kind}ed" in row.error_message
     assert row.completed_at is not None
+
+
+@pytest.mark.parametrize("kind", ["export", "import"])
+async def test_a_job_that_a_worker_has_already_is_not_failed(
+    w: Any, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1189: the queue took the job and only its answer was lost. The job was marked as
+    failed over the worker that had started it, with "Nothing was imported"."""
+    model = ExportJob if kind == "export" else ImportJob
+
+    def _answer_lost(*_args: Any, **_kwargs: Any) -> None:
+        raise ConnectionError("broker")
+
+    real = data._close_unqueued
+
+    async def _after_the_worker(session: Any, job: Any, nothing: str) -> Any:
+        # Another process: this session's copy of the job still says "pending".
+        await session.execute(
+            update(model)
+            .where(model.id == job.id)
+            .values(status=JobStatus.IN_PROGRESS)
+            .execution_options(synchronize_session=False)
+        )
+        return await real(session, job, nothing)
+
+    monkeypatch.setattr(getattr(tasks, f"run_{kind}_job"), "delay", _answer_lost)
+    monkeypatch.setattr(data, "_close_unqueued", _after_the_worker)
+
+    # What became of the job is looked at first, whatever the answer was.
+    with contextlib.suppress(HTTPException):
+        if kind == "export":
+            answer = await data.create_export(ExportRequest(), session=w.db, user=w.user)
+        else:
+            answer = await data.create_import(
+                UploadFile(filename="x.json", file=io.BytesIO(b"{}")),
+                source_format="freesdn",
+                conflict_resolution="skip",
+                session=w.db,
+                user=w.user,
+            )
+
+    job_id = await w.db.scalar(select(model.id).where(model.organization_id == w.org.id))
+    row = await _row(w, model, job_id)
+    assert (row.status, row.error_message, row.completed_at) == (JobStatus.IN_PROGRESS, None, None)
+    assert (answer.id, answer.status) == (job_id, JobStatus.IN_PROGRESS)
 
 
 @pytest.mark.parametrize("model", [ExportJob, ImportJob])

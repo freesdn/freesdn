@@ -94,6 +94,61 @@
     "fullName": "Ana García"
   },
   "statusValues": {
+    "fence": "Aislando",
+    "freeze": "Congelado",
+    "migrate": "Migrando",
+    "relocate": "Reubicando",
+    "recovery": "Recuperando",
+    "adopted": "Adoptado",
+    "adopting": "Adoptando",
+    "adoption_failed": "Adopción fallida",
+    "auth_error": "Inicio de sesión rechazado",
+    "bounced": "Devuelto",
+    "bound": "Asignada",
+    "busy": "Ocupado",
+    "decommissioned": "Dado de baja",
+    "discovered": "Descubierto",
+    "executing": "Ejecutando",
+    "generated": "Generado",
+    "idle": "Inactivo",
+    "ignored": "Ignorado",
+    "in_call": "En llamada",
+    "in_progress": "En curso",
+    "in_use": "En uso",
+    "locked": "Bloqueado",
+    "unlocked": "Desbloqueado",
+    "managed": "Gestionado",
+    "monitored": "Supervisado",
+    "needs_inspection": "Requiere revisión",
+    "never": "Nunca",
+    "no_answer": "Sin respuesta",
+    "not_checked": "Sin comprobar",
+    "not_configured": "Sin configurar",
+    "not_ready": "No está listo",
+    "offered": "Ofrecida",
+    "progress": "En curso",
+    "pushed": "Enviado",
+    "quarantined": "En cuarentena",
+    "reconciliation_required": "Necesita verificación",
+    "registered": "Registrado",
+    "unregistered": "No registrado",
+    "retry": "Reintentando",
+    "revoked": "Revocado",
+    "ringing": "Sonando",
+    "rolled_back": "Revertido",
+    "rolling_back": "Revirtiendo",
+    "sent": "Enviado",
+    "suspended": "Suspendido",
+    "trial": "Prueba",
+    "unencrypted": "Sin cifrar",
+    "upgrading": "Actualizando",
+    "validating": "Validando",
+    "verifying": "Verificando",
+    "waiting": "En espera",
+    "static": "Estática",
+    "dynamic": "Dinámica",
+    "permit": "Permitir",
+    "deny": "Denegar",
     "online": "En línea",
     "offline": "Sin conexión",
     "unknown": "Desconocido",
@@ -171,6 +226,7 @@
     "syncing": "Sincronizando",
     "on": "Encendido",
     "off": "Apagado",
+    "missing_method": "Falta el método",
     "lease_lost": "Interrumpida (concesión perdida)",
     "mitigating": "En mitigación",
     "suppressed": "Silenciada",
@@ -466,9 +522,12 @@
       "addRule": "Añadir línea",
       "editTitle": "Dibujar línea de cruce",
       "direction": {
+        "any": "Ambos sentidos",
         "both": "Ambos sentidos",
-        "left-to-right": "De izquierda a derecha",
-        "right-to-left": "De derecha a izquierda"
+        "left-right": "De izquierda a derecha",
+        "right-left": "De derecha a izquierda",
+        "A-B": "De A a B",
+        "B-A": "De B a A"
       }
     },
     "intrusion": {
@@ -513,7 +572,7 @@
       "failedToStart": "No se pudo iniciar el escaneo"
     },
     "form": {
-      "intro": "Envía un escaneo de inmediato a través del WebSocket del agente. La tarjeta se actualiza en vivo a medida que los escáneres terminan.",
+      "intro": "El agente inicia el escaneo de inmediato. Después, esta ventana muestra su progreso.",
       "scanTypeLabel": "Tipo de escaneo",
       "scanTypeFilterNote": "Filtrado por las capacidades anunciadas de este agente.",
       "targetsLabel": "Objetivos (opcional, uno por línea o separados por comas)",
@@ -605,6 +664,7 @@
     "needsManage": "Requiere permiso para gestionar cámaras"
   },
   "CameraNotOffered": {
+    "recorder": "Esta grabadora no ofrece esta función.",
     "text": "Esta cámara no ofrece esta función."
   },
   "CameraHealthPanel": {
@@ -727,6 +787,14 @@
     "helpText": "Contacta a tu administrador si crees que este módulo debería estar habilitado."
   },
   "ProtectedRoute": {
+    "waiting": {
+      "title": "Esperando al servidor de FreeSDN",
+      "description": "El servidor no ha dicho quién ha iniciado sesión. Esta página vuelve a preguntar por sí sola.",
+      "nextTry": "Próximo intento en {{seconds}} s",
+      "trying": "Preguntando al servidor…",
+      "tryNow": "Intentar ahora",
+      "signIn": "Volver a iniciar sesión"
+    },
     "loading": "Cargando…",
     "unauthorized": {
       "title": "Acceso denegado",
@@ -809,8 +877,8 @@
       "omadaId": {
         "label": "ID del controlador Omada (omadacId) *",
         "placeholder": "p. ej., 7f1346dcd01b17a65ad23024e55effe5",
-        "descriptionPrefix": "Encuéntralo en la URL de Omada Cloud como el",
-        "descriptionSuffix": "parámetro, o en Configuración → Integración de plataforma → detalles de la aplicación OpenAPI."
+        "descriptionPrefix": "Encuéntralo en la URL de Omada Cloud como el parámetro",
+        "descriptionSuffix": "o en Configuración → Integración de plataforma → detalles de la aplicación OpenAPI."
       }
     },
     "connectionMode": {
@@ -852,6 +920,7 @@
       "failed": "La prueba de conexión falló"
     },
     "probe": {
+      "notSent": "No se ha enviado el inicio de sesión, así que no se han leído los sitios.",
       "networkError": "Error de red: no se pudo contactar con el backend de FreeSDN. Asegúrate de que el servidor backend esté en ejecución y sea accesible.",
       "failed": "No se pudieron sondear los sitios remotos: {{message}}. Revisa la consola del navegador y los registros del backend para más detalles.",
       "unknownError": "Error desconocido"
@@ -948,7 +1017,6 @@
       "updateEmailFailed": "No se pudo actualizar el correo",
       "fillAllFields": "Completa todos los campos",
       "passwordsDoNotMatch": "Las nuevas contraseñas no coinciden",
-      "passwordTooShort": "La contraseña debe tener al menos 8 caracteres",
       "changePasswordFailed": "No se pudo cambiar la contraseña"
     },
     "success": {
@@ -963,6 +1031,14 @@
     }
   },
   "UserProfile": {
+    "passwordRules": {
+      "minLength": "Al menos 12 caracteres",
+      "uppercase": "Una letra mayúscula",
+      "lowercase": "Una letra minúscula",
+      "number": "Un número",
+      "specialChar": "Un carácter especial",
+      "notMet": "La nueva contraseña no cumple las reglas que aparecen debajo"
+    },
     "header": {
       "title": "Configuración de la cuenta",
       "subtitle": "Administra tu cuenta y la configuración de seguridad"
@@ -983,6 +1059,7 @@
       "organizationNotLoaded": "No se pudo cargar el nombre"
     },
     "password": {
+      "elsewhere": "Esta cuenta no tiene contraseña aquí. Inicias sesión con el servicio de inicio de sesión de tu organización, y la contraseña se cambia allí.",
       "title": "Cambiar contraseña",
       "current": "Contraseña actual",
       "new": "Nueva contraseña",
@@ -991,6 +1068,10 @@
       "signsOut": "Al cambiar la contraseña se cierra tu sesión en todos los dispositivos, incluido este, y se revocan todas tus claves API."
     },
     "mfa": {
+      "codeOrBackup": "Código de tu aplicación de autenticación o un código de respaldo",
+      "continue": "Continuar",
+      "noPasswordHere": "Inicio sesión con SSO y no tengo contraseña aquí",
+      "usePassword": "Usar mi contraseña",
       "title": "Autenticación de dos factores",
       "manualEntryKey": "Clave de entrada manual:",
       "backupCodes": "Códigos de respaldo (¡guárdalos!):",
@@ -1007,6 +1088,7 @@
       "manualInstructions": "En tu aplicación de autenticación (Google Authenticator, Authy u otra), agrega una cuenta con una clave de configuración: escribe la clave de abajo y elige «basada en tiempo». Guarda ahora los códigos de respaldo; no se vuelven a mostrar."
     },
     "messages": {
+      "mfaSetupExpired": "Esta configuración de MFA ha caducado. Vuelve a empezar para obtener una clave nueva.",
       "profileUpdated": "Perfil actualizado correctamente",
       "profileUpdateFailed": "No se pudo actualizar el perfil",
       "passwordsDoNotMatch": "Las contraseñas no coinciden",
@@ -1172,7 +1254,7 @@
     "cancel": "Cancelar",
     "readOnly": {
       "message": "El modo de solo lectura está activado: este cambio será rechazado.",
-      "link": "Desactívalo en Ajustes"
+      "link": "Desactívalo en Configuración"
     }
   },
   "UnsavedEdits": {
@@ -1487,6 +1569,9 @@
     "form": {
       "userLabel": "Usuario",
       "userPlaceholder": "Seleccionar usuario…",
+      "person": "{{name}} ({{role}})",
+      "unnamed": "Cuenta sin nombre, {{id}}",
+      "nobody": "No hay nadie a quien dar acceso. Los administradores de la organización ven todas las cámaras y no puedes darte acceso a ti mismo.",
       "accessLevelLabel": "Nivel de acceso",
       "expiresLabel": "Caduca en (días)",
       "expiresPlaceholder": "Nunca",
@@ -1566,10 +1651,10 @@
     "badge": {
       "settings": "Configuración de insignias",
       "sources": "Fuentes",
-      "alertRules": "Reglas de alertas",
+      "alertRules": "Reglas de alerta",
       "incidents": "Incidentes",
       "securityEvents": "Eventos de seguridad",
-      "minimumSeverity": "Severidad mínima",
+      "minimumSeverity": "Gravedad mínima",
       "clear": "Borrar insignia",
       "reset": "Restablecer valores predeterminados"
     },
@@ -1771,8 +1856,8 @@
       "daysAgo": "hace {{n}} d"
     },
     "runStatus": {
-      "completed": "completado",
-      "failed": "fallido"
+      "completed": "Completado",
+      "failed": "Fallido"
     },
     "errors": {
       "siteRequired": "Se requiere un sitio"
@@ -1926,6 +2011,7 @@
       "requestAccess": "Solicitar acceso"
     },
     "notices": {
+      "tooManyWrong": "Demasiadas contraseñas o códigos incorrectos. Se cerró tu sesión en todos los dispositivos y se revocaron tus claves API. Vuelve a iniciar sesión.",
       "passwordChanged": "Se cambió tu contraseña y se revocaron tus claves API. Inicia sesión con la nueva contraseña.",
       "mfaEnabled": "La autenticación de dos factores está activada. Vuelve a iniciar sesión; se te pedirá un código.",
       "mfaDisabled": "La autenticación de dos factores está desactivada. Vuelve a iniciar sesión."
@@ -2186,12 +2272,12 @@
   "SameDevice": {
     "bodyMoved": "{{name}} cambia de {{from}} a {{ip}} y conserva todo lo demás. No se añade ningún dispositivo nuevo. Confírmalo solo si el dispositivo ha cambiado de dirección: un router tiene la misma dirección MAC en todas las redes y un repetidor responde por los equipos que hay detrás.",
     "doneMoved": "{{name}} tiene ahora la dirección IP {{ip}}",
-      "action": "Este host es {{name}}…",
-      "title": "¿Este host es {{name}}?",
-      "body": "{{name}} recibe la dirección MAC ({{mac}}) y la dirección IP ({{ip}}) de este host y conserva todo lo demás. No se añade ningún dispositivo nuevo. La dirección MAC no se puede retirar después.",
-      "confirm": "Sí, es el mismo dispositivo",
-      "done": "{{name}} tiene ahora la dirección MAC {{mac}}",
-      "failed": "El dispositivo no se modificó"
+    "action": "Este host es {{name}}…",
+    "title": "¿Este host es {{name}}?",
+    "body": "{{name}} recibe la dirección MAC ({{mac}}) y la dirección IP ({{ip}}) de este host y conserva todo lo demás. No se añade ningún dispositivo nuevo. La dirección MAC no se puede retirar después.",
+    "confirm": "Sí, es el mismo dispositivo",
+    "done": "{{name}} tiene ahora la dirección MAC {{mac}}",
+    "failed": "El dispositivo no se modificó"
   },
   "AdoptDeviceDialog": {
     "taken": "La dirección {{ip}} ya pertenece a {{names}} en este sitio, así que este host no se puede añadir como dispositivo nuevo.",
@@ -2544,6 +2630,60 @@
     }
   },
   "auditActions": {
+    "sessions_ended": "Sesiones cerradas tras contraseñas o códigos incorrectos",
+    "download": "Descargar",
+    "rollback": "Revertir",
+    "site_access": "Cambiar acceso a sitios",
+    "adapter_read_only": "Cambiar modo de solo lectura",
+    "client_refused": "Cliente rechazado",
+    "cycle_poe_port": "Reiniciar alimentación del puerto",
+    "kick_client": "Desconectar cliente",
+    "read": "Ver",
+    "enable": "Activar",
+    "disable": "Desactivar",
+    "install": "Instalar",
+    "uninstall": "Desinstalar",
+    "upgrade": "Actualizar versión",
+    "sync": "Sincronizar",
+    "register": "Registrar",
+    "migrated": "Mover a otro dispositivo",
+    "provision": "Aprovisionar",
+    "factory_reset": "Restablecer de fábrica",
+    "logout_all": "Cerrar todas las sesiones",
+    "session_revoke": "Cerrar sesión",
+    "password_change": "Cambiar contraseña",
+    "password_reset": "Restablecer contraseña",
+    "mfa_enable": "Activar MFA",
+    "mfa_disable": "Desactivar MFA",
+    "mfa_change": "Cambiar MFA",
+    "mfa_reset": "Restablecer MFA",
+    "reboot_device": "Reiniciar",
+    "reboot_phone": "Reiniciar",
+    "restart_device": "Reiniciar",
+    "disable_device": "Desactivar dispositivo",
+    "start_patrol": "Iniciar patrulla",
+    "stop_patrol": "Detener patrulla",
+    "call_originate": "Iniciar llamada",
+    "call_hangup": "Colgar llamada",
+    "call_transfer": "Transferir llamada",
+    "create_backup": "Crear copia de seguridad",
+    "restart_service": "Reiniciar servicio",
+    "block_client": "Bloquear cliente",
+    "unblock_client": "Desbloquear cliente",
+    "forget_client": "Olvidar cliente",
+    "set_port_poe": "Cambiar PoE del puerto",
+    "update_port_override": "Cambiar puerto",
+    "update_switch_port": "Cambiar puerto",
+    "update_radio": "Cambiar radio",
+    "update_wlan_password": "Cambiar contraseña de Wi-Fi",
+    "enable_wlan": "Activar o desactivar Wi-Fi",
+    "create_firewall_policy": "Crear política de firewall",
+    "create_firewall_zone": "Crear zona de firewall",
+    "configure": "Configurar",
+    "deploy": "Desplegar",
+    "revoke": "Revocar",
+    "scan": "Escanear",
+    "backup": "Hacer copia de seguridad",
     "create": "Crear",
     "update": "Actualizar",
     "delete": "Eliminar",
@@ -2618,6 +2758,7 @@
       "managedDevices": "Dispositivos gestionados ({{count}})"
     },
     "poe": {
+      "noTotal": "No todos los switches PoE dicen cuánto consumen, así que no hay un total.",
       "title": "Presupuesto de energía PoE",
       "consumedBudget": "Consumido / Presupuesto",
       "remaining": "{{watts}} restantes en {{count}} switches PoE",
@@ -2793,9 +2934,9 @@
       "actions": "Acciones"
     },
     "status": {
-      "completed": "completado",
-      "failed": "fallido",
-      "cancelled": "cancelado"
+      "completed": "Completado",
+      "failed": "Fallido",
+      "cancelled": "Cancelado"
     },
     "actions": {
       "cancel": "Cancelar"
@@ -2828,6 +2969,7 @@
     }
   },
   "TopologyDiscoveryTab": {
+    "agentPort": "Puerto {{port}} del agente",
     "title": "Topología del agente",
     "selectSitePrompt": "Selecciona un sitio para ver su topología.",
     "countBadge": "{{hosts}} / {{subnets}}",
@@ -2974,7 +3116,7 @@
       "Observability": "Observabilidad",
       "Log Explorer": "Explorador de registros",
       "System Logs": "Registros del sistema",
-      "Analytics": "Análisis",
+      "Analytics": "Analítica",
       "SLA": "SLA",
       "Bulk Operations": "Operaciones masivas",
       "Device Lifecycle": "Ciclo de vida del dispositivo",
@@ -2989,8 +3131,8 @@
       "Gateway Hotspot": "Hotspot",
       "Gateway Profiles": "Perfiles y objetos",
       "Gateway Switch Advanced": "Conmutación avanzada",
-      "Gateway Diagnostics": "Pruebas de puerta de enlace",
-      "Gateway Insights": "Datos de puerta de enlace",
+      "Gateway Diagnostics": "Diagnóstico de puerta de enlace",
+      "Gateway Insights": "Información de puerta de enlace",
       "Pending Changes": "Cambios pendientes",
       "Automation Rules": "Reglas de automatización",
       "Alert Rules": "Reglas de alerta",
@@ -3083,8 +3225,8 @@
   "filters": "Filtros",
   "updated": "Actualizado",
   "relative": {
-    "never": "Nunca",
-    "justNow": "Justo ahora",
+    "never": "nunca",
+    "justNow": "hace un momento",
     "minutesAgo": "hace {{n}} min",
     "hoursAgo": "hace {{n}} h",
     "daysAgo": "hace {{n}} d"
@@ -3105,12 +3247,25 @@
     "stillBusy": "El dispositivo sigue ocupado",
     "retry": "Reintentar"
   },
+  "CapabilityReason": {
+    "switchedOff": "Está desactivado en los datos que FreeSDN guarda de este dispositivo",
+    "notThroughController": "FreeSDN no puede hacerlo a través del controlador de este dispositivo",
+    "notThisType": "Un dispositivo de este tipo no lo tiene"
+  },
+  "BulkRun": {
+    "failed": "Fallaron {{failed}} de {{total}}"
+  },
   "BulkDelete": {
     "allDeleted_one": "{{count}} eliminado.",
     "allDeleted_other": "{{count}} eliminados.",
     "noneDeleted_one": "No se eliminó nada: {{reason}}",
     "noneDeleted_other": "No se eliminó nada ({{count}} fallaron): {{reason}}",
     "someFailed": "{{deleted}} eliminados, {{failed}} sin eliminar: {{reason}}"
+  },
+  "RowSteps": {
+    "more": "Mostrar {{next}} más",
+    "all": "Mostrar todo",
+    "left": "{{left}} sin mostrar"
   },
   "ReadOnlyBadge": {
     "label": "Solo lectura",
@@ -3232,6 +3387,30 @@
     "vpn_disconnect": "Desconexión de VPN"
   },
   "resourceTypes": {
+    "data_export": "Exportación de datos",
+    "data_import": "Importación de datos",
+    "staged_change": "Cambio pendiente",
+    "firewall_rule": "Regla de firewall",
+    "wifi_network": "Red Wi-Fi",
+    "alert_rule": "Regla de alerta",
+    "api_key": "Clave de API",
+    "camera_event": "Evento de cámara",
+    "camera_group": "Grupo de cámaras",
+    "camera_view": "Vista de cámaras",
+    "client": "Cliente",
+    "integration": "Integración",
+    "nvr": "NVR",
+    "permission": "Permiso",
+    "plugin": "Complemento",
+    "recording": "Grabación",
+    "session": "Sesión",
+    "webhook": "Webhook",
+    "phone": "Teléfono",
+    "pbx": "PBX",
+    "gateway": "Puerta de enlace",
+    "sso_provider": "Proveedor de SSO",
+    "notification_provider": "Proveedor de notificaciones",
+    "fabric_connection": "Conexión de Fabric",
     "device": "Dispositivo",
     "user": "Usuario",
     "site": "Sitio",

@@ -24,7 +24,12 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.device_address import address_with_host, saved_address
+from app.core.device_address import (
+    address_with_host,
+    in_the_vendors_cloud,
+    pinned_device_host,
+    saved_address,
+)
 from app.core.login_backoff import operator_login_test
 from app.core.security import get_password_hash
 from app.core.url_secrets import reply_text
@@ -38,6 +43,8 @@ from app.models.core import (
     UserRole,
 )
 from app.modules.models import OrganizationModule
+from app.services.adapter_preflight_common import ConfirmationRequiredError
+from app.services.public_host import ask_about_a_public_host, look_up
 from app.setup.schemas import (
     AdminCreateRequest,
     AdminCreateResponse,
@@ -990,9 +997,28 @@ class SetupService:
             sync_interval_seconds=300,
         )
 
+    @staticmethod
+    def _ask_about_a_public_address(
+        controller: Controller, addresses: list[str], confirm_public_host: bool
+    ) -> None:
+        """The question the controllers page asks before a login goes to a public address
+        (409, nothing sent or stored): a mistyped address sent it to a stranger's host.
+        ``addresses`` are where the login goes: the one address the test connects to, or
+        all those of the host as it is stored, which every sync looks up again (E781)."""
+        if in_the_vendors_cloud(controller.controller_type, controller.connection_mode):
+            return
+        ask_about_a_public_host(
+            "controller",
+            addresses,
+            purpose=f"setup wizard, {controller.name!r}",
+            confirmed=confirm_public_host,
+        )
+
     async def test_controller_connection(
         self,
         request: ControllerAddRequest,
+        *,
+        confirm_public_host: bool = False,
     ) -> ControllerTestResult:
         """Test connectivity to a controller before saving."""
         try:
@@ -1007,8 +1033,9 @@ class SetupService:
         # SSRF guard: the pre-setup window is reachable unauthenticated (before
         # the first super_admin exists), so block loopback / link-local / cloud
         # metadata targets. allow_private=True keeps on-prem RFC1918 reachable.
-        from app.core.security_utils import resolve_and_pin_host, validate_target_host
+        from app.core.security_utils import validate_target_host
 
+        addresses = await look_up(controller.host)
         try:
             # ALWAYS resolve+validate (rejects a host that
             # resolves to loopback/link-local/metadata) on this UNAUTHENTICATED
@@ -1024,11 +1051,12 @@ class SetupService:
             # The cloud is the exception: Omada connects to its own fixed address
             # for the region, never to this host.
             if controller.connection_mode == "cloud":
-                host_for_connect = validate_target_host(controller.host)
-            else:
-                host_for_connect = address_with_host(
-                    controller.host, resolve_and_pin_host(controller.host, allow_private=True)
+                address = host_for_connect = validate_target_host(
+                    controller.host, addresses=addresses
                 )
+            else:
+                address = pinned_device_host(controller.host, addresses)
+                host_for_connect = address_with_host(controller.host, address)
         except ValueError:
             return ControllerTestResult(
                 success=False,
@@ -1036,6 +1064,7 @@ class SetupService:
                 host=request.host,
                 error="Target host is not permitted (blocked loopback/link-local/metadata address)",
             )
+        self._ask_about_a_public_address(controller, [address], confirm_public_host)
         try:
             from app.adapters.registry import adapter_registry
             from app.services.adapter_factory import controller_adapter_settings
@@ -1078,6 +1107,8 @@ class SetupService:
     async def add_controller(
         self,
         request: ControllerAddRequest,
+        *,
+        confirm_public_host: bool = False,
     ) -> ControllerAddResponse:
         """Save a controller to the database via ORM."""
         try:
@@ -1087,7 +1118,7 @@ class SetupService:
                     error="site_id is required when adding a controller",
                 )
 
-            from app.core.security_utils import resolve_and_pin_host, validate_target_host
+            from app.core.security_utils import validate_target_host
 
             try:
                 controller = self._controller_from(request)
@@ -1095,14 +1126,15 @@ class SetupService:
                 return ControllerAddResponse(success=False, error=reply_text(exc))
 
             cloud = controller.connection_mode == "cloud"
+            addresses = await look_up(controller.host)
             try:
                 # resolve+validate (rejects rebind-unsafe hosts). The
                 # saved-controller connect path re-pins via _pin_controller_host,
                 # so the stored display hostname is fine to persist.
                 if cloud:
-                    validate_target_host(controller.host)
+                    validate_target_host(controller.host, addresses=addresses)
                 else:
-                    resolve_and_pin_host(controller.host, allow_private=True)
+                    pinned_device_host(controller.host, addresses)
             except ValueError:
                 return ControllerAddResponse(
                     success=False,
@@ -1128,10 +1160,13 @@ class SetupService:
                 )
                 if not cloud:
                     # One box, one spelling of its address (G10-19).
-                    await refuse_another_spelling(self.db, controller.host, org_id=site_org)
+                    await refuse_another_spelling(
+                        self.db, controller.host, org_id=site_org, addresses=addresses
+                    )
             except HTTPException as exc:
                 return ControllerAddResponse(success=False, error=reply_text(str(exc.detail)))
 
+            self._ask_about_a_public_address(controller, addresses, confirm_public_host)
             self.db.add(controller)
             await self.db.flush()
 
@@ -1152,6 +1187,8 @@ class SetupService:
                 controller_id=controller.id,
                 test_result=test_result,
             )
+        except ConfirmationRequiredError:
+            raise
         except Exception:
             logger.exception("Failed to add controller")
             await self.db.rollback()
@@ -1416,7 +1453,7 @@ class SetupService:
 
                     # Anything else port-less: DNS is the only probe available.
                     try:
-                        socket.getaddrinfo(cand_host, None)
+                        await asyncio.to_thread(socket.getaddrinfo, cand_host, None)
                         reachable = True
                         host, port = cand_host, cand_port
                         break

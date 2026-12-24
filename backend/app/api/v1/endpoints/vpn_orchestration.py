@@ -662,6 +662,7 @@ async def tunnel_action(
     _assert_tunnel_sites(user, tunnel.site_a_id, tunnel.site_b_id)
 
     action = body.action
+    service = VPNOrchestrationService(db)
 
     async def _push() -> bool:
         tunnel.status = "provisioning"
@@ -669,9 +670,7 @@ async def tunnel_action(
         tunnel.provisioned_at = None
         await db.flush()
         try:
-            return await VPNOrchestrationService(db)._reprovision_tunnel(
-                tunnel, confirmed=confirmed
-            )
+            return await service._reprovision_tunnel(tunnel, confirmed=confirmed)
         except HTTPException:
             # It would cut FreeSDN off from a router, or may: nothing was changed, and
             # what is set above goes back with the request.
@@ -742,6 +741,8 @@ async def tunnel_action(
     else:  # reprovision
         success = await _push()
         message = "Tunnel reprovisioned" if success else "Tunnel reprovision failed"
+    if success and service.push_notes:
+        message = f"{message}. {service.push_notes}"
 
     await db.commit()
     return TunnelActionResponse(

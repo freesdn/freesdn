@@ -29,7 +29,7 @@ export function SiteRequiredGate() {
   // Same query as the TopBar SiteSelector (shared cache): the store's list is
   // empty until it lands, which must read as loading, not as "no sites".
   const { isPending, isError, error, refetch } = useQuery({
-    queryKey: ['sites-selector'],
+    queryKey: ['sites', 'selector'],
     queryFn: everySite,
     staleTime: 30_000,
   });

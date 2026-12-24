@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
+import { toPublicHost } from './asked';
 import type { components } from './generated/openapi';
 
 /**
@@ -39,8 +40,10 @@ export const voipApi = {
   // Trailing slash, backend POST handler is at `/voip/pbx/`; FastAPI
   // would 307-redirect from the slashless form but axios doesn't
   // re-send the body on redirect, so we hit the canonical path.
-  createPBX: (data: Record<string, unknown>) => api.post('/voip/pbx/', data),
-  updatePBX: (id: string, data: Record<string, unknown>) => api.patch(`/voip/pbx/${id}`, data),
+  // Asked about first when the login would go to a public address (`useLoginToHost`), as are the tests below.
+  createPBX: (data: Record<string, unknown>, confirmed = false) => api.post('/voip/pbx/', data, toPublicHost(confirmed)),
+  updatePBX: (id: string, data: Record<string, unknown>, confirmed = false) =>
+    api.patch(`/voip/pbx/${id}`, data, toPublicHost(confirmed)),
   deletePBX: (id: string) => api.delete(`/voip/pbx/${id}`),
   testPBXConnection: (data: {
     pbx_type: string;
@@ -49,7 +52,7 @@ export const voipApi = {
     api_username?: string;
     api_password?: string;
     api_key?: string;
-  }) => api.post('/voip/pbx/test-connection', data),
+  }, confirmed = false) => api.post('/voip/pbx/test-connection', data, toPublicHost(confirmed)),
   syncPBX: (id: string) => api.post(`/voip/pbx/${id}/sync`),
 
   // PBX Enterprise Operations
@@ -291,12 +294,12 @@ export const voipApi = {
       target_version: targetVersion,
       schedule_at: scheduleAt,
     }),
-  bulkConnect: (phoneIds: string[], username: string, password: string) =>
+  bulkConnect: (phoneIds: string[], username: string, password: string, confirmed = false) =>
     api.post('/voip/fleet/bulk/connect', {
       phone_ids: phoneIds,
       username,
       password,
-    }),
+    }, toPublicHost(confirmed)),
 
   // Phone Connection Test & Credentials
   testPhoneConnection: (id: string, data: {
@@ -304,7 +307,7 @@ export const voipApi = {
     username?: string;
     password?: string;
     save_credentials?: boolean;
-  }) => api.post(`/voip/phones/${id}/test-connection`, data),
+  }, confirmed = false) => api.post(`/voip/phones/${id}/test-connection`, data, toPublicHost(confirmed)),
   testPhoneConnectionAdhoc: (data: {
     ip_address: string;
     username?: string;

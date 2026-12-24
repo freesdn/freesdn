@@ -49,12 +49,12 @@ export function DashboardMetrics({ data }: { data: HypervisorDashboard | FleetDa
 }
 
 export function DashboardTab({ dashLoading, dashError, dash, refetchDash, controllerId }: {
-  dashLoading: boolean; dashError: boolean; dash: HypervisorDashboard | undefined; refetchDash: () => void; controllerId: string;
+  dashLoading: boolean; dashError: unknown; dash: HypervisorDashboard | undefined; refetchDash: () => void; controllerId: string;
 }) {
   const { t } = useTranslation('hypervisor');
   const freshness = useObservationFreshness(dash);
   if (dashLoading) return <Loading />;
-  if (dashError || !dash || dash.controller_id !== controllerId) return <ErrorState message={t('HypervisorPage.dashboard.loadError')} onRetry={refetchDash} />;
+  if (dashError || !dash || dash.controller_id !== controllerId) return <ErrorState error={dashError} message={t('HypervisorPage.dashboard.loadError')} onRetry={refetchDash} />;
   return <div className="space-y-6">
     <DashboardObservation data={dash} />
     {freshness.state === 'current' ? <>
@@ -87,13 +87,13 @@ function FleetMember({ cluster }: { cluster: FleetDashboard['clusters'][number] 
 }
 
 export function FleetTab({ fleetLoading, fleetError, fleet, refetchFleet, taskStats }: {
-  fleetLoading: boolean; fleetError: boolean; fleet: FleetDashboard | undefined; refetchFleet: () => void;
+  fleetLoading: boolean; fleetError: unknown; fleet: FleetDashboard | undefined; refetchFleet: () => void;
   taskStats?: { ok?: number; running?: number; warning?: number; error?: number };
 }) {
   const { t } = useTranslation('hypervisor');
   const freshness = useObservationFreshness(fleet);
   if (fleetLoading) return <Loading />;
-  if (fleetError || !fleet) return <ErrorState message={t('HypervisorPage.fleet.loadError')} onRetry={refetchFleet} />;
+  if (fleetError || !fleet) return <ErrorState error={fleetError} message={t('HypervisorPage.fleet.loadError')} onRetry={refetchFleet} />;
   if (fleet.total_clusters === 0) return <EmptyState icon={Globe} title={t('HypervisorPage.fleet.emptyTitle')} description={t('HypervisorPage.fleet.emptyDescription')} />;
   return <div className="space-y-6">
     <DashboardObservation data={fleet} fleet />

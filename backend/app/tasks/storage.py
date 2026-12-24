@@ -45,6 +45,11 @@ logger = logging.getLogger(__name__)
 
 _SNAP_KEY = "_fabric_storage_health"
 _DEFAULT_CAPACITY_WARN_PCT = 85.0
+#: For so many rounds in a row without the usable space (an hour, at a round every two
+#: minutes) a pool stays full by what was read before; then the raw size counts.
+_RAW_ROUNDS = 30
+#: Said in such a capacity warning: by its usable space the pool may be fuller than that.
+_RAW_DETAIL = "Counted from the raw size of the disks, as the usable space could not be read"
 
 
 def _mk_event(event_type: str, priority: Any, payload: dict[str, Any], org_id: UUID) -> Any:
@@ -117,6 +122,10 @@ def _transitions(
         )
 
     prev_overcap = set(prev.get("over_capacity_pools") or [])
+    if not summary.get("raw_rounds"):
+        # Announced by its usable space, and cleared since by the raw size only: not new. An
+        # appliance that gives the usable space now and then was announced each time (E979).
+        prev_overcap |= set(prev.get("full_by_usable") or [])
     now_overcap = set(summary.get("over_capacity_pools") or [])
     cap_by_pool = {p.get("name"): p.get("capacity_pct") for p in summary.get("pools") or []}
     for pool in sorted(now_overcap - prev_overcap):
@@ -124,7 +133,12 @@ def _transitions(
             _mk_event(
                 "storage.capacity.warning",
                 EventPriority.HIGH,
-                {**base, "pool": pool, "capacity_pct": cap_by_pool.get(pool)},
+                {
+                    **base,
+                    "pool": pool,
+                    "capacity_pct": cap_by_pool.get(pool),
+                    **({"detail": _RAW_DETAIL} if summary.get("raw_rounds") else {}),
+                },
                 org_id,
             )
         )
@@ -157,7 +171,9 @@ def _pool_was_read(pool: str, read: set[str]) -> bool:
     return pool in read
 
 
-def _with_what_was_known(prev: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+def _with_what_was_known(
+    prev: dict[str, Any], summary: dict[str, Any], *, raw_capacity: bool = False
+) -> dict[str, Any]:
     """The reading, completed with the previous one where it says nothing.
 
     A degraded pool that was only missing from the answer was announced as healthy again
@@ -171,12 +187,20 @@ def _with_what_was_known(prev: dict[str, Any], summary: dict[str, Any]) -> dict[
         **summary,
         "degraded_pools": [p for p in summary.get("degraded_pools") or [] if p not in rebuilding],
     }
+    # Full by its usable space, and that was not read this time: it was announced again at
+    # the next good read (E979). But an appliance may never give it in time: such a pool
+    # stayed full for good, and was not announced when it filled up again (E1018).
+    full["raw_rounds"] = int(prev.get("raw_rounds") or 0) + 1 if raw_capacity else 0
+    if raw_capacity:  # what the next good reading is compared with
+        last = prev.get("over_capacity_pools") or []
+        full["full_by_usable"] = prev.get("full_by_usable", last)
+    unsure = {"over_capacity_pools"} if 0 < full["raw_rounds"] <= _RAW_ROUNDS else set()
     for key in ("degraded_pools", "over_capacity_pools"):
         now = list(full.get(key) or [])
         full[key] = now + [
             pool
             for pool in prev.get(key) or []
-            if pool not in now and not _pool_was_read(pool, read)
+            if pool not in now and not (_pool_was_read(pool, read) and key not in unsure)
         ]
     if "critical_alert_ids" not in summary:
         full["critical_alerts"] = int(prev.get("critical_alerts") or 0)
@@ -202,6 +226,9 @@ def _snapshot(
         )
         if "critical_alert_ids" in summary:
             snap["critical_alert_ids"] = summary["critical_alert_ids"]
+        if summary.get("raw_rounds"):
+            snap["raw_rounds"] = summary["raw_rounds"]
+            snap["full_by_usable"] = summary.get("full_by_usable") or []
     return snap
 
 
@@ -301,6 +328,7 @@ async def _poll_storage_health() -> dict[str, Any]:
                     reading.disk_temps,
                     capacity_warn_pct=warn_pct,
                 ),
+                raw_capacity=reading.raw_capacity,
             )
         else:
             logger.warning("Storage poll: %s (%s) unreachable or unclaimed", ctrl.name, ctrl.host)

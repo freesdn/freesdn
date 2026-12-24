@@ -24,7 +24,7 @@ export function SiteGroupSitesDialog({ group, onClose }: { group: SiteGroup; onC
   // The server's own rule for the sites of a group (enterprise.py): "write" at the site that goes in or out.
   const mayWriteAt = useMayWriteAt();
   const queryKey = ['enterprise', 'site-groups', group.id, 'sites'];
-  const { data: sites, isError, refetch } = useQuery({
+  const { data: sites, isError, error: failure, refetch } = useQuery({
     queryKey,
     queryFn: async () => (await enterpriseApi.listSiteGroupSites(group.id)).data,
   });
@@ -94,7 +94,7 @@ export function SiteGroupSitesDialog({ group, onClose }: { group: SiteGroup; onC
             </div>
           </>
         ) : isError ? (
-          <ErrorState variant="compact" message={t('SiteGroupsPage.members.loadFailed')} onRetry={() => void refetch()} />
+          <ErrorState variant="compact" error={failure} message={t('SiteGroupsPage.members.loadFailed')} onRetry={() => void refetch()} />
         ) : (
           <Skeleton className="h-24 w-full" />
         )}

@@ -5,6 +5,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { getCookie, getWebSocketUrl } from '../lib/api';
 import { useAuthStore } from '../stores/authStore';
 import { isDemoMode } from '@/demo/mode';
+import { WITH_ALERTS } from '@/lib/api/alertLists';
+import { ONE_CONTROLLER, WITH_A_CONTROLLER, WITH_DEVICES, WITH_GATEWAYS } from '@/lib/api/deviceLists';
 import { refreshAfterPbxSync } from '@/pages/voip/refreshAfterPbxSync';
 
 type ConnectionStatus = 'connecting' | 'online' | 'offline';
@@ -37,6 +39,17 @@ interface UseWebSocketOptions {
    *  them. Defaults to true. */
   dispatchWindowEvents?: boolean;
 }
+
+/**
+ * Every event family that `handleMessage` acts on and the server lets an account ask for (backend ws_rbac.py). A family
+ * missing here never arrives: network, gateway, Fabric, backup and overlay events had their handling but no entry.
+ */
+const DEFAULT_SUBSCRIPTIONS = [
+  'device.*', 'controller.*', 'discovery.*',
+  'alert.*', 'sla.*',
+  'pbx.*', 'camera.*', 'nvr.*', 'vpn.*',
+  'network.*', 'gateway.*', 'fabric.*', 'backup.*', 'overlay.*', 'omada.*',
+];
 
 const DEFAULT_OPTIONS = {
   enabled: true,
@@ -92,6 +105,10 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     }
   }, []);
 
+  // The lists the messages of this batch make out of date, each once. A controller sync reports every device it saw
+  // (device.updated), and each of those messages used to start its own new read of the lists on screen.
+  const outOfDateRef = useRef(new Map<string, readonly unknown[]>());
+
   // Process batched messages
   const processBatch = useCallback(() => {
     if (batchRef.current.size === 0) return;
@@ -107,6 +124,9 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         console.error('Failed to parse WebSocket message:', e);
       }
     });
+    const keys = Array.from(outOfDateRef.current.values());
+    outOfDateRef.current.clear();
+    keys.forEach((queryKey) => void queryClient.invalidateQueries({ queryKey }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -114,130 +134,21 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
   const handleMessage = useCallback((msg: WebSocketMessage) => {
     opts.onMessage(msg);
 
-    // A secondary, page-scoped socket (dispatchWindowEvents=false) must not
-    // re-fire the global window CustomEvents the app-wide socket already fires,
-    // else every camera/vpn/pbx event is handled twice (duplicate toasts) while
-    // that page is mounted.
+    // A secondary, page-scoped socket (dispatchWindowEvents=false) only hands its messages to that page. The app-wide
+    // socket gets the same ones: it refreshes the lists and fires the window events, once.
+    if (opts.dispatchWindowEvents === false) return;
     const dispatchWindowEvent = (event: Event): void => {
-      if (opts.dispatchWindowEvents !== false) window.dispatchEvent(event);
+      window.dispatchEvent(event);
     };
+    const outOfDate = (queryKey: readonly unknown[]) => outOfDateRef.current.set(JSON.stringify(queryKey), queryKey);
 
     // Update React Query cache based on message type
     switch (msg.type) {
-      case 'device_discovered':
-      case 'device_updated':
-      case 'device_status_change':
-        // Invalidate devices query to refetch
-        queryClient.invalidateQueries({ queryKey: ['devices'] });
-        queryClient.invalidateQueries({ queryKey: ['device-stats'] });
-        break;
-
-      case 'discovery_complete':
-        queryClient.invalidateQueries({ queryKey: ['devices'] });
-        queryClient.invalidateQueries({ queryKey: ['device-stats'] });
-        queryClient.invalidateQueries({ queryKey: ['controllers'] });
-        break;
-
-      case 'controller_online':
-      case 'controller_offline':
-        queryClient.invalidateQueries({ queryKey: ['controllers'] });
-        break;
-
       case 'pong':
         // Heartbeat response - connection is alive
         break;
 
-      // NOTE: the legacy top-level 'camera_event'/'camera_alert'/
-      // 'camera_health_update' cases were removed, the production WS forwarder
-      // wraps every bus event as {type:'event'}, so those flat types are never
-      // emitted. Camera events are routed in the 'event' case below
-      // (camera.alert.*/camera.status.*/camera.*/nvr.*), which invalidates all
-      // three count keys + dispatches the toast. Keeping the dead cases risked a
-      // stale two-key contract if anyone revived them.
-
-      case 'port_link_up':
-      case 'port_link_down':
-      case 'port_status_change':
-        queryClient.invalidateQueries({ queryKey: ['switch-ports'] });
-        queryClient.invalidateQueries({ queryKey: ['devices'] });
-        break;
-
-      case 'poe_fault':
-      case 'poe_overbudget':
-      case 'poe_status_change':
-        queryClient.invalidateQueries({ queryKey: ['switch-ports'] });
-        break;
-
-      case 'firmware_upgrade_progress':
-      case 'firmware_upgrade_complete':
-      case 'firmware_upgrade_failed':
-        queryClient.invalidateQueries({ queryKey: ['firmware-jobs'] });
-        queryClient.invalidateQueries({ queryKey: ['firmware-device-status'] });
-        break;
-
-      case 'alert_fired':
-      case 'alert_resolved':
-        queryClient.invalidateQueries({ queryKey: ['alerts'] });
-        queryClient.invalidateQueries({ queryKey: ['alert-rules'] });
-        break;
-
-      case 'sla_breach_created':
-      case 'sla_breach_resolved':
-        queryClient.invalidateQueries({ queryKey: ['sla-breaches'] });
-        queryClient.invalidateQueries({ queryKey: ['sla-policies'] });
-        break;
-
-      case 'config_change':
-      case 'config_version_created':
-        queryClient.invalidateQueries({ queryKey: ['config-versions'] });
-        break;
-
-      case 'client_connect':
-      case 'client_disconnect':
-        queryClient.invalidateQueries({ queryKey: ['access-point-clients'] });
-        queryClient.invalidateQueries({ queryKey: ['access-points'] });
-        break;
-
-      case 'topology_change':
-        queryClient.invalidateQueries({ queryKey: ['topology'] });
-        break;
-
-      case 'vpn_connection_down':
-      case 'vpn_connection_restored':
-        queryClient.invalidateQueries({ queryKey: ['vpnConnections'] });
-        queryClient.invalidateQueries({ queryKey: ['vpn', 'status'] });
-        queryClient.invalidateQueries({ queryKey: ['vpn', 'dashboard'] });
-        queryClient.invalidateQueries({ queryKey: ['vpnAggregateMetrics'] });
-        dispatchWindowEvent(
-          new CustomEvent('freesdn:vpn-event', { detail: { type: msg.type, data: msg.data } }),
-        );
-        break;
-
-      case 'vpn_health_degraded':
-        queryClient.invalidateQueries({ queryKey: ['vpnConnections'] });
-        queryClient.invalidateQueries({ queryKey: ['vpn', 'dashboard'] });
-        queryClient.invalidateQueries({ queryKey: ['vpnAggregateMetrics'] });
-        dispatchWindowEvent(
-          new CustomEvent('freesdn:vpn-event', { detail: { type: msg.type, data: msg.data } }),
-        );
-        break;
-
-      case 'vpn_tunnel_status_changed':
-        queryClient.invalidateQueries({ queryKey: ['vpn', 'tunnels'] });
-        queryClient.invalidateQueries({ queryKey: ['vpn', 'dashboard'] });
-        dispatchWindowEvent(
-          new CustomEvent('freesdn:vpn-event', { detail: { type: msg.type, data: msg.data } }),
-        );
-        break;
-
-      case 'vpn_reconnect_started':
-      case 'vpn_reconnect_exhausted':
-        queryClient.invalidateQueries({ queryKey: ['vpnReconnectStatus'] });
-        queryClient.invalidateQueries({ queryKey: ['vpnConnections'] });
-        dispatchWindowEvent(
-          new CustomEvent('freesdn:vpn-event', { detail: { type: msg.type, data: msg.data } }),
-        );
-        break;
+      // The server sends no other top-level names: what its event bus publishes arrives wrapped, in the 'event' case.
 
       // ── Bus-forwarded events (canonical pattern) ──
       // The backend WebSocket forwarder wraps every event bus message
@@ -267,9 +178,9 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
           // lists + unread badge and pop the app-wide toast. The payload
           // already carries {event_type, camera_name, timestamp, camera_id}
           // which CameraEventAlerts/CamerasPage/CameraWall read off the detail.
-          queryClient.invalidateQueries({ queryKey: ['camera-events'] });
-          queryClient.invalidateQueries({ queryKey: ['camera-event-count'] });
-          queryClient.invalidateQueries({ queryKey: ['camera-events-unack-count'] });
+          outOfDate(['camera-events']);
+          outOfDate(['camera-event-count']);
+          outOfDate(['camera-events-unack-count']);
           dispatchWindowEvent(
             new CustomEvent('freesdn:camera-event', { detail: data }),
           );
@@ -279,7 +190,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
           // so a benign status change doesn't fire the smart-detection alert
           // toast (whose consumers read data.event_type and would render
           // "unknown") or the wall alert sound.
-          queryClient.invalidateQueries({ queryKey: ['cameras'] });
+          outOfDate(['cameras']);
           dispatchWindowEvent(
             new CustomEvent('freesdn:camera-status', {
               detail: {
@@ -291,11 +202,11 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         } else if (eventType.startsWith('camera.')) {
           // Other camera write events (PTZ, motion-config, …), keep camera
           // lists fresh without a toast.
-          queryClient.invalidateQueries({ queryKey: ['cameras'] });
+          outOfDate(['cameras']);
         } else if (eventType.startsWith('nvr.')) {
           // NVR-level events (reboot, status), refresh NVR + camera lists.
-          queryClient.invalidateQueries({ queryKey: ['cameras'] });
-          queryClient.invalidateQueries({ queryKey: ['devices'] });
+          outOfDate(['cameras']);
+          outOfDate(['devices']);
         } else {
           // Everything ELSE the bus publishes used to fall off the end of
           // this chain and vanish.
@@ -313,27 +224,30 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
           // bug: the realtime layer was carrying the news and throwing it
           // away at the last step.
           const invalidate = (...keys: string[]) => {
-            for (const key of keys) queryClient.invalidateQueries({ queryKey: [key] });
+            for (const key of keys) outOfDate([key]);
           };
 
           if (eventType.startsWith('alert.')) {
-            invalidate(
-              'alerts',
-              'alert-instances',
-              'alert-instances-all',
-              'dashboard-alerts',
-              'alert-rules-stats',
-            );
+            invalidate(...WITH_ALERTS);
           } else if (eventType.startsWith('notification.')) {
             invalidate('in-app-notifications');
+          } else if (eventType === 'device.updated') {
+            // Sent for every device in every sync, also without any change. The end of the sync refreshes the rest.
+            invalidate('devices');
           } else if (eventType.startsWith('device.')) {
-            invalidate('devices', 'discovered-hosts');
+            invalidate(...WITH_DEVICES, 'discovered-hosts');
           } else if (eventType.startsWith('discovery.')) {
             invalidate('discovery', 'discovered-hosts');
           } else if (eventType.startsWith('controller.change.')) {
             // A change staged or applied elsewhere (another operator, another
             // tab, a Fabric run) must move the Pending Changes badge here.
             invalidate('pending-changes', 'controllers');
+          } else if (eventType.startsWith('controller.sync.')) {
+            // A sync brings in and removes devices, VLANs, Wi-Fi networks and port profiles.
+            if (eventType === 'controller.sync.started') invalidate('controllers', 'controller');
+            else invalidate(...WITH_A_CONTROLLER, ...ONE_CONTROLLER);
+          } else if (eventType.startsWith('controller.')) {
+            invalidate('controllers', 'controller');
           } else if (eventType.startsWith('network.vlan.')) {
             invalidate('vlans', 'devices');
           } else if (eventType.startsWith('network.wifi.')) {
@@ -343,11 +257,15 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
           } else if (eventType.startsWith('fabric.')) {
             invalidate('fabric-connections', 'fabric-runs');
           } else if (eventType.startsWith('vpn.') || eventType.startsWith('overlay.')) {
-            invalidate('vpn', 'vpnConnections', 'site-vpn', 'tailscaleStatus');
+            invalidate('vpn', 'vpnConnections', 'vpnReconnectStatus', 'vpnAggregateMetrics', 'site-vpn', 'tailscaleStatus', 'netbirdStatus');
+            // The VPN page's messages ("VPN connection down" and so on) go by this name (backend vpn_alerts.py).
+            if (typeof data.ws_type === 'string') {
+              dispatchWindowEvent(new CustomEvent('freesdn:vpn-event', { detail: { type: data.ws_type, data } }));
+            }
           } else if (eventType.startsWith('gateway.')) {
-            invalidate('gateways', 'gateway', 'fw-gateways');
+            invalidate('gateways', ...WITH_GATEWAYS);
           } else if (eventType.startsWith('backup.')) {
-            invalidate('backups', 'backup-schedules');
+            invalidate('backups', 'backup-stats', 'backup-schedules', 'storage-locations');
           } else if (eventType.startsWith('omada.event.')) {
             invalidate('controllers');
           } else if (import.meta.env.DEV) {
@@ -461,11 +379,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         // ever updates", which is exactly what the PBX-sync case hit.
         // Any new ``<adapter>.*`` family added to ws_rbac should also
         // be added here so detail pages don't each need to subscribe.
-        const defaultSubs = opts.subscriptions ?? [
-          'device.*', 'controller.*', 'discovery.*',
-          'alert.*', 'sla.*',
-          'pbx.*', 'camera.*', 'nvr.*', 'vpn.*',
-        ];
+        const defaultSubs = opts.subscriptions ?? DEFAULT_SUBSCRIPTIONS;
         for (const sub of defaultSubs) subscriptionsRef.current.add(sub);
         ws.send(JSON.stringify({
           type: 'subscribe',

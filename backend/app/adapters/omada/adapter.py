@@ -40,6 +40,7 @@ from app.adapters.omada.client import (
     radio_channel,
     radio_width,
     ssid_vlan,
+    ssid_vlans_in_force,
 )
 from app.adapters.omada.constants import (
     DEVICE_STATUS_CATEGORY_MAP,
@@ -110,7 +111,7 @@ _POE_ON_RETRY_WAITS = (2, 5)
 #: command (seconds).
 _COMMAND_SECONDS = 8.0
 #: How long a controller that left a request without an answer has to answer another one.
-_STILL_ANSWERS_SECONDS = 4.0
+_STILL_ANSWERS_SECONDS = 10.0
 
 #: Said of a port that followed its port profile before its PoE was switched off.
 OWN_SETTINGS_NOW = "it has settings of its own now and no longer follows its port profile"
@@ -690,13 +691,17 @@ class OmadaAdapter(BaseAdapter):
             {"id": site.get("siteId") or site.get("id"), "name": site.get("name")} for site in sites
         ]
 
-    async def still_answers(self) -> bool:
+    async def still_answers(self) -> bool | None:
         """Whether the controller answers anything, asked after a request that had no
-        answer: one switch that hangs is not a controller that is gone."""
+        answer: one switch that hangs is not a controller that is gone. None: it had less
+        than its time to answer, as that of the task was over (E722)."""
+        left = io_policy.time_left()
         try:
             with io_policy.time_limit(_STILL_ANSWERS_SECONDS):
-                await self._client.get_sites(fresh=True)
+                await self._client.ask_for_a_sign()
         except AdapterError as exc:
+            if isinstance(exc, AdapterOutOfTimeError):
+                return None if left is not None and left < _STILL_ANSWERS_SECONDS else False
             return not controller_gone(exc)
         return True
 
@@ -938,12 +943,18 @@ class OmadaAdapter(BaseAdapter):
         if device:
             # "adopting" is said of a device the controller adopts and of one that waits to
             # be adopted (DEVICE_STATUS_MAP). The second one needs somebody to ask for it.
-            waiting = device.raw_data.get("status") in (20, 21)
+            code = device.raw_data.get("status")
+            waiting = code in (20, 21)
+            # An older controller has one number for "pending", 2. No recording shows what it
+            # says of a device that it is adopting, so only a person has an adoption sent
+            # again on that word, as for UniFi (E833).
+            may_wait = code in (2, None) and _awaits_adoption(device.raw_data)
             return {
                 "status": device.status,
                 "ip_address": device.ip_address,
                 "mac_address": device.mac_address,
                 **({"waits_for_adoption": True} if waiting else {}),
+                **({"may_wait_for_adoption": True} if may_wait else {}),
             }
         return {"status": "unknown"}
 
@@ -1274,7 +1285,8 @@ class OmadaAdapter(BaseAdapter):
         # --- Band ---
         band_raw = raw.get("band")
         if isinstance(band_raw, int):
-            band = OmadaAdapter._OMADA_BAND_MAP.get(band_raw, "both")
+            # A number without a name is not "both": the page showed 2.4 and 5 GHz (E1101).
+            band = OmadaAdapter._OMADA_BAND_MAP.get(band_raw, "unknown")
         else:
             band = band_raw or "both"
 
@@ -2003,8 +2015,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_switch_stp_config(site_id)
-        except OmadaUnsupportedEndpointError:
-            return {}  # this firmware has none; any other failure is raised
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve spanning tree settings: {e}"
+            ) from e
 
     async def update_switch_stp_config(self, config: dict[str, Any]) -> AdapterResult:
         """Update site-level STP config (mode, priority, hello, max_age)."""
@@ -2018,14 +2034,15 @@ class OmadaAdapter(BaseAdapter):
             return self._fail_from_exception(e, default_error_code="STP_CONFIG_FAILED")
 
     async def get_switch_lag_groups(self, device_mac: str) -> list[dict[str, Any]]:
-        """Get LAG / LAGG groups for a switch."""
+        """A switch's LAGs: all of them, or it raises. The sync takes a LAG that is not in
+        the list for one that is gone (E1181)."""
         site_id = await self._ensure_site_id()
         if not site_id:
-            return []
+            raise OmadaApiError("The controller lists no site to read the LAGs of")
         try:
             return await self._client.get_switch_lag_groups(site_id, normalize_mac(device_mac))
-        except OmadaUnsupportedEndpointError:
-            return []  # this firmware has none; any other failure is raised
+        except OmadaUnsupportedEndpointError as e:
+            raise NotImplementedError("This controller does not serve the LAGs of a switch") from e
 
     async def create_switch_lag(self, device_mac: str, config: dict[str, Any]) -> AdapterResult:
         """Refused: see ``_LAG_AND_MIRROR``."""
@@ -2055,8 +2072,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_switch_mirror_config(site_id, normalize_mac(device_mac))
-        except OmadaUnsupportedEndpointError:
-            return {}  # this firmware has none; any other failure is raised
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve port mirroring: {e}"
+            ) from e
 
     async def update_switch_mirror_config(
         self, device_mac: str, config: dict[str, Any]
@@ -2464,9 +2485,8 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_ap_rf_scan(site_id, normalize_mac(device_mac))
-        except Exception as e:
-            logger.error("Failed to get RF scan: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError:
+            return {}  # this firmware has none; any other failure is raised
 
     # =========================================================================
     # Known Clients / Client Details
@@ -2795,6 +2815,7 @@ class OmadaAdapter(BaseAdapter):
             normalized["_raw"] = s
             normalized["wlan_group_id"] = s.get("_wlanGroupId")
             normalized["wlan_group_name"] = s.get("_wlanGroupName")
+            normalized["vlan_in_force"] = ssid_vlans_in_force(s)
             normalized["fast_roaming"] = bool(s.get("enable11r", False))
             normalized["schedule_enabled"] = bool(s.get("wlanScheduleEnable", False))
             normalized["mac_filter_enabled"] = bool(s.get("macFilterEnable", False))
@@ -3066,18 +3087,20 @@ class OmadaAdapter(BaseAdapter):
         """Get switch port profiles for active site.
 
         Raises when they could not be read, or the networks they name: without those the
-        sync would take the VLANs of every stored profile for unknown.
+        sync would take the VLANs of every stored profile for unknown. NotImplementedError
+        when this controller has no such list: the sync takes a profile that is not in the
+        list for one that is gone (E1182).
         """
         site_id = await self._ensure_site_id()
         if not site_id:
             raise OmadaApiError("The controller lists no site to read the port profiles of")
         try:
-            rows = await self._client.get_port_profiles(site_id)
+            rows = await self._client.get_port_profiles(site_id, whole=True)
             profiles = [self._normalize_port_profile(r).model_dump() for r in rows]
         except OmadaUnsupportedEndpointError as e:
             # The client already logged this once at INFO and stopped asking.
             logger.debug("Port profiles not served by this controller: %s", e)
-            return []
+            raise NotImplementedError("This controller does not serve its port profiles") from e
         if any("nativeNetworkId" in r or "tagNetworkIds" in r for r in rows):
             networks = map(self._normalize_vlan, await self._client.get_networks_fresh(site_id))
             vlans = {network.id: network.vlan_id for network in networks}
@@ -3946,15 +3969,19 @@ class OmadaAdapter(BaseAdapter):
     # =========================================================================
 
     async def get_static_routes(self) -> list[dict[str, Any]]:
+        """The site's static routes. A read that failed was answered as "none" (E863)."""
         site_id = await self._ensure_site_id()
         if not site_id:
             return []
         try:
             rows = await self._client.get_static_routes(site_id)
-            return [_static_route(r) for r in rows]
-        except Exception as e:
-            logger.error("Failed to get static routes: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve static routes: {e}"
+            ) from e
+        return [_static_route(r) for r in rows]
 
     async def create_static_route(self, config: dict[str, Any]) -> AdapterResult:
         site_id = await self._ensure_site_id()
@@ -4105,10 +4132,14 @@ class OmadaAdapter(BaseAdapter):
         to filtering the full client list by switchMac OR by apMac matching
         APs that are downlinks of this switch (wireless clients served by
         APs plugged into this switch).
+
+        Raises when nobody was found and one of the two lists that name them, the clients
+        and the MAC table, could not be read: an empty list says that nobody is connected
+        (E856).
         """
         site_id = await self._ensure_site_id()
         if not site_id:
-            return []
+            raise OmadaApiError("The controller lists no site to read the switch's clients of")
         mac = normalize_mac(device_mac)
         # Try switch-specific client endpoints
         for path in [
@@ -4157,11 +4188,12 @@ class OmadaAdapter(BaseAdapter):
             except Exception:
                 logger.debug("Could not fetch switch detail for downlink AP discovery")
 
+            unread: Exception | None = None
             try:
                 all_clients = await self.get_clients(site_id)
             except AdapterError as e:  # the MAC table below still names what is there
                 logger.warning("Clients of switch %s not listed: %s", mac, e)
-                all_clients = []
+                unread, all_clients = e, []
             norm_switch = normalize_mac(mac)
 
             # Build a MAC→client lookup for cross-referencing
@@ -4225,8 +4257,14 @@ class OmadaAdapter(BaseAdapter):
                                         "vlan_id": entry.get("vlanId") or entry.get("vid"),
                                     }
                                 )
-                except Exception:
+                except OmadaUnsupportedEndpointError:
                     logger.debug("MAC table cross-reference unavailable for %s", mac)
+                except Exception as e:  # the wired clients may be in it alone
+                    logger.warning("MAC table of %s not read for its clients: %s", mac, e)
+                    unread = unread or e
+
+            if unread is not None and not matched:
+                raise unread
 
             logger.info(
                 "Switch %s client fallback: %d matched (switchMac=%d, mac_table=%d, ap_downstream=%d)",
@@ -4246,7 +4284,7 @@ class OmadaAdapter(BaseAdapter):
             return matched
         except Exception as e:
             logger.error("Failed to get switch clients fallback: %s", e)
-        return []
+            raise
 
     # =========================================================================
     # Enterprise: Switch Advanced (MAC Table, IGMP, ACL, QoS, 802.1x)
@@ -4257,16 +4295,17 @@ class OmadaAdapter(BaseAdapter):
 
         Tries the Omada macTable API first.  If the firmware doesn't support
         it, builds a synthetic table from connected clients (both wired
-        clients on this switch and wireless clients on downstream APs).
+        clients on this switch and wireless clients on downstream APs). Raises when
+        the read failed and the clients name none either: that was an empty table (E863).
         """
         site_id = await self._ensure_site_id()
         if not site_id:
-            logger.warning("get_switch_mac_table: no site_id resolved")
-            return []
+            raise OmadaApiError("The controller lists no site to read the MAC table of")
         mac = normalize_mac(device_mac)
         logger.info("Fetching MAC table for %s (site=%s)", mac, site_id)
 
         # Try real macTable API first
+        failure: Exception | None = None
         try:
             rows = await self._client.get_switch_mac_table(site_id, mac)
             logger.info("MAC table returned %d rows for %s", len(rows) if rows else 0, mac)
@@ -4280,30 +4319,31 @@ class OmadaAdapter(BaseAdapter):
                     ).model_dump()
                     for r in rows
                 ]
-        except Exception as e:
+        except OmadaUnsupportedEndpointError as e:
             logger.debug("macTable API unavailable for %s: %s", mac, e)
+        except Exception as e:
+            logger.warning("MAC table of %s not read: %s", mac, e)
+            failure = e
 
         # Fallback: build synthetic MAC table from connected clients
-        try:
-            clients = await self.get_switch_clients(device_mac)
-            entries = []
-            for c in clients:
-                c_mac = c.get("mac_address") or ""
-                if not c_mac:
-                    continue
-                entries.append(
-                    NormalizedMACTableEntry(
-                        mac_address=c_mac,
-                        vlan_id=c.get("vlan_id"),
-                        port=c.get("switch_port"),
-                        type="dynamic",
-                    ).model_dump()
-                )
-            logger.info("Synthetic MAC table for %s: %d entries from clients", mac, len(entries))
-            return entries
-        except Exception as e:
-            logger.error("Failed to build synthetic MAC table for %s: %s", mac, e)
-            return []
+        clients = await self.get_switch_clients(device_mac)
+        entries = []
+        for c in clients:
+            c_mac = c.get("mac_address") or ""
+            if not c_mac:
+                continue
+            entries.append(
+                NormalizedMACTableEntry(
+                    mac_address=c_mac,
+                    vlan_id=c.get("vlan_id"),
+                    port=c.get("switch_port"),
+                    type="dynamic",
+                ).model_dump()
+            )
+        logger.info("Synthetic MAC table for %s: %d entries from clients", mac, len(entries))
+        if failure is not None and not entries:
+            raise failure
+        return entries
 
     async def get_switch_igmp_config(self, device_mac: str) -> dict[str, Any]:
         """Get IGMP snooping config for a switch."""
@@ -4312,8 +4352,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_switch_igmp_config(site_id, normalize_mac(device_mac))
-        except OmadaUnsupportedEndpointError:
-            return {}  # this firmware has none; any other failure is raised
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: this firmware has no such read (501). Any other
+            # failure is the controller's (502), not "nothing configured".
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve IGMP snooping: {e}"
+            ) from e
 
     async def update_switch_igmp_config(
         self, device_mac: str, config: dict[str, Any]
@@ -5003,7 +5047,8 @@ class OmadaAdapter(BaseAdapter):
 
         Returns:
             dict with ``devices``, ``links``, and ``clients`` arrays suitable for
-            the TopologyService to persist as TopologyLink records.
+            the TopologyService to persist as TopologyLink records. ``not_read``: the MACs
+            of the devices whose detail, which has their links, could not be read.
         """
         site_id = await self._ensure_site_id()
         if not site_id:
@@ -5019,11 +5064,14 @@ class OmadaAdapter(BaseAdapter):
         mac_index: dict[str, dict[str, Any]] = {}
         topo_devices: list[dict[str, Any]] = []
         links: list[dict[str, Any]] = []
+        not_read: list[str] = []
 
         for raw in enriched:
             mac = normalize_mac(raw.get("mac"))
             if not mac:
                 continue
+            if raw.get("links_not_read"):
+                not_read.append(mac)
 
             dtype = DEVICE_TYPE_MAP.get(str(raw.get("type", "")), str(raw.get("type", "unknown")))
             status_cat = raw.get("statusCategory")
@@ -5157,6 +5205,7 @@ class OmadaAdapter(BaseAdapter):
             "devices": topo_devices,
             "links": links,
             "clients": client_links,
+            "not_read": not_read,
             "stats": {
                 "total_devices": len(topo_devices),
                 "total_links": len(links),

@@ -151,7 +151,7 @@ export function UniFiDevicesTab({
     },
     onSuccess: (_, vars) => {
       toast({
-        title: t('UniFiDevicesTab.toast.staged', { kind: vars.kind }),
+        title: t('UniFiDevicesTab.toast.staged'),
         description: vars.mac,
       });
       setConfirm(null);
@@ -377,26 +377,8 @@ export function UniFiDevicesTab({
               })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiDevicesTab.dialog.bodyPrefix')}{' '}
-              <code className="font-mono">
-                unifi.devices.
-                {confirm?.kind === 'set_poe'
-                  ? 'set_port_poe'
-                  : confirm?.kind}
-              </code>{' '}
-              {t('UniFiDevicesTab.dialog.bodyAgainst')}{' '}
-              <code className="font-mono">{confirm?.label}</code>
-              {t('UniFiDevicesTab.dialog.bodySuffix')}
-              {confirm?.kind === 'restart' || confirm?.kind === 'disable' ? (
-                <>
-                  {' '}
-                  {t('UniFiDevicesTab.dialog.catastrophicPrefix')}{' '}
-                  <strong>{t('UniFiDevicesTab.dialog.catastrophicWord')}</strong>{' '}
-                  {t('UniFiDevicesTab.dialog.catastrophicMid')}{' '}
-                  <code>APPLY</code>{' '}
-                  {t('UniFiDevicesTab.dialog.catastrophicSuffix')}
-                </>
-              ) : null}
+              {t('UniFiDevicesTab.dialog.body', { name: confirm?.label })}
+              {(confirm?.kind === 'restart' || confirm?.kind === 'disable') && <> {t('UniFiDevicesTab.dialog.typed')}</>}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

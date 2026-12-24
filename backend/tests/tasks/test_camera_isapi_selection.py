@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+from sqlalchemy import update
+
 import app.tasks.cameras as cam_tasks
 from app.models.core import Organization, Site
 from app.modules.cameras.models import NVR
@@ -87,3 +90,44 @@ async def test_alert_ingest_skips_non_hikvision_recorders(db_session, monkeypatc
     await cam_tasks._ingest_all_nvr_alerts()
 
     assert sorted(mine[c] for c in called if c in mine) == ["hikvision", "legacy"]
+
+
+async def test_a_type_typed_with_capitals_and_spaces_is_polled(db_session, monkeypatch):
+    """E1198: the recorder's page asks it as a Hikvision one, so its polls do as well."""
+    mine = await _nvrs(db_session)
+    legacy = next(nvr_id for nvr_id, name in mine.items() if name == "legacy")
+    await db_session.execute(update(NVR).where(NVR.id == legacy).values(device_type=" HIKVISION "))
+    called = _wire(monkeypatch, db_session, "_poll_single_nvr_health")
+
+    await cam_tasks._poll_all_camera_health()
+
+    assert sorted(mine[c] for c in called if c in mine) == ["hikvision", "legacy"]
+
+
+@pytest.mark.parametrize(
+    ("vendor", "polled"),
+    [
+        ("Dahua", False),
+        (" DAHUA Technology", False),
+        ("TP-Link", False),
+        ("unifi_protect", False),
+        # Hikvision's recorders under another name, known to FreeSDN or not.
+        ("Annke", True),
+        ("House brand", True),
+        ("Axison", True),
+        (None, True),
+    ],
+)
+async def test_only_a_maker_known_for_another_api_is_not_polled(
+    db_session, monkeypatch, vendor, polled
+):
+    """E1198. Fails on the old polls for the first four: "hikvision" is only the type a
+    recorder gets that is saved without one."""
+    mine = await _nvrs(db_session)
+    legacy = next(nvr_id for nvr_id, name in mine.items() if name == "legacy")
+    await db_session.execute(update(NVR).where(NVR.id == legacy).values(vendor=vendor))
+    called = _wire(monkeypatch, db_session, "_ingest_nvr_alerts")
+
+    await cam_tasks._ingest_all_nvr_alerts()
+
+    assert (legacy in called) is polled

@@ -32,13 +32,18 @@ from celery import Celery
 from fastapi import HTTPException
 
 from app.adapters.base import OUTCOME_UNKNOWN
+from app.adapters.exceptions import AdapterConnectionError
 from app.adapters.opnsense import client as client_module
 from app.adapters.opnsense.adapter import OPNsenseAdapter
 from app.adapters.opnsense.client import (
+    LOAD_NOT_PUT_BACK,
+    LOAD_ROLLS_BACK,
     ConfigRestorePoint,
     FirewallLockoutReverted,
+    OPNsenseAPIError,
     OPNsenseClient,
     OPNsenseRefusedError,
+    load_guard_code,
 )
 from app.core import task_time_limit, transaction_keepalive
 from app.services.adapter_opnsense_firewall import GatewayOpnsenseFirewallService
@@ -70,9 +75,14 @@ class _Firewall:
         self.filter_apply: Any = None  # the same for the rules' own load
         self.has_timer = False  # up to 26.1: a savepoint and OPNsense's own timer
         self.armed: list[dict[str, Any]] | None = None
+        # One timer at a time (``flock -n``): when this one ends, None while none runs.
+        self.timer_ends: float | None = None
+        self.timer_looks = 0.0  # how long after a cancel it sees that, and ends
+        self.cancel: httpx.Response | None = None  # an answer that cancels nothing
 
     def timer_runs_out(self) -> None:
         """OPNsense puts the rules (not the aliases) of the savepoint back by itself."""
+        self.timer_ends = None
         if self.armed is not None:
             self.config["rules"] = copy.deepcopy(self.armed)
             self.rules, self.armed = self.armed, None
@@ -125,17 +135,23 @@ class _Firewall:
         if path == "/api/firewall/filter/savepoint":
             if self.has_timer:
                 self._keep(path)
-                revision = self.newest.removeprefix("config-").removesuffix(".xml")
-                return httpx.Response(200, json={"status": "ok", "revision": revision})
+                # The time in config.xml, with two decimals; the file is named after another.
+                return httpx.Response(200, json={"status": "ok", "revision": "1796474000.01"})
             return httpx.Response(404, json={"errorMessage": "Endpoint not found"})
         if path.startswith("/api/firewall/filter/apply/"):
             if isinstance(self.filter_apply, Exception):
                 raise self.filter_apply
-            entry = int(path.rsplit(".", 1)[1])
-            self.armed = copy.deepcopy(self.history[entry - 1]["rules"])
+            # It restores the file with exactly this name, and nothing without one.
+            wanted = f"config-{path.rsplit('/', 1)[1]}.xml"
+            entries = {self.entry(at): was for at, was in enumerate(self.history, start=1)}
+            if self.timer_ends is None or self.timer_ends < time.monotonic():
+                self.armed = copy.deepcopy(entries[wanted]["rules"]) if wanted in entries else None
+                self.timer_ends = time.monotonic() + 60
             self._load_rules()
         elif path.startswith("/api/firewall/filter/cancelRollback/"):
-            self.armed = None
+            if self.cancel is not None:
+                return self.cancel
+            self.armed, self.timer_ends = None, time.monotonic() + self.timer_looks
         elif path == "/api/firewall/filter/apply":
             if isinstance(self.filter_apply, httpx.Response):
                 return self.filter_apply
@@ -202,6 +218,7 @@ class _Firewall:
 def _writable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module, "_is_adapter_read_only", lambda: False)
     monkeypatch.setattr(client_module, "_PROBE_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(client_module, "_TIMER_ENDS_SECONDS", 0, raising=False)
     monkeypatch.setattr(client_module, "_LATE_LOAD_SECONDS", 0, raising=False)
     monkeypatch.setattr(client_module, "_LOAD_ENDS_SECONDS", 0, raising=False)
 
@@ -269,6 +286,98 @@ async def test_a_staged_load_that_cuts_freesdn_off_is_put_back(
     assert "FreeSDN put the configuration from before the change back" in caught.value.detail
 
 
+@pytest.mark.parametrize("entry", ["config-1796400000.0001.xml", ""])
+@pytest.mark.parametrize("has_timer", [False, True], ids=["26.7", "26.1"])
+async def test_a_load_with_no_known_way_back_puts_nothing_back_and_says_so(
+    has_timer: bool, entry: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E758: the operator loads changes whose restore point FreeSDN does not know. When they
+    cut it off, the entry to restore by hand is named, or that there is none to name."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    box.has_timer = has_timer
+    box.save(BLOCK_ALIAS, bad_hosts=[FREESDN])
+    by_hand = ConfigRestorePoint(backup_id=entry, revision=None, own_guard=True, by_hand=True)
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, by_hand, monkeypatch)
+
+    said = caught.value.detail
+    assert "FreeSDN put nothing back" in said
+    assert (f"history entry {entry}, by the firewall's clock" in said) is bool(entry)
+    assert ("Restore a configuration from before them on" in said) is (not entry)
+    assert not box.lets_freesdn_in() and not [path for path in box.calls if "revert" in path]
+
+
+async def test_a_load_with_no_known_way_back_that_lets_freesdn_in_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E758: OPNsense 26.7 refused such a load for good."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    box.save(BLOCK_ALIAS, bad_hosts=["192.0.2.7"])
+    by_hand = ConfigRestorePoint(backup_id="", revision=None, by_hand=True)
+
+    await _staged_load(box, by_hand, monkeypatch)
+
+    assert box.rules == box.config["rules"] and box.tables == box.config["aliases"]
+
+
+@pytest.mark.parametrize(
+    ("product", "timer"),
+    [
+        ({"product_version": "25.7.11"}, True),
+        ({"product_version": "26.1_4"}, True),
+        ({"product_version": "26.7.11"}, False),
+        ({"product_version": "26.10"}, False),
+        ({"product_version": None}, None),
+        (None, None),
+    ],
+)
+async def test_which_opnsense_has_the_rollback_timer(
+    product: Any, timer: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E758: up to 26.1. One that does not say its version is not taken to have one, nor to
+    have none: a page then asks as it does up to 26.1 (E802)."""
+    client = OPNsenseClient("192.0.2.1", "owned", "synthetic", verify_ssl=True)
+    monkeypatch.setattr(client, "get_firmware_status", AsyncMock(return_value={"product": product}))
+    assert await client.has_rollback_timer() is timer
+
+
+async def test_a_key_that_may_not_read_the_version_is_asked_not_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E758: a refused read of the version would have ended the load with its error, in place
+    of the question whether to go on without a way back."""
+    client = OPNsenseClient("192.0.2.1", "owned", "synthetic", verify_ssl=True)
+    refused = OPNsenseAPIError("Forbidden", status_code=403)
+    monkeypatch.setattr(client, "get_firmware_status", AsyncMock(side_effect=refused))
+    assert await client.has_rollback_timer() is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "entries"),
+    [
+        ({"total": 2, "rows": [{"ip": "192.0.2.7"}, {"ip": "::1"}]}, ["192.0.2.7", "::1"]),
+        ({"total": 0, "rows": []}, []),
+        ({}, []),
+        ([], []),
+    ],
+)
+async def test_what_is_in_an_aliass_table_now(answer: Any, entries: list[str]) -> None:
+    """E760: an odd answer holds nothing, so the alias goes on waiting."""
+    client = OPNsenseClient("192.0.2.1", "owned", "synthetic", verify_ssl=True)
+    asked: list[str] = []
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        asked.append(f"{request.method} {request.url.path}")
+        return httpx.Response(200, json=answer)
+
+    client._client = httpx.AsyncClient(
+        base_url="https://192.0.2.1", transport=httpx.MockTransport(_answer)
+    )
+    assert await client.alias_entries("bad_hosts") == entries
+    assert asked == ["GET /api/firewall/alias_util/list/bad_hosts"]
+
+
 async def test_a_pass_rule_on_a_new_alias_is_no_lockout(monkeypatch: pytest.MonkeyPatch) -> None:
     """E208: with the rules alone loaded, the alias that lets FreeSDN in is still empty."""
     box = _Firewall({"action": "pass", "source_net": "any"})
@@ -314,6 +423,55 @@ async def test_up_to_26_1_opnsenses_own_timer_puts_the_staged_rules_back(
 
     assert caught.value.status_code == 502
     assert not [path for path in box.calls if "revert" in path or path == RECONFIGURE]
+    box.timer_runs_out()
+    assert box.lets_freesdn_in()
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["an-entry", "only-a-savepoint"])
+async def test_up_to_26_1_the_timer_restores_only_an_entry_of_the_history(
+    noted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E802: with no entry known FreeSDN gave the timer the savepoint's revision, which is in
+    no file's name, and said that the rules come back. Nothing did."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    box.has_timer = True
+    before = box.save(BLOCK_ALL)
+    client = _client(box, monkeypatch)
+    await client.get_system_status()
+
+    with pytest.raises(AdapterConnectionError) as cut_off:
+        await client.apply_firewall_changes(force=True, restore_to=before if noted else None)
+
+    box.timer_runs_out()
+    assert box.lets_freesdn_in() is noted
+    assert load_guard_code(cut_off.value) == (LOAD_ROLLS_BACK if noted else LOAD_NOT_PUT_BACK)
+    assert ("within 60 seconds" in str(cut_off.value)) is noted
+
+
+@pytest.mark.parametrize("before_it", ["no-entry-known", "kept"])
+async def test_up_to_26_1_the_next_load_has_a_timer_of_its_own(
+    before_it: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E826: OPNsense starts no second timer while one runs. A load with no entry known had
+    one that restores nothing, for a minute when its cancel failed; and one that was
+    cancelled ends up to a second later. The next load was said to be taken back, and was not."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    box.has_timer = True
+    client = _client(box, monkeypatch)
+    before = box.save({"action": "pass", "source_net": "192.0.2.7"})
+    if before_it == "kept":
+        box.timer_looks = 0.5
+        monkeypatch.setattr(client_module, "_TIMER_ENDS_SECONDS", 0.6, raising=False)
+        await client.apply_firewall_changes(force=True, restore_to=before)
+    else:
+        box.cancel = httpx.Response(502, text="Bad Gateway")
+        await client.apply_firewall_changes(force=True)
+        box.cancel = None
+    before = box.save(BLOCK_ALL)
+
+    with pytest.raises(AdapterConnectionError, match="within 60 seconds"):
+        await client.apply_firewall_changes(force=True, restore_to=before)
+
     box.timer_runs_out()
     assert box.lets_freesdn_in()
 
@@ -408,7 +566,7 @@ def test_up_to_26_1_the_rollback_timers_own_save_is_nobody_elses_change() -> Non
         for by, said in [
             ("(root)", "/usr/local/opnsense/scripts/filter/rollback_timer.php made changes"),
             (API_USER, "/api/firewall/filter/savepoint made changes"),
-            ("root@192.0.2.8", "/api/firewall/filter/setRule/1 made changes"),
+            ("root@192.0.2.8", "/api/firewall/filter/set_rule/1 made changes"),
         ]
     ]
 
@@ -454,7 +612,7 @@ async def test_a_put_back_leaves_changes_freesdn_did_not_make_saved(
     assert box.lets_freesdn_in()
     assert box.config == saved
     assert "left the saved configuration as it is" in caught.value.detail
-    assert "Undo that change first" in caught.value.detail
+    assert "load again only once it is gone or corrected" in caught.value.detail
 
 
 @pytest.mark.parametrize("cuts_off", [False, True])

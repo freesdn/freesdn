@@ -41,12 +41,12 @@ function severityBadge(severity: string | undefined, pri: number | undefined, t:
   // Map numeric priority: 0-3 = error, 4 = warning, 5-7 = info
   const p = pri ?? 6;
   if (s === 'err' || s === 'error' || s === 'crit' || s === 'alert' || s === 'emerg' || p <= 3) {
-    return <Badge variant="destructive">{severity || t('ClusterLogTab.severity.error')}</Badge>;
+    return <Badge variant="destructive" title={severity}>{t('ClusterLogTab.severity.error')}</Badge>;
   }
   if (s === 'warn' || s === 'warning' || p === 4) {
-    return <Badge className="bg-warning text-warning-foreground">{severity || t('ClusterLogTab.severity.warning')}</Badge>;
+    return <Badge className="bg-warning text-warning-foreground" title={severity}>{t('ClusterLogTab.severity.warning')}</Badge>;
   }
-  return <Badge className="bg-success text-success-foreground">{severity || t('ClusterLogTab.severity.info')}</Badge>;
+  return <Badge className="bg-success text-success-foreground" title={severity}>{t('ClusterLogTab.severity.info')}</Badge>;
 }
 
 function formatLogTime(val: string | number | undefined): string {

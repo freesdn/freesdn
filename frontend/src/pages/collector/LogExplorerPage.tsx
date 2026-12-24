@@ -377,8 +377,8 @@ export default function LogExplorerPage() {
           </div>
 
           {/* Search + type + severity */}
-          <div className="grid gap-3 md:grid-cols-4">
-            <div className="col-span-2 flex gap-2">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="flex gap-2 sm:col-span-2">
               <Input aria-label={t('LogExplorerPage.filters.searchPlaceholder')}
                 placeholder={t('LogExplorerPage.filters.searchPlaceholder')}
                 value={pendingQ}

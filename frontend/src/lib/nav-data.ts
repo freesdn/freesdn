@@ -84,7 +84,7 @@ export interface NavItem {
   siteVisibility?: 'global' | 'site';
   /** Only organization admins and super admins may open it (`requireOrgAdmin` in App.tsx): others do not see it */
   orgAdminOnly?: boolean;
-  /** The permission its route asks for (`requiredPermissions` in App.tsx) */
+  /** The permission its route asks for (`requiredPermissions` in App.tsx, `permission` in a module's manifest) */
   permission?: string;
   /** Module gate · item hidden if this module is disabled */
   moduleId?: string;
@@ -150,7 +150,7 @@ export function buildSections(
         { name: L('items.PoE'), href: '/poe', icon: Plug, moduleId: 'network', keywords: ['power over ethernet'] },
         { name: L('items.VPN'), href: '/vpn', icon: Globe, moduleId: 'network', keywords: ['tailscale', 'wireguard'] },
         { name: L('items.Firewall'), href: '/firewall', icon: Shield, moduleId: 'firewall', keywords: ['rules', 'rules', 'opnsense', 'pfsense'] },
-        { name: L('items.Discovery'), href: '/discovery', icon: Radar, siteVisibility: 'site', keywords: ['scan', 'find devices'] },
+        { name: L('items.Discovery'), href: '/discovery', icon: Radar, permission: 'discovery:run', siteVisibility: 'site', keywords: ['scan', 'find devices'] },
       ],
     },
 
@@ -162,7 +162,7 @@ export function buildSections(
       items: [
         { name: L('items.Cameras'), href: '/cameras', icon: Camera, moduleId: 'cameras', keywords: ['cctv', 'surveillance', 'video'] },
         { name: L('items.Camera Wall'), href: '/cameras/wall', icon: Video, moduleId: 'cameras', keywords: ['live grid', 'multi'] },
-        { name: L('items.NVRs'), href: '/cameras/nvrs', icon: Server, moduleId: 'cameras', keywords: ['recorder', 'hikvision'] },
+        { name: L('items.NVRs'), href: '/cameras/nvrs', icon: Server, moduleId: 'cameras', permission: 'cameras.nvr', keywords: ['recorder', 'hikvision'] },
         { name: L('items.Multi-Playback'), href: '/cameras/playback', icon: PlayCircle, moduleId: 'cameras', keywords: ['recording', 'history', 'investigate'] },
       ],
     },
@@ -212,8 +212,8 @@ export function buildSections(
           keywords: ['notifications', 'warnings'],
         },
         { name: L('items.Incidents'), href: '/incidents', icon: AlertTriangle, keywords: ['outage', 'issue'] },
-        { name: L('items.Observability'), href: '/collector', icon: Activity, keywords: ['snmp', 'syslog', 'netflow'] },
-        { name: L('items.Log Explorer'), href: '/collector/logs', icon: ScrollText, keywords: ['search logs'] },
+        { name: L('items.Observability'), href: '/collector', icon: Activity, permission: 'collector.logs.read', keywords: ['snmp', 'syslog', 'netflow'] },
+        { name: L('items.Log Explorer'), href: '/collector/logs', icon: ScrollText, permission: 'collector.logs.read', keywords: ['search logs'] },
         { name: L('items.System Logs'), href: '/logs', icon: ScrollText, orgAdminOnly: true, keywords: ['platform logs'] },
         { name: L('items.Analytics'), href: '/analytics', icon: BarChart3, keywords: ['metrics', 'charts', 'reports'] },
         { name: L('items.SLA'), href: '/sla', icon: Gauge, keywords: ['service level', 'uptime'] },
@@ -233,7 +233,7 @@ export function buildSections(
         { name: L('items.Gateway Switch Advanced'), href: '/gateway/switch-advanced', icon: Network, moduleId: 'firewall', keywords: ['sflow', 'mirror', 'mstp', 'lldp med', 'qinq'] },
         { name: L('items.Gateway Diagnostics'), href: '/gateway/diagnostics', icon: Gauge, moduleId: 'firewall', keywords: ['speed test', 'session stats', 'active sessions', 'wan'] },
         { name: L('items.Gateway Insights'), href: '/gateway/insights', icon: TrendingUp, moduleId: 'firewall', keywords: ['top talkers', 'anomalies', 'ai suggestions', 'mesh topology'] },
-        { name: L('items.Pending Changes'), href: '/gateway/pending', icon: Clock, moduleId: 'firewall', keywords: ['staged', 'apply', 'discard', 'omada changes'] },
+        { name: L('items.Pending Changes'), href: '/gateway/pending', icon: Clock, keywords: ['staged', 'apply', 'discard', 'omada changes'] },
       ],
     },
 
@@ -263,7 +263,7 @@ export function buildSections(
       items: [
         { name: L('items.Controllers'), href: '/controllers', icon: Server, keywords: ['omada', 'unifi', 'sdn', 'meraki'] },
         { name: L('items.Credentials'), href: '/credentials', icon: Key, permission: 'settings:read', keywords: ['secrets', 'vault', 'passwords'] },
-        { name: L('items.Agents'), href: '/agents', icon: Bot, keywords: ['remote agent', 'site agent'] },
+        { name: L('items.Agents'), href: '/agents', icon: Bot, permission: 'agent:read', keywords: ['remote agent', 'site agent'] },
         { name: L('items.Agent Downloads'), href: '/agents/downloads', icon: Download, keywords: ['installer', 'binary'] },
         { name: L('items.Agent Releases'), href: '/agents/releases', icon: Package, permission: 'agent:admin', keywords: ['release', 'binary', 'upload', 'version'] },
         { name: L('items.Users'), href: '/users', icon: Users, orgAdminOnly: true, siteVisibility: 'global', keywords: ['accounts'] },
@@ -272,7 +272,7 @@ export function buildSections(
         { name: L('items.Security Audit'), href: '/security', icon: Shield, orgAdminOnly: true, keywords: ['audit log', 'events', 'logins'] },
         { name: L('items.Plugins'), href: '/plugins', icon: Package, permission: 'settings:admin', keywords: ['extensions', 'addons'] },
         { name: L('items.Marketplace'), href: '/marketplace', icon: Store, permission: 'settings:admin', keywords: ['plugin store', 'extensions'] },
-        { name: L('items.Drivers'), href: '/drivers', icon: HardDrive, siteVisibility: 'global', keywords: ['adapters', 'vendor'] },
+        { name: L('items.Drivers'), href: '/drivers', icon: HardDrive, permission: 'discovery:run', siteVisibility: 'global', keywords: ['adapters', 'vendor'] },
       ],
     },
   ];

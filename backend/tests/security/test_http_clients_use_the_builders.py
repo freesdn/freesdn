@@ -110,3 +110,94 @@ def test_the_scan_sees_every_spelling() -> None:
         "async def d():\n    build_async_client()\n"
     )
     assert _inline_clients(source, "x.py") == ["x.py::a", "x.py::b", "x.py::c"]
+
+
+#: Network libraries that connect by themselves, and where the adapters use one.
+_OWN_CONNECTIONS = {
+    "asyncssh", "ftplib", "http.client", "onvif", "paramiko", "requests", "smtplib",
+    "socket", "telnetlib", "urllib.request", "urllib3", "websocket", "websockets", "zeep",
+}  # fmt: skip
+_OPENERS = {"create_connection", "create_datagram_endpoint", "open_connection", "sock_connect"}
+#: httpx without the builder; ``AsyncClient`` is the first test's.
+_HTTPX_OWN = {"Client", "delete", "get", "head", "patch", "post", "put", "request", "stream"}
+CHECKED_BY_THEMSELVES: dict[str, str] = {
+    "onvif/adapter.py": "its session looks the camera's name up before each SOAP call",
+    "onvif/discovery.py": "asks the local network by multicast; it connects to no host",
+    "truenas/ws_client.py": "looks the name up with checked_addresses and connects to that address",
+}
+
+
+def _checked_session(call: ast.Call, connectors: set[str]) -> bool:
+    given = next((k.value for k in call.keywords if k.arg == "connector"), None)
+    if isinstance(given, ast.Name):
+        return given.id in connectors
+    return isinstance(given, ast.Call) and getattr(given.func, "id", "") == "checked_connector"
+
+
+def _own_connections(source: str) -> bool:
+    """Whether ``source`` opens connections past the builders, or an aiohttp session whose
+    connector does not check the addresses it goes to."""
+    tree = ast.parse(source)
+    connectors = {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", "") == "checked_connector"
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            modules = [node.module or ""]
+            if any(alias.name in _OPENERS or alias.name in _HTTPX_OWN for alias in node.names):
+                return True
+        else:
+            modules = []
+        if any(m in _OWN_CONNECTIONS or m.split(".")[0] in _OWN_CONNECTIONS for m in modules):
+            return True
+        if isinstance(node, ast.Attribute) and (
+            node.attr in _OPENERS
+            or (getattr(node.value, "id", "") == "httpx" and node.attr in _HTTPX_OWN)
+        ):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", "") == "build_aiohttp_session"
+            and not _checked_session(node, connectors)
+        ):
+            return True
+    return False
+
+
+def test_an_adapter_connects_through_the_clients_that_check_the_address() -> None:
+    """E871: an adapter's constructor no longer looks its host name up, so what connects is
+    the one place where a name that leads to FreeSDN's own host is refused."""
+    root = APP / "adapters"
+    found = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.py")
+        if _own_connections(path.read_text(encoding="utf-8"))
+    }
+    assert found == set(CHECKED_BY_THEMSELVES), (
+        "Use build_async_client, build_aiohttp_session with checked_connector or "
+        "open_checked_connection; or check the address yourself and name the file here "
+        "with the reason."
+    )
+
+
+def test_the_adapter_scan_sees_every_spelling() -> None:
+    for source in (
+        "import requests",
+        "def f():\n    from websockets.asyncio.client import connect",
+        "async def f():\n    await asyncio.open_connection('h', 1)",
+        "s = build_aiohttp_session(timeout=3)",
+        "from asyncio import open_connection",
+        "httpx.get('http://h')",
+        "with httpx.Client() as c: pass",
+        "c = checked_connector()\ns = build_aiohttp_session(connector=other)",
+    ):
+        assert _own_connections(source), source
+    assert not _own_connections("c = checked_connector()\ns = build_aiohttp_session(connector=c)")

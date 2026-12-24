@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
 
@@ -27,13 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters import AdapterError, get_adapter
 from app.adapters.validation import validate_id, validate_mac
 from app.core.crypto import decrypt_credential, is_encrypted
-from app.core.device_address import Address, live_address, split_address
+from app.core.device_address import Address, live_address, pinned_device_host
 from app.core.device_slot import controller_slot_key
-from app.core.security_utils import resolve_and_pin_host, validate_target_host
+from app.core.security_utils import HostNotResolvedError, validate_target_host
 from app.core.site_access import assert_site_access_for_request
 from app.models.core import Controller, Site
 from app.services.adapter_staging import AdapterStagingService
 from app.services.device_live_read import take_device_turn
+from app.services.public_host import look_up
 
 if TYPE_CHECKING:
     from app.core.dependencies import CurrentUser
@@ -432,7 +433,7 @@ class GatewayServiceBase:
         return paired
 
     @staticmethod
-    def _validate_controller_host(host: str) -> None:
+    def _validate_controller_host(host: str, addresses: Sequence[str]) -> None:
         """Refuse controllers pointing at cloud metadata or the
         FreeSDN host's own loopback.
 
@@ -448,6 +449,9 @@ class GatewayServiceBase:
           internal admin surface
         * 169.254.0.0/16 link-local more broadly — no legitimate
           gateway speaks here
+
+        ``addresses``: what the host resolves to. Whoever asks looks it up, outside the
+        event loop (:meth:`allowed_addresses`).
         """
         if not host:
             return  # downstream get_adapter will reject empty
@@ -471,7 +475,7 @@ class GatewayServiceBase:
             # additionally pinned to the resolved IP in _get_client /
             # _get_adapter (_pin_controller_host) to defeat DNS rebinding.
             try:
-                validate_target_host(h, allow_private=True)
+                validate_target_host(h, allow_private=True, addresses=addresses)
             except ValueError:
                 raise HTTPException(
                     400,
@@ -490,8 +494,20 @@ class GatewayServiceBase:
                 ),
             )
 
+    @classmethod
+    async def allowed_addresses(cls, host: str | None) -> list[str]:
+        """What a stored host resolves to, when it may be reached
+        (:meth:`_validate_controller_host`). Looked up in a thread: in the event loop, a
+        name server that did not answer held up every other request (E1128). A name
+        without an address passes: the connect says that it was not found."""
+        addresses = await look_up(host)
+        cls._validate_controller_host(host or "", addresses)
+        return addresses
+
     @staticmethod
-    def _pin_controller_host(controller: Controller) -> str:
+    async def _pin_controller_host(
+        controller: Controller, addresses: Sequence[str] | None = None
+    ) -> str:
         """Return the host to actually connect to, pinned against DNS rebinding.
 
         ``_validate_controller_host`` checks the name once, but httpx performs
@@ -509,14 +525,27 @@ class GatewayServiceBase:
         https-without-verification — where pinning is also transparent (no cert
         to mismatch). Cloud mode does not connect to ``host`` at all, so it is
         left untouched.
+
+        ``addresses``: what the host resolves to, for a caller that has looked it up.
         """
         host = (controller.host or "").strip()
         if not host:
             return host  # empty / cloud — downstream get_adapter handles it
         if (getattr(controller, "connection_mode", None) or "local") == "cloud":
             return host  # cloud mode dials the vendor cloud URL, not host
+        if addresses is None:
+            addresses = await look_up(host)
         try:
-            pinned = resolve_and_pin_host(split_address(host).host, allow_private=True)
+            pinned = pinned_device_host(host, addresses)
+        except HostNotResolvedError:
+            # No answer is not a forbidden address (E1128).
+            raise HTTPException(
+                502,
+                detail=(
+                    "controller is unreachable: the name server gave no address for its host "
+                    "name. Check the name and the DNS server, then try again"
+                ),
+            ) from None
         except ValueError:
             raise HTTPException(
                 400,
@@ -614,7 +643,7 @@ class GatewayServiceBase:
         # build a client that points at it — and pin the connection to the
         # resolved IP literal so a DNS rebind cannot re-point it at connect
         # time (see _pin_controller_host).
-        effective_host = self._pin_controller_host(controller)
+        effective_host = await self._pin_controller_host(controller)
         cloud_kwargs: dict[str, Any] = {}
         if controller.controller_type == "omada" and controller.connection_mode == "cloud":
             cloud_kwargs = {
@@ -739,7 +768,7 @@ class GatewayServiceBase:
             from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
 
             return await shared_unifi_adapter(controller)
-        effective_host = self._pin_controller_host(controller)
+        effective_host = await self._pin_controller_host(controller)
         reached = _reached(controller)
         common_kwargs: dict[str, Any] = {
             "port": reached.port,

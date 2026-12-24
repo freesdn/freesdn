@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.adapters.mikrotik.client import MikroTikClient
+from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient
 
 
 def _client_with_mocked_http() -> tuple[MikroTikClient, AsyncMock]:
@@ -135,6 +135,17 @@ class TestRouterOSWireFormat:
         assert call.args[0] == "POST"
         assert call.args[1].endswith("/rest/ip/route/set")
         assert call.kwargs["json"] == {".id": "*1f", "distance": "10"}
+
+    async def test_an_edit_goes_to_the_row_in_its_path(self) -> None:
+        """E844: an ``.id`` in the edit does not win over the one in the path. RouterOS
+        ignores it beside ``numbers`` and changes the row named there: not sent."""
+        c, http = _client_with_mocked_http()
+        await c.patch("/ip/firewall/filter/*1", {"action": "drop", ".id": "*2"})
+        assert http.request.await_args.kwargs["json"] == {".id": "*1", "action": "drop"}
+        http.request.reset_mock()
+        with pytest.raises(MikroTikAPIError, match="names another row"):
+            await c.patch("/ip/firewall/filter/*1", {"action": "drop", "numbers": "*2"})
+        http.request.assert_not_awaited()
 
     # ── delete() — POST /<path>/remove with .id in body
 

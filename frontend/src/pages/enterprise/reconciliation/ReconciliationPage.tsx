@@ -25,7 +25,6 @@ import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
   Dialog,
@@ -39,7 +38,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { TypeBadge } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import { enterpriseApi, devicesApi } from '@/lib/api';
@@ -81,7 +80,7 @@ export default function ReconciliationPage() {
     toast({ variant: 'destructive', title, description: String(detail) });
   };
 
-  const { data: deviceList, isLoading: devicesLoading, isError: devicesError, refetch } = useQuery({
+  const { data: deviceList, isLoading: devicesLoading, error: failure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     // A key of its own: it holds the rows and the total, not the bare list others keep.
     queryKey: ['devices', 'list', 'reconciliation', { siteId: selectedSiteId }],
     // Forward site context so the device list actually narrows when the
@@ -113,6 +112,7 @@ export default function ReconciliationPage() {
     data: resolvedConfig,
     isLoading: resolvedLoading,
     isError: resolvedError,
+    error: resolvedFailure,
     refetch: refetchResolved,
   } = useQuery({
     queryKey: ['enterprise', 'resolved-config', selectedDeviceId, { siteId: selectedSiteId }],
@@ -225,7 +225,7 @@ export default function ReconciliationPage() {
   const resolvedView = resolvedLoading ? (
     <div className="py-8 text-center text-muted-foreground">{t('ReconciliationPage.inspector.loading')}</div>
   ) : resolvedError ? (
-    <ErrorState variant="compact" message={t('ReconciliationPage.resolved.failed')} onRetry={() => void refetchResolved()} />
+    <ErrorState variant="compact" error={resolvedFailure} message={t('ReconciliationPage.resolved.failed')} onRetry={() => void refetchResolved()} />
   ) : resolvedConfig?.template_chain.length ? (
     <div className="space-y-3">
       <div className="flex items-center gap-2 flex-wrap">
@@ -279,7 +279,7 @@ export default function ReconciliationPage() {
     },
   ];
 
-  if (devicesError) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -287,7 +287,7 @@ export default function ReconciliationPage() {
           title={t('ReconciliationPage.header.title')}
           description={t('ReconciliationPage.header.description')}
         />
-        <ErrorState message={t('ReconciliationPage.errors.loadDevices')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('ReconciliationPage.errors.loadDevices')} onRetry={() => refetch()} />
       </div>
     );
   }
@@ -320,6 +320,7 @@ export default function ReconciliationPage() {
           },
         ]}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayWrite} />
 
@@ -404,9 +405,13 @@ export default function ReconciliationPage() {
                     disabled={!mayWrite || !deviceConfig.auto_remediate || settingsMutation.isPending}
                     onCheckedChange={v => settingsMutation.mutate({ deviceId: selectedDeviceId!, settings: { auto_remediate: v } })}
                   />
-                  <Label className="text-sm">{t('ReconciliationPage.inspector.autoRemediate')}</Label>
+                  {/* No label: a click on the words would switch it off for good. */}
+                  <span className="text-sm font-medium leading-none">{t('ReconciliationPage.inspector.autoRemediate')}</span>
                 </div>
               </div>
+              {deviceConfig.push_error && (
+                <p className="break-words text-sm text-destructive">{t('ReconciliationPage.inspector.pushError', { reason: deviceConfig.push_error })}</p>
+              )}
               <p className="text-xs text-muted-foreground">
                 {t(deviceConfig.auto_remediate ? 'ReconciliationPage.inspector.autoRemediateOnHint' : 'ReconciliationPage.inspector.autoRemediateHint')}
               </p>
@@ -481,7 +486,7 @@ export default function ReconciliationPage() {
             </div>
           ) : configError && !(isNotFoundError(configError) && getApiErrorMessage(configError, '').startsWith(NO_CONFIG)) ? (
             // Only the server's own "no config" is one: a read that failed says nothing about the device.
-            <ErrorState message={t('ReconciliationPage.inspector.failed')} onRetry={() => void refetchConfig()} />
+            <ErrorState error={configError} message={t('ReconciliationPage.inspector.failed')} onRetry={() => void refetchConfig()} />
           ) : (
             <div className="min-w-0 space-y-4">
               <div className="py-4 text-center text-muted-foreground">

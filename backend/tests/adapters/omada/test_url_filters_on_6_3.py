@@ -202,6 +202,25 @@ async def test_both_lists_are_read_each_by_its_type(fake: FakeUrlFilterControlle
         await client.get_url_filter_rule(SITE, "uf-9")
 
 
+@pytest.mark.parametrize("answer", ["404", "-1600"])
+async def test_older_rules_are_read_whatever_the_6_3_path_answers(
+    older: FakeUrlFilterController, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A 404 at the new path is not remembered, so the list for access points was asked for
+    there as well, and its refusal took the rules of the older path away."""
+    route = older.route
+
+    def at(path: str, params: httpx.QueryParams) -> httpx.Response:
+        if path == HOME:
+            return httpx.Response(404) if answer == "404" else _err(*UNSUPPORTED)
+        return route(path, params)
+
+    monkeypatch.setattr(older, "route", at)
+    client = (await _adapter())._client
+
+    assert [rule["id"] for rule in await client.list_url_filter_rules(SITE)] == ["old-1"]
+
+
 async def test_keywords_are_made_with_mode_1(fake: FakeUrlFilterController) -> None:
     client = (await _adapter())._client
     rule = _rule(keywords=["casino"])

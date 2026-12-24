@@ -29,6 +29,7 @@ from sqlalchemy.orm import selectinload
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterError, leaves_outcome_unknown, outcome_unknown_cause
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
+from app.core.url_host import url_host
 from app.core.url_secrets import reply_text
 from app.models.core import Site
 from app.models.devices import Device
@@ -375,7 +376,11 @@ class VPNKeyExchangeService:
                 "device_id": str(device_id),
             }
 
-        from app.services.device_writes import request_actor_id, write_through_staging
+        from app.services.device_writes import (
+            request_actor_id,
+            write_through_staging,
+            yes_answers,
+        )
 
         identity = side_identity(ctrl)
         # Both gateway records on one box: both sides carry the tunnel's name, so this
@@ -428,7 +433,9 @@ class VPNKeyExchangeService:
         from app.services.vpn_orchestration import side_sites
 
         try:
-            await orchestration.ask_before_cutting_off(tunnel, confirmed=confirmed, push=True)
+            await orchestration.ask_before_cutting_off(
+                tunnel, confirmed=confirmed, push=True, only=side
+            )
         except ConfirmationRequiredError:
             raise
         except HTTPException as exc:
@@ -450,7 +457,9 @@ class VPNKeyExchangeService:
                 return AdapterResult.fail(moved)
             if await orchestration.other_side_left_on(tunnel, side, identity):
                 return AdapterResult.fail(f"{OTHER_SIDE_LEFT_HERE}; nothing was pushed")
-            cut = await orchestration.cut_off_by(adapter, ctrl, str(tunnel_id), confirmed=confirmed)
+            cut = await orchestration.cut_off_by(
+                adapter, ctrl, str(tunnel_id), confirmed=confirmed, pushed=config
+            )
             if cut:
                 return AdapterResult.fail(cut)
             # Under the device's turn: another tunnel's write there, unsettled since
@@ -459,10 +468,11 @@ class VPNKeyExchangeService:
             if held:
                 return AdapterResult.fail(f"{held}; nothing was pushed")
             async with adapter:
-                return await adapter.push_vpn_config(
+                answer = await adapter.push_vpn_config(
                     device.mac_address,
                     {**push_payload(config, str(tunnel_id)), "vpn_type": "wireguard"},
                 )
+                return await orchestration.once_looked_after(device, ctrl, adapter, answer)
 
         try:
             # Recorded in the staging ledger; the ledger keeps the config with
@@ -488,6 +498,7 @@ class VPNKeyExchangeService:
                 force=True,
                 actor_id=request_actor_id(),
                 return_failed_result=True,
+                answers=yes_answers(confirmed=confirmed),
             )
         except HTTPException as exc:
             if leaves_outcome_unknown(exc):
@@ -708,7 +719,8 @@ class VPNKeyExchangeService:
         }
 
         if peer_endpoint:
-            config["peer_endpoint"] = f"{peer_endpoint}:{peer_port}"
+            # Without brackets 2001:db8::7 and its port read as one other address (E884).
+            config["peer_endpoint"] = f"{url_host(peer_endpoint)}:{peer_port}"
         else:
             config["peer_endpoint"] = None
 

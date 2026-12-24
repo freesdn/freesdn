@@ -22,7 +22,9 @@ advance ``last_seen`` and refresh any TLV fields that have new values.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime
+from ipaddress import IPv6Address, ip_address
 from typing import Any
 from uuid import UUID
 
@@ -226,8 +228,11 @@ async def upsert_topology_edges_batch(
                 val = e.get(field)
                 if val is not None and val != "":
                     setattr(existing, field, val)
-            if discovered_by_agent_id is not None:
-                existing.discovered_by_agent_id = discovered_by_agent_id
+            # None as well: a scan in the agent's window. With the id of the agent that
+            # heard the link before, it left the map as one that a running agent does not
+            # hear any more, after an hour (E1107). An agent that still runs puts its id
+            # back with the neighbour's next announcement.
+            existing.discovered_by_agent_id = discovered_by_agent_id
             existing.last_seen = now
             existing.updated_at = now
             updated += 1
@@ -236,18 +241,76 @@ async def upsert_topology_edges_batch(
     return created, updated
 
 
+#: What a neighbour is, by the bit of its LLDP system capabilities (802.1AB, table 8-4).
+_LLDP_CAPABILITIES = (
+    "other",
+    "repeater",
+    "bridge",
+    "wlan-access-point",
+    "router",
+    "telephone",
+    "docsis-cable-device",
+    "station",
+)
+
+_IPV6_BYTES = re.compile(r"(?:[0-9a-f]{2}:){15}[0-9a-f]{2}", re.IGNORECASE)
+
+
+def neighbor_address(value: Any) -> str | None:
+    """A neighbour's management address, None when it is no IP address. An agent up to 1.0.5
+    writes an IPv6 one as its 16 bytes, two digits each, which is longer than an address can
+    be: the neighbour, and with the desktop agent every other one of its scan, was refused
+    for it (E1134). The MAC address some switches name it sends as digits."""
+    if not isinstance(value, str):
+        return None
+    if _IPV6_BYTES.fullmatch(value):
+        return str(IPv6Address(bytes.fromhex(value.replace(":", ""))))
+    try:
+        return str(ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def _capabilities(neighbor: dict[str, Any]) -> list[str] | None:
+    """What a neighbour says it is: as names, or as the LLDP and CDP listeners of an agent
+    up to 1.0.5 send it, two numbers with a bit for each or a name with true or false."""
+    said = neighbor.get("capabilities") or neighbor.get("system_capabilities")
+    if isinstance(said, list):
+        return [str(name) for name in said]
+    if not isinstance(said, dict):
+        return None
+    enabled = said.get("enabled")
+    if isinstance(enabled, int):
+        return [name for bit, name in enumerate(_LLDP_CAPABILITIES) if enabled >> bit & 1]
+    return [str(name) for name, has in said.items() if has is True]
+
+
+def _short(value: Any, longest: int) -> str | None:
+    return str(value)[:longest] if value else None
+
+
 def normalize_lldp_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Map an agent ``topology_update`` payload onto upsert kwargs.
 
     Returns the upsert kwargs dict, or None if the payload lacks the
     minimum required fields (chassis + port).
+
+    CDP has no chassis: its device id, usually the host name, is what names a neighbour.
+    None of them was stored, and of an LLDP neighbour neither address nor capabilities,
+    because the agent's names for them were not read (E1136).
     """
     neighbor = payload.get("neighbor") or {}
-    chassis = neighbor.get("chassis_id")
+    device_id = neighbor.get("device_id")
+    chassis = neighbor.get("chassis_id") or device_id
     port = neighbor.get("port_id")
     if not chassis or not port:
         return None
 
+    address = neighbor_address(
+        neighbor.get("mgmt_address")
+        or neighbor.get("management_address")
+        or next(iter(neighbor.get("addresses") or []), None)
+    )
     return {
         "protocol": (payload.get("discovered_via") or "lldp").lower(),
         "local_interface": (payload.get("local_interface") or "unknown")[:64],
@@ -255,10 +318,13 @@ def normalize_lldp_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
         "neighbor_chassis_subtype": neighbor.get("chassis_id_subtype"),
         "neighbor_port_id": str(port)[:64],
         "neighbor_port_subtype": neighbor.get("port_id_subtype"),
-        "neighbor_port_description": (neighbor.get("port_description") or None),
-        "neighbor_system_name": (neighbor.get("system_name") or None),
-        "neighbor_system_description": (neighbor.get("system_description") or None),
-        "neighbor_capabilities": neighbor.get("capabilities"),
-        "neighbor_mgmt_address": neighbor.get("mgmt_address"),
-        "vlan_id": neighbor.get("vlan_id"),
+        "neighbor_port_description": _short(neighbor.get("port_description"), 255),
+        "neighbor_system_name": _short(neighbor.get("system_name") or device_id, 255),
+        "neighbor_system_description": (
+            neighbor.get("system_description") or neighbor.get("software_version") or None
+        ),
+        "neighbor_capabilities": _capabilities(neighbor),
+        # Something else than an address is no reason to lose the neighbour.
+        "neighbor_mgmt_address": address if address and len(address) <= 45 else None,
+        "vlan_id": neighbor.get("vlan_id") or neighbor.get("native_vlan"),
     }

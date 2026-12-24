@@ -52,7 +52,7 @@ async def system(power, monkeypatch):
         groups=[],
         rules=[],
         answers={},
-        permissions={"/vms": {"VM.Audit": 1}},
+        permissions={"/vms": {"VM.Audit": 1}, "/nodes/pve1": {"Sys.Audit": 1}},
         mode="accepted",
         writes=[],
         unavailable=None,
@@ -61,6 +61,11 @@ async def system(power, monkeypatch):
         ack=None,
         # /nodes/pve1/status: up for a day, so a reboot has not happened yet.
         node_status={"uptime": 86400},
+        tasks=[],
+        # Tasks still listed as running whose process is gone.
+        ended=set(),
+        # What happens on the node while a task is asked for its status.
+        meanwhile=lambda: None,
     )
 
     async def dispatch(request):
@@ -114,19 +119,38 @@ async def system(power, monkeypatch):
                         ],
                     )
             return httpx.Response(200, json={"data": state.ack})
+        permissions = state.permissions
+        if isinstance(permissions, dict):
+            path = request.url.params.get("path")
+            permissions = {p: granted for p, granted in permissions.items() if p == path}
+            if request.url.path == "/access/permissions":
+                if isinstance(permissions.get(path), Exception):
+                    raise permissions[path]
+                if isinstance(permissions.get(path), httpx.Response):
+                    return permissions[path]
         values = {
-            "/access/permissions": state.permissions,
+            "/access/permissions": permissions,
             "/cluster/status": state.status,
             "/cluster/resources": state.guests,
             "/cluster/ha/resources": state.resources,
             "/cluster/ha/groups": state.groups,
             "/cluster/ha/rules": state.rules,
             "/nodes/pve1/status": state.node_status,
+            "/nodes/pve1/tasks": state.tasks,
         }
+        if request.url.path == "/nodes/pve1/tasks":
+            assert request.url.params["source"] == "active"
         if request.url.path in state.answers:
             return state.answers[request.url.path]
         if request.url.path == state.unavailable:
             return httpx.Response(403, json={"errors": {"scope": "private diagnostic"}})
+        if request.url.path.startswith("/nodes/pve1/tasks/"):
+            upid = request.url.path.split("/")[4]
+            status = "stopped" if upid in state.ended else "running"
+            state.meanwhile()
+            return httpx.Response(
+                200, json={"data": {"upid": upid, "node": "pve1", "status": status}}
+            )
         assert request.url.path in values, request.url.path
         return httpx.Response(200, json={"data": values[request.url.path]})
 
@@ -392,6 +416,198 @@ async def test_fresh_review_change_refuses_dispatch(system, mutation):
     receipt = await submit(c, body)
     assert receipt.status == "failed" and not c.state.writes
     assert receipt.failure_reason  # why, on the receipt itself
+
+
+def _task(kind, about="", **fields):
+    upid = f"UPID:pve1:00001234:00ABCDEF:00000000:{kind}:{about}:root@pam:"
+    return {"upid": upid, "type": kind, "id": about, "user": "root@pam", **fields}
+
+
+def _status_path(task):
+    return f"/nodes/pve1/tasks/{task['upid']}/status"
+
+
+@pytest.mark.parametrize("action", ["node.reboot", "node.shutdown"])
+@pytest.mark.parametrize(
+    ("running", "named"),
+    [
+        ([_task("qmclone", "101", status="RUNNING")], "qmclone 101"),
+        ([_task("vzdump"), _task("qmrestore", "105")], "qmrestore 105, vzdump"),
+        # A package upgrade started in Proxmox runs in the node's shell.
+        ([_task("vncshell")], "vncshell"),
+        ([_task("spiceshell")], "spiceshell"),
+        ([_task("qmclone", str(vmid)) for vmid in range(101, 109)], "qmclone 105 and 3 more"),
+    ],
+    ids=["clone", "backup and restore", "node shell", "spice shell", "many"],
+)
+async def test_a_node_does_not_go_down_over_a_running_task(system, action, running, named):
+    """E981: no change holds the restart back when the task was started in Proxmox, or its
+    change was resolved while Proxmox did not answer."""
+    c = system
+    body = await reviewed(c, action)
+    c.state.tasks = running
+    receipt = await submit(c, body, action)
+    assert receipt.status == "failed" and not c.state.writes
+    assert f"{named}. Wait for them or stop them" in receipt.failure_reason
+    # The way out of a hung task, which neither ends nor can be stopped.
+    assert "If one cannot be stopped" in receipt.failure_reason
+    assert receipt.failure_reason.endswith("restart or shut down the node in Proxmox itself.")
+
+    c.state.tasks = []
+    c.request = uuid4()
+    assert (await submit(c, await reviewed(c, action), action)).status == "applied"
+    # The last thing asked before the node is told to go down.
+    assert c.calls[-2:] == [("GET", "/nodes/pve1/tasks"), ("POST", "/nodes/pve1/status")]
+
+
+async def test_an_open_console_or_an_ended_task_does_not_hold_a_restart_back(system):
+    c = system
+    c.state.tasks = [_task("vncproxy", "101"), _task("vzdump", status="OK", endtime=1)]
+    assert (await submit(c, await reviewed(c))).status == "applied"
+    assert len(c.state.writes) == 1
+
+
+async def test_a_task_that_ended_just_now_does_not_hold_a_restart_back(system):
+    """E981: Proxmox lists a task as running for some seconds after its process is gone."""
+    c = system
+    stopped, clone = _task("qmstop", "101"), _task("qmclone", "102")
+    c.state.tasks = [stopped, clone]
+    c.state.ended = {stopped["upid"]}
+    receipt = await submit(c, await reviewed(c))
+    assert receipt.status == "failed" and not c.state.writes
+    assert "cut off: qmclone 102. Wait" in receipt.failure_reason
+
+    c.state.ended.add(clone["upid"])
+    c.request = uuid4()
+    assert (await submit(c, await reviewed(c))).status == "applied"
+    assert len(c.state.writes) == 1
+
+
+TASK_LIST = ("GET", "/nodes/pve1/tasks")
+
+
+@pytest.mark.parametrize("action", ["node.reboot", "node.shutdown"])
+async def test_a_task_that_starts_during_the_last_look_is_seen(system, action):
+    """E1024: the list was read before up to ten seconds of status reads, and a backup that
+    started meanwhile was cut off."""
+    c = system
+    stopped, backup = _task("qmstop", "101"), _task("vzdump")
+    c.state.tasks = [stopped]
+    c.state.ended = {stopped["upid"]}
+    c.state.meanwhile = lambda: c.state.tasks.append(backup)
+    receipt = await submit(c, await reviewed(c, action), action)
+    assert receipt.status == "failed" and not c.state.writes
+    assert "cut off: vzdump. Wait" in receipt.failure_reason
+    # Read once more, and the new task is not asked for its status.
+    assert c.calls[-3:] == [TASK_LIST, ("GET", _status_path(stopped)), TASK_LIST]
+
+
+async def test_the_task_list_is_read_once_more_and_not_again(system):
+    """E1024: also when it still lists the task that ended; without a task, once."""
+    c = system
+    stopped = _task("qmstop", "101")
+    c.state.tasks = [stopped]
+    c.state.ended = {stopped["upid"]}
+    assert (await submit(c, await reviewed(c))).status == "applied"
+    down = ("POST", "/nodes/pve1/status")
+    assert c.calls[-4:] == [TASK_LIST, ("GET", _status_path(stopped)), TASK_LIST, down]
+
+
+async def test_a_node_does_not_go_down_when_the_second_list_cannot_be_read(system):
+    c = system
+    stopped = _task("qmstop", "101")
+    c.state.tasks = [stopped]
+    c.state.ended = {stopped["upid"]}
+    c.state.meanwhile = lambda: setattr(c.state, "unavailable", "/nodes/pve1/tasks")
+    receipt = await submit(c, await reviewed(c))
+    assert receipt.status == "failed" and not c.state.writes
+    assert "running tasks of the node could not be read" in receipt.failure_reason
+
+
+async def test_a_task_whose_status_cannot_be_read_counts_as_running(system):
+    c = system
+    clone = _task("qmclone", "101")
+    c.state.tasks = [clone]
+    c.state.unavailable = _status_path(clone)
+    receipt = await submit(c, await reviewed(c))
+    assert receipt.status == "failed" and not c.state.writes
+    assert "cut off: qmclone 101. Wait" in receipt.failure_reason
+
+
+async def test_only_so_many_tasks_are_asked_for_their_status(system):
+    """E981: those beyond the limit count as running."""
+    c = system
+    c.state.tasks = [_task("qmstop", str(vmid)) for vmid in range(101, 131)]
+    c.state.ended = {task["upid"] for task in c.state.tasks}
+    receipt = await submit(c, await reviewed(c))
+    assert receipt.status == "failed" and not c.state.writes
+    assert "cut off: qmstop 121, " in receipt.failure_reason
+    asked = [path for _, path in c.calls if path.startswith("/nodes/pve1/tasks/")]
+    assert asked == [_status_path(task) for task in c.state.tasks[:20]]
+
+
+@pytest.mark.parametrize("action", ["node.reboot", "node.shutdown"])
+@pytest.mark.parametrize("granted", [{}, {"Sys.PowerMgmt": 1}])
+async def test_a_node_does_not_go_down_when_tasks_may_be_hidden(system, action, granted):
+    """E981: without Sys.Audit on the node Proxmox lists the token's own tasks only. E1023:
+    the review says so, and not only the send, after the person confirmed."""
+    c = system
+    body = await reviewed(c, action)
+    c.state.permissions["/nodes/pve1"] = granted
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c, action)
+    assert refused.value.status_code == 403
+    assert "requires Sys.Audit on /nodes/pve1" in refused.value.detail
+
+    # The right was taken away after the review.
+    receipt = await submit(c, body, action)
+    assert receipt.status == "failed" and not c.state.writes
+    assert receipt.failure_reason == refused.value.detail
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(595, json={"data": None}),
+        httpx.ReadTimeout("private upstream diagnostic"),
+        "malformed",
+    ],
+    ids=["no answer from the node", "timeout", "malformed"],
+)
+async def test_unread_rights_are_not_a_missing_right(system, answer):
+    """E1023: at the review as at the send."""
+    c = system
+    body = await reviewed(c)
+    c.state.permissions["/nodes/pve1"] = answer
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c)
+    assert refused.value.status_code == 502
+    assert "rights on /nodes/pve1 could not be read" in refused.value.detail
+    receipt = await submit(c, body)
+    assert receipt.status == "failed" and not c.state.writes
+    assert receipt.failure_reason == refused.value.detail
+
+
+async def test_an_ha_change_does_not_need_the_rights_on_a_node(system):
+    c = system
+    del c.state.permissions["/nodes/pve1"]
+    body = await reviewed(c, "ha.resource.create")
+    assert (await submit(c, body, "ha.resource.create")).status == "applied"
+
+
+async def test_a_grant_on_the_node_alone_is_enough(system):
+    c = system
+    c.state.permissions["/nodes/pve1"] = {"Sys.Audit": 0}  # granted, not passed on
+    assert (await submit(c, await reviewed(c))).status == "applied"
+
+
+async def test_a_node_does_not_go_down_when_its_tasks_cannot_be_read(system):
+    c = system
+    body = await reviewed(c)
+    c.state.unavailable = "/nodes/pve1/tasks"
+    receipt = await submit(c, body)
+    assert receipt.status == "failed" and not c.state.writes
+    assert "running tasks of the node could not be read" in receipt.failure_reason
 
 
 @pytest.mark.parametrize(

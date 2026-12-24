@@ -24,10 +24,12 @@ interface RegionEditDialogProps {
   points: RegionPoint[];
   onSave: (points: RegionPoint[]) => void;
   maxPoints?: number;
+  /** Default: 2 for a line, 3 for a polygon. A privacy mask needs 4. */
+  minPoints?: number;
 }
 
 export function RegionEditDialog({
-  cameraId, open, onOpenChange, title, mode, points, onSave, maxPoints,
+  cameraId, open, onOpenChange, title, mode, points, onSave, maxPoints, minPoints = mode === 'line' ? 2 : 3,
 }: RegionEditDialogProps) {
   const { t } = useTranslation('cameras');
   const [draft, setDraft] = useState<RegionPoint[]>(points);
@@ -55,7 +57,6 @@ export function RegionEditDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, cameraId]);
 
-  const minPoints = mode === 'line' ? 2 : 3;
   const valid = draft.length === 0 || draft.length >= minPoints;
 
   return (
@@ -64,7 +65,7 @@ export function RegionEditDialog({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            {mode === 'line' ? t('RegionEditDialog.lineDesc') : t('RegionEditDialog.polygonDesc')}
+            {mode === 'line' ? t('RegionEditDialog.lineDesc') : t('RegionEditDialog.polygonDesc', { n: minPoints })}
           </DialogDescription>
         </DialogHeader>
         {snapshotFailed && (

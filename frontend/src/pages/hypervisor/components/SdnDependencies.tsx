@@ -47,7 +47,7 @@ function DependencyPanel({ controllerId }: { controllerId: string }) {
         if (requested) void query.refetch(); else setRequested(true);
       }}>{t(requested ? 'SdnDependencies.refresh' : 'SdnDependencies.inspect')}</Button>
       {requested && query.isFetching && <p role="status">{t('SdnInspection.refreshing')}</p>}
-      {requested && (query.isError || wrongController) && <ErrorState message={t('SdnInspection.failed')} onRetry={() => void query.refetch()} />}
+      {requested && (query.isError || wrongController) && <ErrorState error={query.error} message={t('SdnInspection.failed')} onRetry={() => void query.refetch()} />}
       {visible && <>
         <p className="text-sm">{t('SdnInspection.observed', { time: formatDateTime(new Date(visible.finished_at)) })}</p>
         <div className="flex flex-wrap gap-2">

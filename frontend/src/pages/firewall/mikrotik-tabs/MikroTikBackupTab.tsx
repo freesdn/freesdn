@@ -38,8 +38,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import { useMayWrite } from '@/components/auth/writeAccess';
-import { useAuthStore } from '@/stores/authStore';
+import { useMayExportConfig, useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -122,7 +121,7 @@ export function MikroTikBackupTab({
   const mayWrite = useMayWrite('network:write');
   // A restore asks for more, and the file itself is for super admins: it holds the router's secrets.
   const mayWriteDevice = useMayWrite('controller:write');
-  const mayDownload = useAuthStore((s) => !s.user || (s.user.role === 'super_admin' && s.hasPermission('controller:write')));
+  const mayDownload = useMayExportConfig();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 

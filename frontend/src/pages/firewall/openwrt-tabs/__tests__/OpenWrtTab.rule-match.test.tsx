@@ -10,12 +10,13 @@ import { screen, within } from '@testing-library/react';
 import { renderWithProviders } from '@/test-utils';
 import { OpenWrtTab } from '../OpenWrtTab';
 
-const api = vi.hoisted(() => ({ rules: vi.fn(), forwards: vi.fn() }));
+const api = vi.hoisted(() => ({ rules: vi.fn(), reservations: vi.fn(async () => ({ data: { items: [] as unknown[] } })), forwards: vi.fn() }));
 
 vi.mock('@/lib/api/openwrt', () => {
   const methods: Record<string, unknown> = {
     getDeviceInfo: vi.fn(async () => ({ data: { info: { hostname: 'edge.example.test' } } })),
     listFirewallRules: api.rules,
+    listDhcpStaticMappings: api.reservations,
     listPortForwards: api.forwards,
   };
   return {
@@ -89,4 +90,10 @@ it('shows a forward that only takes one client address, and its own default prot
   const row = await rowOf('web');
   expect(row.getByText('only from 203.0.113.9')).toBeInTheDocument();
   expect(row.getByText('tcp udp')).toBeInTheDocument();
+});
+
+it('lists every MAC address of a reservation that has several', async () => {
+  api.reservations.mockResolvedValue({ data: { items: [{ hostname: 'laptop', mac_address: ['02:00:5e:00:00:01', '02:00:5e:00:00:02'], ip_address: '192.0.2.10' }] } });
+  renderWithProviders(<OpenWrtTab controllerId={ID} />, { initialPath: `/firewall/gateways/${ID}/openwrt?sub=dhcp-static` });
+  expect(await screen.findByText('02:00:5e:00:00:01 02:00:5e:00:00:02')).toBeInTheDocument();
 });

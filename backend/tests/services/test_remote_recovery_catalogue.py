@@ -51,7 +51,9 @@ async def test_real_create_catalogue_retains_possible_remote_publication(
         body = blob[4 + length:]
         detail = await actor.client.get(f"/api/v1/backups/{row.id}")
         detail_data = detail.json()
-        candidate = remote.backend._url(destination)
+        # A finished backup keeps the server's name (E919); a possible one the address written to.
+        locate = remote.backend._stored_url if stage == "none" else remote.backend._url
+        candidate = locate(destination)
         observed = {
             "protocol": protocol, "drop_stage": stage, "credential": credential,
             "create_HTTP": response.status_code, "detail_HTTP": detail.status_code,

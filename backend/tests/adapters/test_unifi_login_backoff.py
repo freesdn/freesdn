@@ -191,31 +191,22 @@ async def test_a_rate_limited_detection_does_not_send_the_credentials_to_classic
     assert seen == []
 
 
-async def test_the_wait_follows_the_configured_name_not_the_address_it_resolved_to(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.core import security_utils
-
-    addresses = iter(["192.0.2.10", "192.0.2.11"])
-
-    def resolve(*_: Any, **__: Any) -> str:
-        return next(addresses)
-
-    monkeypatch.setattr(security_utils, "resolve_and_pin_host", resolve)
+async def test_the_wait_follows_the_configured_name_not_the_address_it_resolved_to() -> None:
     clients = [
         UniFiClient(
-            host="unifi.lab.example",
+            host=host,
             username="admin",
             password="wrong",
             port=443,
             site="default",
             verify_ssl=False,
         )
-        for _ in range(2)
+        for host in ("unifi.lab.example", "unifi.lab.example", "other.lab.example")
     ]
     try:
-        assert clients[0].base_url != clients[1].base_url
-        assert clients[0]._login_backoff_key() == clients[1]._login_backoff_key()
+        keys = [client._login_backoff_key() for client in clients]
+        assert clients[0].base_url == "https://unifi.lab.example:443"
+        assert keys[0] == keys[1] != keys[2]
     finally:
         for client in clients:
             await client._client.aclose()

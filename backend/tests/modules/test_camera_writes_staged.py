@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -23,8 +24,13 @@ from sqlalchemy import select
 
 import app.core.runtime_flags as rf
 from app.models.core import Organization, Site
+from app.models.security_audit import AuditLogRecord
 from app.models.staging import AdapterPendingChange
+from app.modules.cameras import api
 from app.modules.cameras.config_write import staged_camera_write
+from app.modules.cameras.schemas import CameraNtpRequest
+from tests.adapters.test_hikvision_ntp import NTP_PATH, TIME_PATH, _adapter, _Camera
+from tests.modules.test_camera_unknown_mask_or_rule import page as page
 
 
 @pytest.fixture
@@ -148,3 +154,77 @@ async def test_a_failed_write_is_rolled_back_through_the_chokepoint(
         ("direct.camera.motion_detection", "failed"),
         ("direct.camera.motion_detection.rollback", "applied"),
     ]
+
+
+@pytest.mark.parametrize("undo", ["refused", "raised", "made", "none"])
+async def test_the_audit_record_says_what_became_of_the_undo(
+    db_session, camera, mode, undo: str
+) -> None:
+    """E1092: a refused undo (``success: false``, as the adapters answer) is not "rolled back"."""
+
+    async def capture() -> dict[str, Any]:
+        return {"enabled": False}
+
+    async def apply() -> dict[str, Any]:
+        raise RuntimeError("no answer to the save")
+
+    async def rollback(_old: Any) -> dict[str, Any]:
+        if undo == "raised":
+            raise RuntimeError("no answer to the undo")
+        return {"success": undo == "made", "error": "HTTP 403"}
+
+    with pytest.raises(RuntimeError, match="no answer to the save"):
+        await staged_camera_write(
+            db=db_session,
+            actor_id=None,
+            organization_id=camera.organization_id,
+            camera=camera,
+            feature="motion_detection",
+            capture=capture,
+            apply=apply,
+            rollback=None if undo == "none" else rollback,
+        )
+
+    recorded = select(AuditLogRecord).where(AuditLogRecord.resource_id == str(camera.id))
+    audit = (await db_session.execute(recorded)).scalar_one()
+    assert audit.extra_metadata["rolled_back"] is (undo == "made")
+    undone = [r.status for r in await _rows(db_session) if r.feature.endswith(".rollback")]
+    expected = {"refused": ["failed"], "raised": ["failed"], "made": ["applied"], "none": []}
+    assert undone == expected[undo]
+
+
+@pytest.mark.parametrize("had_a_server", [False, True])
+async def test_the_undo_of_the_clock_says_when_the_new_server_stays(
+    page: Any, monkeypatch: pytest.MonkeyPatch, had_a_server: bool
+) -> None:
+    """E1096: the camera took the server and refused the clock mode. No empty server is
+    sent, so one that had none keeps the new one: the record said it was put back."""
+    device = _Camera()
+    if not had_a_server:
+        device.docs[NTP_PATH] = device.docs[NTP_PATH].replace("time.windows.com", "")
+    device.refuse.add(TIME_PATH)
+    adapter = _adapter(device)
+    adapter.connect = AsyncMock()  # type: ignore[method-assign]
+    found = AsyncMock(return_value=(page.camera, adapter))
+    monkeypatch.setattr(api, "_hikvision_clock_adapter", found)
+
+    with pytest.raises(HTTPException) as failed:
+        await api.set_camera_ntp(
+            page.camera.id, CameraNtpRequest(server="192.0.2.53"), page.user, None, page.db
+        )
+
+    assert failed.value.status_code == 502
+    form = "hostname" if had_a_server else "ipaddress"  # of the server that it uses
+    assert f"<addressingFormatType>{form}<" in device.docs[NTP_PATH]
+    recorded = select(AuditLogRecord).where(AuditLogRecord.resource_id == str(page.camera.id))
+    audit = (await page.db.execute(recorded)).scalar_one()
+    assert audit.extra_metadata["rolled_back"] is had_a_server
+    (undo,) = [r for r in await _rows(page.db) if r.feature.endswith(".rollback")]
+    if had_a_server:
+        assert (undo.status, undo.failure_reason) == ("applied", None)
+    else:
+        assert (undo.status, undo.failure_reason) == (
+            "reconciliation_required",
+            "The clock mode is as it was. The new NTP server stays on the camera, which had "
+            "none before.",
+        )

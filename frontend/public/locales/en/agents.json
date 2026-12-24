@@ -1,5 +1,11 @@
 {
   "AgentDetailPage": {
+    "troubles": {
+      "clockAhead": "The clock of this agent is {{time}} ahead of the server's. Devices it finds can stay offline. Set the time on both machines, best with NTP.",
+      "clockBehind": "The clock of this agent is {{time}} behind the server's. Devices it finds can stay offline. Set the time on both machines, best with NTP.",
+      "listenerDown": "The {{name}} listener is not running.",
+      "since": "since {{time}}"
+    },
     "loading": "Loading…",
     "backToAgents": "Back to agents",
     "defaultDescription": "Remote site agent",
@@ -58,7 +64,7 @@
     "alertsDialog": {
       "trigger": "Configure offline alerts",
       "title": "Offline alerts for {{name}}",
-      "description": "Backend fires an alert when this agent's last heartbeat is older than the threshold below. One alert per offline transition (won't spam every tick).",
+      "description": "FreeSDN sends an alert when it has heard nothing from this agent for longer than the time below. You get one alert each time the agent goes offline.",
       "emailLabel": "Email recipients (comma-separated)",
       "slackLabel": "Slack channel",
       "thresholdLabel": "Offline threshold (seconds, min 60, default 180)",

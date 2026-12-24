@@ -10,12 +10,15 @@ here reads a query as RouterOS does.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from urllib.parse import unquote
 
 import httpx
 import pytest
 
+import app.adapters.mikrotik.client as mikrotik_client
+from app.adapters.apply_context import counting_device_writes
 from app.adapters.mikrotik.client import MikroTikClient
 
 NAMES = ["lab one", "lab-two", "lab+one", "50% & more=1", "office/lan?", "a#b"]
@@ -28,6 +31,16 @@ class Router:
     def answer(self, request: httpx.Request) -> httpx.Response:
         raw = request.url.raw_path.decode()
         self.asked.append(raw)
+        if request.method == "POST":
+            # RouterOS 7.25.3, lab CHR, 2026-12-22.
+            assert raw == "/rest/ip/firewall/address-list/print"
+            body = json.loads(request.content)
+            assert body.pop("count-only") == ""
+            [wanted] = body.pop(".query")
+            assert body == {}
+            return httpx.Response(
+                200, json={"ret": str([f"list={n}" for n in NAMES].count(wanted))}
+            )
         path, _, query = raw.partition("?")
         key = "chain" if path.endswith("/filter") else "list"
         rows = [{".id": f"*{n}", key: name} for n, name in enumerate(NAMES, 1)]
@@ -61,6 +74,20 @@ async def test_a_list_is_found_by_its_name(client: MikroTikClient, name: str) ->
 async def test_the_rules_of_a_chain_are_found_by_its_name(client: MikroTikClient) -> None:
     rows = await client.get_firewall_filter_rules(chain="lab one")
     assert [row["chain"] for row in rows] == ["lab one"]
+
+
+async def test_counting_rows_is_a_read(
+    client: MikroTikClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E784: a count is a POST. It is neither refused in read-only mode nor counted among a
+    change's writes, and only of the menus it is meant for."""
+    monkeypatch.setattr(mikrotik_client, "_is_adapter_read_only", lambda: True)
+    with counting_device_writes() as ledger:
+        assert await client.count_rows("/ip/firewall/address-list", "list=lab one") == 1
+        assert await client.count_rows("/ip/firewall/address-list", "list=nothing") == 0
+    assert not ledger.took_any()
+    with pytest.raises(ValueError):
+        await client.count_rows("/system/reboot")
 
 
 async def test_the_form_on_the_wire(client: MikroTikClient, router: Router) -> None:

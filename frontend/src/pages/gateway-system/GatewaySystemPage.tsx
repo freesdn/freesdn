@@ -90,7 +90,7 @@ export default function GatewaySystemPage() {
   const { controllerId, setControllerId, tab, setTab } = useGatewayScope(SCOPE_TABS);
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-system', selectedSiteId],
+    queryKey: ['controllers', 'for-system', selectedSiteId],
     // The page's reads are all bound to the Omada adapter; selecting a
     // non-Omada controller 400s every tab. Filter the picker to Omada only.
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
@@ -210,6 +210,7 @@ export default function GatewaySystemPage() {
                   <Skeleton className="h-32 w-full" />
                 ) : backupsQuery.isError ? (
                   <ErrorState
+                    error={backupsQuery.error}
                     message={
                     isControllerUnreachable(backupsQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')
@@ -244,6 +245,7 @@ export default function GatewaySystemPage() {
                   <Skeleton className="h-32 w-full" />
                 ) : adminsQuery.isError ? (
                   <ErrorState
+                    error={adminsQuery.error}
                     message={
                       isControllerUnreachable(adminsQuery.error)
                         ? t('GatewayControllerSitePicker.unreachable')
@@ -354,6 +356,7 @@ function ConfigCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')

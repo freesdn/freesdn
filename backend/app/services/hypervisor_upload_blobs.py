@@ -265,7 +265,8 @@ async def spool(file: UploadFile, change_id: UUID, size: int) -> str:
 
 def remove(change_id: UUID, checksum: str) -> None:
     # Only called for the exact operation's source after a durable terminal or
-    # uncertain dispatch receipt. No recursive deletion or arbitrary paths.
+    # uncertain dispatch receipt, or when no saved change names it (its upload was
+    # refused). No recursive deletion or arbitrary paths.
     _path(change_id, checksum).unlink(missing_ok=True)
 
 

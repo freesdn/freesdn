@@ -10,14 +10,14 @@ import { useTranslation } from 'react-i18next';
 import { Info } from 'lucide-react';
 import { parseApiError } from '@/lib/api/errors';
 
-export function CameraNotOffered({ error, className = '' }: { error: unknown; className?: string }): ReactElement {
+export function CameraNotOffered({ error, recorder = false, className = '' }: { error: unknown; recorder?: boolean; className?: string }): ReactElement {
   const { t } = useTranslation('common');
   const detail = parseApiError(error).message;
   return (
     <div role="status" className={`flex items-start gap-2 rounded-md border bg-muted/40 px-4 py-3 text-sm text-muted-foreground ${className}`}>
       <Info className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
       <div>
-        <p>{t('CameraNotOffered.text')}</p>
+        <p>{t(recorder ? 'CameraNotOffered.recorder' : 'CameraNotOffered.text')}</p>
         {detail && <p className="mt-1 text-xs">{detail}</p>}
       </div>
     </div>

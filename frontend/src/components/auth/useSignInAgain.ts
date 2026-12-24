@@ -2,10 +2,12 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { api } from '@/lib/api';
+import { parseApiError } from '@/lib/api/errors';
 import { useAuthStore } from '@/stores/authStore';
 
-/** Changes after which the server has ended every session of the account, this one included. */
-const NOTICES = ['passwordChanged', 'mfaEnabled', 'mfaDisabled'] as const;
+/** What the server has ended every session of the account for, this one included. */
+const NOTICES = ['passwordChanged', 'mfaEnabled', 'mfaDisabled', 'tooManyWrong'] as const;
 export type SignInNotice = (typeof NOTICES)[number];
 
 /** The notice the sign-in page was opened with, from its router state. */
@@ -25,4 +27,20 @@ export function useSignInAgain() {
     },
     [logout, navigate],
   );
+}
+
+/**
+ * True when the server has ended this session because of a refused password or code: after ten wrong passwords, or five
+ * wrong codes, it ends every session of the account and answers 429 (from 27.01.0-beta.4 on). The limit on requests
+ * answers 429 as well and ends nothing, so the session itself is asked.
+ */
+export async function endedByWrongProof(error: unknown): Promise<boolean> {
+  if (parseApiError(error).status !== 429) return false;
+  try {
+    await api.get('/auth/me');
+    return false;
+  } catch (now) {
+    // The client signs out by itself when the session cannot be renewed.
+    return parseApiError(now).status === 401 || !useAuthStore.getState().isAuthenticated;
+  }
 }

@@ -126,6 +126,15 @@ def _secret_keys(v: str) -> tuple[str, ...]:
     return ("password",)
 
 
+def brings_the_first_secret(
+    vendor: Any, creds: Mapping[str, Any], fields: Mapping[str, Any]
+) -> bool:
+    """Whether ``fields`` give a gateway with these credentials its first secret: until
+    then there was none that could be sent to its host."""
+    keys = _secret_keys(_vendor(vendor))
+    return any(fields.get(k) for k in keys) and not any(creds.get(k) for k in keys)
+
+
 def secret_in_use(vendor: Any, creds: Mapping[str, Any]) -> str:
     """The key of the secret a gateway with these credentials signs in with."""
     v = _vendor(vendor)

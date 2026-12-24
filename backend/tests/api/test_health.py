@@ -153,6 +153,52 @@ async def test_detailed_health_reports_components():
         app.dependency_overrides.pop(get_session, None)
 
 
+async def test_the_public_answer_does_not_ask_the_workers(monkeypatch: pytest.MonkeyPatch):
+    """E1190: anyone may call it, and each call asked every worker for a sign of life and
+    waited a full second for the answers, with a database connection held: a few calls at
+    once used up the connections of the process. Whether the workers are alive it still
+    says, from their heartbeat; how many there are is in the detail for administrators."""
+    from app.api.v1.endpoints import health
+    from app.core.celery_app import celery_app
+
+    asked = []
+
+    class _Workers:
+        def ping(self):
+            asked.append(1)
+            return {"celery@one": {"ok": "pong"}, "celery@two": {"ok": "pong"}}
+
+    class _Broker:
+        async def get(self, _key):
+            return "2026-12-23T10:00:00+00:00"
+
+        async def ping(self):
+            return True
+
+        async def info(self, _section):
+            return {}
+
+        async def close(self):
+            return None
+
+        aclose = close
+
+    monkeypatch.setattr(celery_app.control, "inspect", lambda **_kw: _Workers())
+    monkeypatch.setattr("app.core.redis_client.get_async_redis", lambda **_kw: _Broker())
+    session = AsyncMock()
+    session.execute.return_value = MagicMock()
+
+    public = await health.health_check(session=session)
+
+    assert public.components["celery"].status == "healthy"
+    assert asked == []
+
+    detail = await health.health_detail(session=session, _user=None)
+
+    assert detail.components["celery"].details["workers"] == 2
+    assert asked == [1]
+
+
 # ---------------------------------------------------------------------------
 # Readiness probe — GET /api/v1/health/ready  (degraded-subsystem behavior)
 # ---------------------------------------------------------------------------

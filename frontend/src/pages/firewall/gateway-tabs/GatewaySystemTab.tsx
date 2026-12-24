@@ -13,8 +13,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useTranslation } from 'react-i18next';
 import { Activity, Archive, Lock, Power, RefreshCw, ScrollText, Search, Shield } from 'lucide-react';
-import { useMayWrite } from '@/components/auth/writeAccess';
-import { useAuthStore } from '@/stores/authStore';
+import { useMayExportConfig, useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -146,7 +145,7 @@ export function GatewaySystemTab({
   const mayWrite = useMayWrite('firewall.manage_rules');
   const mayAdmin = useMayWrite('firewall.admin');
   // The configuration file is for super admins: it holds every secret of the gateway.
-  const mayDownload = useAuthStore((s) => !s.user || (s.user.role === 'super_admin' && s.hasPermission('controller:write')));
+  const mayDownload = useMayExportConfig();
   const notSupported = useGatewayNotSupported();
   const readNotice = useGatewayReadNotice();
   const tableEmpty = useGatewayTableEmpty();

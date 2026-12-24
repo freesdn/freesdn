@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { Bell, ArrowRight } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -36,7 +37,7 @@ export function ActiveAlertsPanel({ siteId }: ActiveAlertsPanelProps) {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('enterprise');
-  const { data, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['health', 'active-alerts', { siteId }],
     queryFn: () =>
       alertRulesApi
@@ -44,6 +45,7 @@ export function ActiveAlertsPanel({ siteId }: ActiveAlertsPanelProps) {
         .then((r) => r.data),
     refetchInterval: 30_000,
   });
+  const { data, isLoading, isError } = read;
 
   return (
     <Card>
@@ -54,17 +56,14 @@ export function ActiveAlertsPanel({ siteId }: ActiveAlertsPanelProps) {
         </CardTitle>
       </CardHeader>
       <CardContent>
+        <ReadProblem read={read} message={t('ActiveAlertsPanel.error')} className="mb-3" />
         {isLoading ? (
           <div className="space-y-3">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-12" />
             ))}
           </div>
-        ) : isError ? (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('ActiveAlertsPanel.error')}
-          </div>
-        ) : !data?.alerts.length ? (
+        ) : isError && !data ? null : !data?.alerts.length ? (
           <div className="flex flex-col items-center py-8 text-muted-foreground text-sm">
             <Bell className="h-8 w-8 mb-2 opacity-30" />
             {t('ActiveAlertsPanel.empty')}

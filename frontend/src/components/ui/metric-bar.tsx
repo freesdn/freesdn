@@ -110,6 +110,8 @@ export function MetricBar({
           variantClass[variant],
         )}
         role="progressbar"
+        // It draws the number printed beside it, here or by the caller.
+        aria-hidden="true"
         aria-valuenow={pct}
         aria-valuemin={0}
         aria-valuemax={100}

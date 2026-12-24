@@ -59,7 +59,7 @@ export default function GatewayRoutingPage() {
   const ready = controllerId && siteId;
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-routing', selectedSiteId],
+    queryKey: ['controllers', 'for-routing', selectedSiteId],
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
@@ -188,6 +188,7 @@ function RoutingDataCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')

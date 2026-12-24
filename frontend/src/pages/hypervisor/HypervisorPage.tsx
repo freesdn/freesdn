@@ -14,6 +14,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { openGuestConsole } from './openGuestConsole';
+import { taskText } from './taskText';
 import { Fragment, useState, useMemo, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { backupGuestType, newHypervisorRequestId, reviewedDiskBytes, reviewedGuestDigest } from '@/lib/api/hypervisor';
@@ -217,7 +218,7 @@ const SMART_VARIANT = { passed: 'default', failingNow: 'destructive', failedPast
 
 interface NodesTabProps {
   nodesLoading: boolean;
-  nodesError: boolean;
+  nodesError: unknown;
   nodes: HypervisorNode[];
   refetchNodes: () => void;
   expandedNode: string | null;
@@ -274,7 +275,7 @@ const NodesTab = ({
   const smartAttrs: any[] = smartData?.attributes || smartData?.attrs || [];
 
   if (nodesLoading) return <Skeleton className="h-64" />;
-  if (nodesError) return <ErrorState message={t('HypervisorPage.nodes.loadError')} onRetry={() => refetchNodes()} />;
+  if (nodesError) return <ErrorState error={nodesError} message={t('HypervisorPage.nodes.loadError')} onRetry={() => refetchNodes()} />;
   if (nodes.length === 0) return <EmptyState icon={Server} title={t('HypervisorPage.nodes.emptyTitle')} />;
 
   return (
@@ -304,7 +305,7 @@ const NodesTab = ({
                   }} {...pressable(() => {
                     setExpandedNode(isExpanded ? null : node.node);
                     setNodeDetailTab('overview');
-                  })}
+                  }, { expanded: isExpanded })}
                 >
                   <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform shrink-0 ${isExpanded ? '' : '-rotate-90'}`} />
                   <Server className="h-5 w-5 text-muted-foreground shrink-0" />
@@ -593,7 +594,7 @@ const NodesTab = ({
                               <Fragment key={devpath}>
                                 <TableRow
                                   className={cn('cursor-pointer', PRESSABLE_ROW_FOCUS)}
-                                  onClick={() => setExpandedDisk(isExpDisk ? null : devpath)} {...pressable(() => setExpandedDisk(isExpDisk ? null : devpath), { role: null })}
+                                  onClick={() => setExpandedDisk(isExpDisk ? null : devpath)} {...pressable(() => setExpandedDisk(isExpDisk ? null : devpath), { role: null, expanded: isExpDisk })}
                                 >
                                   <TableCell className="px-1">
                                     {isExpDisk
@@ -807,7 +808,7 @@ const NodesTab = ({
 interface VMTableProps {
   items: HypervisorVM[];
   loading: boolean;
-  error: boolean;
+  error: unknown;
   refetch: () => void;
   label: string;
   selectedVMs: Set<string>;
@@ -843,7 +844,7 @@ const VMTable = ({
   const { t } = useTranslation('hypervisor');
   const mayOperate = useMayOperate();
   if (loading) return <Skeleton className="h-64" />;
-  if (error) return <ErrorState message={t('HypervisorPage.vmTable.loadError', { label })} onRetry={refetch} />;
+  if (error) return <ErrorState error={error} message={t('HypervisorPage.vmTable.loadError', { label })} onRetry={refetch} />;
   if (items.length === 0) return <EmptyState icon={Monitor} title={t('HypervisorPage.vmTable.emptyTitle', { label })} />;
 
   return (
@@ -929,6 +930,9 @@ const VMTable = ({
                       {tag}
                     </Badge>
                   ))}
+                  {vm.tags.length > 3 && (
+                    <Badge variant="outline" className="text-[10px] px-1" title={vm.tags.slice(3).join(', ')}>+{vm.tags.length - 3}</Badge>
+                  )}
                 </div>
               )}
             </TableCell>
@@ -1052,7 +1056,7 @@ interface StorageTabProps {
   activeStorageNode: string;
   setStorageNode: (node: string) => void;
   storageLoading: boolean;
-  storageError: boolean;
+  storageError: unknown;
   storagePools: HypervisorStorage[];
   refetchStorage: () => void;
   setUploadDialog: (value: UploadTarget | null) => void;
@@ -1147,7 +1151,7 @@ const StorageTab = ({
       )}
 
       {storageLoading ? <Skeleton className="h-64" /> :
-       storageError ? <ErrorState message={t('HypervisorPage.storage.loadError')} onRetry={() => refetchStorage()} /> :
+       storageError ? <ErrorState error={storageError} message={t('HypervisorPage.storage.loadError')} onRetry={() => refetchStorage()} /> :
        storagePools.length === 0 ? <EmptyState icon={HardDrive} title={t('HypervisorPage.storage.emptyTitle')} /> : (
         <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
           {storagePools.map((pool) => {
@@ -1165,7 +1169,7 @@ const StorageTab = ({
                       setExpandedStorage(isExpanded ? null : pool.storage);
                       setContentFilter('');
                       setVmidFilter('');
-                    })}
+                    }, { expanded: isExpanded })}
                   >
                     <div className="flex items-center gap-2">
                       {isExpanded
@@ -1207,7 +1211,7 @@ const StorageTab = ({
                             <Filter className="h-3.5 w-3.5 text-muted-foreground" />
                             <Label className="text-xs">{t('HypervisorPage.storage.contentLabel')}</Label>
                             <Select value={contentFilter} onValueChange={setContentFilter}>
-                              <SelectTrigger aria-label={t('HypervisorPage.storage.contentLabel')} className="w-[120px] h-7 text-xs">
+                              <SelectTrigger aria-label={t('HypervisorPage.storage.contentLabel')} className="w-auto min-w-[120px] max-w-[280px] h-7 text-xs">
                                 <SelectValue placeholder={t('HypervisorPage.storage.contentTypes.all')} />
                               </SelectTrigger>
                               <SelectContent>
@@ -1246,7 +1250,7 @@ const StorageTab = ({
                                 <TableHead className="text-xs">{t('HypervisorPage.tableHeaders.size')}</TableHead>
                                 <TableHead className="text-xs">VMID</TableHead>
                                 <TableHead className="text-xs">{t('HypervisorPage.storage.content')}</TableHead>
-                                <TableHead className="text-xs w-[60px]" />
+                                <TableHead className="text-xs w-[60px]" aria-label={t('common:actions')} />
                               </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -1318,7 +1322,7 @@ interface TasksTabProps {
   activeTasksNode: string;
   setTasksNode: (node: string) => void;
   tasksLoading: boolean;
-  tasksError: boolean;
+  tasksError: unknown;
   tasks: HypervisorTask[];
   refetchTasks: () => void;
   setTaskLogDialog: (value: { node: string; upid: string } | null) => void;
@@ -1338,7 +1342,7 @@ const TasksTab = ({
         <div className="flex items-center gap-2">
           <Label className="text-sm">{t('HypervisorPage.common.nodeLabel')}</Label>
           <Select value={activeTasksNode} onValueChange={setTasksNode}>
-            <SelectTrigger aria-label={t('HypervisorPage.common.nodeLabel')} className="w-[200px]">
+            <SelectTrigger aria-label={t('HypervisorPage.common.nodeLabel')} className="w-auto min-w-[200px] max-w-[280px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1354,7 +1358,7 @@ const TasksTab = ({
       )}
 
       {tasksLoading ? <Skeleton className="h-64" /> :
-       tasksError ? <ErrorState message={t('HypervisorPage.tasks.loadError')} onRetry={() => refetchTasks()} /> :
+       tasksError ? <ErrorState error={tasksError} message={t('HypervisorPage.tasks.loadError')} onRetry={() => refetchTasks()} /> :
        tasks.length === 0 ? <EmptyState icon={ListTodo} title={t('HypervisorPage.tasks.emptyTitle')} /> : (
         <div className="overflow-x-auto">
         <Table>
@@ -1371,7 +1375,7 @@ const TasksTab = ({
           <TableBody>
             {tasks.map((task) => (
               <TableRow key={task.upid}>
-                <TableCell className="font-medium text-sm">{task.type}</TableCell>
+                <TableCell title={task.type} className="font-medium text-sm">{taskText(t, task)}</TableCell>
                 <TableCell>
                   <Badge
                     variant={
@@ -1424,7 +1428,7 @@ const TasksTab = ({
 
 interface BackupTabProps {
   backupLoading: boolean;
-  backupError: boolean;
+  backupError: unknown;
   backupJobs: HypervisorBackupJob[];
   refetchBackup: () => void;
   setEditBackupJob: (job: HypervisorBackupJob | null) => void;
@@ -1448,7 +1452,7 @@ const BackupTab = ({
       </div>
 
       {backupLoading ? <Skeleton className="h-64" /> :
-       backupError ? <ErrorState message={t('HypervisorPage.backup.loadError')} onRetry={() => refetchBackup()} /> :
+       backupError ? <ErrorState error={backupError} message={t('HypervisorPage.backup.loadError')} onRetry={() => refetchBackup()} /> :
        backupJobs.length === 0 ? <EmptyState icon={Archive} title={t('HypervisorPage.backup.emptyTitle')} description={t('HypervisorPage.backup.emptyDescription')} /> : (
         <div className="overflow-x-auto">
         <Table>
@@ -1514,7 +1518,7 @@ const BackupTab = ({
 
 interface HATabProps {
   haResLoading: boolean;
-  haResError: boolean;
+  haResError: unknown;
   haResources: HypervisorHAResource[];
   refetchHARes: () => void;
   haGroups: HypervisorHAGroup[];
@@ -1551,7 +1555,7 @@ const HATab = ({
   const { t } = useTranslation('hypervisor');
   const mayOperate = useMayOperate();
   if (haResLoading) return <Skeleton className="h-64" />;
-  if (haResError) return <ErrorState message={t('HypervisorPage.ha.loadError')} onRetry={() => refetchHARes()} />;
+  if (haResError) return <ErrorState error={haResError} message={t('HypervisorPage.ha.loadError')} onRetry={() => refetchHARes()} />;
 
   return (
     <div className="space-y-6">
@@ -1577,7 +1581,7 @@ const HATab = ({
                 <TableHead>{t('HypervisorPage.ha.maxRelocate')}</TableHead>
                 <TableHead>{t('HypervisorPage.ha.maxRestart')}</TableHead>
                 <TableHead>{t('HypervisorPage.ha.managerStatus')}</TableHead>
-                <TableHead className="w-[60px]" />
+                <TableHead className="w-[60px]" aria-label={t('common:actions')} />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1637,7 +1641,7 @@ const HATab = ({
                   <TableHead>{t('HypervisorPage.ha.strict')}</TableHead>
                   <TableHead>{t('HypervisorPage.tableHeaders.status')}</TableHead>
                   <TableHead>{t('HypervisorPage.firewall.comment')}</TableHead>
-                  <TableHead className="w-[76px]" />
+                  <TableHead className="w-[76px]" aria-label={t('common:actions')} />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1716,7 +1720,7 @@ const HATab = ({
                 <TableHead>{t('HypervisorPage.ha.noFailback')}</TableHead>
                 <TableHead>{t('HypervisorPage.ha.restricted')}</TableHead>
                 <TableHead>{t('HypervisorPage.firewall.comment')}</TableHead>
-                <TableHead className="w-[60px]" />
+                <TableHead className="w-[60px]" aria-label={t('common:actions')} />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1752,7 +1756,7 @@ const HATab = ({
 
 interface PoolsTabProps {
   poolsLoading: boolean;
-  poolsError: boolean;
+  poolsError: unknown;
   pools: HypervisorResourcePool[];
   refetchPools: () => void;
 }
@@ -1760,7 +1764,7 @@ interface PoolsTabProps {
 const PoolsTab = ({ poolsLoading, poolsError, pools, refetchPools }: PoolsTabProps) => {
   const { t } = useTranslation('hypervisor');
   if (poolsLoading) return <Skeleton className="h-64" />;
-  if (poolsError) return <ErrorState message={t('HypervisorPage.pools.loadError')} onRetry={() => refetchPools()} />;
+  if (poolsError) return <ErrorState error={poolsError} message={t('HypervisorPage.pools.loadError')} onRetry={() => refetchPools()} />;
   if (pools.length === 0) return <EmptyState icon={Layers} title={t('HypervisorPage.pools.emptyTitle')} description={t('HypervisorPage.pools.emptyDescription')} />;
 
   return (
@@ -1863,7 +1867,7 @@ export function HypervisorPage() {
   const {
     data: dashboardResp,
     isLoading: dashLoading,
-    isError: dashError,
+    error: dashError,
     refetch: refetchDash,
   } = useQuery({
     queryKey: ['hypervisor', 'dashboard', controllerId],
@@ -1877,7 +1881,7 @@ export function HypervisorPage() {
   const {
     data: nodesResp,
     isLoading: nodesLoading,
-    isError: nodesError,
+    error: nodesError,
     refetch: refetchNodes,
   } = useQuery({
     queryKey: ['hypervisor', 'nodes', controllerId],
@@ -1891,7 +1895,7 @@ export function HypervisorPage() {
   const {
     data: vmsResp,
     isLoading: vmsLoading,
-    isError: vmsError,
+    error: vmsError,
     refetch: refetchVMs,
   } = useQuery({
     queryKey: ['hypervisor', 'vms', controllerId],
@@ -1905,7 +1909,7 @@ export function HypervisorPage() {
   const {
     data: ctsResp,
     isLoading: ctsLoading,
-    isError: ctsError,
+    error: ctsError,
     refetch: refetchCTs,
   } = useQuery({
     queryKey: ['hypervisor', 'containers', controllerId],
@@ -1923,7 +1927,7 @@ export function HypervisorPage() {
   const {
     data: storageResp,
     isLoading: storageLoading,
-    isError: storageError,
+    error: storageError,
     refetch: refetchStorage,
   } = useQuery({
     queryKey: ['hypervisor', 'storage', controllerId, activeStorageNode],
@@ -1938,7 +1942,7 @@ export function HypervisorPage() {
   const {
     data: tasksResp,
     isLoading: tasksLoading,
-    isError: tasksError,
+    error: tasksError,
     refetch: refetchTasks,
   } = useQuery({
     queryKey: ['hypervisor', 'tasks', controllerId, activeTasksNode],
@@ -1952,7 +1956,7 @@ export function HypervisorPage() {
   const {
     data: backupResp,
     isLoading: backupLoading,
-    isError: backupError,
+    error: backupError,
     refetch: refetchBackup,
   } = useQuery({
     queryKey: ['hypervisor', 'backup', controllerId],
@@ -1966,7 +1970,7 @@ export function HypervisorPage() {
   const {
     data: haResResp,
     isLoading: haResLoading,
-    isError: haResError,
+    error: haResError,
     refetch: refetchHARes,
   } = useQuery({
     queryKey: ['hypervisor', 'ha', 'resources', controllerId],
@@ -1995,14 +1999,14 @@ export function HypervisorPage() {
   // Tabs that read per node have nothing to read when the node list fails: say that, not "no data".
   const nodeGated = (tab: React.ReactNode) =>
     nodesLoading ? <Skeleton className="h-64" />
-      : nodesError ? <ErrorState message={t('HypervisorPage.nodes.loadError')} onRetry={() => refetchNodes()} />
+      : nodesError ? <ErrorState error={nodesError} message={t('HypervisorPage.nodes.loadError')} onRetry={() => refetchNodes()} />
       : tab;
 
   // ── Resource Pools ────────────────────────────────────────────────────
   const {
     data: poolsResp,
     isLoading: poolsLoading,
-    isError: poolsError,
+    error: poolsError,
     refetch: refetchPools,
   } = useQuery({
     queryKey: ['hypervisor', 'pools', controllerId],
@@ -2015,7 +2019,7 @@ export function HypervisorPage() {
   const {
     data: fleetResp,
     isLoading: fleetLoading,
-    isError: fleetError,
+    error: fleetError,
     refetch: refetchFleet,
   } = useQuery({
     queryKey: ['hypervisor', 'fleet', selectedSiteId],
@@ -2629,7 +2633,7 @@ export function HypervisorPage() {
   // ── Controller selector ────────────────────────────────────────────────
   const controllerSelector = proxmoxControllers.length > 1 ? (
     <Select value={controllerId} onValueChange={setSelectedCtrlId}>
-      <SelectTrigger aria-label={t('HypervisorPage.selectCluster')} className="w-full sm:w-[240px]">
+      <SelectTrigger aria-label={t('HypervisorPage.selectCluster')} className="w-full sm:w-auto sm:min-w-[240px] sm:max-w-[280px]">
         <SelectValue placeholder={t('HypervisorPage.selectCluster')} />
       </SelectTrigger>
       <SelectContent>
@@ -2795,8 +2799,8 @@ export function HypervisorPage() {
                   nodeReadErrors={{ services: nodeServicesError, disks: nodeDisksError, network: nodeNetworkError, vms: nodeVMsError, containers: nodeCTsError, sensors: nodeSensorsError }}
                   nodeRebootMutation={nodeRebootMutation} nodeShutdownMutation={nodeShutdownMutation}
                   allGuests={[...vms, ...containers]}
-                  vmsUnknown={vmsLoading || vmsError}
-                  ctsUnknown={ctsLoading || ctsError}
+                  vmsUnknown={vmsLoading || !!vmsError}
+                  ctsUnknown={ctsLoading || !!ctsError}
                   controllerId={controllerId}
                 />
               ),

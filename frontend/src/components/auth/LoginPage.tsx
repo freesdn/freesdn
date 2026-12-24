@@ -10,6 +10,7 @@ import { Label } from '../ui/label';
 import { Card, CardContent } from '../ui/card';
 import { Network, Eye, EyeOff, Info, Loader2, AlertCircle, Shield } from 'lucide-react';
 import { isDemoMode } from '@/demo/mode';
+import { SessionCheckScreen } from './SessionCheckScreen';
 import SSOLoginButtons from './SSOLoginButtons';
 import { returnPathAfterLogin } from '@/lib/returnPath';
 import { signInNotice } from './useSignInAgain';
@@ -75,13 +76,7 @@ export function LoginPage() {
 
   // Wait for zustand hydration AND initAuth verification before showing login form.
   if (!_isHydrated || !_isAuthInitialized || checkingSetup) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        </div>
-      </div>
-    );
+    return <SessionCheckScreen />;
   }
 
   const handleLogin = async (e: React.FormEvent) => {

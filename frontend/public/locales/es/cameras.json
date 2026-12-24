@@ -328,7 +328,7 @@
       "create": "Crear",
       "saveView": "Guardar vista",
       "displayWall": "Muro de pantallas",
-      "multiPlayback": "Multirreproducción",
+      "multiPlayback": "Reproducción múltiple",
       "liveWall": "Muro en vivo",
       "select": "Seleccionar",
       "addCamera": "Agregar cámara",
@@ -369,6 +369,7 @@
       "summary_other": "Diseño: {{layout}} · {{count}} cámaras"
     },
     "sidebar": {
+      "editGroupAria": "Editar grupo {{name}}",
       "groups": "Grupos",
       "allCameras": "Todas las cámaras",
       "newGroup": "Nuevo grupo",
@@ -546,7 +547,6 @@
       "scheduleApplied_one": "Horario aplicado a {{count}} cámara",
       "scheduleApplied_other": "Horario aplicado a {{count}} cámaras",
       "applyScheduleFailed": "No se pudo aplicar el horario",
-      "groupMembersUnknown": "No se pudieron leer las cámaras del grupo, así que no se añadió nada.",
       "scheduleAppliedPartial": "Horario aplicado a {{succeeded}} de {{total}} cámaras; {{failed}} con error",
       "scheduleAppliedPartial_one": "Horario aplicado a {{succeeded}} de {{total}} cámara; {{failed}} con error"
     },
@@ -711,6 +711,7 @@
       "delete": "¿Eliminar el NVR \"{{name}}\"? Esta acción no se puede deshacer."
     },
     "toasts": {
+      "takenOver": "Las cámaras nuevas en los canales de cámaras eliminadas tienen el mismo acceso que tenían aquellas. Derechos de acceso: {{grants}}, grupos: {{groups}}.",
       "syncSuccess": "NVR sincronizado correctamente",
       "syncFailed": "Error al sincronizar el NVR",
       "deleteFailed": "Error al eliminar el NVR",
@@ -832,6 +833,7 @@
       }
     },
     "channels": {
+      "lastSynced": "Esta grabadora no informa del estado de los canales en directo. Las tarjetas muestran el estado de la última sincronización.",
       "empty": "No se encontraron canales. Intenta sincronizar el NVR.",
       "syncNow": "Sincronizar ahora",
       "chShort": "CH {{n}}",
@@ -864,6 +866,7 @@
       "actionOpenDetail": "Abrir detalle del canal"
     },
     "storage": {
+      "notOffered": "Esta grabadora no ofrece información de almacenamiento.",
       "realtimeTitle": "Almacenamiento y salud en tiempo real",
       "disksDetected_one": "{{count}} disco detectado",
       "disksDetected_other": "{{count}} discos detectados",
@@ -1313,7 +1316,7 @@
   },
   "RegionEditDialog": {
     "lineDesc": "Haz clic en dos puntos de la imagen para colocar la línea.",
-    "polygonDesc": "Haz clic para añadir puntos y arrastra para ajustar. Se necesitan al menos 3 puntos.",
+    "polygonDesc": "Haz clic para añadir puntos y arrastra para ajustar. Puntos necesarios: {{n}} o más.",
     "loadingSnapshot": "Cargando instantánea de la cámara…",
     "snapshotFailed": "No se pudo cargar la instantánea de la cámara. Aún puedes dibujar la región; se ubica por su posición en la imagen.",
     "cancel": "Cancelar",

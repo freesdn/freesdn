@@ -13,6 +13,7 @@ import { api } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import SecurityPage from '../SecurityPage';
+import { actionNames } from '../auditActionNames';
 
 const event = (id: string, extra: object) => ({
   id, timestamp: '2026-12-20T10:00:00Z', event_type: 'permission_change', user_email: `${id}@example.com`,
@@ -135,7 +136,7 @@ describe('audit logs', () => {
     await screen.findByText('ben@example.com');
     await choose(user, 'Action', 'Create');
     await waitFor(() => expect(reads[reads.length - 1]).toContain('actions='));
-    expect(new URLSearchParams(reads[reads.length - 1].split('?')[1]).getAll('actions')).toEqual(['create', 'user.create']);
+    expect(new URLSearchParams(reads[reads.length - 1].split('?')[1]).getAll('actions')).toEqual(actionNames('create'));
   });
 
   it('exports what the action filter shows, under a name that says what it is', async () => {
@@ -146,7 +147,7 @@ describe('audit logs', () => {
     await waitFor(() => expect(exports).toEqual([{ format: 'csv' }]));
     await choose(user, 'Action', 'Delete');
     await user.click(await screen.findByRole('button', { name: 'Export audit log' }));
-    await waitFor(() => expect(exports[1]).toEqual({ format: 'csv', actions: ['delete', 'user.delete'] }));
+    await waitFor(() => expect(exports[1]).toEqual({ format: 'csv', actions: actionNames('delete') }));
   });
 
   it('opens an entry under the name the list gives it', async () => {

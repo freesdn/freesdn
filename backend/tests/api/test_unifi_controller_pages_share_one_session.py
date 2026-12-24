@@ -256,22 +256,17 @@ async def test_the_client_keeps_the_consoles_name(db_session, unifi, monkeypatch
     """the helper resolved the name and gave the
     client an address, so a console behind a name-routed proxy got the wrong Host."""
     from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
-    from app.core import security_utils
 
     _user, ctrl = unifi
     ctrl.host = "console.lab.test"
     await db_session.flush()  # saved
-    monkeypatch.setattr(
-        security_utils,
-        "resolve_and_pin_host",
-        lambda host, **_kw: "192.0.2.80" if host == "console.lab.test" else host,
-    )
     _logins_by_host(monkeypatch, [])
 
     client = (await shared_unifi_adapter(ctrl))._api  # noqa: SLF001
 
-    assert client.base_url.endswith("//192.0.2.80:11443")
-    assert client._client.headers["host"] == "console.lab.test:11443"  # noqa: SLF001
+    assert client.base_url.endswith("//console.lab.test:11443")
+    request = client._client.build_request("GET", "/")  # noqa: SLF001
+    assert request.headers["host"] == "console.lab.test:11443"
 
 
 async def test_a_failed_login_again_leaves_a_newer_session_alone(

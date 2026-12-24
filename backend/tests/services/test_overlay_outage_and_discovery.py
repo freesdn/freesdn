@@ -21,6 +21,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.api.v1.endpoints import vpn as vpn_ep
 from app.core import celery_app, events
 from app.core.config import settings
 from app.services import overlay_discovery, vpn_integration
@@ -346,3 +347,49 @@ def test_without_valkey_a_process_still_announces_once(
     monkeypatch.setattr(celery_app, "_get_solo_redis", _no_valkey)
 
     assert asyncio.run(_twice()) == [2, 0]
+
+
+@pytest.mark.parametrize(
+    ("configured", "up", "answers", "saved", "expected"),
+    [
+        ("off", True, True, (), (2, "sidecar", [])),
+        ("off", False, True, (), (0, "sidecar", ["tailscale"])),
+        ("sidecar", False, False, ("netbird",), (0, "sidecar", ["netbird"])),
+        ("userspace", True, True, ("netbird",), (2, "userspace", ["netbird"])),
+        ("off", False, False, ("tailscale",), (0, "sidecar", ["tailscale"])),
+        ("off", False, False, (), (0, "off", [])),
+    ],
+    ids=[
+        "its_own_container",
+        "no_word",
+        "a_saved_mesh_is_down",
+        "one_of_two",
+        "its_container_stopped",
+        "no_overlay",
+    ],
+)
+async def test_the_page_is_told_what_was_not_read(
+    overlay: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+    configured: str, up: bool, answers: bool, saved: tuple[str, ...], expected: Any,
+) -> None:  # fmt: skip
+    """E867: it answered the setting, "off" with the shipped Tailscale container connected,
+    and a mesh that could not be read was an empty list without a word. With that container
+    stopped, the usual outage, it still did."""
+
+    async def _count(_session: Any, _org: Any, vpn_type: str) -> int:
+        return int(vpn_type in saved)
+
+    async def _answers() -> bool:
+        return overlay.answers
+
+    monkeypatch.setattr(settings, "VPN_MODE", configured)
+    monkeypatch.setattr(vpn_ep, "_tailscaled_answers", _answers)
+    monkeypatch.setattr(vpn_ep, "_org_vpn_type_count", _count)
+    overlay.mesh.tailscale_up, overlay.answers = up, answers
+    session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=list)))
+
+    reply = await vpn_ep.discover_overlay(
+        session=session, user=SimpleNamespace(organization_id=uuid4())
+    )
+
+    assert (reply["count"], reply["mode"], reply["unread"]) == expected

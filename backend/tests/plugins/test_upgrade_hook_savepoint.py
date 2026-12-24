@@ -90,8 +90,8 @@ class _FakeSession:
     async def close(self) -> None:
         self.calls.append("close")
 
-    async def execute(self, *_args: object) -> None:
-        self.calls.append("execute")
+    async def execute(self, statement: object = "execute") -> None:
+        self.calls.append(str(statement))
 
 
 class _Calls:
@@ -126,8 +126,9 @@ async def test_a_hooks_rollback_takes_back_its_own_writes_only() -> None:
 
 
 async def test_a_hook_closing_the_session_leaves_the_upgrades_open() -> None:
+    """The statement after the hook finds an error that the hook kept to itself (E1005)."""
     db = _FakeSession()
 
     await run_upgrade_hook("savepoint-demo", _Calls("execute", "close"), "1.0.0", db)
 
-    assert db.calls == ["execute", "savepoint released"]
+    assert db.calls == ["execute", "SELECT 1", "savepoint released"]

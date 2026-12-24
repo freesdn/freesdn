@@ -133,7 +133,7 @@ export function PluginSettingsForm({
       setWarning(res?.warning ?? null);
       setTouchedSecrets(new Set());
       queryClient.invalidateQueries({ queryKey: ['plugin-settings', pluginId] });
-      queryClient.invalidateQueries({ queryKey: ['plugin-health', pluginId] });
+      queryClient.invalidateQueries({ queryKey: ['plugin-supervision'] });
     },
     onError: (e) => {
       setSaved(false);

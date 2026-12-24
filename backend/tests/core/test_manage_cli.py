@@ -153,6 +153,17 @@ async def test_a_created_account_is_recorded(locked) -> None:
     assert [r.action for r in rows] == ["manage.create_user"]
 
 
+@pytest.mark.parametrize("name", ["jo", "j" * 101])
+async def test_a_username_the_users_page_would_refuse_is_refused(locked, name: str) -> None:
+    """E1049: one of two letters was made here, and then the list of users did not open."""
+    email = f"made-{uuid4().hex}@example.com"
+    command = f"scripts/manage.py create-user --email {email} --username {name} --password {NEW}"
+    code, output = await _run(*command.split())
+    assert (code, "3 to 100 characters" in output) == (1, True), output
+    async with _database() as db:
+        assert await db.scalar(select(User.id).where(User.email == email)) is None
+
+
 async def test_a_change_that_cannot_be_recorded_is_an_error_and_no_change(locked) -> None:
     code, output = await _run("-c", _WITHOUT_AUDIT, "unlock-user", "--email", locked.email)
     assert code == 1, output
@@ -230,16 +241,59 @@ async def test_the_account_is_signed_out(locked, command: tuple[str, ...], keys_
     )
     async with _database() as db:
         db.add_all([session, key])
+        user = await db.get(User, locked.id)
+        user.mfa_pending_secret, user.mfa_pending_backup_codes = "begun", "[]"
         await db.commit()
-        before = (await db.get(User, locked.id)).token_version
+        before = user.token_version
 
     code, output = await _run("scripts/manage.py", *command, "--email", locked.email)
     assert code == 0 and ("sessions and API keys have ended" in output) is keys_end, output
     async with _database() as db:
-        assert (await db.get(User, locked.id)).token_version == before + 1
+        user = await db.get(User, locked.id)
+        assert user.token_version == before + 1
+        # A setup of MFA begun with the old password goes with it (E1083).
+        assert (user.mfa_pending_secret is None) is keys_end
         ended = await db.get(UserSession, session.id)
         assert ended.is_revoked and ended.revoked_at is not None
         assert (await db.get(APIKey, key.id)).is_active is not keys_end
+
+
+async def test_mfa_is_removed_from_an_account(locked) -> None:
+    """E1083: whoever had taken over a session could set up MFA of their own. A new password
+    does not remove it, and there was no command that does."""
+    now = datetime.now(UTC)
+    session = UserSession(
+        id=uuid4(),
+        user_id=locked.id,
+        refresh_token_hash=uuid4().hex,
+        refresh_jti=uuid4().hex,
+        created_at=now,
+        expires_at=now + timedelta(days=1),
+    )
+    async with _database() as db:
+        user = await db.get(User, locked.id)
+        before = user.token_version
+        user.mfa_enabled, user.mfa_secret, user.mfa_backup_codes = True, "theirs", "[]"
+        user.mfa_pending_secret, user.mfa_last_totp_step = "next", 7
+        db.add(session)
+        await db.commit()
+
+    command = ("scripts/manage.py", "remove-mfa", "--email", locked.email)
+    code, output = await _run(*command)
+    assert code == 0 and "MFA removed successfully." in output, output
+    user, rows = await _saved(locked.email)
+    assert user.mfa_enabled is False
+    assert not (user.mfa_secret or user.mfa_backup_codes or user.mfa_pending_secret)
+    assert (user.mfa_last_totp_step, user.token_version) == (None, before + 1)
+    assert [(r.action, r.actor_name) for r in rows] == [("manage.remove_mfa", "manage.py")]
+    assert "theirs" not in str(rows[0].extra_metadata) + output
+    async with _database() as db:
+        assert (await db.get(UserSession, session.id)).is_revoked
+
+    code, output = await _run(*command)
+    assert code == 0 and "Nothing to do." in output, output
+    user, rows = await _saved(locked.email)
+    assert (user.token_version, len(rows)) == (before + 1, 1)
 
 
 async def test_the_list_marks_a_deleted_account(locked) -> None:

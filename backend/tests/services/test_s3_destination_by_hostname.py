@@ -6,20 +6,25 @@ The address is resolved once and pinned (against DNS rebinding), so the request 
 an IP. The certificate has to be checked against the name the operator typed all the
 same, and the server has to be told that name. The installed botocore talks to a TLS
 server on this machine; nothing leaves it. E575: over plain HTTP the name was not told.
+E922: the SDK's calls held the event loop. E925: an object of another bucket was "deleted".
+E919: so was one that a new server never had.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import ssl
 import sys
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from uuid import uuid4
 
 import boto3
+import boto3.session
 import botocore
 import botocore.config
 import botocore.exceptions
@@ -33,6 +38,7 @@ from cryptography.x509.oid import NameOID
 
 from app.services import backup as backup_service
 from app.services.backup import S3StorageBackend
+from app.services.backup_transport import StorageConfigurationError
 
 HOST = "s3.owned.test"
 # Other test files leave stand-ins for the SDK in sys.modules; these are the real ones.
@@ -40,6 +46,7 @@ _SDK = {
     module.__name__: module
     for module in (
         boto3,
+        boto3.session,
         botocore,
         botocore.config,
         botocore.exceptions,
@@ -88,7 +95,9 @@ def s3_server(request, tmp_path, monkeypatch):
             serialization.NoEncryption(),
         )
     )
-    state = SimpleNamespace(scheme=scheme, objects={}, names=[], hosts=[])
+    state = SimpleNamespace(
+        scheme=scheme, objects={}, names=[], hosts=[], deletions=0, refuse_heads=False
+    )
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -119,7 +128,16 @@ def s3_server(request, tmp_path, monkeypatch):
             found = state.objects.get(self.path.partition("?")[0])
             self._answer(200 if found is not None else 404, found or b"")
 
-        do_HEAD = do_GET
+        def do_HEAD(self) -> None:
+            if state.refuse_heads:
+                self._answer(403)
+            else:
+                self.do_GET()
+
+        def do_DELETE(self) -> None:
+            state.deletions += 1
+            state.objects.pop(self.path.partition("?")[0], None)
+            self._answer(204)  # as S3 answers, whether it had the object or not
 
         def handle_expect_100(self) -> bool:
             return True
@@ -225,3 +243,106 @@ async def test_a_certificate_for_another_name_is_still_refused(s3_server) -> Non
     with pytest.raises(botocore.exceptions.SSLError):
         await backend.save(str(uuid4()), b"owned archive", "backup.fsdn")
     assert s3_server.objects == {}
+
+
+async def _longest_pause(work) -> float:
+    """How long the event loop stood still while ``work`` ran."""
+    longest, last = 0.0, time.monotonic()
+    task = asyncio.ensure_future(work)
+    while not task.done():
+        await asyncio.sleep(0.01)
+        longest, last = max(longest, time.monotonic() - last), time.monotonic()
+    await task
+    return longest
+
+
+async def test_a_slow_server_does_not_stop_the_api(s3_server) -> None:
+    """E922: every request of the worker waited while S3 answered."""
+    backend = _backend(s3_server, HOST)
+    path = await backend.save(str(uuid4()), b"owned archive", "backup.fsdn")
+    waited = []
+
+    def slowly(request, **_kwargs) -> None:
+        waited.append(request.method)
+        time.sleep(0.6)
+
+    backend.client.meta.events.register("before-send.s3", slowly)
+    for call in (
+        lambda: backend.save(str(uuid4()), b"another", "backup.fsdn"),
+        lambda: backend.load(path),
+        lambda: backend.exists(path),
+        lambda: backend.get_size(path),
+    ):
+        waited.clear()
+        assert await _longest_pause(call()) < 0.4
+        assert waited, "the call did not reach the server"
+
+
+async def test_the_client_is_made_off_the_event_loop_with_time_limits(
+    s3_server, monkeypatch
+) -> None:
+    """E922: making it looks the name up and reads the SDK's service files."""
+    made_in = []
+
+    def pin(_host, **_options) -> str:
+        made_in.append(threading.current_thread())
+        return "127.0.0.1"
+
+    monkeypatch.setattr(backup_service, "resolve_and_pin_host", pin)
+    config = {
+        "bucket": "owned-bucket",
+        "endpoint_url": f"https://{HOST}:{s3_server.port}",
+        "access_key": "a",
+        "secret_key": "s",
+    }
+    backend = await backup_service.open_storage_backend("s3", config)
+
+    assert made_in and threading.main_thread() not in made_in
+    limits = backend.client.meta.config
+    assert (limits.connect_timeout, limits.read_timeout) == (10, 60)
+    assert limits.retries["total_max_attempts"] == 2
+    path = await backend.save(str(uuid4()), b"owned archive", "backup.fsdn")
+    assert await backend.load(path) == b"owned archive"
+
+
+async def test_an_object_that_is_not_there_is_not_reported_as_deleted(s3_server) -> None:
+    """E919: a new server with a bucket of the same name never had the older backups, and S3
+    answers the deletion of a missing object with success."""
+    backend = _backend(s3_server, HOST)
+    path = await backend.save(str(uuid4()), b"owned archive", "backup.fsdn")
+
+    assert await backend.delete(path) is True
+    assert s3_server.objects == {} and s3_server.deletions == 1
+
+    with pytest.raises(FileNotFoundError):
+        await backend.delete(path)
+
+    path = await backend.save(str(uuid4()), b"owned archive", "backup.fsdn")
+    s3_server.refuse_heads = True  # no permission is not "not there": the key may still delete
+    with pytest.raises(PermissionError):
+        await backend.delete(path)
+    assert await backend.delete(path, unseen=True) is True
+    assert s3_server.objects == {} and s3_server.deletions == 2
+
+
+async def test_each_client_has_a_session_of_its_own(s3_server, monkeypatch) -> None:
+    """E922: the clients are made in threads, and boto3's shared session is not made for that."""
+
+    def shared(*_args, **_kwargs):
+        raise AssertionError("boto3's shared session was used")
+
+    monkeypatch.setattr(boto3, "_get_default_session", shared)
+    backend = _backend(s3_server, HOST)
+    path = await backend.save(str(uuid4()), b"owned archive", "backup.fsdn")
+    assert await backend.load(path) == b"owned archive"
+
+
+async def test_an_object_of_another_bucket_is_refused(s3_server) -> None:
+    """E925: S3 answers the deletion of a missing object with success, so the record of a
+    backup went while its file stayed in the location's earlier bucket."""
+    backend = _backend(s3_server, HOST)
+    for operation in (backend.load, backend.delete, backend.exists, backend.get_size):
+        for path in ("s3://earlier-bucket/freesdn/one.fsdn", "s3://owned-bucket"):
+            with pytest.raises(StorageConfigurationError):
+                await operation(path)
+    assert s3_server.hosts == []

@@ -73,10 +73,11 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { TypeBadge, typeLabel } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { controllersApi } from '@/lib/api';
+import { forgetControllerLists } from '@/lib/api/deviceLists';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import {
   AddControllerModal,
@@ -91,6 +92,7 @@ import { downloadCsv, escapeCell } from '@/lib/csv';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
+import { deviceCounts } from '@/lib/deviceCounts';
 
 // ───────────────────────────────────────────────────────────────────
 // Types
@@ -114,6 +116,7 @@ interface Controller {
   site_id: string;
   device_count?: number;
   online_device_count?: number;
+  unknown_device_count?: number;
   config?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
@@ -161,7 +164,7 @@ export default function ControllersPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // ── Fetch ──
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['controllers', { siteId: selectedSiteId }],
     queryFn: () => everyController<Controller>(selectedSiteId ?? undefined),
     refetchInterval: 30000,
@@ -321,7 +324,7 @@ export default function ControllersPage() {
     },
     onSuccess: ({ succeeded, failedIds, reason }) => {
       const failed = failedIds.length;
-      queryClient.invalidateQueries({ queryKey: ['controllers'] });
+      forgetControllerLists(queryClient);
       setSelectedControllers((prev) => prev.filter((c) => failedIds.includes(c.id)));
       if (failed > 0) {
         toast({
@@ -367,6 +370,7 @@ export default function ControllersPage() {
       'is_active',
       'device_count',
       'online_device_count',
+      'unknown_device_count',
       'last_sync',
     ];
     const rows = controllers.map((c) =>
@@ -379,6 +383,7 @@ export default function ControllersPage() {
         c.is_active,
         c.device_count ?? 0,
         c.online_device_count ?? 0,
+        c.unknown_device_count ?? '',
         c.last_sync ?? '',
       ]
         .map(escapeCell)
@@ -469,16 +474,18 @@ export default function ControllersPage() {
       cell: (row) => {
         const total = row.device_count || 0;
         const online = row.online_device_count || 0;
-        // Degraded, adopting and unknown devices are in here too: the reply has only a total and an online count.
-        const notOnline = total - online;
+        // Offline, degraded and adopting devices; those nobody has asked yet are "unknown".
+        const { notOnline, unknown } = deviceCounts({ ...row, device_count: total, online_device_count: online });
+        const split = t('ControllersPage.onlineSplit', { online, notOnline })
+          + (unknown > 0 ? `, ${t('ControllersPage.unknownDevices', { count: unknown })}` : '');
         return (
           <div className="flex items-center gap-1.5">
             <span className="inline-flex h-7 min-w-[28px] items-center justify-center rounded-md bg-muted px-1.5 text-sm font-medium">
               {total}
             </span>
             {total > 0 && (
-              <div className="flex gap-1 text-xs" title={t('ControllersPage.onlineSplit', { online, notOnline })}>
-                <span className="sr-only">{t('ControllersPage.onlineSplit', { online, notOnline })}</span>
+              <div className="flex gap-1 text-xs" title={split}>
+                <span className="sr-only">{split}</span>
                 <span aria-hidden="true" className="text-success font-medium">{online}</span>
                 <span aria-hidden="true" className="text-muted-foreground">/</span>
                 <span
@@ -490,6 +497,7 @@ export default function ControllersPage() {
                 >
                   {notOnline}
                 </span>
+                {unknown > 0 && <span aria-hidden="true" className="text-muted-foreground">/ {unknown}</span>}
               </div>
             )}
           </div>
@@ -618,7 +626,7 @@ export default function ControllersPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -653,6 +661,7 @@ export default function ControllersPage() {
           disabled: !mayCreate,
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayCreate && !mayUpdate && !mayDelete} />
 
@@ -707,7 +716,7 @@ export default function ControllersPage() {
           className="w-full sm:w-auto"
         />
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]">
             <SelectValue placeholder={t('ControllersPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -718,7 +727,7 @@ export default function ControllersPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('ControllersPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>

@@ -807,12 +807,11 @@ async def s2s_tunnel_push(adapter: Any) -> None:
     """One side of a site-to-site WireGuard tunnel as ``generate-keys`` stores it
     (the private key decrypted), pushed the way the tunnel routes and
     ``push-config`` push it, read back on the box (the instance with its peer, the
-    peer live in WireGuard's status), pushed again with new keys (the first push's
-    side replaced: one instance by the name) and removed again by the tunnel's
-    mark. TEST-NET-2 networks and endpoint, a listen port no WAN rule lets in. The
-    key pairs are new on every run: replay leaves ``pubkey`` out (``privkey`` is
-    redacted). Enable WireGuard is switched on for it and back off, as in
-    ``wireguard_lifecycle``."""
+    peer live in WireGuard's status), pushed again with new keys (the same instance and
+    peer, changed in place) and removed again by the tunnel's mark. TEST-NET-2
+    networks and endpoint, a listen port no WAN rule lets in. The key pairs are new on
+    every run: replay leaves ``pubkey`` out (``privkey`` is redacted). Enable
+    WireGuard is switched on for it and back off, as in ``wireguard_lifecycle``."""
     from tests.fixtures_harness import recording_enabled
 
     client = adapter._api
@@ -862,14 +861,14 @@ async def s2s_tunnel_push(adapter: Any) -> None:
 
     again = await adapter.push_vpn_config("lab", {**side, "private_key": _wg_private_key()})
     assert again.success, again.error
-    assert again.data["replaced"] == [
-        f"wg_peer:{pushed.data['peer']}",
-        f"wg_server:{pushed.data['server']}",
-    ]
+    assert again.data["replaced"] == []
+    assert again.data["server"] == pushed.data["server"]
+    assert again.data["peer"] == pushed.data["peer"]
     servers = await adapter.get_wireguard_servers()
-    assert [s["uuid"] for s in servers.data["servers"] if s["name"] == S2S_NAME] == [
-        again.data["server"]
-    ]
+    [server] = [s for s in servers.data["servers"] if s["name"] == S2S_NAME]
+    assert server["uuid"] == pushed.data["server"] and server["peers"] == [pushed.data["peer"]]
+    if recording_enabled():  # the keys are new on every run
+        assert server["public_key"] == again.data["public_key"]
 
     removed = await adapter.remove_vpn_config("lab", S2S_TUNNEL)
     assert removed.success, removed.error
@@ -1112,10 +1111,10 @@ async def dhcp_scope_lifecycle(adapter: Any) -> None:
     marker = f"[FreeSdn:managed] {name}"
 
     async def ours() -> list[dict[str, Any]]:
+        # As a removal reads it: the lab's listing is one that says it is whole (E765).
+        listed = await adapter._api.search_dnsmasq_ranges()
         return [
-            r
-            for r in _rows(await adapter._api.search_dnsmasq_ranges())
-            if r.get("description") == marker
+            r for r in adapter._all_rows(listed, "Dnsmasq range") if r.get("description") == marker
         ]
 
     if await ours():
@@ -1745,6 +1744,12 @@ class _FakeOpnsense:
         got = re.fullmatch(r"/api/(.+)/([^/]+)", path) if request.method == "GET" else None
         if got and got[1] in getters:
             key, held = getters[got[1]]
+            if got[1].startswith("wireguard/") and got[2] in held:
+                return ok({key: self._wireguard_item(key, got[2])})
+            if key == "job" and got[2] in held:  # its command is a choice from a list
+                job = held[got[2]]
+                command = {str(job["command"]): {"value": "", "selected": 1}}
+                return ok({"job": {**job, "command": command}})
             if got[2] in held:
                 return ok({key: held[got[2]]})
             if key == "alias":
@@ -2267,6 +2272,22 @@ class _FakeOpnsense:
         if path.startswith("/api/ids/"):
             return self._ids(path, body, ok)
         return httpx.Response(404, json={"errorMessage": "Endpoint not found"})
+
+    def _wireguard_item(self, kind: str, uuid: str) -> dict[str, Any]:
+        """``getServer`` and ``getClient`` as 26.7 answers them: its lists as options."""
+
+        def options(values: list[str]) -> dict[str, Any]:
+            return {v: {"value": v, "selected": 1} for v in values or [""]}
+
+        item = dict(self.wg[kind][uuid])
+        for field in ("tunneladdress", "servers") if kind == "client" else ("tunneladdress",):
+            item[field] = options([v for v in str(item.get(field) or "").split(",") if v])
+        if kind == "server":
+            peers = self.wg["client"].items()
+            item["peers"] = options(
+                [u for u, c in peers if uuid in str(c.get("servers", "")).split(",")]
+            )
+        return item
 
     def _ids(self, path: str, body: dict[str, Any], ok: Callable[[Any], httpx.Response]) -> Any:
         """OPNsense 26.7's IDS: start, stop and restart answer "OK" whatever they did."""

@@ -60,7 +60,7 @@ export default function GatewayBulkPage() {
   const ready = controllerId && siteId;
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-bulk', selectedSiteId],
+    queryKey: ['controllers', 'for-bulk', selectedSiteId],
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
@@ -156,6 +156,7 @@ export default function GatewayBulkPage() {
                   <Skeleton className="h-32 w-full" />
                 ) : templatesQuery.isError ? (
                   <ErrorState
+                    error={templatesQuery.error}
                     message={
                     isControllerUnreachable(templatesQuery.error)
                       ? t('GatewayControllerSitePicker.unreachable')

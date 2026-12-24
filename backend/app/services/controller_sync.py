@@ -64,6 +64,9 @@ logger = logging.getLogger(__name__)
 from app.services import vlan_records  # noqa: E402
 from app.services.device_sync import _validate_metadata  # noqa: E402
 
+#: In a port's metadata: the profile FreeSDN wrote to it last (E1185).
+APPLIED_PROFILE = "freesdn_profile_id"
+
 _MAX_PORTS = 4096
 _MAX_NETWORKS = 4096
 _MAX_SSIDS = 512
@@ -122,13 +125,13 @@ async def _mac_index(session: AsyncSession, controller: Controller) -> dict[str,
 
 
 async def _recorded(session: AsyncSession, controller: Controller) -> set[UUID]:
-    """The ids of the controller's VLAN and SSID records as they are now.
+    """The ids of the controller's VLAN, SSID and port profile records as they are now.
 
     Only these may be removed after the reads: one that was made while the controller was
     read is not in its answer, and is not gone.
     """
     ids: set[UUID] = set()
-    for model in (Network, WifiNetwork):
+    for model in (Network, WifiNetwork, PortProfile):
         rows = await session.execute(
             select(model.id).where(model.controller_id == controller.id, model.deleted_at.is_(None))
         )
@@ -199,7 +202,7 @@ class _NotReadAhead(LookupError):
 class _ReplayAdapter:
     """Serves the deep sync's writes from reads already made, never the device."""
 
-    #: The VLAN and SSID records there were before the reads (``_recorded``).
+    #: The VLAN, SSID and profile records there were before the reads (``_recorded``).
     recorded: set[UUID] | None = None
 
     def __init__(self, reads: dict[_ReadKey, tuple[bool, Any]], names: set[str]) -> None:
@@ -589,6 +592,7 @@ async def _write_deep_sync(
                     adapter,
                     controller,
                     site_id,
+                    one_site=one_site,
                 )
         except Exception:
             logger.exception("Deep sync port profiles failed")
@@ -780,10 +784,15 @@ async def _sync_switch_ports(
             dp.rx_bytes = int(p.get("rx_bytes") or p.get("rxBytes") or 0)
             dp.tx_packets = int(p.get("tx_packets") or p.get("txPkts") or 0)
             dp.rx_packets = int(p.get("rx_packets") or p.get("rxPkts") or 0)
-            dp.errors = int(p.get("tx_errors", 0) or 0) + int(p.get("rx_errors", 0) or 0)
+            # None: the read has no error counters, as Omada's. 0 said "no errors" (E864).
+            _errors = [e for e in (p.get("tx_errors"), p.get("rx_errors")) if e is not None]
+            dp.errors = sum(int(e) for e in _errors) if _errors else None
             _mac = p.get("neighbor_mac") or p.get("lldpNeighborMac")
             dp.connected_mac = str(_mac) if _mac else None
-            dp.port_metadata = _safe_meta(p)  # size/depth-validated
+            # The profile FreeSDN wrote to the port is no part of the controller's answer.
+            applied = (dp.port_metadata or {}).get(APPLIED_PROFILE)
+            meta = _safe_meta(p)  # size/depth-validated
+            dp.port_metadata = {**meta, APPLIED_PROFILE: applied} if applied else meta
 
             total_synced += 1
         devices_synced += 1
@@ -986,7 +995,7 @@ async def _sync_wifi_networks(
         wifi.band = (
             s.get("band")
             if isinstance(s.get("band"), str)
-            and s.get("band") in ("2.4ghz", "5ghz", "both", "all", "6ghz")
+            and s.get("band") in ("2.4ghz", "5ghz", "both", "all", "6ghz", "unknown")
             else _map_band(s.get("band") or s.get("radioBand") or "both")
         )
         wifi.vlan_id = s.get("vlan_id") or s.get("vlanId")
@@ -1034,15 +1043,20 @@ async def _sync_port_profiles(
     adapter: Any,
     controller: Controller,
     site_id: UUID,
+    *,
+    one_site: bool = False,
 ) -> dict[str, Any]:
-    """Import port profiles from the controller."""
+    """Import port profiles from the controller, and remove those it has no more (E1182).
+    ``one_site``: what was read is ``site_id``'s, so a profile of another site is not one
+    that is gone."""
     try:
-        raw_profiles = _unwrap(await adapter.get_port_profiles(), [])
-    except AttributeError:  # any other failure is the section's error, not "no profiles"
+        raw_profiles = _unwrap(await adapter.get_port_profiles())
+    except (AttributeError, NotImplementedError):
+        # Any other failure is the section's error, not "no profiles".
         logger.debug("Adapter does not support get_port_profiles")
         return {"synced": 0}
 
-    if not raw_profiles:
+    if raw_profiles is None:  # not read, which is not "none"
         return {"synced": 0}
 
     existing = await session.execute(
@@ -1091,6 +1105,17 @@ async def _sync_port_profiles(
         prof.profile_metadata = _safe_meta(p)
         synced += 1
 
+    listed = {str(p.get("id") or p.get("profileId") or "") for p in raw_profiles}
+    # As a network: one that was made while the controller was read is not gone, nor is one
+    # that can be of a site that was not read, or be the row that came without its id.
+    recorded = getattr(adapter, "recorded", None)
+    all_read = one_site or not getattr(controller, "site_mappings", None)
+    for ext_id, prof in ext_map.items():
+        if ext_id in listed or "" in listed or not all_read:
+            continue
+        if (recorded is None or prof.id in recorded) and not (one_site and prof.site_id != site_id):
+            prof.deleted_at = datetime.now(UTC)
+
     await session.flush()
     return {"synced": synced}
 
@@ -1100,13 +1125,17 @@ async def _sync_port_profiles(
 # =====================================================================
 
 
+def _lag_number(row: dict[str, Any]) -> Any:
+    return row.get("lag_id") or row.get("lagId") or row.get("trunkId") or 0
+
+
 async def _sync_lag_groups(
     session: AsyncSession,
     adapter: Any,
     controller: Controller,
     mac_to_device: dict[str, Device],
 ) -> dict[str, Any]:
-    """Import LAG groups for each switch."""
+    """Import LAG groups for each switch, and remove those it has no more (E1181)."""
     total_synced = 0
 
     switches = [d for d in mac_to_device.values() if d.device_type == DeviceType.SWITCH]
@@ -1125,17 +1154,21 @@ async def _sync_lag_groups(
 
     for device in switches:
         try:
-            raw_lags = _unwrap(await adapter.get_switch_lag_groups(device.mac_address), [])
+            raw_lags = _unwrap(await adapter.get_switch_lag_groups(device.mac_address))
         except Exception:
             continue
 
-        if not raw_lags:
+        if raw_lags is None:  # not read, which is not "none"
             continue
 
         ext_map = all_lags_map.get(device.id, {})
+        listed = {_lag_number(lg) for lg in raw_lags}
+        for lag_id, gone in ext_map.items():
+            if lag_id not in listed and 0 not in listed:  # a row without its id may be this one
+                await session.delete(gone)
 
         for lg in _cap(raw_lags, _MAX_LAGS, "lags"):
-            lag_id = lg.get("lag_id") or lg.get("lagId") or lg.get("trunkId") or 0
+            lag_id = _lag_number(lg)
             if not lag_id:
                 continue
 
@@ -1215,10 +1248,26 @@ async def _sync_topology(
             # No device at all, though it manages some: Omada's answer to a failed read.
             return kept
 
+    # A link is its source device's word. Where that one's detail was not read, its links
+    # stay: they were deleted as if they were gone (E894).
+    unread = {
+        device.id
+        for mac in (enriched_topology or {}).get("not_read") or ()
+        if (device := mac_to_device.get(str(mac).upper())) is not None
+    }
+    kept_pairs: set[frozenset[Any]] = set()
+    if unread:
+        rows = await session.execute(
+            select(TopologyLink.source_device_id, TopologyLink.target_device_id).where(
+                TopologyLink.source_device_id.in_(unread)
+            )
+        )
+        kept_pairs = {frozenset(row) for row in rows}
+
     # Clear old topology for this controller's devices, now that there is a new one
     if device_ids:
         await session.execute(
-            delete(TopologyLink).where(TopologyLink.source_device_id.in_(device_ids))
+            delete(TopologyLink).where(TopologyLink.source_device_id.in_(set(device_ids) - unread))
         )
 
     if enriched_topology and enriched_topology.get("links"):
@@ -1230,6 +1279,8 @@ async def _sync_topology(
             tgt_device = mac_to_device.get(tgt_mac)
             if not src_device or not tgt_device or src_device.id == tgt_device.id:
                 continue
+            if frozenset((src_device.id, tgt_device.id)) in kept_pairs:
+                continue  # there already, from the device that was not read this time
 
             link = TopologyLink(
                 source_device_id=src_device.id,
@@ -1641,6 +1692,18 @@ async def _sync_device_details(
 # =====================================================================
 
 
+def _controller_version(sysinfo: dict[str, Any]) -> str | None:
+    """The version in a controller's system information. The adapters name it differently,
+    and only Omada's names were read (E861); pfSense's is a dict of its own."""
+    for key in ("controllerVer", "firmwareVersion", "version", "release_version"):
+        said = sysinfo.get(key)
+        if isinstance(said, dict):
+            said = said.get("version")
+        if said and isinstance(said, str):
+            return said
+    return None
+
+
 async def _sync_controller_metadata(
     session: AsyncSession,
     adapter: Any,
@@ -1663,7 +1726,7 @@ async def _sync_controller_metadata(
         "mem_util": status_data.get("memUtil") or status_data.get("memory"),
         "disk_util": status_data.get("diskUtil") or status_data.get("disk"),
         "uptime": sysinfo_data.get("uptimeLong") or sysinfo_data.get("uptime"),
-        "version": sysinfo_data.get("controllerVer") or sysinfo_data.get("firmwareVersion"),
+        "version": _controller_version(sysinfo_data),
         "model": sysinfo_data.get("model"),
         "device_count": sysinfo_data.get("deviceAccount") or sysinfo_data.get("deviceCount"),
         "site_count": sysinfo_data.get("siteNum") or sysinfo_data.get("siteCount"),

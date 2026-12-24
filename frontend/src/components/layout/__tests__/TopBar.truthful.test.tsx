@@ -98,8 +98,8 @@ describe('the account dialogs', () => {
     expect(dialog).toHaveTextContent(/signs you out/i);
     expect(dialog).toHaveTextContent(/API keys/i);
     await fillIn(user, within(dialog).getByLabelText('Current password'), 'old-password');
-    await fillIn(user, within(dialog).getByLabelText('New password'), 'new-password-1');
-    await fillIn(user, within(dialog).getByLabelText('Confirm new password'), 'new-password-1');
+    await fillIn(user, within(dialog).getByLabelText('New password'), 'New-password-1');
+    await fillIn(user, within(dialog).getByLabelText('Confirm new password'), 'New-password-1');
     await user.click(within(dialog).getByRole('button', { name: 'Change password' }));
     await waitFor(() => expect(mocks.logout).toHaveBeenCalled(), { timeout: 8000 });
   }, 15000);

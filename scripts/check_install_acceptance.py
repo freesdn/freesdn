@@ -493,7 +493,7 @@ def main() -> None:
         root = work / "installation"
         root.mkdir(mode=0o700)
         shutil.copyfile(source / ".env.lite.example", root / ".env.lite.example")
-        path, fresh, _added = configure(root, "lite")
+        path, fresh, _added, _notes = configure(root, "lite")
         assert fresh and path.stat().st_mode & 0o777 == 0o600
         env_text = path.read_text()
         env_text += (
@@ -853,6 +853,7 @@ def main() -> None:
             "--pull",
             "never",
             "--force-recreate",
+            "--no-deps",  # not the fenced API, which it waits for otherwise
             "pg-backup",
         )
         backup = container(primary, "pg-backup")

@@ -25,7 +25,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { FormDialog } from '@/components/ui/form-dialog';
-import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
+import { FormControl, FormField, FormGroup, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { Input } from '@/components/ui/input';
@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { discoveryApi, credentialsApi, devicesApi } from '@/lib/api';
+import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { useSameDevice } from './useSameDevice';
 import DriverSelector, { type DriverInfo } from './DriverSelector';
 import type { DiscoveredDevice } from './DiscoveredDeviceCard';
@@ -179,7 +180,7 @@ export default function AdoptDeviceDialog({
       discoveryApi.adoptDevice(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['discovery'] });
-      queryClient.invalidateQueries({ queryKey: ['devices'] });
+      forgetDeviceLists(queryClient);
       onOpenChange(false);
       onAdopted?.();
       setStep(0);
@@ -372,12 +373,14 @@ export default function AdoptDeviceDialog({
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{t('AdoptDeviceDialog.fields.selectDriver')}</FormLabel>
-                      <DriverSelector
-                        drivers={availableDrivers}
-                        selectedDriverId={field.value || undefined}
-                        recommendedDriverId={recommendedDriverId}
-                        onSelect={(d) => field.onChange(d.id)}
-                      />
+                      <FormGroup aria-label={t('AdoptDeviceDialog.fields.selectDriver')}>
+                        <DriverSelector
+                          drivers={availableDrivers}
+                          selectedDriverId={field.value || undefined}
+                          recommendedDriverId={recommendedDriverId}
+                          onSelect={(d) => field.onChange(d.id)}
+                        />
+                      </FormGroup>
                       <FormMessage />
                     </FormItem>
                   )}

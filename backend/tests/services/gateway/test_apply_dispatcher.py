@@ -382,6 +382,9 @@ def test_dispatcher_distinguishes_site_time_from_site_clone() -> None:
         # the most catastrophic writes in the platform.
         ("proxmox.vm.destroy", "hypervisor:write"),
         ("proxmox.vm.guest_agent_exec", "hypervisor:write"),
+        # E914: a migration the request made is resolved like a staged one.
+        ("direct.hypervisor.vm.remote_migrate", "hypervisor:write"),
+        ("direct.hypervisor.container.remote_migrate", "hypervisor:write"),
         ("proxmox.container.destroy", "hypervisor:write"),
         ("proxmox.snapshot.rollback", "hypervisor:write"),
         ("proxmox.storage.delete_volume", "hypervisor:write"),
@@ -528,6 +531,8 @@ def test_genuinely_untyped_features_still_fallback_to_vpn() -> None:
         # Proxmox catastrophics
         ("proxmox.vm.destroy", "site_admin"),
         ("proxmox.vm.guest_agent_exec", "site_admin"),
+        ("direct.hypervisor.vm.remote_migrate", "site_admin"),
+        ("direct.hypervisor.container.remote_migrate", "site_admin"),
         ("proxmox.vm.guest_agent_file_write", "site_admin"),
         ("proxmox.container.destroy", "site_admin"),
         ("proxmox.snapshot.rollback", "site_admin"),

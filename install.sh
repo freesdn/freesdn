@@ -20,6 +20,8 @@
 #                        until you trust it).
 #   --email EMAIL        ACME contact email for Let's Encrypt expiry notices.
 #   --ha                 (max only) also start the HA overlay (replica + Sentinel + LB).
+#   --overlay FILE       Also use this Compose file (docker-compose.vpn.yml). Give it
+#                        at every run; can be repeated.
 #   --no-start           Stop after building images (don't run up).
 #   --skip-prereqs       Skip the docker / python checks.
 #   -h, --help           Show this message.
@@ -28,7 +30,8 @@
 #   0  success - the edge answers /healthz and the API answers ready through it
 #   1  generic failure
 #   2  prerequisite missing (docker, python3)
-#   3  configuration invalid (bad --tier, --ha without --tier max)
+#   3  configuration invalid (bad --tier, --ha without --tier max), or this run
+#      would replace the running FreeSDN by another one (nothing was changed)
 #   4  health check did not pass within the timeout
 # ============================================================================
 
@@ -42,10 +45,12 @@ cd "$SCRIPT_DIR"
 
 # ── Defaults ────────────────────────────────────────────────────────────────
 TIER="lite"         # lite | pro | max
+TIER_GIVEN=false
 DEV=false
 DOMAIN=""
 EMAIL=""
 HA=false
+OVERLAYS=()
 START=true
 SKIP_PREREQS=false
 
@@ -62,11 +67,12 @@ usage() { sed -n '2,/^# ===/p' "$0" | sed 's/^# \?//'; exit "${1:-0}"; }
 # ── Parse args ──────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --tier)         [[ $# -ge 2 && "$2" != -* && -n "$2" ]] || { err "--tier requires a value"; exit 3; }; TIER="$2"; shift 2 ;;
+        --tier)         [[ $# -ge 2 && "$2" != -* && -n "$2" ]] || { err "--tier requires a value"; exit 3; }; TIER="$2"; TIER_GIVEN=true; shift 2 ;;
         --dev)          DEV=true; shift ;;
         --domain)       [[ $# -ge 2 && "$2" != -* && -n "$2" ]] || { err "--domain requires a value"; exit 3; }; DOMAIN="$2"; shift 2 ;;
         --email)        [[ $# -ge 2 && "$2" != -* && -n "$2" ]] || { err "--email requires a value"; exit 3; }; EMAIL="$2"; shift 2 ;;
         --ha)           HA=true; shift ;;
+        --overlay)      [[ $# -ge 2 && "$2" != -* && -n "$2" ]] || { err "--overlay requires a value"; exit 3; }; OVERLAYS+=(--overlay "$2"); shift 2 ;;
         --no-start)     START=false; shift ;;
         --skip-prereqs) SKIP_PREREQS=true; shift ;;
         -h|--help)      usage ;;
@@ -88,6 +94,23 @@ if $HA && [[ "$TIER" != "max" || "$DEV" == true ]]; then
     exit 3
 fi
 EXAMPLE="${ENV_NAME}.example"
+# Without --tier this is Lite, with volumes of its own: on a Pro or Max host it made a
+# second, empty FreeSDN beside the real one, or failed on its ports.
+if ! $DEV && ! $TIER_GIVEN; then
+    THERE=()
+    for other in lite pro max; do
+        if [[ -e ".env.$other" ]]; then THERE+=("$other"); fi
+    done
+    if [[ ${#THERE[@]} -gt 1 ]]; then
+        # As scripts/selfheal.py: which one is meant is not guessed.
+        err "There is more than one installation here (${THERE[*]}): run this again with --tier."
+        exit 3
+    elif [[ ${#THERE[@]} -eq 1 && "${THERE[0]}" != lite ]]; then
+        err "This is a ${THERE[0]} installation (.env.${THERE[0]}): run this again with --tier ${THERE[0]}."
+        err "For a second, separate FreeSDN of the lite tier, give --tier lite."
+        exit 3
+    fi
+fi
 
 # ── Prereqs ─────────────────────────────────────────────────────────────────
 hdr "Prerequisites"
@@ -106,6 +129,10 @@ CONFIG_ARGS=(--tier "$TIER")
 if $DEV; then CONFIG_ARGS+=(--dev); fi
 if [[ -n "$DOMAIN" ]]; then CONFIG_ARGS+=(--domain "$DOMAIN"); fi
 if [[ -n "$EMAIL" ]]; then CONFIG_ARGS+=(--email "$EMAIL"); fi
+FILE_ARGS=("${CONFIG_ARGS[@]}" ${OVERLAYS[@]+"${OVERLAYS[@]}"})
+if $HA; then FILE_ARGS+=(--ha); fi
+# First, as it may stop here: a Compose file FreeSDN was started with that this run lacks.
+python3 "$SCRIPT_DIR/scripts/install_config.py" "${FILE_ARGS[@]}" --check-running
 python3 "$SCRIPT_DIR/scripts/install_config.py" "${CONFIG_ARGS[@]}"
 # Only $ENV_NAME is read below. What a plain .env beside it sets has no effect, and a
 # monitor-only switch there left the devices writable without a word. Said again at the
@@ -127,9 +154,7 @@ warn_each_line "$NEW_SETTINGS"
 # Listed by scripts/install_config.py, for scripts/selfheal.py too. Docker Compose reads
 # docker-compose.override.yml by itself only where no -f is given, so the one the
 # documentation has operators write was ignored here, at an install and at an upgrade.
-FILE_ARGS=("${CONFIG_ARGS[@]}" --compose-files)
-if $HA; then FILE_ARGS+=(--ha); fi
-COMPOSE_FILE_LIST="$(python3 "$SCRIPT_DIR/scripts/install_config.py" "${FILE_ARGS[@]}")"
+COMPOSE_FILE_LIST="$(python3 "$SCRIPT_DIR/scripts/install_config.py" "${FILE_ARGS[@]}" --compose-files)"
 COMPOSE_ARGS=(--env-file "$ENV_NAME")
 while IFS= read -r file; do
     COMPOSE_ARGS+=(-f "$file")
@@ -160,11 +185,24 @@ if ! $START; then
     exit 0
 fi
 
+# What a start that failed looks like: the containers, and the end of the API's log (its
+# database migrations run there first) without the secrets of $ENV_NAME.
+show_state() {
+    docker compose "${COMPOSE_ARGS[@]}" ps --all || true
+    echo "  The end of the api log:"
+    docker compose "${COMPOSE_ARGS[@]}" logs --no-color --no-log-prefix --tail 40 api 2>&1 \
+        | python3 "$SCRIPT_DIR/scripts/install_config.py" "${CONFIG_ARGS[@]}" --hide-secrets \
+        | sed 's/^/    /' || true
+}
 hdr "Starting stack ($([[ $DEV == true ]] && echo dev || echo "$TIER" tier))"
+info "An upgrade changes the databases first; with much data that takes a while"
+python3 "$SCRIPT_DIR/scripts/install_config.py" "${FILE_ARGS[@]}" --remember
 if ! docker compose "${COMPOSE_ARGS[@]}" up -d; then
-    err "The stack did not start. If Docker reports a port already in use, another"
-    err "service holds it: set EDGE_HTTP_PORT and EDGE_HTTPS_PORT in $ENV_NAME to free"
-    err "ports and run this again (then open https://<host>:<EDGE_HTTPS_PORT>)."
+    show_state
+    err "The stack did not start. Docker's message is above the list of containers."
+    err "If the api is not healthy, the end of its log says why. If a port is already in"
+    err "use, another service holds it: set EDGE_HTTP_PORT and EDGE_HTTPS_PORT in $ENV_NAME"
+    err "to free ports. Then run this again (and open https://<host>:<EDGE_HTTPS_PORT>)."
     exit 1
 fi
 ok "Stack started"
@@ -238,7 +276,7 @@ if bash "$SCRIPT_DIR/scripts/wait-for-stack.sh" "$URL_HEALTH" "$URL_READY" \
     ok "The edge and the API behind it are ready"
 else
     err "The stack did not become ready within 4 minutes (see the line above)."
-    docker compose "${COMPOSE_ARGS[@]}" ps
+    show_state
     exit 4
 fi
 
@@ -286,6 +324,8 @@ else
         warn "Plain HTTP: login passwords can be read on the network."
         echo "  For HTTPS set CADDY_SITE_ADDRESS=localhost (or your domain), EDGE_HTTP_PORT=80"
         echo "  and EDGE_HTTPS_PORT=443 in $ENV_NAME, then run this installer again."
+        echo "  With a proxy of your own in front, set PUBLIC_BASE_URL there to the address"
+        echo "  people open: agents and single sign-on use it."
     elif [[ "$SITE_ADDR" == "localhost" ]]; then
         echo "  (HTTPS via Caddy's internal CA, so your browser will warn until you"
         echo "   trust it. A localhost site answers only on this machine: to use"

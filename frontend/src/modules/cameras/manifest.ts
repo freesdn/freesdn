@@ -59,16 +59,19 @@ export const camerasModule: FrontendModuleManifest = {
       path: '/cameras/nvrs',
       component: lazy(() => import('@/pages/cameras/NVRListPage')),
       title: 'NVRs',
+      permission: 'cameras.nvr',
     },
     {
       path: '/cameras/nvrs/:id',
       component: NVRDetailPage,
       title: 'NVR Detail',
+      permission: 'cameras.nvr',
     },
     {
       path: '/cameras/nvrs/:id/:tab',
       component: NVRDetailPage,
       title: 'NVR Detail',
+      permission: 'cameras.nvr',
     },
     {
       path: '/cameras/:id',

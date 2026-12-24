@@ -40,6 +40,9 @@ const enc = (segment: string) => encodeURIComponent(String(segment ?? ''));
  * collection RouterOS returned (post-redaction). RouterOS REST has no
  * native pagination, so the backend trims after fetching everything.
  */
+/** The server reads the whole list from the router and cuts it at 200 rows unless asked for more; 2000 is its limit. */
+const WHOLE_LIST = { params: { limit: 2000 } };
+
 export interface MikroTikListResponse<T> {
   controller_id: string;
   items: T[];
@@ -385,6 +388,10 @@ export interface MikroTikDNSStaticEntry {
   text?: string;
   ttl?: string;
   'regexp'?: string;
+  ns?: string;
+  'srv-target'?: string;
+  'srv-port'?: string | number;
+  'forward-to'?: string;
   comment?: string;
   disabled?: string | boolean;
   dynamic?: string | boolean;
@@ -829,12 +836,12 @@ export const mikrotikApi = {
   // ── Interfaces ───────────────────────────────────────────────────
   getEthernet: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikEthernetInterface>>(
-      `/gateway-mikrotik-interfaces/${enc(controllerId)}/ethernet`,
+      `/gateway-mikrotik-interfaces/${enc(controllerId)}/ethernet`, WHOLE_LIST,
     ),
 
   getBridges: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikBridgeInterface>>(
-      `/gateway-mikrotik-interfaces/${enc(controllerId)}/bridges`,
+      `/gateway-mikrotik-interfaces/${enc(controllerId)}/bridges`, WHOLE_LIST,
     ),
 
   /**
@@ -843,14 +850,11 @@ export const mikrotikApi = {
    */
   getAllInterfaces: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikGenericInterface>>(
-      `/gateway-mikrotik-interfaces/${enc(controllerId)}/list`,
+      `/gateway-mikrotik-interfaces/${enc(controllerId)}/list`, WHOLE_LIST,
     ),
 
   /**
    * Bridge create/update/delete · maps to ``mikrotik.interfaces.bridge``.
-   * The backend's _APPLY only ships VLAN sub-interface + bridge-vlan
-   * + toggle currently; bridge CRUD is an extension point staged with
-   * the same conventions as the rest of the domain.
    */
   createBridge: (controllerId: string, payload: Record<string, unknown>) =>
     stageChange(
@@ -900,12 +904,12 @@ export const mikrotikApi = {
   // ── IP (addresses + pools) ───────────────────────────────────────
   getIPAddresses: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikIPAddress>>(
-      `/gateway-mikrotik-ip/${enc(controllerId)}/addresses`,
+      `/gateway-mikrotik-ip/${enc(controllerId)}/addresses`, WHOLE_LIST,
     ),
 
   getIPPools: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikIPPool>>(
-      `/gateway-mikrotik-ip/${enc(controllerId)}/pools`,
+      `/gateway-mikrotik-ip/${enc(controllerId)}/pools`, WHOLE_LIST,
     ),
 
   /** IP address create · RouterOS doesn't expose a stable PATCH for
@@ -947,7 +951,7 @@ export const mikrotikApi = {
   // ── Routing (static routes live here, NOT in /ip) ────────────────
   getRoutes: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikRoute>>(
-      `/gateway-mikrotik-routing/${enc(controllerId)}/routes`,
+      `/gateway-mikrotik-routing/${enc(controllerId)}/routes`, WHOLE_LIST,
     ),
 
   createRoute: (
@@ -981,17 +985,17 @@ export const mikrotikApi = {
   // ── DHCP ─────────────────────────────────────────────────────────
   getDHCPServers: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikDHCPServer>>(
-      `/gateway-mikrotik-dhcp/${enc(controllerId)}/servers`,
+      `/gateway-mikrotik-dhcp/${enc(controllerId)}/servers`, WHOLE_LIST,
     ),
 
   getDHCPLeases: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikDHCPLease>>(
-      `/gateway-mikrotik-dhcp/${enc(controllerId)}/leases`,
+      `/gateway-mikrotik-dhcp/${enc(controllerId)}/leases`, WHOLE_LIST,
     ),
 
   getDHCPNetworks: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikDHCPNetwork>>(
-      `/gateway-mikrotik-dhcp/${enc(controllerId)}/networks`,
+      `/gateway-mikrotik-dhcp/${enc(controllerId)}/networks`, WHOLE_LIST,
     ),
 
   createDHCPServer: (controllerId: string, payload: Record<string, unknown>) =>
@@ -1055,12 +1059,12 @@ export const mikrotikApi = {
   // ── Firewall ─────────────────────────────────────────────────────
   getFilterRules: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikFirewallFilterRule>>(
-      `/gateway-mikrotik-firewall/${enc(controllerId)}/filter`,
+      `/gateway-mikrotik-firewall/${enc(controllerId)}/filter`, WHOLE_LIST,
     ),
 
   getNATRules: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikFirewallNATRule>>(
-      `/gateway-mikrotik-firewall/${enc(controllerId)}/nat`,
+      `/gateway-mikrotik-firewall/${enc(controllerId)}/nat`, WHOLE_LIST,
     ),
 
   createFilterRule: (controllerId: string, payload: Record<string, unknown>) =>
@@ -1121,12 +1125,12 @@ export const mikrotikApi = {
 
   getDNSStatic: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikDNSStaticEntry>>(
-      `/gateway-mikrotik-dns/${enc(controllerId)}/static`,
+      `/gateway-mikrotik-dns/${enc(controllerId)}/static`, WHOLE_LIST,
     ),
 
   getDNSCache: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikDNSCacheEntry>>(
-      `/gateway-mikrotik-dns/${enc(controllerId)}/cache`,
+      `/gateway-mikrotik-dns/${enc(controllerId)}/cache`, WHOLE_LIST,
     ),
 
   createDNSStatic: (controllerId: string, payload: Record<string, unknown>) =>
@@ -1184,17 +1188,17 @@ export const mikrotikApi = {
   // ── Hotspot ──────────────────────────────────────────────────────
   getHotspotServers: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikHotspotServer>>(
-      `/gateway-mikrotik-hotspot/${enc(controllerId)}/servers`,
+      `/gateway-mikrotik-hotspot/${enc(controllerId)}/servers`, WHOLE_LIST,
     ),
 
   getHotspotUserProfiles: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikHotspotUserProfile>>(
-      `/gateway-mikrotik-hotspot/${enc(controllerId)}/user-profiles`,
+      `/gateway-mikrotik-hotspot/${enc(controllerId)}/user-profiles`, WHOLE_LIST,
     ),
 
   getHotspotActive: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikHotspotActive>>(
-      `/gateway-mikrotik-hotspot/${enc(controllerId)}/active`,
+      `/gateway-mikrotik-hotspot/${enc(controllerId)}/active`, WHOLE_LIST,
     ),
 
   createHotspotServer: (controllerId: string, payload: Record<string, unknown>) =>
@@ -1254,12 +1258,12 @@ export const mikrotikApi = {
   // ── Queues ───────────────────────────────────────────────────────
   getSimpleQueues: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikSimpleQueue>>(
-      `/gateway-mikrotik-queues/${enc(controllerId)}/simple`,
+      `/gateway-mikrotik-queues/${enc(controllerId)}/simple`, WHOLE_LIST,
     ),
 
   getQueueTree: (controllerId: string) =>
     api.get<MikroTikListResponse<MikroTikQueueTree>>(
-      `/gateway-mikrotik-queues/${enc(controllerId)}/tree`,
+      `/gateway-mikrotik-queues/${enc(controllerId)}/tree`, WHOLE_LIST,
     ),
 
   createSimpleQueue: (controllerId: string, payload: Record<string, unknown>) =>

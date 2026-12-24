@@ -646,6 +646,8 @@
       "active": "Active sessions"
     },
     "speedTest": {
+      "waiting": "Waiting for the result. It appears here as soon as the controller has it.",
+      "noNew": "No new result within a minute. Refresh to look again.",
       "title": "WAN speed test",
       "description": "Trigger a measurement and view the latest result. Measurement only, no staging.",
       "running": "Running…",
@@ -1104,6 +1106,9 @@
     }
   },
   "GatewayVPNPage": {
+    "settings": "Settings",
+    "noSettings": "The controller reports no settings.",
+    "settingsLoadError": "Could not load the {{protocol}} settings",
     "pageTitle": "Gateway VPN",
     "pageDescription": "Live VPN configuration on the managed gateway. Reads run live; every change is staged for explicit apply.",
     "target": "Target",
@@ -1112,7 +1117,7 @@
       "pending": "Pending"
     },
     "protocolConfiguration": "{{protocol}} configuration",
-    "protocolConfigDescription": "Read live from the controller. Editing wires through the staging queue.",
+    "protocolConfigDescription": "Read from the controller. This page shows the configuration and does not change it.",
     "nothingConfigured": "Nothing configured",
     "nothingConfiguredDescription": "No {{protocol}} {{entryType}} yet on this site.",
     "entryType": {

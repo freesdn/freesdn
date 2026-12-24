@@ -1035,6 +1035,109 @@ async def test_import_reads_only_an_export_it_knows(source) -> None:
 # ── E574: an import after something was deleted here ────────────────────────
 
 
+def _as_the_app_stores_them(sites: list[Site]) -> list[Any]:
+    """A controller of each kind that is its own device, reached by name, and the devices
+    their discovery makes: address and MAC as the adapters give them."""
+    rows: list[Any] = []
+    for number, (kind, device_type, host, mac, address) in enumerate(
+        (
+            ("opnsense", "firewall", "fw.corp.local", None, "fw.corp.local"),
+            ("pfsense", "firewall", "gw-2", None, "gw-2"),
+            ("mikrotik", "router", "router_1.corp", None, "router_1.corp"),
+            ("freepbx", "voip_pbx", "pbx.corp.local", "00:00:00:00:00:00", "pbx.corp.local"),
+            ("hikvision", "nvr", "nvr.example.com", "02:00:00:00:20:01", "nvr.example.com"),
+            ("generic_onvif", "camera", "kamera-süd", "02:00:00:00:20:02", "kamera-süd"),
+            ("openwrt", "router", "fe80::1%eth0", "02:00:00:00:20:03", "fe80::1%eth0"),
+            ("proxmox", "hypervisor", "192.0.2.5", "proxmox-pve1", "::ffff:192.0.2.5"),
+            ("truenas", "storage", "nas", "VMware-56 4d 00 0", None),
+            ("grandstream", "phone", "192.0.2.6", "02:00:00:00:20:04", ""),
+        )
+    ):
+        controller = Controller(
+            id=uuid4(),
+            site_id=sites[number % len(sites)].id,
+            name=f"Own {kind}",
+            controller_type=kind,
+            host=host,
+            port=443,
+            status=("connected", "unreachable", "syncing", "unknown")[number % 4],
+            sync_interval_seconds=600,
+            config={"connection_mode": "local"},
+        )
+        rows += [
+            controller,
+            Device(
+                site_id=controller.site_id,
+                controller_id=controller.id,
+                name=f"{kind} @ {host}",
+                device_type=device_type,
+                status=("online", "offline", "adopting", "degraded", "unknown")[number % 5],
+                mac_address=mac,
+                ip_address=address,
+                firmware_version="" if number % 2 else None,
+                discovery_data={"source_name": kind},
+            ),
+        ]
+    return rows
+
+
+def _records_of(raw: bytes) -> dict[str, dict[str, Any]]:
+    """What an export says of each record, without the times and people of its writing."""
+    data = json.loads(raw)
+    data = data.get("data", data)
+    written = {"created_at", "updated_at", "created_by", "updated_by"}
+    return {
+        f"{section} {record['id']}": {k: v for k, v in record.items() if k not in written}
+        for section in ("sites", "controllers", "devices")
+        for record in data[section]
+    }
+
+
+@pytest.mark.parametrize("emptied", [False, True])
+async def test_an_import_of_an_own_export_drops_nothing(source, emptied: bool) -> None:
+    """E1081: the import leaves out what the pages do not accept, and FreeSDN stores more than
+    that by itself: a firewall that is its own controller has the name of that one as its
+    address. What an export of a filled database says is what it says after its import."""
+    from app.setup import sample_data
+
+    f = source
+    main = f.sites["main"]
+    for name, value in SITE_VALUES.items():
+        setattr(main, name, value)
+    # As an agent reports them, more than the page takes, and as a tunnel's brain does.
+    f.sites["branch"].subnets = [
+        {
+            "cidr": f"10.{n // 256}.{n % 256}.0/24",
+            "name": "auto-discovered" if n % 2 else "Brain (Own opnsense)",
+            "vlan_id": None if n % 2 else n + 1,
+            "description": "Discovered by agent Edge",
+        }
+        for n in range(300)
+    ]
+    more = await sample_data._create_extra_sites(f.db, f.org_id)
+    ids = [main.id, *(site.id for site in more)]
+    controllers = await sample_data._create_sample_controllers(f.db, ids)
+    controllers[0].config = {"site_mappings": {"up-main": str(main.id), "up-dc": str(ids[1])}}
+    await sample_data._create_devices(f.db, controllers, ids)
+    f.db.add_all(_as_the_app_stores_them([main, f.sites["branch"], *more]))
+    await f.db.commit()
+
+    raw = await _export(f, include_users=False)
+    before = _records_of(raw)
+    assert len(before) > 60
+    if emptied:
+        await _empty(f)
+        f.db.add(Organization(id=f.org_id, name="Fresh", slug=f"fresh-{f.tag}"))
+        await f.db.commit()
+    done = await _import(f, raw, dry_run=False, overwrite_existing=True)
+    f.db.expunge_all()
+    assert done["success"] is True, done
+    assert done["message"].partition(". ")[2] == "", done["message"]
+    after = _records_of(await _export(f))
+    assert after.keys() == before.keys()
+    assert [(k, after[k], before[k]) for k in before if after[k] != before[k]] == []
+
+
 async def _both_ways(f, raw: bytes) -> tuple[dict[str, dict[str, int]], str]:
     """The counts and the notes of an overwriting import; its preview says the same."""
     preview = await _import(f, raw, overwrite_existing=True)

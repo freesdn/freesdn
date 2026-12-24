@@ -141,6 +141,16 @@ describe('CredentialsPage distinguishes HTTP connectivity from authentication', 
     expect(mockTest).not.toHaveBeenCalled();
   });
 
+  it('reads the list again after a test, which counts as a use', async () => {
+    mockTest.mockResolvedValue({ data: { success: true, message: 'ok' } });
+    renderWithProviders(<CredentialsPage />);
+    const dialog = await openHttpCheck(userEvent.setup());
+    const before = mockList.mock.calls.length;
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /target host/i }), '10.251.9.1');
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }));
+    await waitFor(() => expect(mockList.mock.calls.length).toBeGreaterThan(before));
+  });
+
   it('shows the successful backend diagnostic without claiming credential validation', async () => {
     const message = 'HTTP connectivity check returned HTTP 204 via HTTPS; authentication was not verified.';
     mockTest.mockResolvedValue({ data: { success: true, message } });

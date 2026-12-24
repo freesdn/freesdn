@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test-utils/render';
@@ -106,7 +106,7 @@ describe('RunScanDialog', () => {
 
   it('dispatches a scan and shows the progress card', async () => {
     const user = userEvent.setup();
-    (agentsApi.runScan as any).mockResolvedValue({
+    (agentsApi.runScan as Mock).mockResolvedValue({
       data: {
         task_id: TASK_ID,
         agent_id: AGENT_ID,
@@ -116,7 +116,7 @@ describe('RunScanDialog', () => {
         message: 'ok',
       },
     });
-    (agentsApi.getScanStatus as any).mockResolvedValue({
+    (agentsApi.getScanStatus as Mock).mockResolvedValue({
       data: baseTask({ progress: 35, result: { scanner: 'arp', devices_found: 4 } }),
     });
 
@@ -150,7 +150,7 @@ describe('RunScanDialog', () => {
 
   it('renders success state when task reaches completed', async () => {
     const user = userEvent.setup();
-    (agentsApi.runScan as any).mockResolvedValue({
+    (agentsApi.runScan as Mock).mockResolvedValue({
       data: {
         task_id: TASK_ID,
         agent_id: AGENT_ID,
@@ -160,7 +160,7 @@ describe('RunScanDialog', () => {
         message: 'ok',
       },
     });
-    (agentsApi.getScanStatus as any).mockResolvedValue({
+    (agentsApi.getScanStatus as Mock).mockResolvedValue({
       data: baseTask({
         status: 'completed',
         progress: 100,
@@ -191,7 +191,7 @@ describe('RunScanDialog', () => {
 
   it('shows failure detail when task fails', async () => {
     const user = userEvent.setup();
-    (agentsApi.runScan as any).mockResolvedValue({
+    (agentsApi.runScan as Mock).mockResolvedValue({
       data: {
         task_id: TASK_ID,
         agent_id: AGENT_ID,
@@ -201,7 +201,7 @@ describe('RunScanDialog', () => {
         message: 'ok',
       },
     });
-    (agentsApi.getScanStatus as any).mockResolvedValue({
+    (agentsApi.getScanStatus as Mock).mockResolvedValue({
       data: baseTask({
         status: 'failed',
         progress: 25,

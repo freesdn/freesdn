@@ -32,6 +32,7 @@ from app.models.core import Controller, Site
 from app.models.vpn import SiteVPNConfiguration, VPNSource, VPNStatus, VPNType
 from app.schemas.vpn import _assert_openvpn_config_safe
 from app.services.device_writes import adapter_has
+from app.services.vpn_preflight import forget_old_test
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,17 @@ async def _get_adapter_for_controller(ctrl: Controller) -> Any:
         mode=ctrl.connection_mode or "local",
         **cloud_kwargs,
     )
+
+
+async def _close_quietly(adapter: Any) -> None:
+    """Close the connection to the brain. The three flows below asked the adapter for
+    ``close``, which no adapter has, so every discovery, import and subnet sync left its
+    connection open (E717). A close that fails is logged by its type only and never takes
+    the place of what the brain answered."""
+    try:
+        await adapter.disconnect()
+    except Exception as exc:
+        logger.warning("Closing the brain's connection failed (%s)", type(exc).__name__)
 
 
 # Interface kinds (OpenWrt ``proto``, RouterOS ``type``, OPNsense ``link_type``) and
@@ -425,8 +437,7 @@ class BrainVPNService:
 
             return servers
         finally:
-            if hasattr(adapter, "close"):
-                await adapter.close()
+            await _close_quietly(adapter)
 
     async def _discover_wireguard(self, adapter: Any) -> list[dict[str, Any]]:
         result = await adapter.get_wireguard_servers()
@@ -478,30 +489,15 @@ class BrainVPNService:
         if not _VPN_SERVER_ID_RE.match(vpn_server_id):
             raise ValueError("Invalid VPN server ID format")
 
-        # Verify site access. Held while the brain is asked, so no stronger than two
-        # imports need: rows can still be added to the site.
-        site = (
-            await self.session.execute(
-                select(Site)
-                .where(
-                    Site.id == target_site_id,
-                    Site.organization_id == org_id,
-                    Site.deleted_at.is_(None),
-                )
-                .with_for_update(key_share=True)
-            )
-        ).scalar_one_or_none()
-        if not site:
-            raise ValueError("Site not found")
-
+        await self._site(target_site_id, org_id)
         adapter = await _get_adapter_for_controller(ctrl)
         try:
             config_data = await self._fetch_vpn_server_config(
                 adapter, vpn_type, vpn_server_id, ctrl
             )
         finally:
-            if hasattr(adapter, "close"):
-                await adapter.close()
+            await _close_quietly(adapter)
+        site = await self._site(target_site_id, org_id, hold=True)
 
         # The parent site lock also serializes first imports, when no profile
         # exists to lock. A different provider/server must not replace this one.
@@ -541,10 +537,26 @@ class BrainVPNService:
         for key, value in config_data.items():
             if key in _BRAIN_IMPORT_FIELDS:
                 setattr(vpn_config, key, value)
+        forget_old_test(vpn_config)
 
         await self.session.flush()
         await self.session.refresh(vpn_config)
         return vpn_config
+
+    async def _site(self, site_id: UUID, org_id: UUID, *, hold: bool = False) -> Site:
+        """The site, if it is this organization's and not deleted. ``hold`` it, as it is now,
+        for what is written: only after the brain has answered, as who changes the site
+        meanwhile waits for that. No stronger than two imports need: rows can still be added
+        to it."""
+        found = select(Site).where(
+            Site.id == site_id, Site.organization_id == org_id, Site.deleted_at.is_(None)
+        )
+        if hold:
+            found = found.with_for_update(key_share=True).execution_options(populate_existing=True)
+        site = (await self.session.execute(found)).scalar_one_or_none()
+        if not site:
+            raise ValueError("Site not found")
+        return site
 
     async def _import_profile(
         self,
@@ -724,29 +736,15 @@ class BrainVPNService:
 
             assert_can_access_site(current_user, ctrl.site_id, detail="Controller not found")
 
-        # Get site (with row lock for merge safety)
-        site = (
-            await self.session.execute(
-                select(Site)
-                .where(
-                    Site.id == ctrl.site_id,
-                    Site.organization_id == org_id,
-                    Site.deleted_at.is_(None),
-                )
-                .with_for_update(key_share=True)
-            )
-        ).scalar_one_or_none()
-        if not site:
-            raise ValueError("Site not found")
-
+        await self._site(ctrl.site_id, org_id)
         adapter = await _get_adapter_for_controller(ctrl)
         try:
             discovered = await self._discover_subnets_from_adapter(adapter, ctrl.controller_type)
         finally:
-            if hasattr(adapter, "close"):
-                await adapter.close()
+            await _close_quietly(adapter)
 
-        # Merge into site.subnets
+        # Merge into site.subnets as they are now
+        site = await self._site(ctrl.site_id, org_id, hold=True)
         existing_cidrs = {s.get("cidr") for s in (site.subnets or []) if isinstance(s, dict)}
         merged = list(site.subnets or [])
         added = 0
@@ -978,6 +976,7 @@ class BrainVPNService:
             vpn_config.openvpn_mode = "client"
             vpn_config.vpn_endpoint = meta["remote"]
             vpn_config.vpn_port = meta["port"]
+            forget_old_test(vpn_config)
 
         await self.session.flush()
         await self.session.refresh(vpn_config)

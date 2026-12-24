@@ -552,6 +552,40 @@ async def test_a_controller_still_answers_when_it_does_now(switch, monkeypatch) 
     assert await adapter.still_answers() is False and time.monotonic() - begun < 5
 
 
+async def test_a_question_cut_by_the_end_of_the_task_has_no_answer(switch, monkeypatch) -> None:
+    """E722: the time of the pass was over before a controller that is well could answer.
+    That was read as no answer, and the controller was paused with all its switches."""
+    asked: list[bool] = []
+    _hangs(switch, monkeypatch, lambda _request: bool(asked))
+    adapter = await _adapter()
+    asked.append(True)
+
+    with io_policy.time_limit(0.3):
+        assert await adapter.still_answers() is None
+
+
+async def test_a_controller_with_many_sites_still_answers(switch, monkeypatch) -> None:
+    """E726: it was asked for the list of all its sites, and one that takes longer than four
+    seconds for that seemed to be gone: it was paused as long as one of its switches gave no
+    answer. One row says as much, and has more time."""
+    had: list[float] = []
+    answers = switch.handler
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sites"):
+            rows = int(request.url.params["currentPageSize"])
+            had.append(io_policy.time_left() or 0.0)
+            await asyncio.sleep(20 if rows > 1 else 0)
+        return await answers(request)
+
+    monkeypatch.setattr(switch, "handler", handler)
+    adapter = await _adapter()
+
+    with io_policy.time_limit(60.0):
+        assert await adapter.still_answers() is True
+    assert had[-1] > 6
+
+
 async def test_after_a_lost_answer_the_reading_back_is_short(switch, monkeypatch) -> None:
     """E571: a controller that had gone was waited for twice, 30 seconds each: once for the
     port it did not answer, and once more to read back those before it."""

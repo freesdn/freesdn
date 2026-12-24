@@ -29,7 +29,7 @@ _OMADA_PENDING_CATEGORY = 2
 _OMADA_NOT_ADOPTED = range(20, 28)
 
 
-def _waits_for_adoption(device: Device) -> bool:
+def waits_for_adoption(device: Device) -> bool:
     if str(device.status) in _ADOPTION_STATUSES:
         return True
     raw: dict[str, Any] = device.device_metadata or {}
@@ -58,7 +58,7 @@ def why_not_managed(device: Device) -> str | None:
         return "it is marked as not managed"
     if str(device.status) == "maintenance":
         return "it is in maintenance"
-    if _waits_for_adoption(device):
+    if waits_for_adoption(device):
         return "it still waits for its adoption"
     if (
         device.lifecycle_state == LifecycleState.DISCOVERED

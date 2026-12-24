@@ -4,8 +4,8 @@ import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '../../stores/authStore';
-import { Loader2 } from 'lucide-react';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { SessionCheckScreen } from './SessionCheckScreen';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -48,20 +48,12 @@ export function ProtectedRoute({
   requireOrgAdmin = false,
 }: ProtectedRouteProps) {
   const location = useLocation();
-  const { t } = useTranslation('common');
   const { user, isAuthenticated, isLoading, _isHydrated, _isAuthInitialized, hasAnyPermission, hasAllPermissions } = useAuthStore();
 
   // Wait for zustand hydration AND initAuth verification before making auth decisions.
   // This prevents the flash of dashboard → /login redirect when tokens are stale.
   if (!_isHydrated || !_isAuthInitialized || isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-4">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-          <p className="text-muted-foreground">{t('ProtectedRoute.loading')}</p>
-        </div>
-      </div>
-    );
+    return <SessionCheckScreen />;
   }
   
   // Redirect to login if not authenticated

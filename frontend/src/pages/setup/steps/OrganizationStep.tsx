@@ -19,37 +19,12 @@ import {
   ChevronRight,
   ChevronLeft,
 } from 'lucide-react';
+import { timezoneChoices } from '@/lib/timezones';
 
 interface OrganizationStepProps {
   onNext: () => void;
   onPrevious: () => void;
 }
-
-const TIMEZONES = [
-  'UTC',
-  // Americas
-  'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
-  'America/Anchorage', 'America/Phoenix', 'America/Toronto', 'America/Vancouver',
-  'America/Mexico_City', 'America/Bogota', 'America/Lima', 'America/Santiago',
-  'America/Sao_Paulo', 'America/Buenos_Aires', 'Pacific/Honolulu',
-  // Europe
-  'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Europe/Madrid',
-  'Europe/Rome', 'Europe/Amsterdam', 'Europe/Zurich', 'Europe/Stockholm',
-  'Europe/Warsaw', 'Europe/Bucharest', 'Europe/Athens', 'Europe/Moscow',
-  'Europe/Istanbul',
-  // Middle East
-  'Asia/Dubai', 'Asia/Riyadh', 'Asia/Tehran', 'Asia/Jerusalem',
-  // Asia
-  'Asia/Kolkata', 'Asia/Karachi', 'Asia/Dhaka', 'Asia/Bangkok',
-  'Asia/Jakarta', 'Asia/Singapore', 'Asia/Hong_Kong', 'Asia/Shanghai',
-  'Asia/Taipei', 'Asia/Seoul', 'Asia/Tokyo', 'Asia/Manila',
-  // Oceania
-  'Australia/Perth', 'Australia/Adelaide', 'Australia/Sydney',
-  'Australia/Brisbane', 'Pacific/Auckland', 'Pacific/Fiji',
-  // Africa
-  'Africa/Cairo', 'Africa/Lagos', 'Africa/Johannesburg',
-  'Africa/Nairobi', 'Africa/Casablanca',
-];
 
 const LOCALES = [
   { value: 'en-US', labelKey: 'locales.enUS' },
@@ -100,9 +75,7 @@ export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) 
     date_format: region?.dateFormat ?? 'YYYY-MM-DD',
   }));
   // The browser's own zone may not be in the short list; it is sent, so it has to show.
-  const timezones = TIMEZONES.includes(formData.timezone ?? '') || !formData.timezone
-    ? TIMEZONES
-    : [formData.timezone, ...TIMEZONES];
+  const timezones = timezoneChoices(formData.timezone);
 
   const generateSlug = (name: string): string => {
     return name

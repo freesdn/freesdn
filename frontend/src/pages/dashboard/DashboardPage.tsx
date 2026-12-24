@@ -107,9 +107,11 @@ import {
   type ActivityEvent,
   type Alert,
 } from '@/components/dashboard';
-import { useMayWrite } from '@/components/auth/writeAccess';
+import { useMayRead, useMayWrite } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
+import { useModuleOff } from '@/hooks/useModules';
 import { useSyncAllControllers } from '@/hooks/useSyncAllControllers';
+import { parseApiError } from '@/lib/api/errors';
 
 /**
  * Map AnalyticsAlert records from the API into the Alert shape
@@ -212,8 +214,8 @@ function buildServicesFromHealth(health: HealthCheck, t: TFunction) {
 
 const rounded = (value: number | null | undefined) => (value == null ? null : Math.round(value));
 
-/** The first key of every query on this page; Refresh reloads them all. */
-const DASHBOARD_QUERIES = /^(dashboard-|system-health$|system-info$)/;
+/** The first two keys of every query on this page, joined; Refresh reloads them all. */
+const DASHBOARD_QUERIES = /^(dashboard-|system-health$|system-info$|(cameras|sites)\/dashboard)/;
 
 /** Current cumulative traffic counters, shown as totals rather than a chart. */
 function TrafficSnapshot({ download, upload }: { download: number; upload: number }) {
@@ -265,11 +267,7 @@ export default function DashboardPage() {
   const mayBackUp = !user || user.is_org_admin || user.is_superuser;
 
   // ── Primary dashboard summary (stats cards, recent alerts) ───────
-  const {
-    data: summary,
-    isLoading: summaryLoading,
-    isError: summaryError,
-  } = useQuery({
+  const { data: summary, isLoading: summaryLoading, error: summaryFailure } = useQuery({
     queryKey: ['dashboard-summary', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await analyticsApi.getDashboardSummary(selectedSiteId ?? undefined);
@@ -279,7 +277,7 @@ export default function DashboardPage() {
   });
 
   // ── Enterprise analytics (fleet, traffic, network health) ────────
-  const { data: analytics, isLoading: analyticsLoading, isError: analyticsError } = useQuery({
+  const { data: analytics, isLoading: analyticsLoading, isError: analyticsError, error: analyticsFailure } = useQuery({
     queryKey: ['dashboard-enterprise-analytics', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await analyticsApi.getEnterpriseAnalytics(24, selectedSiteId ?? undefined);
@@ -289,7 +287,7 @@ export default function DashboardPage() {
   });
 
   // ── Active alerts ────────────────────────────────────────────────
-  const { data: alertsData, isLoading: alertsLoading, isError: alertsError } = useQuery({
+  const { data: alertsData, isLoading: alertsLoading, isError: alertsError, error: alertsFailure } = useQuery({
     queryKey: ['dashboard-alerts', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await analyticsApi.getAlerts({
@@ -304,7 +302,7 @@ export default function DashboardPage() {
 
   // Firing alert-rule alerts live apart from analytics alerts (alert_rules.Alert): the card read only the latter and
   // said "All clear" on the lab with 6 rules firing (SORT E89, 2026-12-19).
-  const { data: ruleAlertsData, isLoading: ruleAlertsLoading, isError: ruleAlertsError } = useQuery({
+  const { data: ruleAlertsData, isLoading: ruleAlertsLoading, isError: ruleAlertsError, error: ruleAlertsFailure } = useQuery({
     queryKey: ['dashboard-rule-alerts', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await alertRulesApi.listAlerts({ status: 'firing', limit: 10, site_id: selectedSiteId ?? undefined });
@@ -314,7 +312,7 @@ export default function DashboardPage() {
   });
 
   // ── System health & info ─────────────────────────────────────────
-  const { data: healthData, isError: healthError } = useQuery({
+  const { data: healthData, error: healthFailure } = useQuery({
     queryKey: ['system-health'],
     queryFn: async () => {
       const res = await systemApi.getHealth();
@@ -323,42 +321,54 @@ export default function DashboardPage() {
     refetchInterval: 60000,
   });
 
-  const { data: sysInfo, isError: sysInfoError } = useQuery({
+  // Only the version line reads it, and the server gives it to administrators (settings:read).
+  const mayReadSystem = useMayRead('settings:read');
+  const { data: sysInfo, error: sysInfoFailure } = useQuery({
     queryKey: ['system-info'],
     queryFn: async () => {
       const res = await systemApi.getInfo();
       return res.data;
     },
+    enabled: mayReadSystem,
     staleTime: 5 * 60000,
   });
 
   // ── Camera list ──────────────────────────────────────────────────
-  const { data: camerasData, isLoading: camerasLoading, isError: camerasError } = useQuery({
-    queryKey: ['dashboard-cameras', { siteId: selectedSiteId }],
+  // The camera module is off after a setup that did not choose it. Then nothing is asked, and nothing of it is shown:
+  // the first page of a new install said "Some data failed to load" (SORT E1002).
+  const camerasOff = useModuleOff('cameras');
+  const { data: camerasData, isLoading: camerasLoading, isError: camerasFailed, error: camerasFailure } = useQuery({
+    // Under 'cameras': adding, removing or losing a camera refreshes it like every other camera list.
+    queryKey: ['cameras', 'dashboard', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await camerasApi.getAll({ limit: 4, site_id: selectedSiteId ?? undefined });
       return res.data;
     },
+    enabled: !camerasOff,
     refetchInterval: 60000,
   });
+  // Refused is not failed: the module is off and the page did not know yet, or the role has no right to see cameras.
+  const camerasClosed = camerasOff || (camerasFailed && parseApiError(camerasFailure).status === 403);
+  const camerasError = camerasFailed && !camerasClosed;
 
   // The preview above holds at most 4 cameras, so the stat card counts come
   // from the list `total`s (a one-row query for the online count), never
   // from the preview sample.
   const { data: onlineData } = useQuery({
-    queryKey: ['dashboard-cameras-online', { siteId: selectedSiteId }],
+    queryKey: ['cameras', 'dashboard-online', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await camerasApi.getAll({ limit: 1, status: 'online', site_id: selectedSiteId ?? undefined });
       return res.data;
     },
+    enabled: !camerasClosed,
     refetchInterval: 60000,
   });
   const cameraTotal = listTotal(camerasData);
   const onlineTotal = listTotal(onlineData);
 
   // ── Sites list (for global view site health grid) ────────────────
-  const { data: allSitesData, isError: sitesError } = useQuery({
-    queryKey: ['dashboard-all-sites'],
+  const { data: allSitesData, error: sitesFailure } = useQuery({
+    queryKey: ['sites', 'dashboard'],
     queryFn: everySite,
     enabled: isGlobal,
     staleTime: 30_000,
@@ -367,7 +377,7 @@ export default function DashboardPage() {
   const allSites: Site[] = allSitesData?.items ?? [];
 
   // ── Org health summary (powers Site Health Map widget) ──────────
-  const { data: orgHealth, isError: orgHealthError } = useQuery({
+  const { data: orgHealth, error: orgHealthFailure } = useQuery({
     queryKey: ['dashboard-org-health', { siteId: selectedSiteId }],
     queryFn: async () => {
       const res = await enterpriseApi.getOrgHealth(
@@ -380,7 +390,10 @@ export default function DashboardPage() {
   });
 
   // ── Derived values ───────────────────────────────────────────────
-  const hasQueryError = summaryError || analyticsError || alertsError || ruleAlertsError || healthError || sysInfoError || camerasError || sitesError || orgHealthError;
+  // A refused read is no failure to load: every operator and viewer had this note on every visit, for the version above.
+  const hasQueryError = camerasError || [
+    summaryFailure, analyticsFailure, alertsFailure, ruleAlertsFailure, healthFailure, sysInfoFailure, sitesFailure, orgHealthFailure,
+  ].some((failure) => !!failure && parseApiError(failure).status !== 403);
   const isLoading = summaryLoading;
 
   // Activity events from recent alerts in summary (memoized, array identity
@@ -496,7 +509,7 @@ export default function DashboardPage() {
   // Each entry is invoked from the registry-driven map below.
   const widgetRenderers: Record<string, () => React.ReactNode> = useMemo(() => {
     // These read the analytics reply: a skeleton while it loads, one honest line when it could not be read.
-    const fromAnalytics = (widget: React.ReactNode) => (analyticsError && !analytics ? <WidgetLoadFailed /> : widget);
+    const fromAnalytics = (widget: React.ReactNode) => (analyticsError && !analytics ? <WidgetLoadFailed error={analyticsFailure} /> : widget);
     // The server names what it counts for the whole organization, whichever site is selected. An older one names
     // nothing and does so for all three.
     const allSitesNote = (section: 'security' | 'audit' | 'incidents') =>
@@ -524,14 +537,18 @@ export default function DashboardPage() {
       isLoading ? (
         <Skeleton className="h-[120px] w-full rounded-lg" />
       ) : !summary ? (
-        <WidgetLoadFailed />
+        <WidgetLoadFailed error={summaryFailure} />
       ) : (
         <DeviceStatusWidget
           data={{
             online: summary.devices_online ?? 0,
             offline: summary.devices_offline ?? 0,
             warning: summary.devices_warning ?? 0,
-            unknown: 0,
+            // The server counts these in the total only: nobody has looked at the device for a while.
+            unknown: Math.max(
+              0,
+              (summary.total_devices ?? 0) - (summary.devices_online ?? 0) - (summary.devices_offline ?? 0) - (summary.devices_warning ?? 0),
+            ),
           }}
         />
       ),
@@ -573,15 +590,15 @@ export default function DashboardPage() {
       summaryLoading ? (
         <Skeleton className="h-[200px] w-full rounded-lg" />
       ) : !summary ? (
-        <WidgetLoadFailed />
+        <WidgetLoadFailed error={summaryFailure} />
       ) : (
         <ActivityFeed events={events} maxHeight={320} />
       ),
     'system-status': () =>
       healthData ? (
         <SystemStatusWidget services={services} averages={averages} version={sysInfo?.app_version} />
-      ) : healthError ? (
-        <WidgetLoadFailed />
+      ) : healthFailure ? (
+        <WidgetLoadFailed error={healthFailure} />
       ) : (
         <Skeleton className="h-[200px] w-full rounded-lg" />
       ),
@@ -596,21 +613,23 @@ export default function DashboardPage() {
     'audit-activity': () => fromAnalytics(<><AuditActivityWidget analytics={analytics} />{allSitesNote('audit')}</>),
     'incidents': () => fromAnalytics(<><IncidentOverviewWidget analytics={analytics} />{allSitesNote('incidents')}</>),
     'port-status': () => fromAnalytics(<PortStatusWidget analytics={analytics} />),
-    'site-health': () => (orgHealthError && !orgHealth ? <WidgetLoadFailed /> : <SiteHealthWidget sites={orgHealth?.sites} />),
+    'site-health': () => (orgHealthFailure && !orgHealth ? <WidgetLoadFailed error={orgHealthFailure} /> : <SiteHealthWidget sites={orgHealth?.sites} />),
     });
   }, [
-    analyticsLoading, isLoading, alertsLoading, alertsError, ruleAlertsLoading, ruleAlertsError, summaryLoading, camerasLoading, analyticsError, camerasError,
+    analyticsLoading, isLoading, alertsLoading, alertsError, ruleAlertsLoading, ruleAlertsError, summaryLoading, summaryFailure, camerasLoading, analyticsError, analyticsFailure, camerasError,
     trafficData, trafficSeries, summary, networkHealth, cameras,
-    alerts, events, healthData, healthError, services, averages, sysInfo,
-    analytics, orgHealth, orgHealthError, selectedSiteId, navigate, t, handleSyncAll,
+    alerts, events, healthData, healthFailure, services, averages, sysInfo,
+    analytics, orgHealth, orgHealthFailure, selectedSiteId, navigate, t, handleSyncAll,
   ]);
 
   // User's `enabledWidgets` array IS the render order (post-dnd reorder).
   // Filter through the registry to drop any stale ids and pick up metadata.
+  // A widget of a module that is closed stays in the array, so it is back in its place once the module is on.
+  const offeredWidgets = DASHBOARD_WIDGETS.filter((w) => !(w.module === 'cameras' && camerasClosed));
   const visibleWidgets = enabledWidgets
-    .map((id) => DASHBOARD_WIDGETS.find((w) => w.id === id))
+    .map((id) => offeredWidgets.find((w) => w.id === id))
     .filter((w): w is (typeof DASHBOARD_WIDGETS)[number] => Boolean(w));
-  const hiddenWidgets = DASHBOARD_WIDGETS.filter(
+  const hiddenWidgets = offeredWidgets.filter(
     (w) => !enabledWidgets.includes(w.id),
   );
   const colSpanClass: Record<number, string> = {
@@ -635,7 +654,7 @@ export default function DashboardPage() {
                 })
               : (currentSite?.name ?? t('DashboardPage.subtitle.defaultSite'))
         }
-        onRefresh={() => queryClient.refetchQueries({ type: 'active', predicate: (q) => DASHBOARD_QUERIES.test(String(q.queryKey[0])) })}
+        onRefresh={() => queryClient.refetchQueries({ type: 'active', predicate: (q) => DASHBOARD_QUERIES.test(q.queryKey.slice(0, 2).join('/')) })}
         refreshing={isLoading}
         actions={
           isCustomizing ? (
@@ -731,20 +750,21 @@ export default function DashboardPage() {
       )}
 
       {/* Stats Grid · greeting card always first, then mode-specific stats.
-            Site mode = 4 cards (Greeting + 3 stats), Global = 5 (Greeting + 4 stats). */}
+            Site mode = 4 cards (Greeting + 3 stats), Global = 5 (Greeting + 4 stats); one less without cameras. */}
       <div
         className={cn(
-          'grid gap-4 sm:grid-cols-2 lg:grid-cols-4',
+          'grid gap-4 sm:grid-cols-2',
+          !isGlobal && camerasClosed ? 'lg:grid-cols-3' : 'lg:grid-cols-4',
           // The greeting gets a wider share so its heading and date do not wrap
           // word by word at 1440 px; the stat cards stay readable at ~200 px.
-          isGlobal && 'xl:grid-cols-[1.5fr_repeat(4,minmax(0,1fr))]',
+          isGlobal && (camerasClosed ? 'xl:grid-cols-[1.5fr_repeat(3,minmax(0,1fr))]' : 'xl:grid-cols-[1.5fr_repeat(4,minmax(0,1fr))]'),
         )}
       >
         {/* Greeting always visible · doesn't wait on data, gives the page identity */}
         <GreetingCard name={user?.first_name} />
 
         {isLoading ? (
-          Array.from({ length: 4 }).map((_, i) => (
+          Array.from({ length: (isGlobal ? 4 : 3) - (camerasClosed ? 1 : 0) }).map((_, i) => (
             <Skeleton key={i} className="h-32 rounded-xl" />
           ))
         ) : (
@@ -779,7 +799,7 @@ export default function DashboardPage() {
               color="green"
               onClick={() => navigate('/devices')}
             />
-            {camerasLoading ? (
+            {camerasClosed ? null : camerasLoading ? (
               <Skeleton className="h-32 rounded-xl" />
             ) : (
               <StatCard

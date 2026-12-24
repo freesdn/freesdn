@@ -85,7 +85,7 @@ export function TimeRangeSelector({
         onValueChange={(v) => onChange(v as TimeRange)}
         disabled={disabled}
       >
-        <SelectTrigger className={cn('w-full sm:w-[160px]', className)}>
+        <SelectTrigger className={cn('w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]', className)}>
           {showIcon && <Clock className="h-3.5 w-3.5 mr-2 text-muted-foreground" />}
           <SelectValue />
         </SelectTrigger>

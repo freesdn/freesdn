@@ -21,22 +21,41 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { PASSWORD_SPECIAL } from '@/lib/passwordRules';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
-import { useSignInAgain } from '@/components/auth/useSignInAgain';
+import { endedByWrongProof, useSignInAgain } from '@/components/auth/useSignInAgain';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent } from '@/components/ui/card';
 import { Network, Loader2, AlertCircle, Eye, EyeOff, ShieldAlert } from 'lucide-react';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { useAuthStore } from '@/stores/authStore';
 
 export default function ChangePasswordPage() {
   return (
     <ProtectedRoute>
-      <ChangePasswordForm />
+      <ChangePassword />
     </ProtectedRoute>
+  );
+}
+
+/** An account that signs in only through SSO has no password to change here. */
+function ChangePassword() {
+  const { t } = useTranslation('common');
+  const here = useAuthStore((state) => state.user?.has_local_password !== false);
+  if (here) return <ChangePasswordForm />;
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4">
+      <Card className="w-full max-w-md">
+        <CardContent noOffset className="space-y-6">
+          <p className="text-sm">{t('UserProfile.password.elsewhere')}</p>
+          <Button asChild className="w-full"><Link to="/">{t('Sidebar.dashboard')}</Link></Button>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 
@@ -85,6 +104,7 @@ function ChangePasswordForm() {
       });
       await signInAgain('passwordChanged');
     } catch (err: unknown) {
+      if (await endedByWrongProof(err)) return signInAgain('tooManyWrong');
       setError(getApiErrorMessage(err, t('ChangePasswordPage.errors.changeFailed')));
     } finally {
       setIsLoading(false);

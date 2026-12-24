@@ -583,11 +583,19 @@ def revoke_task(task_id: str, terminate: bool = False) -> bool:
         terminate: If True, send SIGTERM to worker
 
     Returns:
-        True if revocation was sent
+        Whether that ends it. A task that is over is not cancelled any more, and one that
+        a worker already runs goes on unless ``terminate``: both were answered and shown
+        as revoked, and the running one read "success" later (E1216).
     """
+    progress = progress_store.get_progress(task_id)
+    if progress:
+        over = progress.status in (TaskStatus.SUCCESS, TaskStatus.FAILURE, TaskStatus.REVOKED)
+        running = progress.status in (TaskStatus.STARTED, TaskStatus.PROGRESS)
+        if over or (running and not terminate):
+            return False
+
     celery_app.control.revoke(task_id, terminate=terminate)
 
-    progress = progress_store.get_progress(task_id)
     if progress:
         progress.status = TaskStatus.REVOKED
         progress.message = "Task was revoked"

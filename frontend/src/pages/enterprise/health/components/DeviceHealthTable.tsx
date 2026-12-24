@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { getDeviceTypeLabel } from '@/components/ui/device-type-icon';
 import { typeLabel } from '@/components/ui/type-badge';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
@@ -17,6 +18,7 @@ import { DeviceHealthDrawer } from './DeviceHealthDrawer';
 import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
 import { formatLocale } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useFirstPageOf, useStepBack } from '@/hooks/useStepBack';
 
 interface DeviceHealthTableProps {
   siteId?: string;
@@ -81,11 +83,12 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
     [siteId, statusFilter, typeFilter, sortField, sortDir, page],
   );
 
-  const { data, isLoading, isError } = useQuery<DeviceHealthListResponse>({
+  const read = useQuery<DeviceHealthListResponse>({
     queryKey: ['health', 'devices', params],
     queryFn: () => enterpriseApi.listDeviceHealth(params).then((r) => r.data),
     placeholderData: keepPreviousData,
   });
+  const { data, isLoading, isError } = read;
 
   // Known device types matching backend module_map
   const deviceTypes = [
@@ -94,6 +97,8 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
   ];
 
   const totalPages = data ? Math.ceil(data.total / PAGE_SIZE) : 0;
+  useFirstPageOf(siteId ?? '', () => setPage(0));
+  useStepBack(page + 1, data && totalPages, (last) => setPage(last - 1));
 
   function handleSort(field: SortField) {
     if (sortField === field) {
@@ -158,11 +163,8 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
         </div>
 
         {/* Table */}
-        {isError ? (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('DeviceHealthTable.errorLoading')}
-          </div>
-        ) : isLoading ? (
+        <ReadProblem read={read} message={t('DeviceHealthTable.errorLoading')} className="mb-3" />
+        {isError && !data ? null : isLoading ? (
           <div className="space-y-2">
             {Array.from({ length: 10 }).map((_, i) => (
               <Skeleton key={i} className="h-10" />

@@ -78,8 +78,9 @@ async def test_documented_wire_data_and_service_states(wire, kind, running):
     body = result.data[kind]
     for key, value in FIXTURES[kind]["expected"].items():
         assert body[key] == (running if key == "running" else value)
+    # The mesh is asked of a service that runs only (E1044).
     assert sorted(path for _, path in state["requests"]) == sorted(
-        [*state["wire"], *state["optional"]]
+        [*state["wire"], *(state["optional"] if running else ())]
     )
     assert all(
         method == ("POST" if "/search" in path else "GET") for method, path in state["requests"]
@@ -390,6 +391,25 @@ async def test_an_unreadable_mesh_status_leaves_settings_and_service(wire, kind,
     body = result.data[kind]
     assert body["tailnet" if kind == "tailscale" else "mesh"] is None  # unknown, not stopped
     assert body["settings"]["enabled"] is True and body["running"] is True
+
+
+@pytest.mark.parametrize("kind,path", [("tailscale", TS_STATUS), ("netbird", NB_STATUS)])
+@pytest.mark.parametrize("status", ["stopped", "disabled"])
+async def test_a_stopped_mesh_vpn_is_not_asked_for_its_status(wire, kind, path, status):
+    """E1044: OPNsense waited 10 s for NetBird and 2 s for Tailscale to say that nothing
+    answers."""
+    _, state = wire
+    configure(state, kind)
+    service = next(path for path in state["wire"] if path.endswith("/service/status"))
+    state["wire"][service] = {"status": status}
+
+    result = await call(wire, kind)
+
+    assert result.success is True and result.data[kind]["running"] is False
+    assert ("GET", path) not in state["requests"]
+    says = {"tailscale": ("tailnet", {"backend_state": "NotRunning"}), "netbird": ("mesh", None)}
+    key, value = says[kind]
+    assert result.data[kind][key] == value
 
 
 async def test_netbird_reads_the_joined_mesh_and_never_the_setup_key(wire):

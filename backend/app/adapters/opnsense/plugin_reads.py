@@ -113,7 +113,8 @@ def public_url(value: Any) -> str:
 def tailscale(settings_raw: Any, status_raw: Any, tailnet_raw: Any = None) -> dict[str, Any]:
     """``tailnet_raw`` is the plugin's ``tailscale status --json`` (``status/status``):
     None when FreeSDN could not read it, ``{"backend_state": "NotRunning"}`` when the
-    plugin says tailscaled does not answer."""
+    plugin says tailscaled does not answer. Not asked for while the service is stopped,
+    which comes to the same."""
     settings = object_at(settings_raw, "settings")
     flags = {
         "enabled": "enabled",
@@ -131,13 +132,14 @@ def tailscale(settings_raw: Any, status_raw: Any, tailnet_raw: Any = None) -> di
     )
     # None = unknown (not read, or not the CLI's JSON); never invented as "stopped"
     tailnet = tailnet_status(tailnet_raw)
-    if (
+    running = service_running(status_raw)
+    if not running or (
         tailnet is None
         and isinstance(tailnet_raw, dict)
         and isinstance(tailnet_raw.get("error"), str)
     ):
         tailnet = {"backend_state": "NotRunning"}
-    return {"settings": result, "running": service_running(status_raw), "tailnet": tailnet}
+    return {"settings": result, "running": running, "tailnet": tailnet}
 
 
 def netbird(settings_raw: Any, status_raw: Any, mesh_raw: Any = None) -> dict[str, Any]:

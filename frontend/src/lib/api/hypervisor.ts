@@ -7,6 +7,7 @@
  * API functions for Proxmox VE hypervisor management.
  */
 
+import { randomUuid } from '@/lib/uuid';
 import { api } from './client';
 import type { PendingChangeResponse } from './gatewayCommon';
 import type { components } from './generated/openapi';
@@ -150,15 +151,8 @@ export type StorageOperationReceipt = components['schemas']['StorageOperationRes
 /** Encode a path segment (node name, storage, snapshot name, etc.). */
 const enc = encodeURIComponent;
 
-// getRandomValues also works on appliance LAN HTTP origins where randomUUID
-// may be unavailable. Intent IDs must never fall back to Math.random().
-export function newHypervisorRequestId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
+/** Names one request, so that the server runs it once. */
+export const newHypervisorRequestId = randomUuid;
 
 /** PBS uses ct/vm namespaces, unlike file backups named vzdump-lxc/qemu. */
 export function backupGuestType(archive: string, format?: string): 'qemu' | 'lxc' {

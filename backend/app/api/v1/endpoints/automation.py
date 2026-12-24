@@ -61,6 +61,7 @@ from app.services.automation import (
     ConditionGroup,
     RuleAuthorCannotEditError,
     RuleHasUnfinishedRunsError,
+    RuleNamesNoEventError,
     RuleStatus,
     TriggerType,
     automation_engine,
@@ -1084,12 +1085,15 @@ async def update_automation_rule(
 
     # Whoever saves the rule is its author from then on: a rule paused because its
     # author lost the right to edit it runs again as the one who saved it.
-    rule = await service.update_rule(
-        rule_id,
-        organization_id=current_user.organization_id,
-        updated_by=current_user.id,
-        **updates,
-    )
+    try:
+        rule = await service.update_rule(
+            rule_id,
+            organization_id=current_user.organization_id,
+            updated_by=current_user.id,
+            **updates,
+        )
+    except RuleNamesNoEventError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(exc)) from exc
     if not rule:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
 

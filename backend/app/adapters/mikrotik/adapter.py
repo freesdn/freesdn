@@ -15,7 +15,8 @@ import ipaddress
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from app.adapters import dhcp_scope_notes
@@ -23,6 +24,7 @@ from app.adapters.apply_context import undoing_own_writes, write_refused
 from app.adapters.base import (
     OUTCOME_UNKNOWN,
     AdapterManifest,
+    AdapterPartsResult,
     AdapterResult,
     BaseAdapter,
     DeviceTypeCapabilities,
@@ -37,6 +39,7 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterError,
     AdapterOutcomeUnknownError,
+    AdapterPartlyDoneError,
     AdapterReadOnlyError,
 )
 from app.adapters.mikrotik import dhcp_scopes, ipsec, openvpn, wireguard
@@ -44,16 +47,19 @@ from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient, PPPSe
 from app.adapters.mikrotik.own_service import is_own_service
 from app.adapters.vlan_tag import vlan_tag
 from app.adapters.wireguard_link import (
+    SWITCHED_ON,
     UNSETTLED_SIDE,
+    TunnelSide,
     TunnelSideError,
     is_tunnel_side,
+    peer_elsewhere,
     push_unsettled,
     removal_unsettled,
     replaced_note,
     side_name,
     tunnel_side,
 )
-from app.core.redaction import redact_secrets
+from app.core.redaction import note_sent_secret, redact_secrets
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import exception_text
 
@@ -154,6 +160,10 @@ def _vid_alone(vid: Any, spec: str) -> bool:
     low = int(match.group(1))
     high = int(match.group(2)) if match.group(2) else low
     return low == high == vid_int
+
+
+class _LeftAloneError(MikroTikAPIError):
+    """Something on the router was left as it is. The text is FreeSDN's own."""
 
 
 class RouterOSUnsettledWriteError(AdapterOutcomeUnknownError):
@@ -331,9 +341,27 @@ async def _turn_still_held() -> None:
     from app.core.device_slot import turn_still_held
 
     if not await turn_still_held():
-        raise MikroTikAPIError(
+        raise _LeftAloneError(
             "The router's write turn ended before the cleanup was done; nothing more was removed"
         )
+
+
+@dataclass
+class _SideBefore:
+    """What a push changed of a WireGuard side, for ``undo_vpn_push``. It may hold the
+    private key the interface had, so it is kept in memory only and shows none of it."""
+
+    side: TunnelSide
+    interface_id: str
+    #: The push made the interface and its peer.
+    made: bool = False
+    #: The fields it changed, with the values they had.
+    interface: dict[str, str] = field(default_factory=dict, repr=False)
+    peer_id: str = ""
+    #: None: the push added the peer.
+    peer: dict[str, str] | None = field(default=None, repr=False)
+    #: Every peer on the interface after the push (``_id_key``).
+    peer_ids: set[str] = field(default_factory=set)
 
 
 #: Why a refused push's cleanup left the interface it made: a peer on it is not this
@@ -673,6 +701,8 @@ class MikroTikAdapter(BaseAdapter):
             verify_ssl=kwargs.get("verify_ssl", False),
             timeout=kwargs.get("timeout", 30),
         )
+        # By the side's name: what its last push changed.
+        self._sides_before: dict[str, _SideBefore] = {}
 
     # ── BaseAdapter required ─────────────────────────────────────────────
 
@@ -835,22 +865,21 @@ class MikroTikAdapter(BaseAdapter):
     async def update_firewall_rule_clearing(
         self, rule_id: str, rule: dict[str, Any], clear: list[str]
     ) -> AdapterResult:
-        """Edit a filter rule and clear the matches named in ``clear`` (RouterOS ``unset``).
+        """Edit a filter rule and clear the matches named in ``clear``, in one request.
 
         The caller has checked the result against the rule on the router
         (``rule_clears.edit_problem``).
         """
-        from app.adapters.mikrotik.rule_clears import apply_rule_edit, matches_more_midway
+        from app.adapters.mikrotik.rule_clears import apply_rule_edit
 
         try:
-            # Read only where it matters whether the rule is on.
-            off_first = matches_more_midway({}, rule, clear) and matches_more_midway(
-                await self._api.get_firewall_filter_rule(rule_id), rule, clear
-            )
-            result = await apply_rule_edit(
-                self._api, "filter", rule_id, rule, clear, off_first=off_first
-            )
-            return AdapterResult.ok(data=result, message="Rule updated")
+            result, note = await apply_rule_edit(self._api, "filter", rule_id, rule, clear)
+            # The page shows a server's message for what follows a semicolon.
+            done = f"Rule updated; {note}" if note else "Rule updated"
+            return AdapterResult.ok(data=result, message=done)
+        except AdapterPartlyDoneError as exc:
+            # The change keeps the text of this kind of result: what was not cleared.
+            return AdapterPartsResult.fail(exception_text(exc), error_code=OUTCOME_UNKNOWN)
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
 
@@ -1194,9 +1223,8 @@ class MikroTikAdapter(BaseAdapter):
         """One side of a site-to-site WireGuard tunnel (``app.adapters.wireguard_link``)
         as an interface and a peer on it, both named ``s2s-<mark>`` (the peer by its
         comment) so ``remove_vpn_config`` finds them; a refused peer removes its
-        interface again. A push replaces the side an earlier push made for the same
-        tunnel (new keys from generate-keys, or a retry): its interface would hold the
-        same listen port.
+        interface again. A side an earlier push made for the same tunnel (new keys from
+        generate-keys, or a retry) is changed in place (:meth:`_change_side`).
 
         WireGuard is built into RouterOS 7, always on. RouterOS adds no routes for a
         peer's allowed addresses: routing the other side's networks over the tunnel
@@ -1214,16 +1242,22 @@ class MikroTikAdapter(BaseAdapter):
                 f"{exception_text(exc)}, so nothing was pushed", error_code="INVALID_CONFIG"
             )
         force = self._direct_write_force
+        self._sides_before.pop(side.name, None)
         replaced: list[str] = []
-        replace_done = False  # the earlier side, if any, is gone in full
+        replace_done = False  # what an earlier push left is gone in full
         made = False  # part of this side is on the router and was not removed again
         try:
+            held = _listed(await self._api.get("/interface/wireguard"), "interface", "name")
+            row = next((row for row in held if row.get("name") == side.name), None)
+            if row is not None:
+                return await self._change_side(row, side)
             # The interfaces there before the add, as the replacement read them: an
             # answer naming one of them is not the row this add made, and a refused
             # peer's cleanup removed it (an unrelated interface, with its peers: 12-18
             # review, High).
             before: set[str] = set()
-            await self._remove_wireguard_side(side.name, replaced, before)
+            others = {str(row.get("name")) for row in held}
+            await self._remove_wireguard_side(side.name, replaced, before, others)
             replace_done = True
             interface = wireguard.interface_body(side)
             answer = await self._api.add_wireguard_interface(interface, force=force)
@@ -1249,6 +1283,8 @@ class MikroTikAdapter(BaseAdapter):
                 raise
         except AdapterReadOnlyError as exc:
             return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
+        except wireguard.OwnPeerError as exc:
+            return AdapterResult.fail(exception_text(exc), error_code="CONFLICT")
         except Exception as exc:
             logger.exception("MikroTik %s: WireGuard tunnel push failed", self.host)
             failure = f"RouterOS did not take the tunnel ({failure_name(exc)})"
@@ -1258,6 +1294,15 @@ class MikroTikAdapter(BaseAdapter):
             if unsure or lost:
                 return AdapterResult.fail(failure + UNSETTLED_SIDE, error_code=OUTCOME_UNKNOWN)
             return AdapterResult.fail(failure, error_code="WIREGUARD_PUSH_FAILED")
+        self._sides_before[side.name] = _SideBefore(side, interface_id, made=True)
+        return self._pushed(
+            side,
+            "configured" + (", replacing the side pushed before" if replaced else ""),
+            replaced,
+        )
+
+    @staticmethod
+    def _pushed(side: TunnelSide, done: str, replaced: list[str]) -> AdapterResult:
         return AdapterResult.ok(
             data={
                 "interface": side.name,
@@ -1265,22 +1310,181 @@ class MikroTikAdapter(BaseAdapter):
                 "public_key": side.public_key,
                 "replaced": replaced,
             },
-            message=f"WireGuard tunnel {side.name} configured"
-            + (", replacing the side pushed before" if replaced else "")
-            + f": listening on {side.listen_port}",
+            message=f"WireGuard tunnel {side.name} {done}: listening on {side.listen_port}",
         )
 
+    async def _change_side(self, row: dict[str, Any], side: TunnelSide) -> AdapterResult:
+        """Push ``side`` to the interface ``row`` an earlier push made and to the peer that
+        push made there, by changing what differs. An address, a route or a rule set by hand
+        on the interface stays that way: made new under the same name, RouterOS took none of
+        them for it (7.25.3, lab CHR, E756, E762). Peers added by hand stay too.
+
+        The peer first: when that is refused, nothing was changed. When the interface is
+        refused, the peer gets its old values back; when its answer is lost, nothing more is
+        sent and the side has to be checked."""
+        force = self._direct_write_force
+        peers = await self._peers_on(side.name)
+        try:
+            peer = wireguard.own_peer(peers, side)
+        except wireguard.OwnPeerError as exc:
+            return AdapterResult.fail(exception_text(exc), error_code="CONFLICT")
+        on_interface = wireguard.interface_change(row, side)
+        before = _SideBefore(
+            side, str(row[".id"]), interface=wireguard.values_before(row, on_interface)
+        )
+        note_sent_secret(before.interface.get("private-key"))
+        on_peer: dict[str, str] = {}
+        try:
+            if peer is None:
+                sent = wireguard.peer_body(side)
+                answer = await self._api.add_wireguard_peer(sent, force=force)
+                before.peer_id = _created_id(answer, "peer", sent=sent)
+            else:
+                on_peer = wireguard.peer_change(peer, side)
+                before.peer_id = str(peer[".id"])
+                before.peer = wireguard.values_before(peer, on_peer)
+                if on_peer:
+                    await self._api.update_wireguard_peer(before.peer_id, on_peer, force=force)
+        except Exception as exc:  # noqa: BLE001 - the answer names it
+            return self._side_not_changed(exc)
+        before.peer_ids = {_id_key(str(row[".id"])) for row in peers} | {_id_key(before.peer_id)}
+        try:
+            if on_interface:
+                await self._api.update_wireguard_interface(
+                    before.interface_id, on_interface, force=force
+                )
+        except Exception as exc:  # noqa: BLE001 - the answer names it
+            if not push_unsettled(exc, made=False):
+                try:
+                    with undoing_own_writes(1):
+                        await self._peer_as_before(before)
+                except Exception:  # noqa: BLE001 - said in the answer
+                    return self._side_not_changed(exc, "; its peer kept the new values")
+            return self._side_not_changed(exc)
+        self._sides_before[side.name] = before
+        changed = peer is None or on_peer or on_interface
+        done = self._pushed(side, "changed in place" if changed else "had all of this already", [])
+        if "disabled" in {**on_peer, **on_interface}:
+            done.message = f"{done.message}; {SWITCHED_ON}"
+        return done
+
+    def _side_not_changed(self, exc: Exception, left: str = "") -> AdapterResult:
+        """The answer of a push that did not change a side in place. ``left``: what it left
+        behind."""
+        logger.error("MikroTik %s: WireGuard tunnel push failed", self.host, exc_info=exc)
+        if isinstance(exc, AdapterReadOnlyError) and not left:
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
+        failure = f"RouterOS did not take the tunnel ({failure_name(exc)}){left}"
+        if left or push_unsettled(exc, made=False):
+            return AdapterResult.fail(failure + UNSETTLED_SIDE, error_code=OUTCOME_UNKNOWN)
+        return AdapterResult.fail(
+            f"{failure}; the side pushed before is as it was", error_code="WIREGUARD_PUSH_FAILED"
+        )
+
+    async def _peer_as_before(self, before: _SideBefore) -> None:
+        """Give FreeSDN's peer on a side the values it had, or remove one the push added."""
+        force = self._direct_write_force
+        if before.peer is None:
+            await _turn_still_held()
+            await self._api.delete_wireguard_peer(before.peer_id, force=force)
+        elif before.peer:
+            await _turn_still_held()
+            await self._api.update_wireguard_peer(before.peer_id, before.peer, force=force)
+
+    def undo_ends_the_side(self, tunnel_id: str) -> bool:
+        """Whether :meth:`undo_vpn_push` takes the tunnel's side down: the push made it or its
+        peer, or switched one of them on."""
+        before = self._sides_before.get(side_name(tunnel_id))
+        if before is None or before.made or before.peer is None:
+            return True
+        return "true" in (before.interface.get("disabled"), before.peer.get("disabled"))
+
+    async def undo_vpn_push(self, device_id: str, tunnel_id: str) -> AdapterResult:
+        """Take back what this object's last ``push_vpn_config`` of the tunnel changed: a side
+        that was there before gets its values back, its private key too, and only what the
+        push made goes. ``remove_vpn_config`` took a side away that an earlier push had made
+        and that worked (E762)."""
+        name = side_name(tunnel_id)
+        before = self._sides_before.pop(name, None)
+        if before is None:
+            return AdapterResult.fail(
+                "FreeSDN does not know what this side was before the push; it was left alone",
+                error_code="WIREGUARD_UNDO_FAILED",
+            )
+        force = self._direct_write_force
+        sent: list[str] = []
+        try:
+            if before.made:
+                await self._remove_made_side(
+                    before.interface_id, force, name, before.side.peer_public_key, sent
+                )
+                return AdapterResult.ok(message=f"The side {name} this push made was removed")
+            await self._still_as_pushed(before)
+            if before.interface:
+                if before.interface.get("private-key") == "":
+                    raise _LeftAloneError(
+                        "FreeSDN could not read the key this side had before the push, so the "
+                        "side was left as it was pushed"
+                    )
+                note_sent_secret(before.interface.get("private-key"))
+                await _turn_still_held()
+                await self._api.update_wireguard_interface(
+                    before.interface_id, before.interface, force=force
+                )
+                sent.append(name)
+            await self._peer_as_before(before)
+        except Exception as exc:  # noqa: BLE001 - the answer names it
+            # Its name only: the request may have held the key the side had.
+            why = exception_text(exc) if isinstance(exc, _LeftAloneError) else failure_name(exc)
+            logger.warning("MikroTik %s: a tunnel push was not undone (%s)", self.host, why)
+            failure = f"RouterOS did not take the side back as it was ({why})"
+            if sent or push_unsettled(exc, made=False):
+                return AdapterResult.fail(failure + UNSETTLED_SIDE, error_code=OUTCOME_UNKNOWN)
+            return AdapterResult.fail(failure, error_code="WIREGUARD_UNDO_FAILED")
+        # ``put_back``: read from the change's record (``other_side_left_on``).
+        return AdapterResult.ok(
+            data={"put_back": True}, message=f"The side {name} is as it was before this push"
+        )
+
+    async def _still_as_pushed(self, before: _SideBefore) -> None:
+        """Raise unless the interface and FreeSDN's peer on it are as the push left them, with
+        no peer added or gone: what somebody set by hand since is not written over, and a peer
+        added since has the key this push gave the interface."""
+        side = before.side
+        held = _listed(await self._api.get("/interface/wireguard"), "interface", "name")
+        interface = next(
+            (r for r in held if _id_key(str(r[".id"])) == _id_key(before.interface_id)), {}
+        )
+        peers = {_id_key(str(row[".id"])): row for row in await self._peers_on(side.name)}
+        if (
+            interface.get("name") != side.name
+            or peers.keys() != before.peer_ids
+            or wireguard.interface_change(interface, side)
+            or wireguard.peer_change(peers[_id_key(before.peer_id)], side)
+        ):
+            raise _LeftAloneError("the side was changed after this push, and was left alone")
+
     async def _remove_wireguard_side(
-        self, name: str, removed: list[str], kept: set[str] | None = None
+        self,
+        name: str,
+        removed: list[str],
+        kept: set[str] | None = None,
+        others: Collection[str] = (),
     ) -> None:
         """Delete the peers on the interface ``name`` (or marked with it), then the
         interface, adding each to ``removed`` as it goes. RouterOS ids are stable.
-        ``kept`` gets the ids of the interfaces left on the router."""
+        ``kept`` gets the ids of the interfaces left on the router. With a marked peer on
+        one of the interfaces ``others`` nothing goes (``OwnPeerError``): a tunnel renamed
+        by hand is still running with it (E1065)."""
         force = self._direct_write_force
-        for row in _listed(await self._api.get("/interface/wireguard/peers"), "peer", "interface"):
-            if name in (row.get("interface"), row.get("comment")):
-                await self._api.delete_wireguard_peer(row[".id"], force=force)
-                removed.append(f"wg_peer:{row['.id']}")
+        rows = _listed(await self._api.get("/interface/wireguard/peers"), "peer", "interface")
+        mine = [row for row in rows if name in (row.get("interface"), row.get("comment"))]
+        places = sorted({str(row.get("interface")) for row in mine} & set(others))
+        if places:
+            raise wireguard.OwnPeerError(peer_elsewhere("router", name, places))
+        for row in mine:
+            await self._api.delete_wireguard_peer(row[".id"], force=force)
+            removed.append(f"wg_peer:{row['.id']}")
         for row in _listed(await self._api.get("/interface/wireguard"), "interface", "name"):
             if row.get("name") == name:
                 await self._api.delete_wireguard_interface(row[".id"], force=force)
@@ -1294,7 +1498,12 @@ class MikroTikAdapter(BaseAdapter):
         return [row for row in rows if row.get("interface") == interface]
 
     async def _remove_made_side(
-        self, interface_id: str, force: bool, name: str, peer_key: str
+        self,
+        interface_id: str,
+        force: bool,
+        name: str,
+        peer_key: str,
+        removed: list[str] | None = None,
     ) -> None:
         """Delete the WireGuard interface a push made, by the id its add answered, and
         the peers on it (a peer whose add went unanswered may be there). Removed by
@@ -1313,23 +1522,37 @@ class MikroTikAdapter(BaseAdapter):
             None,
         )
         if made is None:
-            raise MikroTikAPIError("RouterOS no longer lists the interface this push made")
+            raise _LeftAloneError("RouterOS no longer lists the interface this push made")
         if made.get("name") != name:
             # Not the interface this push made, whatever the add answered: left alone.
-            raise MikroTikAPIError(
+            raise _LeftAloneError(
                 "RouterOS lists another interface under the id this push's add answered; "
                 "it was left alone"
             )
         on_it = await self._peers_on(name)
         if any(row.get("public-key") != peer_key or row.get("comment") != name for row in on_it):
-            raise MikroTikAPIError(_ANOTHER_PEER)
+            raise _LeftAloneError(_ANOTHER_PEER)
         for row in on_it:
             await _turn_still_held()
             await self._api.delete_wireguard_peer(row[".id"], force=force)
+            if removed is not None:
+                removed.append(f"wg_peer:{row['.id']}")
         await _turn_still_held()
         if await self._peers_on(name):  # read again at once: one added meanwhile (E50)
-            raise MikroTikAPIError(_ANOTHER_PEER)
+            raise _LeftAloneError(_ANOTHER_PEER)
         await self._api.delete_wireguard_interface(str(made[".id"]), force=force)
+
+    async def side_renamed(self, tunnel_id: str) -> str | None:
+        """Why ``remove_vpn_config`` is not to be asked: the tunnel's interface was renamed by
+        hand. The removal would take its peer off it and leave it there (E1102)."""
+        name = side_name(tunnel_id)
+        held = _listed(await self._api.get("/interface/wireguard"), "interface", "name")
+        others = {str(row.get("name")) for row in held}
+        rows = _listed(await self._api.get("/interface/wireguard/peers"), "peer", "interface")
+        places = {str(row.get("interface")) for row in rows if row.get("comment") == name}
+        if not name or name in others or not places & others:
+            return None
+        return peer_elsewhere("router", name, sorted(places & others), done="removed")
 
     async def remove_vpn_config(
         self, device_id: str, tunnel_id: str, vpn_type: str | None = None
@@ -1497,6 +1720,12 @@ class MikroTikAdapter(BaseAdapter):
         try:
             await self._api.reboot(force=self._direct_write_force)
         except Exception as exc:
+            if answer_lost(exc):
+                return AdapterResult.fail(
+                    "The router's answer to the reboot was lost, so it may be restarting "
+                    f"({type(exc).__name__}: {exception_text(exc)})",
+                    error_code=OUTCOME_UNKNOWN,
+                )
             return AdapterResult.fail(
                 f"The reboot was refused ({type(exc).__name__}: {exception_text(exc)})"
             )

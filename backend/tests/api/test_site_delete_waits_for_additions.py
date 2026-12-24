@@ -475,6 +475,76 @@ async def test_a_plugin_s_device_is_refused_in_a_site_being_deleted(race) -> Non
         assert await db.scalar(select(Device.id).where(Device.site_id == race.site)) is None
 
 
+@pytest.mark.parametrize("meanwhile", ["changed", "deleted"])
+@pytest.mark.parametrize("flow", ["import", "subnets"])
+async def test_a_site_is_free_while_its_firewall_is_asked(
+    race, monkeypatch: pytest.MonkeyPatch, flow: str, meanwhile: str
+) -> None:
+    """The VPN import and the subnet sync held the site while they read from the firewall:
+    whoever changed the site then waited for that, and gave up after five seconds. What is
+    changed meanwhile counts."""
+    brain = Controller(
+        id=uuid4(),
+        site_id=race.site,
+        name="Edge",
+        controller_type="opnsense",
+        host="10.77.0.9",
+        port=443,
+        config={},
+    )
+    by_hand = {"cidr": "192.0.2.0/24", "name": "By hand"}
+    async with race.factory() as seed:
+        seed.add(brain)
+        await seed.commit()
+
+    def answers(data: Any) -> Any:
+        async def answer() -> Any:
+            async with race.factory() as other:
+                await other.execute(text("SET LOCAL lock_timeout = '1s'"))
+                site = await other.get(Site, race.site)
+                if meanwhile == "deleted":
+                    site.deleted_at = datetime.now(UTC)
+                else:
+                    site.subnets = [by_hand]
+                await other.commit()
+            return SimpleNamespace(success=True, data=data, error=None)
+
+        return answer
+
+    async def closed() -> None:
+        return None
+
+    async def connect(_controller: Any) -> Any:
+        server = {"uuid": "wg-1", "name": "wg0", "listen_port": 51820, "public_key": "synthetic"}
+        lan = {"name": "LAN", "device": "vtnet1", "enabled": True, "is_wan": False}
+        wan = {"name": "WAN", "device": "vtnet0", "enabled": True, "is_wan": True}
+        lan |= {"ipv4_address": "10.251.1.1", "ipv4_subnet": "24"}
+        wan |= {"ipv4_address": "10.250.0.11", "ipv4_subnet": "24"}
+        return SimpleNamespace(
+            get_wireguard_servers=answers({"servers": [server]}),
+            get_interfaces=answers([lan, wan]),
+            disconnect=closed,
+        )
+
+    monkeypatch.setattr("app.services.brain_vpn._get_adapter_for_controller", connect)
+    async with race.factory() as db:
+        service = BrainVPNService(db)
+        # As the request has it already: what is written goes by the site of now.
+        seen = await db.get(Site, race.site)
+        flows = {
+            "import": lambda: service.import_from_brain(brain.id, race.org, "wireguard", "wg-1"),
+            "subnets": lambda: service.sync_subnets_from_brain(brain.id, race.org),
+        }
+        if meanwhile == "deleted":
+            with pytest.raises(ValueError, match="Site not found"):
+                await flows[flow]()
+        else:
+            await flows[flow]()
+            found = ["10.251.1.0/24"] if flow == "subnets" else []
+            assert [one["cidr"] for one in seen.subnets] == ["192.0.2.0/24", *found]
+        await db.rollback()
+
+
 @pytest.mark.parametrize("kind", ["grant", "quota", "vpn"])
 async def test_what_only_reads_a_site_does_not_wait_for_what_is_added_to_it(
     race, monkeypatch: pytest.MonkeyPatch, kind: str

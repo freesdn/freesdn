@@ -599,6 +599,13 @@ class AlertResponse(BaseModel):
     source: str | None
     created_at: datetime
     updated_at: datetime | None
+    # ``Alert.still_to_settle``.
+    still_to_settle: bool = Field(
+        default=False,
+        description="The alert is resolved, but not by a person who may settle it: what it is "
+        "about still counts, and POST /alerts/{id}/resolve by a person who may change the "
+        "firewall (firewall:write at its site) ends that. False while the alert is open.",
+    )
 
     model_config = {"from_attributes": True}
 

@@ -4,7 +4,9 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '../../stores/authStore';
-import { useSignInAgain } from './useSignInAgain';
+import { endedByWrongProof, useSignInAgain } from './useSignInAgain';
+import { PasswordRulesLeft } from './PasswordRulesLeft';
+import { passwordRulesLeft } from '@/lib/passwordRules';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -22,7 +24,7 @@ import {
   AlertCircle,
   Check,
 } from 'lucide-react';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { CopyButton } from '@/components/ui/copy-button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { humanizeValue } from '@/lib/statusText';
@@ -86,6 +88,12 @@ export function UserProfile() {
   // the toast just said "Failed to disable MFA". Collect the password first.
   const [showDisableMfa, setShowDisableMfa] = useState(false);
   const [disableMfaPassword, setDisableMfaPassword] = useState('');
+  // The first setup takes the password as well (E1083): a session left open is not enough to lock its owner out.
+  const [enableMfaPassword, setEnableMfaPassword] = useState<string | null>(null);
+  // An account that signs in only through SSO has no password here: the server takes a code from it instead.
+  const [noPassword, setNoPassword] = useState(false);
+  const [disableMfaCode, setDisableMfaCode] = useState('');
+  const byCode = noPassword || user?.has_local_password === false;
 
   const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,6 +132,10 @@ export function UserProfile() {
       setError(t('UserProfile.messages.passwordsDoNotMatch'));
       return;
     }
+    if (passwordRulesLeft(passwordForm.new_password).length > 0) {
+      setError(t('UserProfile.passwordRules.notMet'));
+      return;
+    }
     
     setIsLoading(true);
     
@@ -134,23 +146,24 @@ export function UserProfile() {
       });
       await signInAgain('passwordChanged');
     } catch (err: unknown) {
-      const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
-      setError(getApiErrorMessage(axiosErr, t('UserProfile.messages.passwordChangeFailed')));
+      if (await endedByWrongProof(err)) return signInAgain('tooManyWrong');
+      setError(getApiErrorMessage(err, t('UserProfile.messages.passwordChangeFailed')));
     } finally {
       setIsLoading(false);
     }
   };
   
-  const handleEnableMfa = async () => {
+  const handleEnableMfa = async (password?: string) => {
     setError(null);
     setIsLoading(true);
     
     try {
-      const response = await api.post('/auth/mfa/setup');
+      const response = await api.post('/auth/mfa/setup', password === undefined ? undefined : { password });
       setMfaSetup(response.data);
+      setEnableMfaPassword(null);
     } catch (err: unknown) {
-      const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
-      setError(getApiErrorMessage(axiosErr, t('UserProfile.messages.mfaSetupFailed')));
+      if (await endedByWrongProof(err)) return signInAgain('tooManyWrong');
+      setError(getApiErrorMessage(err, t('UserProfile.messages.mfaSetupFailed')));
     } finally {
       setIsLoading(false);
     }
@@ -165,8 +178,13 @@ export function UserProfile() {
       await api.post('/auth/mfa/enable', { code: mfaCode });
       await signInAgain('mfaEnabled');
     } catch (err: unknown) {
-      const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
-      setError(getApiErrorMessage(axiosErr, t('UserProfile.messages.mfaInvalidCode')));
+      if (await endedByWrongProof(err)) return signInAgain('tooManyWrong');
+      const message = getApiErrorMessage(err, t('UserProfile.messages.mfaInvalidCode'));
+      // The server drops a setup after 15 minutes: its key and its codes are worth nothing then, so they go away.
+      const over = parseApiError(err).status === 400 && /setup has expired|mfa\/setup first/i.test(message);
+      if (over) setMfaSetup(null);
+      setMfaCode('');
+      setError(over ? t('UserProfile.messages.mfaSetupExpired') : message);
     } finally {
       setIsLoading(false);
     }
@@ -179,11 +197,11 @@ export function UserProfile() {
     setIsLoading(true);
 
     try {
-      await api.post('/auth/mfa/disable', { password: disableMfaPassword });
+      await api.post('/auth/mfa/disable', byCode ? { code: disableMfaCode } : { password: disableMfaPassword });
       await signInAgain('mfaDisabled');
     } catch (err: unknown) {
-      const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
-      setError(getApiErrorMessage(axiosErr, t('UserProfile.messages.mfaDisableFailed')));
+      if (await endedByWrongProof(err)) return signInAgain('tooManyWrong');
+      setError(getApiErrorMessage(err, t('UserProfile.messages.mfaDisableFailed')));
     } finally {
       setIsLoading(false);
     }
@@ -309,6 +327,9 @@ export function UserProfile() {
             </CardTitle>
           </CardHeader>
           <CardContent>
+            {user.has_local_password === false ? (
+              <p className="text-sm text-muted-foreground">{t('UserProfile.password.elsewhere')}</p>
+            ) : (
             <form onSubmit={handlePasswordChange} className="space-y-4">
               <p className="text-sm text-muted-foreground">{t('UserProfile.password.signsOut')}</p>
               <div className="space-y-2">
@@ -337,6 +358,7 @@ export function UserProfile() {
                     required
                   />
                 </div>
+                <PasswordRulesLeft password={passwordForm.new_password} />
               </div>
               
               <div className="space-y-2">
@@ -373,6 +395,7 @@ export function UserProfile() {
                 {t('UserProfile.password.title')}
               </Button>
             </form>
+            )}
           </CardContent>
         </Card>
         
@@ -470,31 +493,72 @@ export function UserProfile() {
                       {t('UserProfile.mfa.disable')}
                     </Button>
                   ) : (
-                    <Button onClick={handleEnableMfa} disabled={isLoading}>
+                    <Button
+                      type="button"
+                      onClick={() => (user.has_local_password === false ? handleEnableMfa() : setEnableMfaPassword(''))}
+                      disabled={isLoading || enableMfaPassword !== null}
+                    >
                       {isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                       {t('UserProfile.mfa.enable')}
                     </Button>
                   )}
                 </div>
 
+                {!user.mfa_enabled && enableMfaPassword !== null && (
+                  <form onSubmit={(e) => { e.preventDefault(); void handleEnableMfa(enableMfaPassword); }} className="space-y-2 max-w-md">
+                    <Label htmlFor="enable_mfa_password">{t('UserProfile.password.current')}</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="enable_mfa_password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={enableMfaPassword}
+                        onChange={(e) => setEnableMfaPassword(e.target.value)}
+                        required
+                      />
+                      <Button type="submit" disabled={isLoading || !enableMfaPassword}>
+                        {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : t('UserProfile.mfa.continue')}
+                      </Button>
+                      <Button type="button" variant="outline" onClick={() => setEnableMfaPassword(null)}>
+                        {t('UserProfile.actions.cancel')}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+
                 {/* Step-up re-auth: /auth/mfa/disable requires the account
                     password, so there has to be somewhere to type it. */}
                 {user.mfa_enabled && showDisableMfa && (
                   <form onSubmit={handleDisableMfa} className="space-y-2 max-w-md">
-                    <Label htmlFor="disable_mfa_password">{t('UserProfile.password.current')}</Label>
+                    <Label htmlFor={byCode ? 'disable_mfa_code' : 'disable_mfa_password'}>
+                      {t(byCode ? 'UserProfile.mfa.codeOrBackup' : 'UserProfile.password.current')}
+                    </Label>
                     <div className="flex gap-2">
-                      <Input
-                        id="disable_mfa_password"
-                        type="password"
-                        autoComplete="current-password"
-                        value={disableMfaPassword}
-                        onChange={(e) => setDisableMfaPassword(e.target.value)}
-                        required
-                      />
+                      {byCode ? (
+                        <Input verbatim
+                          key="code"
+                          id="disable_mfa_code"
+                          autoComplete="one-time-code"
+                          className="font-mono"
+                          value={disableMfaCode}
+                          onChange={(e) => setDisableMfaCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
+                          required
+                        />
+                      ) : (
+                        <Input
+                          key="password"
+                          id="disable_mfa_password"
+                          type="password"
+                          autoComplete="current-password"
+                          value={disableMfaPassword}
+                          onChange={(e) => setDisableMfaPassword(e.target.value)}
+                          required
+                        />
+                      )}
                       <Button
                         type="submit"
                         variant="destructive"
-                        disabled={isLoading || !disableMfaPassword}
+                        disabled={isLoading || !(byCode ? disableMfaCode : disableMfaPassword)}
                       >
                         {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : t('UserProfile.mfa.disable')}
                       </Button>
@@ -504,11 +568,18 @@ export function UserProfile() {
                         onClick={() => {
                           setShowDisableMfa(false);
                           setDisableMfaPassword('');
+                          setDisableMfaCode('');
+                          setNoPassword(false);
                         }}
                       >
                         {t('UserProfile.actions.cancel')}
                       </Button>
                     </div>
+                    {user.has_local_password === undefined && (
+                      <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => setNoPassword(!noPassword)}>
+                        {t(noPassword ? 'UserProfile.mfa.usePassword' : 'UserProfile.mfa.noPasswordHere')}
+                      </Button>
+                    )}
                   </form>
                 )}
               </div>

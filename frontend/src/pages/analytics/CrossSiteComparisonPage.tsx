@@ -68,7 +68,7 @@ function StatCell({
 
 export function CrossSiteComparisonPage() {
   const { t } = useTranslation('analytics');
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['analytics-sites-comparison'],
     queryFn: () => analyticsApi.getSitesComparison(),
     refetchInterval: 30_000,
@@ -116,7 +116,7 @@ export function CrossSiteComparisonPage() {
       />
 
       {isError && !data && (
-        <ErrorState message={t('CrossSiteComparisonPage.errors.loadFailed')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('CrossSiteComparisonPage.errors.loadFailed')} onRetry={() => refetch()} />
       )}
 
       {isLoading && (

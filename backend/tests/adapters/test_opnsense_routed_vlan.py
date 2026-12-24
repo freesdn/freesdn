@@ -20,6 +20,7 @@ Found on the lab's OPNsense 26.7 (2026-12-05, ``~/lab-proof/dist_probe.py``):
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 from app.adapters.opnsense import vlan_l3
 from app.adapters.opnsense.adapter import OPNsenseAdapter
@@ -72,7 +73,8 @@ class _Api:
         return {"rows": []}  # answers with Kea off, as on the lab box
 
     async def search_dnsmasq_ranges(self) -> dict[str, Any]:
-        return {"rows": self.ranges}
+        count = len(self.ranges)
+        return {"total": count, "rowCount": count, "current": 1, "rows": self.ranges}
 
     async def add_dnsmasq_range(self, body: dict[str, Any], *, force: bool = False) -> dict:
         self.writes.append(("add_range", body))
@@ -300,6 +302,21 @@ async def test_suppressing_dhcp_leaves_the_operators_range_and_says_so() -> None
     result = await _adapter(api).suppress_dhcp(3998)
     assert not result.success and result.error_code == "CONFLICT"
     assert "198.18.98.10-198.18.98.20 on opt1" in (result.error or "") and api.writes == []
+
+
+async def test_whether_freesdn_has_a_scope_to_remove() -> None:
+    """E716: only its own range counts, and one that cannot be read counts as there. So does
+    an answer that does not hold every range (E765): an empty one was read as none."""
+    ours = {"uuid": RANGE_UUID, "interface": "opt1", "description": "[FreeSdn:managed] vlan3998"}
+    theirs = {"uuid": OTHER_UUID, "interface": "opt1", "description": "office"}
+    assert await _adapter(_Api(ranges=[theirs, ours])).has_dnsmasq_scope("vlan3998") is True
+    assert await _adapter(_Api(ranges=[theirs])).has_dnsmasq_scope("vlan3998") is False
+    unread = _Api()
+    unread.search_dnsmasq_ranges = None  # type: ignore[assignment, method-assign]
+    assert await _adapter(unread).has_dnsmasq_scope("vlan3998") is True
+    for odd in ({}, [], {"rows": [], "total": 1}, {"rows": [theirs], "total": 2}):
+        unread.search_dnsmasq_ranges = AsyncMock(return_value=odd)  # type: ignore[method-assign]
+        assert await _adapter(unread).has_dnsmasq_scope("vlan3998") is True, odd
 
 
 async def test_suppressing_dhcp_on_a_bare_vlan_finds_nothing_to_do() -> None:

@@ -22,6 +22,7 @@ import {
   Save,
 } from 'lucide-react';
 import { useMayOperate } from '../useMayOperate';
+import { ReadProblem } from '@/components/ui/empty-state';
 import {
   Sheet,
   SheetContent,
@@ -100,12 +101,13 @@ export function GuestDetailDrawer({
   };
 
   // ── Config ───────────────────────────────────────────────────────────
-  const { data: configResp, isLoading: configLoading, isError: configError } = useQuery({
+  const configRead = useQuery({
     queryKey: ['hypervisor', 'guest-config', controllerId, vm.node, vm.vm_type, vm.vmid],
     queryFn: () =>
       hypervisorApi.getVMConfig(controllerId, vm.node, vm.vm_type, vm.vmid),
     enabled: isOpen && activeSection === 'config',
   });
+  const { data: configResp, isLoading: configLoading } = configRead;
   const config: Record<string, unknown> = configResp?.data || {};
 
   // ── Pending config ───────────────────────────────────────────────────
@@ -121,11 +123,12 @@ export function GuestDetailDrawer({
     pendingResp?.data || [];
 
   // ── CloudInit ─────────────────────────────────────────────────────────
-  const { data: ciResp, isLoading: ciLoading, isError: ciError } = useQuery({
+  const ciRead = useQuery({
     queryKey: ['hypervisor', 'cloudinit', controllerId, vm.node, vm.vmid],
     queryFn: () => hypervisorApi.getCloudInit(controllerId, vm.node, vm.vmid),
     enabled: isOpen && activeSection === 'cloudinit' && vm.vm_type !== 'lxc',
   });
+  const { data: ciResp, isLoading: ciLoading } = ciRead;
    
   const ciData: Record<string, any> = useMemo(() => ciResp?.data || {}, [ciResp?.data]);
 
@@ -404,9 +407,8 @@ export function GuestDetailDrawer({
         {activeSection === 'config' && (
           <div className="space-y-4 mt-4">
             <h3 className="text-sm font-medium">{t('GuestDetailDrawer.config.heading')}</h3>
-            {configError ? (
-              <p className="text-sm text-destructive py-4">{t('GuestDetailDrawer.config.loadError')}</p>
-            ) : configLoading ? (
+            <ReadProblem read={configRead} message={t('GuestDetailDrawer.config.loadError')} />
+            {configRead.isError && !configResp ? null : configLoading ? (
               <Skeleton className="h-48" />
             ) : configEntries.length === 0 ? (
               <p className="text-sm text-muted-foreground py-4">
@@ -450,9 +452,8 @@ export function GuestDetailDrawer({
         {activeSection === 'cloudinit' && vm.vm_type !== 'lxc' && (
           <div className="space-y-4 mt-4">
             <h3 className="text-sm font-medium">{t('GuestDetailDrawer.cloudInit.heading')}</h3>
-            {ciError ? (
-              <p className="text-sm text-destructive py-4">{t('GuestDetailDrawer.cloudInit.loadError')}</p>
-            ) : ciLoading ? (
+            <ReadProblem read={ciRead} message={t('GuestDetailDrawer.cloudInit.loadError')} />
+            {ciRead.isError && !ciResp ? null : ciLoading ? (
               <Skeleton className="h-48" />
             ) : (
               <div className="space-y-3">
@@ -493,6 +494,7 @@ export function GuestDetailDrawer({
                     onChange={(e) => setCiIpConfig(e.target.value)}
                     placeholder={t('GuestDetailDrawer.cloudInit.ipConfigPlaceholder')}
                   />
+                  <p className="mt-1 text-xs text-muted-foreground">{t('GuestDetailDrawer.cloudInit.ipConfigHint')}</p>
                 </div>
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.nameserver')}</Label>

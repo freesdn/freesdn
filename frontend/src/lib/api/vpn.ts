@@ -35,6 +35,8 @@ export interface OverlayDiscoveryResult {
   devices: OverlayDiscoveredDevice[];
   count: number;
   mode: string; // 'off' | 'sidecar' | 'userspace'
+  /** The networks in use that did not answer: their devices are missing from the list. */
+  unread?: string[];
 }
 
 /** The plain fields of a connection: null (or an empty list) in an update clears the stored value, a missing one keeps it. */
@@ -60,7 +62,7 @@ export const vpnApi = {
 
   // Connection CRUD
   listConnections: () =>
-    api.get<VPNConnection[]>('/vpn/connections'),
+    api.get<VPNConnection[]>('/vpn/connections', { params: { page_size: 200 } }),
 
   createConnection: (data: VPNConnectionCreate) =>
     api.post<VPNConnection>('/vpn/connections', data),
@@ -221,8 +223,9 @@ export const vpnApi = {
   updateSiteConfig: (siteId: string, config: Partial<SiteVPNConfig>) =>
     api.put<SiteVPNConfig>(`/vpn/sites/${encodeURIComponent(siteId)}/config`, config),
 
-  testSiteVPN: (siteId: string) =>
-    api.post(`/vpn/sites/${encodeURIComponent(siteId)}/test`),
+  /** The primary configuration, or the one of `configId`. */
+  testSiteVPN: (siteId: string, configId?: string) =>
+    api.post(`/vpn/sites/${encodeURIComponent(siteId)}/test`, undefined, configId ? { params: { config_id: configId } } : undefined),
 
   // WireGuard agent provisioning
   provisionAgentWireGuard: (data: {

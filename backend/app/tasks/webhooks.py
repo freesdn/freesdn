@@ -149,15 +149,6 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
         event_id = delivery.event_id or (str(payload_id)[:64] if payload_id else None)
         if event_id:
             headers["X-Webhook-Event-Id"] = event_id
-        if wh.secret:
-            # F-2: decrypt before signing (secret stored encrypted at rest).
-            # Timestamp-bound signature (X-Webhook-Timestamp) for replay resistance.
-            from app.core.security_utils import decrypt_webhook_secret, sign_webhook_payload
-
-            raw_secret = decrypt_webhook_secret(wh.secret)
-            ts = int(time.time())
-            headers["X-Webhook-Timestamp"] = str(ts)
-            headers["X-Webhook-Signature"] = sign_webhook_payload(raw_secret, body, ts)
 
         # ── Attempt delivery ───────────────────────────────────────────────
         delivery.attempt_number = attempt_num
@@ -166,15 +157,19 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
         start = time.monotonic()
         success = False
         error_msg: str | None = None
+        # The row says how its last attempt went: one that got no answer kept the code
+        # of the attempt before (E970).
+        delivery.response_code = None
 
         try:
-            from app.services.webhooks import open_url, webhook_allowed_hosts
+            from app.services.webhooks import signed_request, webhook_allowed_hosts
 
+            url, signature = signed_request(wh, body)
             resp = await safe_http_request(
                 "POST",
-                open_url(wh.url),
+                url,
                 content=body,
-                headers=headers,
+                headers={**headers, **signature},
                 verify_tls=wh.verify_ssl,
                 timeout=30.0,
                 allow_hosts=webhook_allowed_hosts(),
@@ -188,6 +183,7 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
             if 200 <= resp.status_code < 300:
                 success = True
                 delivery.status = DeliveryStatus.DELIVERED
+                delivery.error_message = None
                 wh.success_count += 1
                 wh.last_success = datetime.now(UTC)
             else:

@@ -24,7 +24,7 @@ from app.db import get_session
 from app.modules.firewall.gateway_api import ConfirmCutOff
 from app.modules.gateway.adapter_helpers import build_adapter, get_gateway
 from app.services.adapter_staging import AdapterStagingService
-from app.services.device_writes import audited_device_action
+from app.services.device_writes import audited_device_action, yes_answers
 
 
 def _refuse_in_read_only_mode() -> None:
@@ -351,7 +351,10 @@ async def restart_service(
         organization_id=gw.org_id,
         site_id=gw.site_id,
         actor_id=current_user.id,
-        parameters={"service": body.service_name},
+        parameters={
+            "service": body.service_name,
+            **yes_answers(confirm_cut_off=confirm_cut_off),
+        },
         perform=_restart,
         slot_key=turn_key,
         recheck=_still_writable,

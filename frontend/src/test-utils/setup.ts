@@ -14,13 +14,17 @@
  */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, vi } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { countFormatter } from '@/lib/i18nCountFormatter';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import axios, { AxiosError } from 'axios';
+
+// findBy and waitFor give up after 1 second by default. The first render of a page takes longer than that on a busy
+// machine, which failed tests of pages that were fine.
+configure({ asyncUtilTimeout: 4000 });
 
 // No test talks to a real server. An axios request that nothing mocks fails at
 // once and names its URL, instead of opening a socket to happy-dom's page

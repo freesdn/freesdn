@@ -63,7 +63,7 @@ export default function GatewayFirewallPage() {
   const ready = controllerId && siteId;
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
-    queryKey: ['controllers-for-firewall', selectedSiteId],
+    queryKey: ['controllers', 'for-firewall', selectedSiteId],
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
@@ -195,6 +195,7 @@ function FirewallConfigCard({
           <Skeleton className="h-32 w-full" />
         ) : query.isError ? (
           <ErrorState
+            error={query.error}
             message={
               isControllerUnreachable(query.error)
                 ? t('GatewayControllerSitePicker.unreachable')

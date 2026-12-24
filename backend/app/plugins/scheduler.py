@@ -123,6 +123,9 @@ DISABLED_SETTING_PREFIX = "__schedule_disabled__"
 RUN_LEASE_SECONDS = 60.0
 RUN_LEASE_RENEW_SECONDS = 20.0
 
+#: Why a run ended whose plugin was stopped under it.
+_PLUGIN_STOPPED = "the plugin was turned off, updated or removed during the run"
+
 # Renew the lease if it is this run's; take it again if it lapsed and nobody took it
 # (a Valkey restart); answer 0 if another run holds it.
 _LEASE_RENEW_LUA = """
@@ -200,7 +203,8 @@ class PluginScheduler:
         # attempt must not increment the count of scheduled methods that ran.
         self._blocked: dict[tuple[str, UUID, str], dict[str, Any]] = {}
         self._redis_retry_at = 0.0
-        self._inflight: set[asyncio.Task[None]] = set()
+        #: Each run under way, with the plugin runtime it runs on.
+        self._inflight: dict[asyncio.Task[None], object] = {}
 
     # ── lifecycle ────────────────────────────────────────────────────────
 
@@ -227,6 +231,16 @@ class PluginScheduler:
                 for t in pending:
                     t.cancel()
         logger.info("Plugin scheduler stopped")
+
+    def cancel_runs_of(self, runtime: object) -> None:
+        """Stop the runs of a plugin runtime that is being stopped (the plugin is turned
+        off, updated or removed).
+
+        Left alone, such a run went on without the context its runtime loses: it broke in
+        the middle, and the plugin was blamed for it (E930)."""
+        for task, owner in self._inflight.items():
+            if owner is runtime:
+                task.cancel(_PLUGIN_STOPPED)
 
     # ── observability ────────────────────────────────────────────────────
 
@@ -325,12 +339,16 @@ class PluginScheduler:
                 lease = await self._take_lease(key)
                 if lease is None:
                     continue
+                if plugin_loader.get_active().get((plugin_id, org_id)) is not runtime:
+                    # Stopped while the slot and the lease were taken.
+                    await self._release_lease(key, lease)
+                    continue
                 task = asyncio.create_task(
                     self._run(runtime, key, sched, lease=lease),
                     name=f"plugin-schedule:{plugin_id}:{sched.name}",
                 )
-                self._inflight.add(task)
-                task.add_done_callback(self._inflight.discard)
+                self._inflight[task] = runtime
+                task.add_done_callback(lambda done: self._inflight.pop(done, None))
         for identity in set(self._blocked) - active_keys:
             self._unblock(_Key(*identity))
 
@@ -505,6 +523,7 @@ class PluginScheduler:
         monotonic_start = time.monotonic()
         status = "ok"
         error: str | None = None
+        limits: list[asyncio.Timeout] = []
         try:
             method = getattr(runtime, sched.method, None)
             if not callable(method):
@@ -525,7 +544,9 @@ class PluginScheduler:
                     return
 
                 async def _guarded() -> None:
-                    async with supervisor.guard(key.plugin_id, "schedule", timeout=timeout):
+                    guard = supervisor.guard(key.plugin_id, "schedule", timeout=timeout)
+                    async with guard as limit:
+                        limits.append(limit)
                         await method()
 
                 # The lease is watched outside the supervisor's guard: losing it is
@@ -540,17 +561,18 @@ class PluginScheduler:
         except PluginQuarantined:
             status = "quarantined"
             error = "plugin is quarantined"
-        except TimeoutError:
-            status = "timeout"
-            error = f"exceeded {min(float(sched.interval_seconds), MAX_RUN_SECONDS):.0f}s"
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             status = "cancelled"
-            error = "shutdown"
+            error = _PLUGIN_STOPPED if _PLUGIN_STOPPED in exc.args else "shutdown"
             raise
         except Exception as exc:
-            status = "error"
-            error = f"{type(exc).__name__}: {exception_text(exc)}"
-            logger.exception("Plugin %s schedule %s failed", key.plugin_id, sched.name)
+            if isinstance(exc, TimeoutError) and any(limit.expired() for limit in limits):
+                status = "timeout"
+                error = f"exceeded {min(float(sched.interval_seconds), MAX_RUN_SECONDS):.0f}s"
+            else:  # a TimeoutError of its own, of a request it made, too (E1026)
+                status = "error"
+                error = f"{type(exc).__name__}: {exception_text(exc)}"
+                logger.exception("Plugin %s schedule %s failed", key.plugin_id, sched.name)
         finally:
             self._running.discard(key.tuple())
             if lease is not None:
@@ -612,7 +634,7 @@ class PluginScheduler:
     async def _record(self, key: _Key, run: ScheduleRun) -> None:
         stat = self._stats.setdefault(key.tuple(), ScheduleStats())
         stat.runs += 1
-        if run.status != "ok":
+        if run.status not in ("ok", "cancelled"):
             stat.failures += 1
         stat.last = run
 

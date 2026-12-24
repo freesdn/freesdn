@@ -25,6 +25,7 @@ import {
 } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { makeUser, renderWithProviders } from '@/test-utils';
+import { applyPermission } from '@/lib/applyPermission';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -248,7 +249,10 @@ describe('PendingChangesDrawer', () => {
     expect(screen.getByText(/recently applied/i)).toBeInTheDocument();
   });
 
-  it('shows the read-only banner on a refused apply, and where the mode is switched', async () => {
+  // Settings opens for who may read them: an operator with the right to apply got a link to a page that refuses them.
+  it.each([[['*'], 1], [[applyPermission('mikrotik.firewall.filter_rule')], 0]])('shows the read-only banner on a refused apply, and to %j %s link to the switch', async (permissions, links) => {
+    const before = useAuthStore.getState();
+    useAuthStore.setState({ user: makeUser({ role: 'operator', is_superuser: false, is_org_admin: false, permissions }) });
     const user = userEvent.setup();
     mockList.mockResolvedValue([
       makeChange({
@@ -300,9 +304,10 @@ describe('PendingChangesDrawer', () => {
     expect(within(banner!).getByText('Read-only mode is on: device writes are refused.')).toBeInTheDocument();
     // The mode is a switch in Settings, and the environment overrides it. The banner told the operator to set
     // variables on the API server, one of which no longer does anything.
-    expect(within(banner!).getByRole('link', { name: /settings/i })).toHaveAttribute('href', '/settings/access');
+    expect(within(banner!).queryAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(Array(links).fill('/settings/access'));
     expect(banner).toHaveTextContent(/ADAPTER_READ_ONLY=true in the server environment always wins/);
     expect(banner).not.toHaveTextContent(/OMADA_READ_ONLY/);
+    useAuthStore.setState(before);
   });
 
   it('bulk apply confirmation requires typed APPLY ALL', async () => {
@@ -791,4 +796,32 @@ it('lets an account apply and discard only what its permissions cover', async ()
   } finally {
     useAuthStore.setState({ user: before });
   }
+});
+
+describe('a note the server adds to a change it made', () => {
+  const note = 'FreeSDN could not look at the rule afterwards: check on the router that src-address is cleared';
+  const done = (id: string, applied_response: Record<string, unknown>) =>
+    makeChange({ id, operation: 'update', status: 'applied', applied_at: new Date().toISOString(), applied_response });
+
+  it.each([['Apply', 1], ['Apply all', 2]])('stays in view on the change after "%s"', async (_name, count) => {
+    const user = userEvent.setup();
+    const waiting = ['one', 'two'].slice(0, count).map((id) => makeChange({ id, operation: 'update' }));
+    mockList.mockResolvedValueOnce(waiting);
+    // The other answer has no note: "success" is the device's own word for it.
+    mockList.mockResolvedValue([done('one', { data: {}, message: note }), done('two', { success: true, data: {}, message: 'Rule updated' })].slice(0, count));
+    mockApply.mockImplementation((id: string) => Promise.resolve(ok(id === 'one' ? done(id, { data: {}, message: note }) : done(id, { success: true, data: {}, message: 'Rule updated' }))));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    if (count === 1) {
+      await user.click(await screen.findByRole('button', { name: /apply mikrotik\.firewall/i }));
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^apply$/i }));
+    } else {
+      await user.click(await screen.findByRole('button', { name: /^apply all$/i }));
+      const dialog = await screen.findByRole('alertdialog');
+      await user.type(within(dialog).getByPlaceholderText('APPLY ALL'), 'APPLY ALL');
+      await user.click(within(dialog).getByRole('button', { name: 'Apply 2' }));
+    }
+    const notes = await screen.findAllByRole('note');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toHaveTextContent(note);
+  });
 });

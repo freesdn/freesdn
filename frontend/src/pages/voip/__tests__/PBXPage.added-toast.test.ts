@@ -19,5 +19,5 @@ it('the add toast says the PBX is added and not yet connected, in every language
 });
 
 it('the toast follows a create that only saves the record', () => {
-  expect(pbxPage).toMatch(/mutationFn: \(data: any\) => voipApi\.createPBX\(data\),[\s\S]{0,300}PBXPage\.toasts\.added\.description/);
+  expect(pbxPage).toMatch(/mutationFn: \(data: any\) => [^\n]*voipApi\.createPBX\(data, confirmed\)\),[\s\S]{0,340}PBXPage\.toasts\.added\.description/);
 });

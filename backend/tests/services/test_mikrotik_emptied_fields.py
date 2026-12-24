@@ -21,7 +21,13 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from app.services.adapter_mikrotik_clears import NO_CLEAR_FEATURES, clearable, emptied_fields
+from app.services.adapter_mikrotik_clears import (
+    NO_CLEAR_FEATURES,
+    clearable,
+    emptied_fields,
+    refuse_odd_names,
+    refuse_other_ports,
+)
 from app.services.adapter_mikrotik_dhcp import GatewayMikrotikDHCPService
 from app.services.adapter_mikrotik_dns import GatewayMikrotikDNSService
 from app.services.adapter_mikrotik_hotspot import GatewayMikrotikHotspotService
@@ -111,6 +117,72 @@ def test_emptied_fields_leaves_out_what_the_router_clears() -> None:
     )
     # An empty protocol list switches discovery off.
     assert emptied_fields("mikrotik.system.neighbor.settings", {"protocol": ""}) == []
+
+
+@pytest.mark.parametrize("name", ["!ttl", "!!ttl", "! ttl", "ttl ", "t tl", "ttl\t"])
+@pytest.mark.parametrize(
+    "feature", ["mikrotik.dns.static", "mikrotik.ppp.secret", "mikrotik.system.identity"]
+)
+def test_a_key_that_is_no_property_s_name_is_refused(feature: str, name: str) -> None:
+    """E753: for every MikroTik feature, whatever the key's value and the change's kind."""
+    with pytest.raises(HTTPException) as refused:
+        refuse_odd_names(feature, {"comment": "x", name: "1h"}, staged=False)
+    assert refused.value.status_code == 400
+    assert repr(name) in refused.value.detail and "nothing was written" in refused.value.detail
+
+
+@pytest.mark.parametrize("name", ["numbers", "Numbers", ".id", ".proplist", ".query"])
+@pytest.mark.parametrize("staged", [True, False])
+def test_a_key_that_names_rows_is_refused(name: str, staged: bool) -> None:
+    """E844: RouterOS changed the row ``numbers`` names, not the one the change is for."""
+    with pytest.raises(HTTPException) as refused:
+        refuse_odd_names("mikrotik.ppp.secret", {"comment": "x", name: "*4"}, staged=staged)
+    assert refused.value.status_code == 400
+    assert f"{name!r} is no property" in refused.value.detail
+    assert ("nothing was staged" if staged else "nothing was written") in refused.value.detail
+
+
+def test_a_plain_name_and_another_vendor_s_key_are_left_alone() -> None:
+    # A value may start with "!" (not that list) and hold a space.
+    refuse_odd_names(
+        "mikrotik.firewall.filter_rule",
+        {"src-address-list": "!mgmt", "comment": "a b", "dst-port": "", "_opened": {".id": "*1"}},
+        staged=True,
+    )
+    refuse_odd_names("openwrt.uci.set", {"a b": "1", "!x": "", ".id": "x"}, staged=True)
+
+
+INTERFACE, PEER = "mikrotik.vpn.wireguard.interface", "mikrotik.vpn.wireguard.peer"
+
+
+@pytest.mark.parametrize("value", ["1", 51820, "65535", "", None])
+@pytest.mark.parametrize(("feature", "name"), [(INTERFACE, "listen-port"), (PEER, "endpoint-port")])
+def test_a_port_the_router_takes_as_sent_is_left_alone(feature: str, name: str, value: Any) -> None:
+    """E870: an empty value too, which is the router's to answer."""
+    refuse_other_ports(feature, {name: value}, staged=True)
+    refuse_other_ports(feature, {"comment": "x"}, staged=True)
+
+
+def test_a_peer_without_an_endpoint_port_has_port_0() -> None:
+    """E870: RouterOS stores it as sent, and takes no empty value for it."""
+    refuse_other_ports(PEER, {"endpoint-port": "0"}, staged=True)
+    refuse_other_ports(PEER, {"endpoint-port": 0}, staged=False)
+
+
+@pytest.mark.parametrize("value", ["65536", "99999", "4294967295", "-1", "abc", "1-2", "+80", True])
+@pytest.mark.parametrize(("feature", "name"), [(INTERFACE, "listen-port"), (PEER, "endpoint-port")])
+def test_a_wireguard_port_that_is_none_is_refused(feature: str, name: str, value: Any) -> None:
+    """E870."""
+    with pytest.raises(HTTPException) as refused:
+        refuse_other_ports(feature, {name: value}, staged=True)
+    assert refused.value.status_code == 400
+    assert name in refused.value.detail and repr(str(value)) in refused.value.detail
+
+
+def test_the_ports_of_other_menus_are_the_routers_to_refuse() -> None:
+    """E870: it does, and takes lists and ranges there."""
+    refuse_other_ports("mikrotik.firewall.filter_rule", {"dst-port": "80,99999"}, staged=True)
+    refuse_other_ports("openwrt.uci.set", {"listen-port": "99999"}, staged=True)
 
 
 def _stage(cls: type[Any], feature: str, payload: dict[str, Any]) -> Any:

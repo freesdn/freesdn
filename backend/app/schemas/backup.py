@@ -252,6 +252,8 @@ class StorageTypeField(BaseSchema):
     required: bool = False
     default: str | None = None
     placeholder: str | None = None
+    # For a field of the type "controller": the only kind of controller it takes.
+    controller_type: str | None = None
 
 
 class StorageTypeInfo(BaseSchema):

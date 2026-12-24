@@ -6,7 +6,7 @@
  */
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it } from 'vitest';
-import { renderWithProviders } from '@/test-utils';
+import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 import CamerasPage from '../CamerasPage';
 import { templateToRecordingSchedule } from '../recordingTemplates';
 import { settle, signIn, Status, stubApi } from './camerasApiStub';
@@ -54,8 +54,8 @@ it('the dialog for a new template says what it will record, and that is what is 
   }));
 });
 
-async function selectBothAndApply(template: string) {
-  renderWithProviders(<CamerasPage />, { initialPath: '/cameras', routePath: '/cameras' });
+async function selectBothAndApply(template: string, queryClient = makeTestQueryClient()) {
+  renderWithProviders(<CamerasPage />, { initialPath: '/cameras', routePath: '/cameras', queryClient });
   await screen.findAllByText('Front door');
   fireEvent.click(screen.getByRole('button', { name: 'Select' }));
   for (const c of cameras) fireEvent.click(await screen.findByRole('checkbox', { name: new RegExp(c.name) }));
@@ -80,6 +80,19 @@ it('asks before it replaces the schedules, and says what they become', async () 
   await waitFor(() => expect(puts().map((p) => p.url).sort()).toEqual(cameras.map((c) => `/cameras/${c.id}/recording-schedule`)));
   expect(puts()[0].body).toMatchObject({ enabled: true, days: [1, 2, 3, 4, 5].map((id) => ({ id, time_blocks: [{ begin_time: '07:00', end_time: '19:00', record_type: 'motion' }] })) });
   expect((await screen.findAllByText('Schedule applied to 2 cameras')).length).toBeGreaterThan(0);
+});
+
+it('lets go of the schedules the cameras had: their own form showed them, and a save there brought them back', async () => {
+  const queryClient = makeTestQueryClient();
+  // As in the app, where a form that was closed keeps what it read for a while.
+  queryClient.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+  const keys = cameras.map((c) => ['cameras', c.id, 'recording-schedule']);
+  keys.forEach((key) => queryClient.setQueryData(key, { data: { enabled: false, days: [] } }));
+  await selectBothAndApply('Office', queryClient);
+  const read = () => keys.map((key) => queryClient.getQueryState(key)?.isInvalidated);
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Replace schedules' }));
+  await screen.findAllByText('Schedule applied to 2 cameras');
+  expect(read()).toEqual([true, true]);
 });
 
 it('says how many failed, and why', async () => {

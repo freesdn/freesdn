@@ -19,6 +19,7 @@ import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, Server } from 'lucide-react';
 import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { InlineErrorBanner, StaleReadBanner } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/layout';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -40,7 +41,7 @@ import { UniFiWlanGroupsTab } from './unifi-tabs/UniFiWlanGroupsTab';
 import { UniFiRadiusTab } from './unifi-tabs/UniFiRadiusTab';
 import { UniFiHotspotTab } from './unifi-tabs/UniFiHotspotTab';
 import { api } from '@/lib/api/client';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 
 interface ControllerSummary {
   id: string;
@@ -82,12 +83,13 @@ export function UniFiControllerPage() {
       </div>
     );
   }
-  if (controllerQuery.isError || !controllerQuery.data) {
+  // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
+  if (!controllerQuery.data || isNotFoundError(controllerQuery.error)) {
     return (
-      <div className="p-8 text-destructive">
+      <InlineErrorBanner onRetry={() => void controllerQuery.refetch()}>
         {t('UniFiControllerPage.errors.loadFailed')}{' '}
         {getApiErrorMessage(controllerQuery.error, t('UniFiControllerPage.errors.unknown'))}
-      </div>
+      </InlineErrorBanner>
     );
   }
 
@@ -141,6 +143,7 @@ export function UniFiControllerPage() {
           </div>
         }
       />
+      <StaleReadBanner show={controllerQuery.isError} updatedAt={controllerQuery.dataUpdatedAt} onRetry={() => void controllerQuery.refetch()} />
 
       <ViewOnlyNote show={!mayWrite} />
 

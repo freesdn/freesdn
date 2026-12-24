@@ -225,13 +225,14 @@ class NormalizedInterface(BaseModel):
     is_lan: bool = False
     vlan_id: int | None = None
     parent_interface: str | None = None
-    bytes_received: int = 0
-    bytes_sent: int = 0
-    packets_received: int = 0
-    packets_sent: int = 0
-    errors_in: int = 0
-    errors_out: int = 0
-    collisions: int = 0
+    # None: the firewall does not say.
+    bytes_received: int | None = None
+    bytes_sent: int | None = None
+    packets_received: int | None = None
+    packets_sent: int | None = None
+    errors_in: int | None = None
+    errors_out: int | None = None
+    collisions: int | None = None
     speed_mbps: int | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
 

@@ -52,7 +52,7 @@ beforeEach(() => {
     data: {
       items: [
         { id: 'd-1', name: 'Lobby switch', lifecycle_state: 'managed' },
-        { id: 'd-2', name: 'Found printer', lifecycle_state: 'discovered' },
+        { id: 'd-2', name: 'Found printer', lifecycle_state: 'discovered', status: 'adopting' },
       ],
       total: 2,
     },

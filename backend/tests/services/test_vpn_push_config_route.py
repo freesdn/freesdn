@@ -162,14 +162,17 @@ def _gateway(
     return device
 
 
+@pytest.mark.parametrize("far", ["198.51.100.2", "2001:db8::7", "[2001:db8::7]"])
 async def test_generated_keys_reach_opnsense_as_a_working_pair(
-    service: Any, monkeypatch: pytest.MonkeyPatch
+    service: Any, monkeypatch: pytest.MonkeyPatch, far: str
 ) -> None:
+    """E884: an IPv6 endpoint without brackets went out as 2001:db8::7:51821, another address
+    and no port."""
     summary = await service.generate_s2s_wireguard_config(
         tunnel_id=service.tunnel.id,
         org_id=service.tunnel.organization_id,
         site_a_endpoint="198.51.100.1",
-        site_b_endpoint="198.51.100.2",
+        site_b_endpoint=far,
     )
     assert is_encrypted(service.tunnel.config_a["private_key"])  # stored encrypted
     adapter, api = _opnsense()
@@ -188,7 +191,7 @@ async def test_generated_keys_reach_opnsense_as_a_working_pair(
     assert wireguard_public_key(server["privkey"]) == summary["site_a"]["public_key"]
     assert server["pubkey"] == service.tunnel.config_b["peer_public_key"]
     assert peer["pubkey"] == summary["site_b"]["public_key"]
-    assert (peer["serveraddress"], peer["serverport"]) == ("198.51.100.2", "51821")
+    assert (peer["serveraddress"], peer["serverport"]) == (far.strip("[]"), "51821")
     assert server["port"] == "51820" and peer["servers"] == "s-1"
     assert peer["tunneladdress"] == "10.20.0.0/24"
     # The ledger row keeps the stored (encrypted) config, never the decrypted key.

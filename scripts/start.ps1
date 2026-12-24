@@ -3,9 +3,10 @@
   FreeSDN Self-Healing Start (Windows)
 .DESCRIPTION
   Convenience wrapper for the self-healing orchestrator.
-  Detects port conflicts, auto-resolves, starts stack, monitors health.
+  Starts the stack and waits until it is healthy.
 .EXAMPLE
-  .\scripts\start.ps1              # Start with self-healing
+  .\scripts\start.ps1              # Start the stack
+  .\scripts\start.ps1 -Tier pro    # The same, where there is more than one .env.<tier>
   .\scripts\start.ps1 -Check       # Health check only
   .\scripts\start.ps1 -Stop        # Stop stack
   .\scripts\start.ps1 -Restart     # Full restart
@@ -14,6 +15,7 @@
 #>
 
 param(
+    [ValidateSet("lite", "pro", "max")][string]$Tier,
     [switch]$Check,
     [switch]$Stop,
     [switch]$Restart,
@@ -44,11 +46,14 @@ if (-not $python) {
 
 # Build args
 $args = @("scripts/selfheal.py")
+if ($Tier)    { $args += @("--tier", $Tier) }
 if ($Check)   { $args += "--check" }
 if ($Stop)    { $args += "--stop" }
 if ($Restart) { $args += "--restart" }
 if ($Status)  { $args += "--status" }
 if ($Monitor) { $args += "--monitor" }
+# Without an action selfheal.py only shows the status; this script starts.
+if (-not ($Check -or $Stop -or $Restart -or $Status -or $Monitor)) { $args += "--up" }
 
 # Run
 & $python @args

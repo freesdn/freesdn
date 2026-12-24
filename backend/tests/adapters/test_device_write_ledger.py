@@ -6,6 +6,7 @@ count instead of the adapter's word for what the device took."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -78,6 +79,8 @@ async def test_each_answer_is_counted_once() -> None:
         pytest.param(TypeError("unparsable reply"), "lost", id="reply not understood"),
         pytest.param(KeyError("result"), "lost", id="reply without a field"),
         pytest.param(httpx.ReadTimeout("no answer"), "lost", id="answer lost"),
+        # E708: counted as nothing, so the change said that it had sent none.
+        pytest.param(asyncio.CancelledError(), "lost", id="stopped while the device had it"),
         pytest.param(
             AdapterConnectionError("breaker open"), "refused", id="checked before sending"
         ),
@@ -1086,6 +1089,97 @@ async def test_a_read_that_failed_before_any_write_leaves_nothing_unknown() -> N
     assert not outcome_is_unknown(after_a_refusal.value)
     assert outcome_is_unknown(after_a_write.value)
     assert outcome_is_unknown(outside.value)
+
+
+def _mikrotik(monkeypatch, answer) -> Any:
+    import app.adapters.mikrotik.client as ros_client
+
+    monkeypatch.setattr(ros_client, "_is_adapter_read_only", lambda: False)
+    client = ros_client.MikroTikClient("192.0.2.1", "u", "p")
+    client._client = httpx.AsyncClient(
+        base_url=client.base_url, transport=httpx.MockTransport(answer)
+    )
+    return client
+
+
+@pytest.mark.parametrize(
+    ("made", "method", "path", "write", "done"),
+    [
+        (
+            _opnsense,
+            "GET",
+            "/api/core/backup/backups/this",
+            "/api/firewall/filter/addRule",
+            {"result": "saved", "uuid": "u1"},
+        ),
+        (
+            _opnsense,
+            "POST",
+            "/api/firewall/filter/searchRule",
+            "/api/firewall/filter/apply",
+            {"status": "OK\n\n"},
+        ),
+        # Asks the mirror for news: not a read, for all that its name says.
+        (
+            _opnsense,
+            "GET",
+            "/api/firewall/alias/getItem",
+            "/api/core/firmware/check",
+            {"status": "ok", "msg_uuid": "u1"},
+        ),
+        (
+            _pfsense,
+            "GET",
+            "/firewall/rules",
+            "/firewall/apply",
+            {"status": "ok", "code": 200, "data": {}},
+        ),
+        (_mikrotik, "GET", "/ip/address", "/ip/address/set", []),
+        (_mikrotik, "POST", "/ip/route/print", "/ip/route/remove", []),
+    ],
+)
+async def test_a_firewall_s_read_that_was_lost_before_any_write_leaves_nothing_unknown(
+    monkeypatch, made: Any, method: str, path: str, write: str, done: Any
+) -> None:
+    """E1148: OPNsense, pfSense and MikroTik did not mark their reads, so a change whose
+    first read was lost was recorded as one that the device may have taken. It still is
+    once a write was taken or lost, also a write that is sent as a read is."""
+    from app.services.adapter_staging import outcome_is_unknown
+
+    answers: list[httpx.Response] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(write) and answers:
+            return answers.pop()
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    client = made(monkeypatch, answer)
+
+    async def read() -> bool:
+        """Whether the lost read leaves the change unknown."""
+        with pytest.raises(AdapterError) as lost:
+            await client._request(method, path)
+        return outcome_is_unknown(lost.value)
+
+    async def wrote() -> None:
+        await client._request("POST", write, {"x": "1"}, force=True)
+
+    assert await read(), "outside a staged apply nobody knows what was sent before"
+    with counting_device_writes() as ledger:
+        assert not await read()
+        answers.append(httpx.Response(400, json={"error": 400, "message": "no"}))
+        with pytest.raises(AdapterError):
+            await wrote()
+        assert not await read(), "the device took nothing"
+        answers.append(httpx.Response(200, json=done))
+        await wrote()
+        assert await read()
+    assert (ledger.accepted, ledger.refused, ledger.lost) == (1, 1, 0)
+    with counting_device_writes() as ledger:
+        with pytest.raises(AdapterError) as sent:
+            await wrote()
+        assert outcome_is_unknown(sent.value) and await read()
+    assert (ledger.accepted, ledger.refused, ledger.lost) == (0, 0, 1)
 
 
 async def test_a_read_failing_inside_a_counted_write_is_the_writes() -> None:

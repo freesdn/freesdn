@@ -17,6 +17,7 @@ and looks again. Real PostgreSQL (``db_session``); no device.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,6 +37,7 @@ from app.adapters.exceptions import AdapterConfirmationRequiredError, AdapterErr
 from app.adapters.opnsense import client as client_module
 from app.adapters.opnsense.adapter import OPNsenseAdapter
 from app.adapters.opnsense.client import (
+    ConfigHistoryEntry,
     ConfigRestorePoint,
     FirewallLockoutReverted,
     FirewallRestoreFailed,
@@ -45,6 +47,7 @@ from app.adapters.opnsense.client import (
 )
 from app.core.config import settings
 from app.core.crypto import encrypt_dict
+from app.models.alert_rules import Alert
 from app.models.core import Controller, Organization, Site
 from app.models.staging import AdapterPendingChange
 from app.modules.firewall import gateway_api, gateway_service
@@ -81,15 +84,21 @@ class _Box:
         self.running: list[str] = []
         self.history: dict[str, list[str]] = {}
         self.readable = True
+        self.refusal = 403  # what it answers for a history that is not readable
         self.timer = False  # up to 26.1: OPNsense's own timer puts the rules back
         self.restore_points: list[str | None] = []
         self.saved_at = 1796474000.0
         self.made: dict[str, tuple[str, str]] = {}  # an entry's user and description
-        self.clock: dict[str, str] = {}  # what it says about its time and last start
+        # What it says about its time and last start; None: this API key may not read it.
+        self.clock: dict[str, str] | None = {}
         self.running_ids: set[str] = set()
         self.dnsmasq = True
         self.items: set[str] = set()  # the ids of the rules it holds
         self.reloads: list[str] = []  # other services' changes that reload the rules
+        self.aliases: list[dict[str, Any]] = []  # the saved ones, as its search lists them
+        # The addresses pf has in each table now; None: this API key may not read it.
+        self.tables: dict[str, list[str] | None] = {}
+        self.answers = True  # whether it says what became of a load
         self._keep("(root)", "Factory defaults")
 
     def _keep(self, by: str = FREESDN, said: str = RULE_SAVE) -> None:
@@ -111,25 +120,27 @@ class _Box:
     async def entries(self) -> list[Any]:
         """The history as OPNsense lists it, newest first."""
         await self.history_ids()
-        return [
-            SimpleNamespace(
-                backup_id=entry,
-                username=self.made[entry][0],
-                description=self.made[entry][1],
-                saved_at=float(entry.split("-")[1].split(".")[0]),
-            )
-            for entry in reversed(self.history)
-        ]
+        return [ConfigHistoryEntry(entry, *self.made[entry]) for entry in reversed(self.history)]
 
     async def history_ids(self) -> set[str]:
         if not self.readable:
-            raise OPNsenseAPIError("OPNsense API 403", status_code=403)
+            raise OPNsenseAPIError(f"OPNsense API {self.refusal}", status_code=self.refusal)
         return set(self.history)
 
     async def restore_point(self) -> ConfigRestorePoint | None:
-        if not self.readable:
-            raise OPNsenseAPIError("OPNsense API 403", status_code=403)
+        await self.history_ids()
         return ConfigRestorePoint.from_backup_id(self.newest)
+
+    async def system_time(self) -> dict[str, str]:
+        if self.clock is None:
+            raise OPNsenseAPIError("OPNsense API 403", status_code=403)
+        return self.clock
+
+    def tells_its_time(self, now: datetime | None = None) -> None:
+        """What it says about its time (``now`` by its own clock) and its last save."""
+        times = {"datetime": now or datetime.now(UTC)}
+        times["config"] = datetime.fromtimestamp(self.saved_at, UTC)
+        self.clock = {what: f"{at:%a %b %d %H:%M:%S} UTC {at:%Y}" for what, at in times.items()}
 
     async def add(self, body: dict[str, Any], **_kw: Any) -> dict[str, Any]:
         self.save(str(body.get("description") or body.get("descr") or body))
@@ -150,10 +161,18 @@ class _Box:
         if restore_to is None and not self.timer:
             raise FirewallSavepointError("The change is saved but not active")
         self.running = list(self.saved)
+        if not self.answers:
+            raise client_module.FirewallLoadUnclear("It did not say.", adapter_id="opnsense")
         if CUTS_OFF not in self.running:
             return {"status": "ok"}
         guarded = restore_to and (restore_to.saved_since or getattr(restore_to, "own_guard", False))
-        if restore_to is None or (self.timer and not guarded):
+        if restore_to is None or getattr(restore_to, "by_hand", False):
+            # Up to 26.1 too: a savepoint's revision names no entry the timer could restore.
+            raise FirewallRestoreFailed(
+                f"Restore {restore_to.backup_id if restore_to else ''} by hand.",
+                adapter_id="opnsense",
+            )
+        if self.timer and not guarded:
             raise FirewallRollbackPending("The rules come back.", adapter_id="opnsense")
         self.running = list(self.history[restore_to.backup_id])
         if CUTS_OFF in self.running:
@@ -180,12 +199,21 @@ class _Box:
         self.running = list(self.saved)
         return {"status": "ok"}
 
+    def _table(self, name: str) -> list[str]:
+        held = self.tables.get(name, [])
+        if held is None:
+            raise OPNsenseAPIError("OPNsense API 403", status_code=403)
+        return held
+
     def client(self) -> MagicMock:
         api = MagicMock()
         api.config_history_ids = AsyncMock(side_effect=self.history_ids)
         api.config_history = AsyncMock(side_effect=self.entries)
-        api.get_system_time = AsyncMock(side_effect=lambda: self.clock)
+        api.get_system_time = AsyncMock(side_effect=self.system_time)
         api.running_rule_ids = AsyncMock(side_effect=lambda: self.running_ids)
+        api.has_rollback_timer = AsyncMock(side_effect=lambda: self.timer)
+        api.each_load_fills_the_tables = AsyncMock(return_value=False)
+        api.alias_entries = AsyncMock(side_effect=self._table)
         api.dhcp_servers_26 = AsyncMock(
             side_effect=lambda: {"kea_on": not self.dnsmasq, "dnsmasq_on": self.dnsmasq}
         )
@@ -215,7 +243,7 @@ class _Box:
             "add_alias",
         ):
             setattr(api, name, AsyncMock(side_effect=self.add))
-        api.get_aliases = AsyncMock(return_value={"rows": []})
+        api.get_aliases = AsyncMock(side_effect=lambda *_a: {"rows": self.aliases})
         api.get_firewall_rule = AsyncMock(
             side_effect=lambda uuid: {"rule": {"enabled": "1"}} if uuid in self.items else []
         )
@@ -336,8 +364,11 @@ async def _ledger(f: Any) -> dict[UUID, AdapterPendingChange]:
     return {row.id: row for row in found.scalars()}
 
 
-async def _apply(f: Any, service: Any, feature: str, target: str | None = None) -> Any:
-    """A staged load or action of ``service``, as the operator applies it."""
+async def _apply(
+    f: Any, service: Any, feature: str, target: str | None = None, *, agreed: bool | None = None
+) -> Any:
+    """A staged load or action of ``service``, as the operator applies it. ``agreed``: under
+    Pending changes, where it can ask first, and whether the operator said yes to that."""
     service._resolve_controller_or_gateway = AsyncMock()
     service._get_client = AsyncMock(return_value=f.box.client())
     change = SimpleNamespace(
@@ -347,7 +378,10 @@ async def _apply(f: Any, service: Any, feature: str, target: str | None = None) 
         target_id=target,
         controller_id=f.id,
         organization_id=f.org.id,
+        status="pending",
     )
+    if agreed is not None:
+        await service.ask_first(change, agreed)
     return await service.build_applier(change)(change)
 
 
@@ -467,9 +501,9 @@ async def test_a_page_rule_that_starts_a_resolved_alias_again_says_so(gw) -> Non
 
 
 async def test_no_alias_is_written_when_the_way_back_is_unknown(gw) -> None:
-    """E208: as for a rule (below); with nothing waiting the alias is loaded as before."""
+    """E208: as for a rule (below); with nothing waiting the page asks (E802)."""
     gw.box.readable = False
-    await gw.svc.create_live_alias(gw.id, gw.org.id, _alias("page"))
+    await gw.svc.create_live_alias(gw.id, gw.org.id, _alias("page"), confirm_cut_off=True)
     assert gw.box.running == ["page"]
     await _staged(gw, "staged", minutes_ago=-1)
 
@@ -549,14 +583,96 @@ async def test_an_unreadable_history_refuses_only_with_staged_changes_waiting(gw
     assert gw.box.saved == ["page", "a staged pipe", "page 2"]
 
 
-async def test_a_staged_change_without_an_entry_keeps_the_newest(gw) -> None:
-    """E208: a staged load refuses such a change for good on 26.7, so a refusal here would
-    leave no way to load it; the newest entry is put back, as before."""
-    gw.box.save("staged")
-    await _row(gw, RULE, 5)
-    newest = gw.box.newest
-    await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
-    assert gw.box.restore_points == [newest]
+NAT = {"interface": "wan", "description": "page"}
+# Every change of the gateway pages that loads the rules at once, but for the port forwards,
+# which no version loads without a way back.
+WITHOUT_A_WAY_BACK: list[tuple[str, tuple[Any, ...]]] = [
+    ("push_firewall_rule", (_rule("page"),)),
+    ("update_live_firewall_rule", (RULE_IDS[0], _rule("page"))),
+    ("toggle_live_firewall_rule", (RULE_IDS[0],)),
+    ("delete_vendor_rule", (RULE_IDS[0],)),
+    ("bulk_rule_operation", ("disable", RULE_IDS)),
+    ("create_live_source_nat_rule", (NAT,)),
+    ("update_live_source_nat_rule", (RULE_IDS[0], NAT)),
+    ("delete_live_source_nat_rule", (RULE_IDS[0],)),
+    ("create_live_alias", (_alias("page"),)),
+    ("update_live_alias", (RULE_IDS[0], _alias("page"))),
+    ("delete_live_alias", (RULE_IDS[0],)),
+]
+
+
+@pytest.mark.parametrize("version", ["26.1", "26.7", "not-said"])
+@pytest.mark.parametrize(("method", "args"), WITHOUT_A_WAY_BACK)
+async def test_a_page_change_nothing_could_put_back_is_asked_about(
+    gw, method: str, args: tuple[Any, ...], version: str
+) -> None:
+    """E802: with an API key that may not read the configuration history a change on the page
+    was loaded with nothing to put back, and nobody was asked: an alias on every version, a
+    rule or source NAT rule up to 26.1. 26.7 saves such a rule and does not load it."""
+    gw.box.readable = False
+    gw.box.timer = {"26.1": True, "26.7": False, "not-said": None}[version]
+    change = getattr(gw.svc, method)
+    if version == "26.7" and not method.endswith("_alias"):
+        # Not asked, as nothing of it is loaded.
+        with contextlib.suppress(AdapterError):
+            await change(gw.id, gw.org.id, *args)
+        assert gw.box.running == []
+        return
+
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
+        await change(gw.id, gw.org.id, *args)
+
+    said = str(asked.value)
+    assert 'its API key needs the OPNsense right "Diagnostics: Configuration History"' in said
+    assert "nothing puts the firewall back if this change cuts FreeSDN off" in said
+    assert "With that right FreeSDN has a way back and does not ask this" in said
+    assert "Nothing was written" in said
+    assert gw.box.saved == [] == gw.box.restore_points
+
+
+@pytest.mark.parametrize("cuts_off", [False, True])
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("push_firewall_rule", (_rule("page"),)),
+        ("bulk_rule_operation", ("disable", RULE_IDS)),
+        ("create_live_source_nat_rule", (NAT,)),
+        ("create_live_alias", (_alias("page"),)),
+    ],
+)
+async def test_with_a_yes_freesdn_looks_and_records_a_lockout(
+    gw, method: str, args: tuple[Any, ...], cuts_off: bool
+) -> None:
+    """E802: after a load that cut FreeSDN off with nothing to put back, no record and no
+    alert said so; an alias change on the page counted as done. A bulk change asks once."""
+    gw.box.readable, gw.box.timer = False, True
+    if cuts_off:
+        gw.box.save(CUTS_OFF, by=ADMIN)  # somebody's, saved and not applied
+    change = getattr(gw.svc, method)
+
+    if cuts_off and method != "bulk_rule_operation":
+        with pytest.raises(AdapterError, match="by hand"):
+            await change(gw.id, gw.org.id, *args, confirm_cut_off=True)
+    else:
+        out = await change(gw.id, gw.org.id, *args, confirm_cut_off=True)
+        if method == "bulk_rule_operation":
+            assert (out["succeeded"], out["applied"]) == ((0, False) if cuts_off else (2, True))
+
+    assert gw.box.running == gw.box.saved
+    (row,) = (await _ledger(gw)).values()
+    assert row.payload["confirm_cut_off"] is True
+    alerts = list((await gw.db.execute(select(Alert))).scalars())
+    assert [alert.severity for alert in alerts] == (["critical"] if cuts_off else [])
+    assert ("cut_off" in row.payload) is cuts_off
+
+
+async def test_an_error_of_the_firewall_is_no_question(gw) -> None:
+    """E802: with a 500 for the history the change stops before it writes, as before."""
+    gw.box.readable, gw.box.refusal, gw.box.timer = False, 500, True
+    with pytest.raises(AdapterError) as stopped:
+        await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
+    assert not isinstance(stopped.value, AdapterConfirmationRequiredError)
+    assert gw.box.saved == []
 
 
 @pytest.mark.parametrize(
@@ -650,7 +766,8 @@ async def test_nothing_the_timer_leaves_is_loaded_with_no_way_back(
     gw, load: str, waits: str
 ) -> None:
     """E742, up to 26.1: with no entry known to go back to, a staged load of a waiting alias
-    or port forward was left to OPNsense's timer. Refused as on 26.7; a rule loads as before."""
+    or port forward was left to OPNsense's timer. Refused as on 26.7. A rule, which is asked
+    about before it comes to this, is not said to come back (E802)."""
     gw.box.save(CUTS_OFF)
     await _row(gw, waits, 5)
     gw.box.readable, gw.box.timer = False, True
@@ -661,7 +778,7 @@ async def test_nothing_the_timer_leaves_is_loaded_with_no_way_back(
 
     assert caught.value.status_code == 502
     if waits == RULE:
-        assert "The rules come back." in caught.value.detail
+        assert caught.value.detail == "Restore  by hand."
         return
     assert gw.box.running == [] == gw.box.restore_points
     assert "saved but not active; apply them in the OPNsense GUI" in caught.value.detail
@@ -791,6 +908,23 @@ async def test_a_staged_rule_that_runs_already_waits_no_more(gw, how: str) -> No
     assert row.status == "applied" and row.applied_response["loaded"] is True
 
 
+async def test_a_right_the_key_lacks_does_not_hide_what_the_others_show(gw) -> None:
+    """E804: the firewall's time, its running rules and its tables were one read. An API key
+    without the right for the first saw nothing of the others, and a rule applied in OPNsense
+    went on waiting."""
+    staged = await _staged(gw, "staged", minutes_ago=3000)
+    staged.applied_response = {**staged.applied_response, "uuid": RULE_IDS[1]}
+    await gw.db.flush()
+    gw.box.running, gw.box.clock = list(gw.box.saved), None
+    gw.box.running_ids = {RULE_IDS[1]}
+    newest = gw.box.newest
+
+    await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
+
+    assert gw.box.restore_points == [newest]
+    assert (await _ledger(gw))[staged.id].applied_response["loaded"] is True
+
+
 async def test_a_staged_rule_saved_after_the_restart_still_waits(gw) -> None:
     """E208, the other way round: up for a day, staged ten minutes ago."""
     staged = await _staged(gw, "staged")
@@ -802,15 +936,356 @@ async def test_a_staged_rule_saved_after_the_restart_still_waits(gw) -> None:
     assert gw.box.restore_points == [staged.applied_response[RESTORE_POINT_KEY]]
 
 
-async def test_a_page_rule_with_nothing_to_go_back_to_is_not_refused_for_good(gw) -> None:
-    """E208: a key that may not read the history, and a staged rule that recorded no entry.
-    On 26.7 no staged load clears that one, so the refusal said to load it for ever."""
-    gw.box.save("staged")
-    await _row(gw, RULE, 5)
-    gw.box.readable = False
-    with pytest.raises(AdapterError, match="saved but not active"):
+async def _staged_without_an_entry(f: Any, what: str, feature: str = RULE) -> Any:
+    """A staged change that noted no history entry, and whose save the history does not show
+    at about its time (made before FreeSDN noted them, or with a key that could not read it)."""
+    f.box.saved_at = datetime.now(UTC).timestamp() - 7 * 86400
+    f.box.save("saved a week ago")
+    f.box.running = list(f.box.saved)
+    f.box.saved_at = datetime.now(UTC).timestamp()
+    f.box.save(what)
+    return await _row(f, feature, 60)
+
+
+PAGE_CHANGES = [
+    ("push_firewall_rule", _rule("page")),
+    ("create_live_source_nat_rule", {"interface": "wan", "description": "page"}),
+    (
+        "create_live_port_forward",
+        {"interface": "wan", "target_ip": "10.0.0.5", "destination_port": "8443"},
+    ),
+    ("create_live_alias", _alias("page")),
+]
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["not-found", "unreadable"])
+@pytest.mark.parametrize("waits", [ALIAS, "opnsense.nat.port_forward", RULE])
+@pytest.mark.parametrize(("method", "payload"), PAGE_CHANGES)
+async def test_a_page_change_does_not_load_what_has_no_way_back(
+    gw, method: str, payload: dict[str, Any], waits: str, readable: bool
+) -> None:
+    """E758, E759: with no restore point known for what waits, a change on the page loaded it
+    and would have put back the newest entry, which holds it: FreeSDN stayed out. It is
+    refused, and the load it names under Pending changes asks and then goes on."""
+    await _staged_without_an_entry(gw, "staged", waits)
+    gw.box.readable = readable
+    before = list(gw.box.saved)
+
+    with pytest.raises(HTTPException) as refused:
+        await getattr(gw.svc, method)(gw.id, gw.org.id, payload)
+
+    said = str(refused.value.detail)
+    assert refused.value.status_code == 409 and "Nothing was written" in said
+    assert "Load the staged changes first (opnsense.firewall.apply under Pending changes" in said
+    assert ("Diagnostics: Configuration History" in said) is not readable
+    assert gw.box.saved == before and gw.box.restore_points == []
+
+    service = GatewayOpnsenseFirewallService(gw.db)
+    with pytest.raises(AdapterConfirmationRequiredError):
+        await _apply(gw, service, "opnsense.firewall.apply", agreed=False)
+    assert gw.box.restore_points == []
+    await _apply(gw, service, "opnsense.firewall.apply", agreed=True)
+    assert gw.box.running == before
+
+
+@pytest.mark.parametrize("history", ["not-found", "unreadable", "an-error"])
+async def test_a_load_with_no_way_back_says_what_it_does_not_know(gw, history: str) -> None:
+    """E758: on 26.7 a staged load without a known restore point was refused for good. It
+    asks, and says that it cannot name the entry to restore by hand. E804: the right was
+    blamed also after OPNsense's own error, and it was said that nothing guards the load."""
+    staged = await _staged_without_an_entry(gw, CUTS_OFF)
+    gw.box.readable = history == "not-found"
+    gw.box.refusal = 500 if history == "an-error" else 403
+    service = GatewayOpnsenseFirewallService(gw.db)
+
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
+        await _apply(gw, service, "opnsense.firewall.apply", agreed=False)
+
+    said = str(asked.value)
+    assert "it could not put the firewall back if they cut FreeSDN off. " in said
+    assert "Nothing was loaded" in said and gw.box.restore_points == []
+    assert ("Diagnostics: Configuration History" in said) is (history == "unreadable")
+    if history == "not-found":
+        assert "cannot name an entry of its history from before them" in said
+    else:
+        assert "only see after the load whether it still gets in" in said
+        assert "cannot name the history entry" in said
+        assert ("OPNsense answered with an error" in said) is (history == "an-error")
+
+    with pytest.raises(HTTPException) as cut_off:
+        await _apply(gw, service, "opnsense.firewall.apply", agreed=True)
+
+    assert cut_off.value.status_code == 502
+    assert cut_off.value.detail == "Restore  by hand."
+    assert (await _ledger(gw))[staged.id].status == "applied"
+
+
+@pytest.mark.parametrize("by", ["a-staged-load", "a-page-change"])
+async def test_a_way_back_that_was_not_noted_goes_by_the_firewalls_clock(gw, by: str) -> None:
+    """E825: OPNsense's clock is ten minutes slow, and FreeSDN made another change ten minutes
+    after the one that noted no entry. By FreeSDN's clock the second save was the first
+    change's, and the load went back to right before it, which holds what cuts FreeSDN off."""
+    now = datetime.now(UTC) - timedelta(minutes=10)
+    before = gw.box.newest
+    for what, minutes_ago in ((CUTS_OFF, 60), ("harmless", 50)):
+        gw.box.saved_at = (now - timedelta(minutes=minutes_ago)).timestamp()
+        gw.box.save(what)
+        await _row(gw, RULE, minutes_ago)
+    gw.box.tells_its_time(now)
+
+    with pytest.raises((HTTPException, AdapterError)):
+        if by == "a-staged-load":
+            service = GatewayOpnsenseFirewallService(gw.db)
+            await _apply(gw, service, "opnsense.firewall.apply", agreed=False)
+        else:
+            await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
+
+    assert gw.box.restore_points == [before] and gw.box.running == []
+
+
+async def test_a_firewall_that_does_not_tell_its_time_is_not_guessed_about(gw) -> None:
+    """E803, E825: whether a save at about that time by FreeSDN's clock was the change's is
+    not known then. The load asks, and names no entry to restore by hand: the one found by
+    FreeSDN's clock can hold what cuts FreeSDN off."""
+    gw.box.saved_at = datetime.now(UTC).timestamp() - 3600
+    gw.box.save(CUTS_OFF)
+    await _row(gw, RULE, 60)
+    gw.box.clock = None
+    service = GatewayOpnsenseFirewallService(gw.db)
+
+    with pytest.raises(AdapterConfirmationRequiredError, match="cannot name an entry"):
+        await _apply(gw, service, "opnsense.firewall.apply", agreed=False)
+    with pytest.raises(HTTPException) as cut_off:
+        await _apply(gw, service, "opnsense.firewall.apply", agreed=True)
+
+    assert cut_off.value.detail == "Restore  by hand."
+
+
+async def test_an_entry_that_is_gone_is_replaced_by_the_next_older_one(gw) -> None:
+    """E803: the entry a change noted says itself, by the firewall's clock, what is older."""
+    gw.box.saved_at = datetime.now(UTC).timestamp() - 7 * 86400
+    gw.box.save("saved a week ago")
+    older = gw.box.newest
+    gw.box.saved_at += 86400
+    gw.box.save("saved six days ago")
+    gw.box.saved_at = datetime.now(UTC).timestamp() - 1200  # ten minutes slow
+    staged = await _staged(gw, CUTS_OFF)
+    gw.box.history.pop(staged.applied_response[RESTORE_POINT_KEY])
+
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
+        await _apply(
+            gw, GatewayOpnsenseFirewallService(gw.db), "opnsense.firewall.apply", agreed=False
+        )
+
+    assert f"restore history entry {older} by hand" in str(asked.value)
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["an-entry", "no-entry"])
+@pytest.mark.parametrize("load", ["firewall.apply", "nat.source_apply", "nat.port_forward_apply"])
+async def test_rules_are_left_to_the_firewalls_own_timer_only_with_an_entry(
+    gw, load: str, noted: bool
+) -> None:
+    """E758: up to 26.1 the timer guards a load of rules, so there is no question, also with a
+    history FreeSDN cannot read now; the load of the port forwards never uses it. E802: the
+    timer restores nothing when no entry from before them is known, and nobody was asked."""
+    if noted:
+        await _staged(gw, "staged")
+        gw.box.readable = False
+    else:
+        await _staged_without_an_entry(gw, "staged")
+    gw.box.timer = True
+    kind = GatewayOpnsenseNatService if load.startswith("nat") else GatewayOpnsenseFirewallService
+
+    if load == "nat.port_forward_apply" or not noted:
+        with pytest.raises(AdapterConfirmationRequiredError):
+            await _apply(gw, kind(gw.db), f"opnsense.{load}", agreed=False)
+        return
+    await _apply(gw, kind(gw.db), f"opnsense.{load}", agreed=False)
+    assert "staged" in gw.box.running
+
+
+async def test_a_gateway_without_a_site_is_told_the_way_on_the_firewall(gw) -> None:
+    """E758: no staged load can be made for one, so the refusal names what works there: the
+    firewall itself, and a restart, which ends it. E850: and not a load first."""
+    await _staged_without_an_entry(gw, "staged")
+    gateway = await gw.db.get(GatewayConnection, gw.id)
+    controller = await gw.db.get(Controller, gw.id)
+    gateway.site_id, controller.deleted_at = None, datetime.now(UTC)
+    await gw.db.commit()
+
+    with pytest.raises(HTTPException) as refused:
         await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
-    assert gw.box.saved == ["staged", "page"]
+
+    said = str(refused.value.detail)
+    assert "Pending changes" not in said and "staged delete" not in said
+    assert "oad the staged changes first" not in said
+    assert "First apply the staged changes in the OPNsense GUI" in said
+    assert "restart the firewall from the gateway's own page" in said
+
+    gw.box.clock = {
+        "datetime": "Tue Dec 22 05:10:00 UTC 2026",
+        "boottime": "Tue Dec 22 05:00:00 UTC 2026",
+    }
+    await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
+    assert gw.box.running == gw.box.saved
+
+
+async def _kept_with_a_waiting_alias(f: Any, alias: str = "a staged alias") -> Any:
+    """A staged alias that waits for its table, and a page's rule loaded and kept since."""
+    row = await _staged(f, alias, ALIAS, minutes_ago=30 * 24 * 60)
+    await f.svc.push_firewall_rule(f.id, f.org.id, _rule("a good rule"))
+    f.box.restore_points.clear()
+    return row
+
+
+@pytest.mark.parametrize("others", [False, True], ids=["", "an-admin-saved-since"])
+async def test_a_bad_page_rule_takes_out_only_itself_while_an_alias_waits(gw, others) -> None:
+    """E743: the restore point stayed the one from before an alias that waited for weeks, so
+    one bad rule took out every change since, also rules that were loaded and kept."""
+    alias = await _kept_with_a_waiting_alias(gw)
+    if others:
+        gw.box.save("an admin's rule", by=ADMIN, said="/firewall_rules_edit.php made changes")
+    before, newest = list(gw.box.saved), gw.box.newest
+
+    with pytest.raises(AdapterError) as caught:
+        await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule(CUTS_OFF))
+
+    assert gw.box.saved == before == gw.box.running
+    assert gw.box.restore_points == [newest]
+    assert "since the last load" not in str(caught.value)
+    rows = await _ledger(gw)
+    assert rows[alias.id].status == "applied" and "loaded" not in rows[alias.id].applied_response
+    good = [r for r in rows.values() if r.feature == "direct.gateway.firewall_rule"]
+    assert sorted(r.status == "applied" for r in good) == [False, True]
+
+
+async def test_a_new_rule_that_names_a_waiting_alias_goes_back_to_before_that_rule(gw) -> None:
+    """E743: the alias's table is still empty after the load that was kept, so a staged rule
+    that lets only its addresses in cuts FreeSDN off. Only that rule is put back."""
+    alias = await _kept_with_a_waiting_alias(gw)
+    before = list(gw.box.saved)
+    rule = await _staged(gw, CUTS_OFF, minutes_ago=-0.1)
+
+    with pytest.raises(AdapterError) as caught:
+        await gw.svc.create_live_source_nat_rule(
+            gw.id, gw.org.id, {"interface": "wan", "description": "nat"}
+        )
+
+    assert gw.box.restore_points == [rule.applied_response[RESTORE_POINT_KEY]]
+    assert gw.box.saved == before == gw.box.running
+    assert "applied since the last load (1)" in str(caught.value)
+    rows = await _ledger(gw)
+    assert rows[rule.id].status == "failed" and rows[alias.id].status == "applied"
+
+
+async def test_a_load_that_fills_the_tables_still_goes_back_to_before_the_alias(gw) -> None:
+    """E743: what is in the alias was not started by the load that was kept."""
+    alias = await _kept_with_a_waiting_alias(gw)
+
+    with pytest.raises(AdapterError):
+        await gw.svc.create_live_alias(gw.id, gw.org.id, _alias(CUTS_OFF))
+
+    assert gw.box.restore_points == [alias.applied_response[RESTORE_POINT_KEY]]
+    assert (await _ledger(gw))[alias.id].status == "failed"
+
+
+async def test_the_firewalls_own_timer_is_used_again_once_a_load_was_kept(gw) -> None:
+    """E743: the guard of FreeSDN's own is for what waits since the last load that was kept;
+    the timer also works when FreeSDN stops in between."""
+    await _kept_with_a_waiting_alias(gw)
+    gw.box.timer = True
+
+    with pytest.raises(AdapterError, match="The rules come back"):
+        await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule(CUTS_OFF))
+
+
+@pytest.mark.parametrize("kept", ["no-answer", "without-a-way-back", "a-route"])
+async def test_only_a_guarded_load_that_was_kept_counts(gw, kept: str) -> None:
+    """E743: not one whose answer was lost, nor one the operator made with no way back, nor
+    the reload of another service's change, which has no guard."""
+    alias = await _staged(gw, "a staged alias", ALIAS, minutes_ago=100)
+    if kept == "no-answer":
+        gw.box.answers = False
+        with pytest.raises(AdapterError):
+            await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
+        gw.box.answers = True
+    elif kept == "a-route":
+        with pytest.raises(HTTPException):
+            await _reload(gw, "route")
+        gw.box.running = list(gw.box.saved)  # somebody made it in OPNsense
+    else:
+        entry = gw.box.history.pop(alias.applied_response[RESTORE_POINT_KEY])
+        service = GatewayOpnsenseNatService(gw.db)
+        await _apply(gw, service, "opnsense.nat.source_apply", agreed=True)
+        gw.box.history = {alias.applied_response[RESTORE_POINT_KEY]: entry, **gw.box.history}
+    gw.box.restore_points.clear()
+
+    await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page 2"))
+
+    assert gw.box.restore_points == [alias.applied_response[RESTORE_POINT_KEY]]
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    ("table", "runs"),
+    [(["192.0.2.7", "198.51.100.0/24"], True), (["192.0.2.7"], False), ([], False)],
+    ids=["applied-in-the-GUI", "the-old-table", "no-table"],
+)
+async def test_an_alias_applied_in_opnsense_waits_no_more(
+    gw, operation: str, table: list[str], runs: bool
+) -> None:
+    """E760: FreeSDN did not see that somebody applied the alias in OPNsense, so it refused
+    or guarded each load for it until the firewall restarted."""
+    alias = await _staged_without_an_entry(gw, "staged", ALIAS)
+    alias.operation, alias.target_id = operation, RULE_IDS[1]
+    gw.box.aliases = [
+        {"uuid": RULE_IDS[0], "enabled": "1", "name": "other", "content": "192.0.2.9"},
+        {
+            "uuid": RULE_IDS[1],
+            "enabled": "1",
+            "name": "hosts",
+            "content": "192.0.2.7/32\n198.51.100.0/24",
+        },
+    ]
+    gw.box.tables = {"hosts": table, "other": ["192.0.2.9"]}
+    await gw.db.flush()
+
+    if not runs:
+        with pytest.raises(HTTPException, match="409"):
+            await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
+        return
+    await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
+    assert (await _ledger(gw))[alias.id].applied_response["loaded"] is True
+
+
+@pytest.mark.parametrize(
+    ("content", "enabled", "table"),
+    [
+        ("host.example.com", "1", ["192.0.2.7"]),
+        ("8443", "1", []),
+        ("", "1", []),
+        ("192.0.2.7", "0", ["192.0.2.7"]),
+        ("192.0.2.7", "1", None),
+    ],
+    ids=["host-name", "port", "empty", "switched-off", "no-right"],
+)
+async def test_an_alias_whose_table_does_not_tell_goes_on_waiting(
+    gw, content: str, enabled: str, table: list[str] | None
+) -> None:
+    """E760: a host name's table changes by itself, a port alias has none, an empty table is
+    also what an alias that was never loaded has, and one that was switched off keeps its
+    table until the aliases are applied. An API key that may not read the tables (None) gets
+    the refusal with its way on, not an error."""
+    alias = await _staged_without_an_entry(gw, "staged", ALIAS)
+    alias.target_id = RULE_IDS[1]
+    gw.box.aliases = [
+        {"uuid": RULE_IDS[1], "enabled": enabled, "name": "hosts", "content": content}
+    ]
+    gw.box.tables = {"hosts": table}
+    await gw.db.flush()
+
+    with pytest.raises(HTTPException, match="409"):
+        await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
 
 
 async def test_a_staged_rule_without_an_entry_is_found_in_the_history(gw) -> None:
@@ -822,6 +1297,7 @@ async def test_a_staged_rule_without_an_entry_is_found_in_the_history(gw) -> Non
     gw.box.saved_at += 300
     gw.box.save("a host override", said="/api/unbound/settings/addHostOverride made changes")
     await _row(gw, "opnsense.dns.host_override", 5)
+    gw.box.tells_its_time()
 
     with pytest.raises(AdapterError):
         await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
@@ -839,6 +1315,7 @@ async def test_two_saves_at_about_that_time_go_back_to_before_both(gw) -> None:
     gw.box.saved_at += 6
     gw.box.save("somebody's rule")
     await _row(gw, RULE, 10)
+    gw.box.tells_its_time()
 
     with pytest.raises(HTTPException) as caught:
         await _apply(gw, GatewayOpnsenseFirewallService(gw.db), "opnsense.firewall.apply")
@@ -1069,6 +1546,20 @@ async def test_a_service_change_does_not_start_an_alias_whose_alert_was_resolved
         assert gw.box.reloads
 
 
+@pytest.mark.parametrize("what", RELOADS)
+async def test_a_service_change_does_not_load_what_has_no_way_back(gw, what: str) -> None:
+    """E745: with no restore point known for the staged change that waited, a route, IPsec or
+    VPN change went on and started it with no guard at all."""
+    await _staged_without_an_entry(gw, CUTS_OFF, ALIAS)
+
+    with pytest.raises(HTTPException) as refused:
+        await _reload(gw, what)
+
+    assert refused.value.status_code == 409
+    assert "opnsense.firewall.apply under Pending changes" in refused.value.detail
+    assert gw.box.reloads == []
+
+
 @pytest.mark.parametrize("held", ["firewall_rule", "alias"])
 @pytest.mark.parametrize("what", ["ipsec", "route", "dhcp"])
 async def test_an_open_alert_is_no_question_on_the_page(gw, what: str, held: str) -> None:
@@ -1096,6 +1587,40 @@ async def test_a_rule_with_no_way_back_known_is_asked_about_too(gw) -> None:
     assert gw.box.reloads == []
 
 
+@pytest.mark.parametrize("resolved", [True, False], ids=["alert-resolved", "alert-open"])
+@pytest.mark.parametrize(
+    ("method", "payload"),
+    [
+        ("push_firewall_rule", _rule("page")),
+        ("create_live_source_nat_rule", {"interface": "wan", "description": "nat"}),
+        ("create_live_alias", _alias("page")),
+    ],
+)
+async def test_a_page_change_does_not_load_a_rule_that_cut_off_with_no_way_back(
+    gw, method: str, payload: dict[str, Any], resolved: bool
+) -> None:
+    """E715: the history no longer had the configuration from before a rule that cuts FreeSDN
+    off, so a change on the page loaded that rule again, and what it put back held it."""
+    gw.box.saved_at = 1796000000.0
+    await _left_behind(gw, resolved=resolved, restore_point=None)
+    change = getattr(gw.svc, method)
+
+    with pytest.raises(HTTPException) as refused:
+        await change(gw.id, gw.org.id, payload)
+
+    assert refused.value.status_code == 409
+    assert HELD_RULE in refused.value.detail and "Nothing was written" in refused.value.detail
+    assert "on the firewall itself or with a staged delete" in refused.value.detail
+    # E763: correcting it does not end this, so what does is named with it.
+    assert "once corrected, load them under Pending changes, then" in refused.value.detail
+    assert gw.box.saved == [CUTS_OFF] and gw.box.running == [] == gw.box.restore_points
+
+    gw.box.items.clear()
+    gw.box.saved.remove(CUTS_OFF)
+    await change(gw.id, gw.org.id, payload)
+    assert gw.box.running == gw.box.saved != []
+
+
 @pytest.mark.parametrize("what", RELOADS)
 async def test_a_service_change_goes_on_with_nothing_freesdn_staged(gw, what: str) -> None:
     """E503: no refusal for a rule somebody else saved, nor for one loaded already."""
@@ -1114,13 +1639,11 @@ async def test_a_dhcp_change_goes_on_where_dnsmasq_serves_no_dhcp(gw) -> None:
     assert gw.box.reloads
 
 
-async def test_a_distributed_alias_loads_the_staged_rules_with_a_way_back(gw) -> None:
-    """E208: a distribution's alias step is saved and loaded like the gateway page's, and
-    took the newest entry, which holds the staged rule that cuts FreeSDN off."""
+async def _distribute(gw: Any) -> Any:
+    """A VLAN's distribution to this gateway: its interface, then its alias."""
     from app.modules.gateway.models import CanonicalVLAN, NetworkRole
     from app.modules.gateway.services.distribution_service import DistributionService
 
-    cuts = await _staged(gw, CUTS_OFF)
     vlan = CanonicalVLAN(
         organization_id=gw.org.id,
         site_id=gw.site.id,
@@ -1142,7 +1665,31 @@ async def test_a_distributed_alias_loads_the_staged_rules_with_a_way_back(gw) ->
     )
     role_map = SimpleNamespace(site_id=gw.site.id, assignments=[brain], last_reconciled_at=None)
 
-    record = await DistributionService(gw.db).distribute_vlan(vlan, role_map, triggered_by=None)
+    return await DistributionService(gw.db).distribute_vlan(vlan, role_map, triggered_by=None)
+
+
+async def test_a_distributed_alias_with_no_way_back_is_refused_before_the_first_step(gw) -> None:
+    """E802: its alias step was loaded with nothing to put back, with an API key that may not
+    read the configuration history. Nobody can be asked in a distribution, so it is refused
+    before anything is written, and says which right is missing."""
+    gw.box.readable = False
+
+    record = await _distribute(gw)
+
+    assert record.status == "failed", record.step_results
+    said = str(record.step_results) + str(record.error_message)
+    assert "Diagnostics: Configuration History" in said
+    assert "A distribution cannot ask about that" in said and "does not ask this" not in said
+    assert gw.box.saved == [] == gw.box.restore_points
+    assert not [step for step in record.step_results if step["status"] == "completed"]
+
+
+async def test_a_distributed_alias_loads_the_staged_rules_with_a_way_back(gw) -> None:
+    """E208: a distribution's alias step is saved and loaded like the gateway page's, and
+    took the newest entry, which holds the staged rule that cuts FreeSDN off."""
+    cuts = await _staged(gw, CUTS_OFF)
+
+    record = await _distribute(gw)
 
     alias = next(step for step in record.step_results if step["action"] == "create_alias")
     assert alias["status"] == "failed", record.step_results
@@ -1206,6 +1753,9 @@ def test_every_request_that_reloads_the_rules_is_asked_about() -> None:
     assert sent == set(LOADING_REQUESTS)
     asked = set().union(*(on for on in LOADING_REQUESTS.values() if isinstance(on, set)))
     assert asked == named_in._RELOADS_THE_RULES | named_in._RELOADS_THE_RULES_WITH_DNSMASQ
+    # Those with the alias tables (E1033): a change to WireGuard, and the start of pf.
+    wireguard = {feature for feature in asked if "wireguard" in feature}
+    assert {*wireguard, "pf.start"} == named_in._FILLS_THE_TABLES
 
 
 def test_the_page_features_named_here_are_the_ones_recorded() -> None:

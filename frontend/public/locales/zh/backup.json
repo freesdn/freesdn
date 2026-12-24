@@ -293,16 +293,6 @@
         "description": "每天运行两次"
       }
     },
-    "timezones": {
-      "easternUs": "东部时间（美国）",
-      "centralUs": "中部时间（美国）",
-      "mountainUs": "山地时间（美国）",
-      "pacificUs": "太平洋时间（美国）",
-      "londonUk": "伦敦（英国）",
-      "parisEu": "巴黎（欧盟）",
-      "tokyoJapan": "东京（日本）",
-      "sydneyAustralia": "悉尼（澳大利亚）"
-    },
     "deleteScheduleDialog": {
       "title": "删除计划",
       "description": "删除计划“{{name}}”？它已创建的备份会保留。"
@@ -511,11 +501,79 @@
       "pbx": "PBX 系统",
       "extensions": "分机",
       "ring_groups": "振铃组",
-      "config_templates": "电话模板",
-      "phones": "电话"
+      "config_templates": "话机模板",
+      "phones": "话机"
     }
   },
   "StorageLocationsPage": {
+    "types": {
+      "local": {
+        "name": "本地文件夹",
+        "description": "FreeSDN 所在服务器上的文件夹。"
+      },
+      "s3": {
+        "name": "Amazon S3 或兼容存储",
+        "description": "Amazon S3 或具有相同 API 的存储（例如 MinIO）中的存储桶。"
+      },
+      "sftp": {
+        "name": "SFTP",
+        "description": "通过 SFTP 访问的服务器。"
+      },
+      "ftp": {
+        "name": "FTPS（必须使用 TLS）",
+        "description": "通过带 TLS 的 FTP 访问的服务器。不允许使用不带 TLS 的 FTP。"
+      },
+      "google_drive": {
+        "name": "Google Drive",
+        "description": "Google Drive 中的文件夹。"
+      },
+      "dropbox": {
+        "name": "Dropbox",
+        "description": "Dropbox 中的文件夹。"
+      },
+      "truenas": {
+        "name": "由 FreeSDN 管理的 TrueNAS",
+        "description": "使用 FreeSDN 已保存的 TrueNAS API 密钥。需要 TrueNAS SCALE 25.04 或更高版本。每个备份都会在您选择的路径下拥有自己的数据集。"
+      },
+      "webdav": {
+        "name": "WebDAV",
+        "description": "WebDAV 服务器，例如 Nextcloud 或 ownCloud。"
+      }
+    },
+    "fieldLabels": {
+      "path": "路径",
+      "local-path": "文件夹",
+      "bucket": "存储桶名称",
+      "region": "区域",
+      "endpoint_url": "端点 URL（用于兼容 S3 的存储）",
+      "access_key": "访问密钥",
+      "secret_key": "私有密钥",
+      "path_prefix": "路径前缀",
+      "host_key_sha256": "服务器指纹（向服务器管理员获取）",
+      "host": "主机",
+      "port": "端口",
+      "username": "用户名",
+      "password": "密码",
+      "private_key_path": "私钥路径",
+      "remote_path": "服务器上的文件夹",
+      "use_tls": "必须使用 TLS（受信任的服务器证书）",
+      "credentials_json": "服务账号 JSON",
+      "folder_id": "文件夹 ID",
+      "client_id": "OAuth 客户端 ID",
+      "client_secret": "OAuth 客户端密钥",
+      "access_token": "访问令牌",
+      "refresh_token": "刷新令牌",
+      "app_key": "应用 Key",
+      "app_secret": "应用密钥",
+      "folder_path": "文件夹",
+      "controller_id": "TrueNAS",
+      "dataset_path": "数据集路径",
+      "url": "WebDAV URL"
+    },
+    "fieldPlaceholders": {
+      "credentials_json": "粘贴已下载的密钥文件内容（JSON）",
+      "controller_id": "选择由 FreeSDN 管理的 TrueNAS"
+    },
     "transport": {
       "reviewRequired": "需要安全检查：请先更新此目标，再运行备份。之前成功的连接测试不代表符合新策略。",
       "ftp": "已禁用明文 FTP。FTPS 的控制连接和数据连接均须使用 TLS，并使用与配置主机名匹配的可信证书。如有需要，请将私有 CA 安装到工作进程的信任存储中；不能关闭证书验证。",
@@ -543,6 +601,7 @@
       "default": "默认"
     },
     "status": {
+      "failedReason": "上次测试失败：{{reason}}",
       "active": "启用",
       "inactive": "停用",
       "connected": "已连接",
@@ -565,7 +624,7 @@
     "deleteDialog": {
       "title": "删除存储位置",
       "confirmPrefix": "确定要删除",
-      "confirmSuffix": "吗？存储在该位置的现有备份不会被删除，但您将无法通过 FreeSDN 访问它们。",
+      "confirmSuffix": "吗？如果那里仍存有备份，FreeSDN 会拒绝此操作。请先在备份页面删除这些备份。",
       "usedByChecking": "正在检查是否有计划使用此位置…",
       "usedByUnknown": "FreeSDN 无法检查是否有计划使用此位置。删除前请先查看计划。",
       "usedBy": "{{count}} 个计划使用此位置：{{names}}。",
@@ -605,6 +664,7 @@
       "connectionSettings": "连接设置",
       "updateConnectionSettings": "更新连接设置",
       "leaveEmptyHint": "将字段留空以保留现有值",
+      "loginAgain": "更改地址或端口时需要重新输入密码或访问密钥。FreeSDN 绝不会将已保存的密码发送到新地址。",
       "showSecrets": "显示密钥",
       "hideSecrets": "隐藏密钥",
       "setAsDefault": "设为默认",
@@ -744,6 +804,7 @@
       "refused": "导出未开始"
     },
     "history": {
+      "loadError": "无法加载已保存的版本。",
       "title": "{{name}}：配置历史",
       "redactedNote": "与上一版本相比的变化。机密值以指纹代替：指纹变化表示该机密已更改。",
       "versions": "版本",

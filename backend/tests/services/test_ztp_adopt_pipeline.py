@@ -48,6 +48,7 @@ def _orch(adapter):
     orch = AdoptionOrchestrator()
     orch._get_adapter = AsyncMock(return_value=adapter)  # type: ignore[method-assign]
     orch._device_write = _straight_through  # type: ignore[method-assign]
+    orch._ended_meanwhile = AsyncMock(return_value=None)  # type: ignore[method-assign]
     return orch
 
 
@@ -59,7 +60,9 @@ def _job(**kwargs):
 
 @pytest.fixture
 def device():
-    return SimpleNamespace(mac_address="aa:bb:cc:dd:ee:ff", id=uuid4(), name="sw1")
+    return SimpleNamespace(
+        mac_address="aa:bb:cc:dd:ee:ff", id=uuid4(), name="sw1", discovery_data=None
+    )
 
 
 @pytest.mark.asyncio
@@ -174,6 +177,7 @@ async def test_a_skipped_step_is_reported_and_not_listed_as_completed(monkeypatc
         status=AdoptionJobStatus.PENDING,
         current_step="validate",
         steps_completed=[],
+        retry_count=0,
         error_message=None,
         completed_at=None,
         triggered_by="manual",
@@ -184,9 +188,13 @@ async def test_a_skipped_step_is_reported_and_not_listed_as_completed(monkeypatc
             lifecycle_state="discovered",
             site_id=uuid4(),
             deleted_at=None,
+            is_adopted=False,
+            discovery_data={},
+            device_metadata={},
         ),
     )
     session = MagicMock()
+    session.refresh = AsyncMock()
     session.scalar = AsyncMock(return_value=True)  # its site is there and active
     session.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: job))
     session.flush = AsyncMock()

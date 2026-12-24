@@ -361,7 +361,7 @@ export function GatewayIdsTab({
                     <table className="w-full text-xs">
                       <thead className="bg-muted sticky top-0"><tr><th className="px-3 py-2 text-left">{t('GatewayIdsTab.crowdsec.columns.ipRange')}</th><th className="px-3 py-2 text-left">{t('GatewayIdsTab.crowdsec.columns.source')}</th><th className="px-3 py-2 text-left">{t('GatewayIdsTab.crowdsec.columns.action')}</th><th className="px-3 py-2 text-left">{t('GatewayIdsTab.crowdsec.columns.expires')}</th></tr></thead>
                       <tbody>
-                        {decisions.slice(0, 50).map((d: any, i: number) => (
+                        {decisions.map((d: any, i: number) => (
                           <tr key={i} className="border-t"><td className="px-3 py-1.5 font-mono">{d.value || d.ip}</td><td className="px-3 py-1.5">{d.origin || d.scope || '-'}</td><td className="px-3 py-1.5">{d.type || d.action}</td><td className="px-3 py-1.5">{d.duration || '-'}</td></tr>
                         ))}
                       </tbody>

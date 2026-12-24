@@ -173,3 +173,40 @@ it('names the audit split by what it is, and says what ignores the selected site
   expect(await screen.findByText('Audit events by result')).toBeInTheDocument();
   expect(screen.getByText('Security, audit and incidents are counted for all sites, not only the selected one.')).toBeInTheDocument();
 }, 15_000);
+
+it('counts an incident that is being mitigated as active', async () => {
+  reply = { ...reply, incidents: { open: 0, investigating: 0, mitigating: 2, resolved: 0, total: 2 } };
+  const { unmount } = show('overview');
+  expect((await card('Active incidents')).textContent).toMatch(/2/);
+  unmount();
+  show('insights');
+  expect(await screen.findByText('Mitigating')).toBeInTheDocument();
+  expect(screen.queryByText('Other')).not.toBeInTheDocument();
+}, 15_000);
+
+it('does not call ports free of errors when none says how many it had', async () => {
+  reply = { ...reply, ports: { ...enterpriseAnalytics.ports, total_errors: null } };
+  const { unmount } = show('overview');
+  expect((await card('Port health')).textContent).toMatch(/errors not counted/);
+  unmount();
+  show('traffic');
+  expect(await screen.findByText('No port says how many errors it had')).toBeInTheDocument();
+  expect(screen.queryByText(/no errors|No port errors/i)).not.toBeInTheDocument();
+}, 15_000);
+
+it('counts a client that left as seen, not as wired or online (E1152)', async () => {
+  // 40 seen in the period, 12 there now: 9 wireless (1 on a band nobody told), 3 on a cable.
+  reply = { ...enterpriseAnalytics, clients: { ...enterpriseAnalytics.clients, total: 40, online: 12, band_2g: 2, band_5g: 6, band_6g: 0, band_unknown: 1, wired: 3 } };
+  show('clients');
+  expect((await card('Clients seen')).textContent).toBe('40Clients seenIn the chosen period');
+  expect((await card('Online now')).textContent).toBe('12Online now30% of the clients seen');
+  expect((await card('Wired')).textContent).toBe('3Wired');
+  expect((await card('Wireless')).textContent).toBe('9Wireless');
+});
+
+it('works out the wired ones of a server that does not send them, without the ones that left', async () => {
+  const { wired: _wired, band_unknown: _unknown, ...older } = enterpriseAnalytics.clients;
+  reply = { ...enterpriseAnalytics, clients: { ...older, total: 40, online: 12, band_2g: 2, band_5g: 6, band_6g: 0 } };
+  show('clients');
+  expect((await card('Wired')).textContent).toBe('4Wired');
+});

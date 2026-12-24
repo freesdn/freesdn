@@ -12,6 +12,7 @@ recent handshake alone, which a router that refuses the tunnel's traffic still g
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -90,7 +91,7 @@ async def test_an_offline_tailnet_device_is_not_pinged_around_tailscale(
 
 def _site_test(monkeypatch, manager: _Manager, **config: Any) -> SimpleNamespace:
     known = {"vpn_endpoint": None, "wireguard_endpoint": None, **config}
-    site_config = SimpleNamespace(status="unknown", last_health_check=None, **known)
+    site_config = SimpleNamespace(id=uuid4(), status="unknown", last_health_check=None, **known)
     monkeypatch.setattr(vpn_ep, "_verify_site_org", AsyncMock())
     monkeypatch.setattr(vpn_ep.svc, "get_site_config", AsyncMock(return_value=site_config))
     _use(monkeypatch, manager)
@@ -98,7 +99,8 @@ def _site_test(monkeypatch, manager: _Manager, **config: Any) -> SimpleNamespace
 
 
 async def _run_site_test() -> dict[str, Any]:
-    session = SimpleNamespace(flush=AsyncMock())
+    config = await vpn_ep.svc.get_site_config()  # type: ignore[call-arg]
+    session = SimpleNamespace(flush=AsyncMock(), scalar=AsyncMock(return_value=config))
     return await vpn_ep.test_site_vpn(uuid4(), session=session, user=SimpleNamespace())
 
 
@@ -210,6 +212,44 @@ def _preflight(monkeypatch, manager: Any, answers: dict[str, float], **config: A
     monkeypatch.setattr(svc, "_ping", _ping)
     monkeypatch.setattr(vpn_integration, "get_vpn_manager", lambda: manager)
     return svc
+
+
+@pytest.mark.parametrize("answers", [["10.8.0.2"], []], ids=["one of three", "none"])
+async def test_a_device_that_was_not_reached_in_time_is_not_left_out(
+    monkeypatch, answers: list[str]
+) -> None:
+    """E859: when the 30 seconds were over, the answers that were there were thrown away and
+    the page said that the site has no devices."""
+    from app.services import vpn_preflight
+
+    devices = [
+        SimpleNamespace(id=uuid4(), name=f"d{n}", device_type="switch", ip_address=f"10.8.0.{n}")
+        for n in (1, 2, 3)
+    ]
+    rows = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: devices))
+    session = SimpleNamespace(execute=AsyncMock(return_value=rows))
+    up = vpn_preflight.PreflightResult(reachable=True)
+
+    async def _ping(_self: Any, target: str) -> float:
+        if target not in answers:
+            await asyncio.sleep(5)
+        return 1.5
+
+    service = vpn_preflight.VPNPreflightService
+    monkeypatch.setattr(service, "check_site_reachable", AsyncMock(return_value=up))
+    monkeypatch.setattr(service, "_ping", _ping)
+    monkeypatch.setattr(service, "TOTAL_TIMEOUT", 0.2)
+    monkeypatch.setattr(vpn_ep, "_verify_site_org", AsyncMock())
+    user = SimpleNamespace(organization_id=uuid4())
+
+    out = await vpn_ep.site_reachability(uuid4(), session=session, current_user=user)
+
+    shown = {d["ip"]: (d["reachable"], d["latency_ms"]) for d in out["devices"]}
+    assert shown == {
+        d.ip_address: (True, 1.5) if d.ip_address in answers else (None, None) for d in devices
+    }
+    late = [d["error"] for d in out["devices"] if d["reachable"] is None]
+    assert late == ["Not checked: the time for this check ran out"] * (3 - len(answers))
 
 
 async def test_a_connected_tailscale_site_passes_the_preflight(monkeypatch) -> None:

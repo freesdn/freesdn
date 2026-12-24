@@ -404,8 +404,14 @@ class PluginAIBridge:
             # intersects the plugin's authority with the caller's. An author who
             # uses ``self.ctx`` now gets the right answer by default instead of
             # having to know it is not the default.
+            from starlette.exceptions import HTTPException
+
             from app.core.site_access import current_user_var
-            from app.plugins.sdk import bind_request_caller, reset_request_caller
+            from app.plugins.sdk import (
+                RequestRefused,
+                bind_request_caller,
+                reset_request_caller,
+            )
             from app.plugins.supervision import PluginQuarantined, supervisor
 
             caller = kwargs.get("user")
@@ -413,17 +419,26 @@ class PluginAIBridge:
             site_token = current_user_var.set(caller) if caller is not None else None
 
             try:
-                async with supervisor.guard(plugin_id, "ai_tool"):
-                    result: dict[str, Any] = await original_handler(**kwargs)
+                async with supervisor.guard(plugin_id, "ai_tool") as limit:
+                    try:
+                        result: dict[str, Any] = await original_handler(**kwargs)
+                    except (RequestRefused, HTTPException) as exc:
+                        # What the SDK refuses the caller, or a site they do not reach: the
+                        # answer, as a route's, and no failure of the plugin (E1040).
+                        if isinstance(exc, HTTPException) and exc.status_code >= 500:
+                            raise
+                        said = exc.detail if isinstance(exc, HTTPException) else exc
+                        return {"error": reply_text(said)}
             except PluginQuarantined as exc:
                 # Tell the assistant plainly. A generic internal error would
                 # invite it to retry, which is the one thing that must not
                 # happen to a plugin already failing.
                 return {"error": reply_text(exc), "retryable": False}
-            except TimeoutError:
-                logger.warning("Plugin tool %s timed out", prefixed_name)
-                return {"error": f"Plugin tool {prefixed_name} timed out"}
-            except Exception:
+            except Exception as exc:
+                # A TimeoutError of its own, of a request it made, is not the tool's (E1026).
+                if isinstance(exc, TimeoutError) and limit.expired():
+                    logger.warning("Plugin tool %s timed out", prefixed_name)
+                    return {"error": f"Plugin tool {prefixed_name} timed out"}
                 logger.exception("Plugin tool %s failed", prefixed_name)
                 return {"error": f"Plugin tool {prefixed_name} encountered an internal error"}
             finally:

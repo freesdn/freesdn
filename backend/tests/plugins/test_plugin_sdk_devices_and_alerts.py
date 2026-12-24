@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from app.core.dependencies import CurrentUser
@@ -22,7 +23,8 @@ from app.db.session import CelerySessionLocal
 from app.models.alert_rules import Alert, AlertRule
 from app.models.core import Organization, Site, User
 from app.models.devices import Device
-from app.plugins.sdk import AlertSDK, DeviceSDK
+from app.models.security_audit import AuditLogRecord
+from app.plugins.sdk import AlertSDK, DeviceSDK, bind_request_caller, reset_request_caller
 
 PLUGIN = "sdk-probe"
 PERMISSIONS = ["alerts.read", "alerts.write", "devices.read", "devices.register"]
@@ -188,6 +190,26 @@ async def test_a_site_limited_caller_does_not_take_a_device_of_another_site(worl
     assert (await _stored(w, 1))[0] == mine.id
 
 
+async def test_a_device_out_of_reach_reads_as_an_unknown_one(world) -> None:
+    """E1040: a person limited to other sites was told apart by the text of the refusal which
+    device ids exist in the organization."""
+    w = world
+    device = await w.devices.register_device(_device(w, 1))
+    person = User(id=uuid4(), email="s@example.com", organization_id=w.org.id, role="site_admin")
+    limited = CurrentUser(user=person, permissions=["*"], accessible_site_ids={uuid4()})
+    user, caller = current_user_var.set(limited), bind_request_caller(limited)
+    try:
+        with pytest.raises(PermissionError) as unknown:
+            await w.alerts.create("t", "m", device_id=uuid4())
+        with pytest.raises(HTTPException) as out_of_reach:
+            await w.alerts.create("t", "m", device_id=UUID(str(device["id"])))
+    finally:
+        reset_request_caller(caller)
+        current_user_var.reset(user)
+    refused = out_of_reach.value
+    assert (refused.status_code, refused.detail) == (404, str(unknown.value))
+
+
 # ── E401, E402, E421 ─────────────────────────────────────────────────────────
 
 
@@ -282,3 +304,16 @@ async def test_the_shipped_plugins_find_an_acknowledged_alert(world, monkeypatch
     assert status == "resolved"
     assert await w.alerts.list(status="open") != []
     assert str(mine["id"]) not in {str(a["id"]) for a in await w.alerts.list(status="open")}
+
+
+async def test_the_record_of_a_registered_device_names_its_site(world) -> None:
+    """E1210: the audit record had neither organization nor site, so no page showed it."""
+    w = world
+    answer = await w.devices.register_device(_device(w, 1))
+    record = (
+        await w.db.scalars(
+            select(AuditLogRecord).where(AuditLogRecord.resource_id == str(answer["id"]))
+        )
+    ).one()
+    assert (record.organization_id, record.site_id) == (w.org.id, w.site.id)
+    assert (record.actor_type, record.actor_name) == ("plugin", PLUGIN)

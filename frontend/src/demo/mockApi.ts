@@ -913,7 +913,7 @@ function discoveryTopology(siteId: unknown) {
     hostname, vendor, device_type: deviceType, discovered_via: i < 3 ? ['arp', 'lldp'] : ['arp'], is_adopted: i < 9,
     adopted_device_id: i < 9 ? `dev-branch-${i + 1}` : null, site_id: demoIds.branch, subnet_id: subnet.id, last_seen: iso(10 + i),
   }));
-  const edges = [{ id: 'dedge-1', source: 'dhost-2', target: 'dhost-3', type: 'lldp', protocol: 'lldp', local_interface: 'port24', neighbor_system_name: 'br-sw2', neighbor_port_id: 'port24', vlan_id: 1, neighbor_device_id: null }];
+  const edges = [{ id: 'dedge-1', source: 'agent-iface:eth0', target: nodes[2].mac_address, type: 'lldp', protocol: 'lldp', local_interface: 'eth0', neighbor_system_name: 'br-sw2', neighbor_port_id: 'port24', vlan_id: 1, neighbor_device_id: null }];
   return { nodes: [{ ...subnet, type: 'subnet' as const }, ...nodes], edges, subnets: [subnet] };
 }
 
@@ -1035,7 +1035,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (/^\/access-points\/[^/]+$/.test(path)) {
     const ap = networkDevices.find((d) => d.id === path.split('/')[2] && d.device_type === 'access_point');
     if (!ap) return null;
-    return { ...apSummary(ap), lan_port_vlan_enabled: true, lan_port_vlan_id: 99, lan_port_poe_enabled: null, ssid_overrides: [], location: null };
+    return { ...apSummary(ap), can_be_adopted: false, lan_port_vlan_enabled: true, lan_port_vlan_id: 99, lan_port_poe_enabled: null, ssid_overrides: [], is_live: true, location: null };
   }
 
   // ── Network module ────────────────────────────────────────────────────────
@@ -1389,6 +1389,12 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       : demoCameraAccessGrants;
     return { items: rows, total: rows.length };
   }
+  // As the server: neither the reader, nor organization administrators (no grant limits them), nor a disabled account.
+  if (path === '/cameras/access/people') {
+    return paginated(adminFx.demoUsers
+      .filter((u) => u.is_active && !['super_admin', 'admin', 'org_admin'].includes(u.role))
+      .map((u) => ({ id: u.id, name: u.full_name, role: u.role })));
+  }
   if (path.startsWith('/cameras/access/check/')) return { has_access: true, access_level: 'full', can_live: true, can_playback: true, can_ptz: true, can_export: true, can_configure: false, grant_source: 'role:super_admin' };
   if (path === '/cameras/push/vapid-key') return { enabled: false, public_key: '' };
 
@@ -1513,7 +1519,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   }
   if (/^\/cameras\/[^/]+\/motion-detection$/.test(path)) return { enabled: true, sensitivity_level: 60, grid_map: 'fffffc'.repeat(18) };
   if (/^\/cameras\/[^/]+\/privacy-masks$/.test(path)) return { enabled: false, regions: [] };
-  if (/^\/cameras\/[^/]+\/line-crossing$/.test(path)) return { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 50, direction: 'both', coordinates: [{ x: 1200, y: 5400 }, { x: 8800, y: 5400 }] }] };
+  if (/^\/cameras\/[^/]+\/line-crossing$/.test(path)) return { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 50, direction: 'any', coordinates: [{ x: 1200, y: 5400 }, { x: 8800, y: 5400 }] }] };
   if (/^\/cameras\/[^/]+\/intrusion-detection$/.test(path)) return { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 55, time_threshold: 5, coordinates: [{ x: 1800, y: 2200 }, { x: 8200, y: 2200 }, { x: 8200, y: 7800 }, { x: 1800, y: 7800 }] }] };
   if (/^\/cameras\/[^/]+\/face-detection$/.test(path)) return { enabled: false, sensitivity: 50, snap_interval: 2, generation_speed: 3, min_width: 64, min_height: 64, max_width: 1024, max_height: 1024 };
   if (/^\/cameras\/[^/]+\/recording-schedule$/.test(path)) {

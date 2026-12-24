@@ -30,7 +30,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayRead, useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { ErrorState } from '@/components/ui/empty-state';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -104,6 +104,7 @@ import { OverviewTab } from './tabs/OverviewTab';
 import { PortsTab } from './tabs/PortsTab';
 import { VlansTab } from './tabs/VlansTab';
 import { ConfigTab } from './tabs/ConfigTab';
+import { forgetPorts } from '@/lib/api/deviceLists';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatSpan } from '@/lib/duration';
 import { formatDecimal, formatPercent } from '@/lib/number';
@@ -229,12 +230,14 @@ const getStatusColor = (status: string) => {
 
 
 export default function SwitchesPage() {
+  // Discovery is where a switch is added; a viewer has no right to it.
+  const mayDiscover = useMayRead('discovery:run');
   const { t } = useTranslation('switches');
   const queryClient = useQueryClient();
   const { deviceId: deviceIdFromUrl, tab: tabFromUrl } = useParams<{ deviceId?: string; tab?: string }>();
   const navigate = useNavigate();
-  const [selectedSwitch, setSelectedSwitch] = useState<SwitchDevice | null>(null);
-  usePageSite(selectedSwitch?.site_id);
+  const [openedSwitch, setSelectedSwitch] = useState<SwitchDevice | null>(null);
+  usePageSite(openedSwitch?.site_id);
   const [activeTab, setActiveTab] = useState(tabFromUrl || 'overview');
   const [expandedSwitches, setExpandedSwitches] = useState<string[]>([]);
   // Diff range is keyed by version UUIDs (not version_numbers).
@@ -255,10 +258,10 @@ export default function SwitchesPage() {
 
   const switchTab = useCallback((tab: string) => {
     setActiveTab(tab);
-    if (selectedSwitch) {
-      navigate(`/switches/${selectedSwitch.id}/${tab}`, { replace: true });
+    if (openedSwitch) {
+      navigate(`/switches/${openedSwitch.id}/${tab}`, { replace: true });
     }
-  }, [selectedSwitch, navigate]);
+  }, [openedSwitch, navigate]);
 
   // Dialogs
   const [portDialogOpen, setPortDialogOpen] = useState(false);
@@ -318,6 +321,7 @@ export default function SwitchesPage() {
     data: switches,
     isLoading: switchesLoading,
     isError: switchesError,
+    error: switchesFailure,
     refetch: _refetchSwitches,
   } = useQuery({
     queryKey: ['switches', { siteId: selectedSiteId }],
@@ -325,6 +329,9 @@ export default function SwitchesPage() {
       switchesApi.listSwitches({ ...(selectedSiteId ? { site_id: selectedSiteId } : {}), page, per_page: 200 })),
     staleTime: 30000,
   });
+
+  // The opened switch as the list has it now, so a rename or a status change shows here too.
+  const selectedSwitch = (openedSwitch && switches?.find((sw) => sw.id === openedSwitch.id)) || openedSwitch;
 
   // Resolve /:deviceId from URL once switch list loads
   useEffect(() => {
@@ -362,7 +369,7 @@ export default function SwitchesPage() {
   });
 
   // Fetch VLANs for selected switch
-  const { data: switchVlans, isLoading: switchVlansLoading, isError: switchVlansError } = useQuery({
+  const { data: switchVlans, isLoading: switchVlansLoading, error: switchVlansError } = useQuery({
     queryKey: ['switch-vlans', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return [];
@@ -614,7 +621,6 @@ export default function SwitchesPage() {
     onSuccess: (resp) => {
       if (selectedSwitch) {
         queryClient.invalidateQueries({ queryKey: ['switches'] });
-        queryClient.invalidateQueries({ queryKey: ['switch', selectedSwitch.id] });
         queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
         queryClient.invalidateQueries({ queryKey: ['switch-mac-table', selectedSwitch.id] });
       }
@@ -646,9 +652,7 @@ export default function SwitchesPage() {
       switchesApi.cyclePoe(switchId, portIndex),
     onSuccess: () => {
       toast({ title: t('SwitchesPage.toast.poeCycleInitiated') });
-      if (selectedSwitch) {
-        queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
-      }
+      forgetPorts(queryClient);
     },
     onError: (err) => {
       toast({ title: t('SwitchesPage.toast.poeCycleFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
@@ -670,15 +674,11 @@ export default function SwitchesPage() {
     },
     onSuccess: () => {
       toast({ title: t('SwitchesPage.toast.portBounced') });
-      if (selectedSwitch) {
-        queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
-      }
+      forgetPorts(queryClient);
     },
     onError: (err) => {
       toast({ title: t('SwitchesPage.toast.portBounceFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
-      if (selectedSwitch) {
-        queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
-      }
+      forgetPorts(queryClient);
     },
   });
 
@@ -688,9 +688,7 @@ export default function SwitchesPage() {
       switchesApi.togglePort(switchId, portIndex, enabled),
     onSuccess: (_data, variables) => {
       toast({ title: variables.enabled ? t('SwitchesPage.toast.portEnabled') : t('SwitchesPage.toast.portDisabled') });
-      if (selectedSwitch) {
-        queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
-      }
+      forgetPorts(queryClient);
     },
     onError: (err, variables) => {
       toast({
@@ -707,9 +705,7 @@ export default function SwitchesPage() {
       switchesApi.togglePoe(switchId, portIndex, enabled),
     onSuccess: (_data, variables) => {
       toast({ title: variables.enabled ? t('SwitchesPage.toast.poeEnabled') : t('SwitchesPage.toast.poeDisabled') });
-      if (selectedSwitch) {
-        queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
-      }
+      forgetPorts(queryClient);
     },
     onError: (err, variables) => {
       toast({
@@ -765,19 +761,15 @@ export default function SwitchesPage() {
 
   // Port profile create/edit/duplicate/delete (DB-backed /switches/profiles).
   const profileFormToPayload = (form: ProfileForm): Partial<SwitchPortProfile> => {
-    const parseVlan = (v: string): number | undefined => {
-      const n = parseInt(v.trim(), 10);
-      return Number.isFinite(n) ? n : undefined;
-    };
     const tagged = parseVlanList(form.tagged_vlans).vlans;
     return {
       name: form.name.trim(),
       // null clears it; a left-out field keeps its old value.
       description: form.description.trim() || null,
       profile_type: form.profile_type,
-      native_vlan: parseVlan(form.native_vlan) ?? null,
+      native_vlan: form.native_vlan ? Number(form.native_vlan) : null,
       tagged_vlans: tagged.length ? tagged : null,
-      voice_vlan: parseVlan(form.voice_vlan) ?? null,
+      voice_vlan: form.voice_vlan ? Number(form.voice_vlan) : null,
       poe_enabled: form.poe_enabled,
       stp_enabled: form.stp_enabled,
     };
@@ -1327,6 +1319,7 @@ export default function SwitchesPage() {
           <TabsContent value="vlans" className="space-y-4">
             {portsError || switchVlansError ? (
               <ErrorState
+                error={portsLoadError ?? switchVlansError}
                 message={t('SwitchesPage.errorState.message')}
                 onRetry={() => {
                   queryClient.invalidateQueries({ queryKey: ['switch-vlans', selectedSwitch?.id] });
@@ -1812,19 +1805,21 @@ export default function SwitchesPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.nativeVlan')}</Label>
-                  <Input aria-label={t('SwitchesPage.portDialog.nativeVlan')}
-                    type="number" min={1} max={4094}
-                    value={profileForm.native_vlan}
-                    onChange={(e) => setProfileForm(f => ({ ...f, native_vlan: e.target.value }))}
+                  <IntegerInput aria-label={t('SwitchesPage.portDialog.nativeVlan')}
+                    min={1} max={4094}
+                    value={profileForm.native_vlan ? Number(profileForm.native_vlan) : null}
+                    onValueChange={(n) => setProfileForm(f => ({ ...f, native_vlan: String(n) }))}
+                    onClear={() => setProfileForm(f => ({ ...f, native_vlan: '' }))}
                     placeholder={t('SwitchesPage.portDialog.optional')}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.voiceVlan')}</Label>
-                  <Input aria-label={t('SwitchesPage.portDialog.voiceVlan')}
-                    type="number" min={1} max={4094}
-                    value={profileForm.voice_vlan}
-                    onChange={(e) => setProfileForm(f => ({ ...f, voice_vlan: e.target.value }))}
+                  <IntegerInput aria-label={t('SwitchesPage.portDialog.voiceVlan')}
+                    min={1} max={4094}
+                    value={profileForm.voice_vlan ? Number(profileForm.voice_vlan) : null}
+                    onValueChange={(n) => setProfileForm(f => ({ ...f, voice_vlan: String(n) }))}
+                    onClear={() => setProfileForm(f => ({ ...f, voice_vlan: '' }))}
                     placeholder={t('SwitchesPage.portDialog.optional')}
                   />
                 </div>
@@ -1960,16 +1955,17 @@ export default function SwitchesPage() {
           onRefresh={() => _refetchSwitches()}
           refreshing={switchesLoading}
           secondaryActions={[{ label: t('SwitchesPage.actions.export'), icon: Download, onClick: handleExportSwitches }]}
-          primaryAction={{
+          primaryAction={mayDiscover ? {
             label: t('SwitchesPage.actions.addSwitch'),
             icon: Plus,
             onClick: () => navigate('/discovery'),
-          }}
+          } : undefined}
         />
 
       {/* Error State */}
       {switchesError && (
         <ErrorState
+          error={switchesFailure}
           message={t('SwitchesPage.errorState.message')}
           onRetry={() => _refetchSwitches()}
         />

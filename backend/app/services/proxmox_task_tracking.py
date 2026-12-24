@@ -17,7 +17,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.validation import validate_upid
@@ -61,6 +61,48 @@ _REQUIRED_TASK_FEATURES = {
 }
 
 
+#: Migrations to another cluster that the request itself made (``HypervisorService``). Proxmox
+#: copies the guest in a task that goes on after the request, as for a staged one; the row stayed
+#: "applied" when that task failed, and no guard saw it (E914).
+DIRECT_MIGRATION_FEATURES = frozenset(
+    {"direct.hypervisor.vm.remote_migrate", "direct.hypervisor.container.remote_migrate"}
+)
+REMOTE_MIGRATION_FEATURES = DIRECT_MIGRATION_FEATURES | {
+    "proxmox.vm.remote_migrate",
+    "proxmox.container.remote_migrate",
+}
+
+
+def is_followed(feature: str) -> bool:
+    """Whether the task of a change of this feature is followed, and the guards see it."""
+    return feature.startswith("proxmox.") or feature in DIRECT_MIGRATION_FEATURES
+
+
+def followed_changes() -> ColumnElement[bool]:
+    """:func:`is_followed` for a query."""
+    return or_(
+        AdapterPendingChange.feature.startswith("proxmox."),
+        AdapterPendingChange.feature.in_(sorted(DIRECT_MIGRATION_FEATURES)),
+    )
+
+
+#: How long after a read that settled nothing the task is read again.
+_READ_AGAIN = timedelta(minutes=5)
+
+
+def awaits_second_read(change: AdapterPendingChange) -> bool:
+    """Whether one read of this task failed and the next is still to come (E981).
+
+    One lost answer says nothing about a restore that runs for hours: resolved then, it no
+    longer holds its guest or a node restart back. Bounded, as the next read may never come:
+    no worker runs, or the cluster stopped answering and is not asked.
+    """
+    task = change.provider_task or {}
+    if task.get("failed_reads") != 1:
+        return False
+    return datetime.now(UTC) - datetime.fromisoformat(task["checked_at"]) < 2 * _READ_AGAIN
+
+
 def task_node(upid: Any) -> str | None:
     if not isinstance(upid, str) or len(upid) > 512:
         return None
@@ -73,7 +115,7 @@ def task_node(upid: Any) -> str | None:
 
 def accepted_task(feature: str, response: dict[str, Any]) -> dict[str, Any] | None:
     """Extract only the adapter's task slot, never nested guest output."""
-    if not feature.startswith("proxmox."):
+    if not is_followed(feature):
         return None
     data = response.get("data", response)
     if feature == "proxmox.firewall.operation":
@@ -209,6 +251,7 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
         "checked_at": now.isoformat(),
         "detail": "observation_unavailable",
     }
+    ended = False
     upid = previous.get("id")
     node = task_node(upid)
     from app.services.hypervisor_backup_jobs import is_reviewed_backup_job
@@ -362,6 +405,7 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
                                 result = await adapter.get_task_status(node, upid)
                             if result is not None and result.success and result.data is not None:
                                 task = result.data
+                                ended = task.status == "stopped"
                                 if task.upid != upid or task.node != node:
                                     observation["detail"] = "task_identity_mismatch"
                                 elif task.status == "running":
@@ -539,7 +583,11 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
         observation["detail"] = "manual_verification_required"
         change.provider_task_next_poll_at = None
     else:
-        change.provider_task_next_poll_at = now + timedelta(minutes=5)
+        change.provider_task_next_poll_at = now + _READ_AGAIN
+        if has_task and not ended and observation["detail"] == "observation_unavailable":
+            # Counted in a row: a read that succeeds starts over. Not when the task was read
+            # as ended and only the check of what it did failed: it cannot still be running.
+            observation["failed_reads"] = previous.get("failed_reads", 0) + 1
     change.provider_task = observation
 
 
@@ -554,7 +602,7 @@ async def poll_due_tasks() -> dict[str, int]:
                     select(AdapterPendingChange)
                     .where(
                         AdapterPendingChange.status == "applied",
-                        AdapterPendingChange.feature.startswith("proxmox."),
+                        followed_changes(),
                         AdapterPendingChange.provider_task_next_poll_at <= datetime.now(UTC),
                     )
                     .order_by(

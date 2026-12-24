@@ -47,6 +47,16 @@ describe('the overlay uses the scale of the API', () => {
     for (const label of container.querySelectorAll('text')) expect(num(label, 'font-size') / height).toBeGreaterThan(0.015);
   });
 
+  // Every camera recorded so far says "any" for both ways; the overlay knew only "both" and drew no arrow.
+  it.each([['any', 2], ['both', 2], ['left-right', 0], ['A-B', 0]])('a line that watches "%s" has %i arrows', (direction, arrows) => {
+    const { container } = render(
+      <CameraCanvasOverlay cameraId="c1">
+        <LineOverlay rules={[{ id: 1, enabled: true, sensitivity: 50, direction, coordinates: [{ x: 1000, y: 5000 }, { x: 9000, y: 5000 }] }]} />
+      </CameraCanvasOverlay>,
+    );
+    expect(container.querySelectorAll('line[marker-end]')).toHaveLength(arrows);
+  });
+
   it('the demo line and zone cross the picture', async () => {
     const user = userEvent.setup();
     const { container } = renderWithProviders(<DetectionConfigPanel cameraId="fc884fe1-d96c-4df0-8e87-8aebdc4a9c2a" vendor="hikvision" />);

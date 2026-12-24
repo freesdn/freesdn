@@ -18,13 +18,16 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, WebSocket, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Receive, Scope, Send
 
 from app.adapters.exceptions import (
+    AdapterPartlyDoneError,
     AdapterReadOnlyError,
     CapabilityNotSupportedError,
     FootageNotYetRecordedError,
@@ -34,6 +37,7 @@ from app.core.crypto import decrypt_credential, encrypt_credential
 from app.core.dependencies import (
     CurrentUser,
     changes_nothing,
+    is_unscoped_org_admin,
     is_unscoped_superuser,
     org_scope_or_platform,
     removes_a_record,
@@ -42,6 +46,7 @@ from app.core.dependencies import (
 )
 from app.core.device_slot import host_slot_key, normalize_host, nvr_slot_key
 from app.core.http_client import build_async_client
+from app.core.query import MAX_PAGE
 from app.core.site_access import (
     assert_can_access_site,
     assert_can_probe_unsaved,
@@ -55,6 +60,7 @@ from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.modules.cameras import restream
 from app.modules.cameras.config_write import staged_camera_write
+from app.modules.cameras.host_guard import CameraHostRefused, refuse_a_public_camera_host
 from app.modules.cameras.models import NVR as NVRModel
 from app.modules.cameras.schemas import (
     # Two-way Audio
@@ -68,6 +74,7 @@ from app.modules.cameras.schemas import (
     CameraAccessGrantListResponse,
     CameraAccessGrantResponse,
     CameraAccessGrantUpdate,
+    CameraAccessPerson,
     CameraCreateRequest,
     CameraEventListResponse,
     CameraEventResponse,
@@ -205,8 +212,12 @@ from app.modules.cameras.service import (
     StreamService,
     camera_web_port,
     group_cameras,
+    group_members,
+    polled_over_isapi,
+    recorder_adapter_vendor,
     recorder_cameras,
 )
+from app.schemas.core import PaginatedResponse
 from app.services.adapter_preflight_common import confirmation_required
 from app.services.audit import (
     AuditAction,
@@ -220,6 +231,7 @@ from app.services.device_writes import (
     audited_device_action,
     write_through_staging,
 )
+from app.services.public_host import refuse_a_blocked_name
 
 if TYPE_CHECKING:
     from app.modules.cameras.service import CameraAccessService
@@ -338,8 +350,10 @@ def _session_recheck(user: Any, camera_id: UUID, feed: str) -> Callable[[], Awai
 
     A feed is authenticated when it opens and then runs for as long as the browser
     keeps it, so it asks the database again on the realtime socket's interval, as the
-    live MSE relay does, and answers True in between. The first call always asks: that is
-    when the sign-in behind the token is noted, which a later token refresh hides.
+    live MSE relay does, and at once when the viewer's account, sign-in or sites changed;
+    it answers True in between. It asks about the sign-in only: a site or a camera grant
+    taken away does not end a feed that runs. The first call always asks: that is when the
+    sign-in behind the token is noted, which a later token refresh hides.
     """
     from app.api.v1.endpoints import websocket as realtime
     from app.core.session_revocation import session_jti_of
@@ -352,13 +366,16 @@ def _session_recheck(user: Any, camera_id: UUID, feed: str) -> Callable[[], Awai
         token_version=claims.get("tv", 0) or 0,
         access_jti=session_jti_of(claims),
     )
-    recheck_at = time.monotonic()
+    checked_at = recheck_at = time.monotonic()
 
     async def still_signed_in() -> bool:
-        nonlocal recheck_at
-        if time.monotonic() < recheck_at:
+        nonlocal checked_at, recheck_at
+        if time.monotonic() < recheck_at and not realtime.access_changed_since(
+            viewer.user_id, checked_at
+        ):
             return True
-        recheck_at = time.monotonic() + realtime._WS_REVALIDATION_INTERVAL_SECONDS
+        checked_at = time.monotonic()
+        recheck_at = checked_at + realtime._WS_REVALIDATION_INTERVAL_SECONDS
         if await realtime._revalidate_ws_session(viewer):
             return True
         logger.info("%s stream closed for camera %s: session revoked", feed, camera_id)
@@ -690,7 +707,9 @@ class _SnapshotCache:
         # the validated IP so httpx can't re-resolve the hostname mid-loop and be
         # rebound to a metadata/internal endpoint (TOCTOU). See _pin_url_to_resolved_ip.
         try:
-            snapshot_url, _pin_headers = _pin_url_to_resolved_ip(snapshot_url)
+            snapshot_url, _pin_headers = await asyncio.to_thread(
+                _pin_url_to_resolved_ip, snapshot_url
+            )
         except ValueError as exc:
             logger.warning("snapshot fetch refused (SSRF) key=%s: %s", key, exc)
             return
@@ -1161,14 +1180,67 @@ async def _pinned_camera_address(stored_host: Any) -> str:
     check resolves DNS, so it runs in a thread. Raises HTTP 400 when the stored
     host is refused.
     """
-    from app.modules.cameras.host_guard import CameraHostRefused, check_stored_camera_host
+    from app.modules.cameras.host_guard import check_stored_camera_host
 
     try:
         return await asyncio.to_thread(check_stored_camera_host, stored_host)
     except CameraHostRefused as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(exc)
-        ) from exc
+        raise _host_refused(exc) from exc
+
+
+def _host_refused(exc: CameraHostRefused) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(exc))
+
+
+async def _refuse_blocked_names(data: dict[str, Any]) -> None:
+    """422, as from the request's own check, for a name that resolves to a blocked address.
+    That check looks no name up: it runs in the event loop, where a slow name server held
+    every other request up (E830)."""
+    from app.modules.cameras.schemas import _validate_host_not_ssrf, _validate_url_not_ssrf
+
+    for field, check in (
+        ("host", _validate_host_not_ssrf),
+        ("ip_address", _validate_host_not_ssrf),
+        ("rtsp_main_stream", _validate_url_not_ssrf),
+        ("rtsp_sub_stream", _validate_url_not_ssrf),
+        ("api_url", _validate_url_not_ssrf),
+    ):
+        if data.get(field):
+            await refuse_a_blocked_name(field, check, data[field])
+
+
+async def _refuse_public_addresses(data: dict[str, Any], stored: Any = None) -> None:
+    """400 for a camera or recorder saved with a public host: it was refused later, at its
+    first read (E791). A stream address with a login of its own is judged as well: it is
+    opened as it is, so that login went to a public address without the guard.
+
+    Only what this request changes: one that was ``stored`` with a public address before
+    can still be renamed, moved to another site or switched off.
+    """
+    from urllib.parse import urlsplit
+
+    def stream_host(address: str) -> str | None:
+        try:
+            return normalize_host(urlsplit(address).hostname)
+        except ValueError:  # no address at all
+            return None
+
+    await _refuse_blocked_names(data)
+    hosts: list[str | None] = []
+    host = data.get("ip_address")
+    if host and normalize_host(host) != normalize_host(getattr(stored, "ip_address", None)):
+        hosts.append(host)
+    for field in ("rtsp_main_stream", "rtsp_sub_stream"):
+        address = data.get(field) or ""
+        before = getattr(stored, field, None) or ""
+        # Another path or port on the host it is stored with is no move (E831).
+        if "@" in urlsplit(address).netloc and stream_host(address) != stream_host(before):
+            hosts.append(urlsplit(address).hostname)
+    try:
+        for each in hosts:
+            await asyncio.to_thread(refuse_a_public_camera_host, each)
+    except CameraHostRefused as exc:
+        raise _host_refused(exc) from None
 
 
 def _camera_slot_key(camera: Any, stored_host: Any) -> str:
@@ -1304,6 +1376,7 @@ async def create_camera(
     data = body.model_dump(exclude_unset=True)
     # a site-limited user may only create cameras in granted sites.
     assert_can_access_site(current_user, data.get("site_id"), detail="Site not found")
+    await _refuse_public_addresses(data)
     # Encrypt password if provided
     if "password" in data:
         data["password_encrypted"] = encrypt_credential(data.pop("password"))
@@ -1361,6 +1434,7 @@ async def update_camera(
         assert_can_access_site(current_user, cam.site_id, detail="Camera not found")
         await _enforce_camera_access(service.db, current_user, camera_id, "configure")
         data = body.model_dump(exclude_unset=True)
+        await _refuse_public_addresses(data, cam)
         await _enforce_stream_address(service.db, current_user, cam, data)
 
         # Persist stream_encryption_key into the settings JSONB
@@ -1742,7 +1816,9 @@ async def stream_mjpeg(
             _mjpeg_target: str | None = None
             _mjpeg_pin: dict[str, str] = {}
             try:
-                _mjpeg_target, _mjpeg_pin = _pin_url_to_resolved_ip(mjpeg_url)
+                _mjpeg_target, _mjpeg_pin = await asyncio.to_thread(
+                    _pin_url_to_resolved_ip, mjpeg_url
+                )
             except ValueError as exc:
                 logger.warning("native MJPEG skipped (SSRF) ch=%s: %s", isapi_ch, exc)
             async with build_async_client(
@@ -2023,7 +2099,9 @@ async def get_camera_timeline(
     from app.modules.cameras.service import StreamService
 
     s_iso, e_iso = start.isoformat(), end.isoformat()
-    vendor = (getattr(camera, "vendor", "") or "").lower() or "hikvision"
+    # Of the recorder the camera is reached through, if that names one (E1198).
+    vendor = recorder_adapter_vendor(await _camera_nvr(camera, session))
+    vendor = (vendor or getattr(camera, "vendor", "") or "").lower() or "hikvision"
     host, port, username, password = await _resolve_credentials(camera, session, vendor=vendor)
     await _camera_turn(camera, session)
     adapter = StreamService._create_camera_adapter(
@@ -2192,6 +2270,7 @@ async def live_mse_ws(
         token_version=auth.get("token_version", 0) or 0,
         access_jti=auth.get("access_jti"),
     )
+    checked_at = time.monotonic()
     if not await realtime._revalidate_ws_session(viewer):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
@@ -2257,9 +2336,17 @@ async def live_mse_ws(
                         await websocket.send_text(frame)
 
             async def viewer_still_signed_in() -> None:
-                # Ends the relay once the viewer's session is no longer live.
+                # Ends the relay once the viewer's session is no longer live: checked on
+                # the interval, and within a second of a change to the viewer's account,
+                # sign-in or sites. The sites and camera grants themselves are not checked.
+                last_check = checked_at
                 while True:
-                    await asyncio.sleep(realtime._WS_REVALIDATION_INTERVAL_SECONDS)
+                    due = last_check + realtime._WS_REVALIDATION_INTERVAL_SECONDS
+                    while (left := due - time.monotonic()) > 0:
+                        if realtime.access_changed_since(viewer.user_id, last_check):
+                            break
+                        await asyncio.sleep(min(left, 1.0))
+                    last_check = time.monotonic()
                     if not await realtime._revalidate_ws_session(viewer):
                         logger.info("MSE relay closed for camera %s: session revoked", camera_id)
                         return
@@ -3153,6 +3240,19 @@ async def set_camera_ntp(
                 raise CameraError("device rejected the NTP settings")
             return r
 
+        async def _undo(old: dict[str, Any]) -> dict[str, Any]:
+            r: dict[str, Any] = await adapter.set_ntp_settings(old, force=_API_WRITE_FORCE)
+            # No empty server is sent: a camera that had none keeps the new one, and the
+            # record said that all was put back (E1096).
+            if r.get("success") and not old.get("server"):
+                now = await adapter.get_ntp_settings()
+                if now.get("server"):
+                    raise AdapterPartlyDoneError(
+                        "The clock mode is as it was. The new NTP server stays on the camera, "
+                        "which had none before."
+                    )
+            return r
+
         await staged_camera_write(
             db=session,
             actor_id=current_user.id,
@@ -3162,7 +3262,7 @@ async def set_camera_ntp(
             feature="ntp",
             capture=adapter.get_ntp_settings,
             apply=_apply,
-            rollback=lambda old: adapter.set_ntp_settings(old, force=_API_WRITE_FORCE),
+            rollback=_undo,
         )
         after = await adapter.get_ntp_settings()
         if after.get("time_mode") != "NTP" or after.get("server") != body.server:
@@ -3206,11 +3306,20 @@ def _camera_read_failed(data: dict[str, Any], what: str) -> HTTPException:
     )
 
 
+def _named_fields(body: BaseModel) -> dict[str, Any]:
+    """The fields the request names; null is not a value, as if it was left out. With the
+    models' defaults filled in, a save that named only a rule's id set its sensitivity to
+    50 and its direction to both on the camera (E1073)."""
+    return body.model_dump(exclude_unset=True, exclude_none=True)
+
+
 def _refuse_unknown_ids(result: dict[str, Any]) -> None:
-    """Answer 400, naming them, for masks or rules the camera does not have (E166). As
-    an HTTPException, so that ``staged_camera_write`` restores nothing on the camera:
-    the adapter refused before it sent anything."""
-    if result.get("unknown_ids"):
+    """Answer 400, naming them, for masks, rules or days the camera does not have (E166),
+    for a mask, line or area with too few points (E1073, E1087) and for a line's direction
+    that would not be sent (E1095). As an HTTPException, so that ``staged_camera_write``
+    restores nothing on the camera: the adapter refused before it sent anything."""
+    refusals = ("unknown_ids", "too_few_points", "unknown_direction")
+    if any(result.get(refusal) is not None for refusal in refusals):
         raise HTTPException(status_code=400, detail=result["error"])
 
 
@@ -3624,7 +3733,7 @@ async def set_privacy_masks(
 
     async def _apply() -> dict[str, Any]:
         r = await adapter.set_privacy_masks(
-            body.model_dump(), channel=channel, force=_API_WRITE_FORCE
+            _named_fields(body), channel=channel, force=_API_WRITE_FORCE
         )
         if not r.get("success"):
             _refuse_unknown_ids(r)
@@ -3642,7 +3751,7 @@ async def set_privacy_masks(
             capture=lambda: adapter.get_privacy_masks(channel=channel),
             apply=_apply,
             rollback=lambda old: adapter.set_privacy_masks(
-                old, channel=channel, force=_API_WRITE_FORCE
+                old, channel=channel, force=_API_WRITE_FORCE, undo=True
             ),
         )
         data = await adapter.get_privacy_masks(channel=channel)
@@ -3715,7 +3824,7 @@ async def set_line_crossing(
 
     async def _apply() -> dict[str, Any]:
         r = await adapter.set_line_crossing(
-            body.model_dump(), channel=channel, force=_API_WRITE_FORCE
+            _named_fields(body), channel=channel, force=_API_WRITE_FORCE
         )
         if not r.get("success"):
             _refuse_unknown_ids(r)
@@ -3733,7 +3842,7 @@ async def set_line_crossing(
             capture=lambda: adapter.get_line_crossing(channel=channel),
             apply=_apply,
             rollback=lambda old: adapter.set_line_crossing(
-                old, channel=channel, force=_API_WRITE_FORCE
+                old, channel=channel, force=_API_WRITE_FORCE, undo=True
             ),
         )
         data = await adapter.get_line_crossing(channel=channel)
@@ -3806,7 +3915,7 @@ async def set_intrusion_detection(
 
     async def _apply() -> dict[str, Any]:
         r = await adapter.set_intrusion_detection(
-            body.model_dump(), channel=channel, force=_API_WRITE_FORCE
+            _named_fields(body), channel=channel, force=_API_WRITE_FORCE
         )
         if not r.get("success"):
             _refuse_unknown_ids(r)
@@ -3824,7 +3933,7 @@ async def set_intrusion_detection(
             capture=lambda: adapter.get_intrusion_detection(channel=channel),
             apply=_apply,
             rollback=lambda old: adapter.set_intrusion_detection(
-                old, channel=channel, force=_API_WRITE_FORCE
+                old, channel=channel, force=_API_WRITE_FORCE, undo=True
             ),
         )
         data = await adapter.get_intrusion_detection(channel=channel)
@@ -3927,7 +4036,7 @@ async def set_face_detection(
 
     async def _apply() -> dict[str, Any]:
         r = await adapter.set_face_detection(
-            body.model_dump(), channel=channel, force=_API_WRITE_FORCE
+            _named_fields(body), channel=channel, force=_API_WRITE_FORCE
         )
         if not r.get("success"):
             raise CameraError("device rejected face-detection update")
@@ -4029,9 +4138,10 @@ async def set_recording_schedule(
 
     async def _apply() -> dict[str, Any]:
         r = await adapter.set_recording_schedule(
-            body.model_dump(), channel=channel, force=_API_WRITE_FORCE
+            _named_fields(body), channel=channel, force=_API_WRITE_FORCE
         )
         if not r.get("success"):
+            _refuse_unknown_ids(r)
             raise CameraError("device rejected recording-schedule update")
         return r
 
@@ -4128,9 +4238,10 @@ async def set_holiday_schedule(
 
     async def _apply() -> dict[str, Any]:
         r = await adapter.set_holiday_schedule(
-            body.model_dump(), channel=channel, force=_API_WRITE_FORCE
+            _named_fields(body), channel=channel, force=_API_WRITE_FORCE
         )
         if not r.get("success"):
+            _refuse_unknown_ids(r)
             raise CameraError("device rejected holiday-schedule update")
         return r
 
@@ -4162,6 +4273,24 @@ async def set_holiday_schedule(
 
 
 # ── Video Clip Export ─────────────────────────────────────────────────────────
+
+
+class _ClipResponse(StreamingResponse):
+    """An exported clip. The recorder's connection is closed when the response ends, not
+    by the stream: a client that left before the first byte never started the stream, and
+    a ``finally`` inside it did not run (E717)."""
+
+    def __init__(self, clip: Any, adapter: Any, **kwargs: Any) -> None:
+        super().__init__(clip, **kwargs)
+        self._adapter = adapter
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # A client that leaves stops the request, which would stop the close too.
+            with anyio.CancelScope(shield=True):
+                await _close_quietly(self._adapter)
 
 
 @router.post("/{camera_id}/recordings/export", dependencies=[Depends(changes_nothing)])
@@ -4243,6 +4372,10 @@ async def export_video_clip(
         except FootageNotYetRecordedError as e:
             await _close_quietly(adapter)
             raise HTTPException(status_code=409, detail=reply_text(e)) from None
+        except BaseException:
+            # The response below closes the connection, and there is none yet (E717).
+            await _close_quietly(adapter)
+            raise
         if isinstance(checked, dict):
             clock_details = checked
     suffix = "_wm" if body.watermark else ""
@@ -4279,7 +4412,8 @@ async def export_video_clip(
                 "recorder_clock": clock_details,
             },
         )
-    except HTTPException:
+    except BaseException:
+        # An export that is not recorded is not sent: nothing else closes this (E717).
         await _close_quietly(adapter)
         raise
 
@@ -4307,30 +4441,24 @@ async def export_video_clip(
                 overlay += f"  recorder clock {clock_details['recorder_clock_shift_s']:+d} s"
 
             async def _stream() -> Any:
-                try:
-                    async for chunk in adapter.stream_clip_watermarked(
-                        channel=channel,
-                        start_iso=start_iso,
-                        end_iso=end_iso,
-                        overlay_text=overlay,
-                    ):
-                        yield chunk
-                finally:
-                    await _close_quietly(adapter)
+                async for chunk in adapter.stream_clip_watermarked(
+                    channel=channel,
+                    start_iso=start_iso,
+                    end_iso=end_iso,
+                    overlay_text=overlay,
+                ):
+                    yield chunk
         else:
 
             async def _stream() -> Any:
-                try:
-                    async for chunk in adapter.stream_video_clip(
-                        playback_uri=playback_uri,
-                        start_time=start_iso,
-                        end_time=end_iso,
-                    ):
-                        yield chunk
-                finally:
-                    await _close_quietly(adapter)
+                async for chunk in adapter.stream_video_clip(
+                    playback_uri=playback_uri,
+                    start_time=start_iso,
+                    end_time=end_iso,
+                ):
+                    yield chunk
 
-        return StreamingResponse(_stream(), media_type="video/mp4", headers=custody_headers)
+        return _ClipResponse(_stream(), adapter, media_type="video/mp4", headers=custody_headers)
     except HTTPException:
         raise
     except Exception:
@@ -4577,6 +4705,7 @@ async def create_nvr(
     # a site-limited user may only create NVRs in granted sites (no-op for
     # org_admin / grant-less users).
     assert_can_access_site(current_user, data.get("site_id"), detail="Site not found")
+    await _refuse_public_addresses(data)
     # Encrypt password before storing
     if "password" in data:
         raw_pw = data.pop("password")
@@ -4639,6 +4768,7 @@ async def update_nvr(
         await _enforce_nvr_configure(service.db, current_user, nvr_id)
 
         data = body.model_dump(exclude_unset=True)
+        await _refuse_public_addresses(data, nvr_existing)
         # Encrypt password before storing
         if "password" in data:
             raw_pw = data.pop("password")
@@ -4782,13 +4912,17 @@ async def test_nvr_connection(
 ) -> Any:
     """Test connectivity to a Hikvision NVR/camera and return device info."""
     assert_can_probe_unsaved(current_user)
-    result = await service.test_connection(
-        host=body.host,
-        port=body.port,
-        username=body.username,
-        password=body.password,
-        vendor=body.vendor,
-    )
+    await _refuse_blocked_names({"host": body.host})
+    try:
+        result = await service.test_connection(
+            host=body.host,
+            port=body.port,
+            username=body.username,
+            password=body.password,
+            vendor=body.vendor,
+        )
+    except CameraHostRefused as exc:
+        raise _host_refused(exc) from None
     return result
 
 
@@ -4800,6 +4934,7 @@ async def discover_nvr_channels(
 ) -> Any:
     """Discover all camera channels on an NVR/camera and return their details."""
     assert_can_probe_unsaved(current_user)
+    await _refuse_blocked_names({"host": body.host})
     try:
         result = await service.discover_channels(
             host=body.host,
@@ -4809,6 +4944,8 @@ async def discover_nvr_channels(
             vendor=body.vendor,
         )
         return result
+    except CameraHostRefused as exc:
+        raise _host_refused(exc) from None
     except CameraError as exc:
         logger.warning("NVR discovery failed: %s", exc)
         raise HTTPException(
@@ -4850,6 +4987,7 @@ async def import_nvr(
     # check above does NOT cover a site-scoped caller writing into a sibling site
     # of their own org.
     assert_can_access_site(current_user, body.site_id, detail="Site not found")
+    await _refuse_blocked_names({"host": body.host})
     from app.adapters.exceptions import (
         AdapterAuthenticationError,
         AdapterConnectionError,
@@ -4907,6 +5045,8 @@ async def import_nvr(
             for name, port, nvr_site in result.get("same_device", ())
         ]
         return result
+    except CameraHostRefused as exc:
+        raise _host_refused(exc) from None
     except AdapterAuthenticationError as exc:
         # Wrong NVR username/password — actionable, distinct from a conflict.
         logger.warning("NVR import auth failed for %s: %s", body.host, exc)
@@ -4969,6 +5109,7 @@ async def import_standalone_camera(
     # check above does NOT cover a site-scoped caller writing into a sibling site
     # of their own org.
     assert_can_access_site(current_user, body.site_id, detail="Site not found")
+    await _refuse_blocked_names({"host": body.host})
     try:
         result = await service.import_standalone_camera(
             organization_id=org_scope_or_platform(current_user),
@@ -4989,6 +5130,8 @@ async def import_standalone_camera(
             extra_metadata={"host": body.host, "type": "standalone"},
         )
         return result
+    except CameraHostRefused as exc:
+        raise _host_refused(exc) from None
     except CameraError as exc:
         logger.warning("Standalone camera import failed: %s", exc)
         raise HTTPException(
@@ -5084,11 +5227,19 @@ async def get_nvr_storage(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
     try:
         await adapter.connect()
         storage = await adapter.get_storage_info()
+        if getattr(storage, "error_code", None) == "NOT_SUPPORTED" or (
+            isinstance(storage, dict) and storage.get("unsupported")
+        ):
+            # ONVIF has no storage read, and a Hikvision device says when it has none
+            # (E1089): not a recorder that failed.
+            raise HTTPException(
+                status_code=501, detail="This recorder does not offer storage information"
+            )
         if not isinstance(storage, dict) or "error" in storage:
             # Passed on, it read as an NVR with no disks and 0 GB (E170).
             raise CameraError("the NVR's storage could not be read")
@@ -5098,6 +5249,8 @@ async def get_nvr_storage(
         from app.core.redaction import redact_secrets
 
         return redact_secrets(storage)
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -5144,7 +5297,7 @@ async def get_nvr_system_info(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
     try:
         await adapter.connect()
@@ -5191,7 +5344,7 @@ async def get_nvr_network(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
     try:
         await adapter.connect()
@@ -5243,7 +5396,7 @@ async def get_nvr_recording_status(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
     try:
         await adapter.connect()
@@ -5304,7 +5457,7 @@ async def search_nvr_recordings(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
     if not getattr(adapter, "searches_recordings_by_time", True):
         # An ONVIF search knows neither the channel nor the window (E455, E533).
@@ -5382,7 +5535,8 @@ async def reboot_nvr(
     if not confirmed:
         raise confirmation_required(
             "Rebooting an NVR is catastrophic (drops all streams + recordings "
-            "for ~1-2 min): resubmit with confirmed=true to proceed."
+            "for ~1-2 min): resubmit with confirmed=true to proceed.",
+            confirm_with="confirmed",
         )
     try:
         nvr = await nvr_service.get_nvr(nvr_id, organization_id=org_scope_or_platform(current_user))
@@ -5405,7 +5559,7 @@ async def reboot_nvr(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
     outcome = "failed"
     try:
@@ -5515,7 +5669,7 @@ async def get_playback_stream(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
 
     # Build the playback URL — the frontend can use this with an RTSP player
@@ -5545,11 +5699,10 @@ async def get_playback_stream(
 async def get_nvr_channel_status(
     nvr_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("cameras.nvr"))],
+    service: Annotated[NVRDiscoveryService, Depends(get_discovery_service)],
     nvr_service: Annotated[NVRService, Depends(get_nvr_service)],
 ) -> Any:
     """Get online/offline status of all channels on an NVR."""
-    from app.adapters.hikvision.adapter import HikvisionAdapter
-
     try:
         nvr = await nvr_service.get_nvr(nvr_id, organization_id=org_scope_or_platform(current_user))
     except NVRNotFoundError:
@@ -5562,19 +5715,27 @@ async def get_nvr_channel_status(
 
     address = await _pinned_camera_address(nvr.ip_address)
     await take_device_turn(nvr_slot_key(nvr))
-    adapter = HikvisionAdapter(
+    # The recorder's own kind: an ONVIF one was sent Hikvision requests and answered 502
+    # every time the page asked (E1099). One the polls read over Hikvision's API is asked
+    # that way here too, also under another name (E1198).
+    isapi = getattr(nvr, "device_type", None) and polled_over_isapi(nvr)
+    adapter = service._create_adapter(
         host=address,
+        port=nvr.port or 80,
         username=nvr.username,
         password=decrypt_credential(nvr.password_encrypted),
-        port=nvr.port or 80,
+        vendor="hikvision" if isapi else recorder_adapter_vendor(nvr),
     )
     try:
         await adapter.connect()
         channels = await adapter.get_channel_status_list()
-        return NVRChannelStatusResponse(
-            nvr_id=nvr_id,
-            channels=channels,  # type: ignore[arg-type]
-        )
+        if getattr(channels, "error_code", None) == "NOT_SUPPORTED":
+            raise HTTPException(
+                status_code=501, detail="This recorder does not offer channel status"
+            )
+        return NVRChannelStatusResponse(nvr_id=nvr_id, channels=channels)
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("Failed to get channel status for NVR %s", nvr_id)
         raise HTTPException(status_code=502, detail="Failed to get channel status")
@@ -5614,11 +5775,14 @@ async def get_nvr_holidays(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
     try:
         await adapter.connect()
         data = await adapter.get_holidays()
+        if getattr(data, "error_code", None) == "NOT_SUPPORTED":
+            # ONVIF has no holidays (E1100): not a recorder that failed.
+            raise HTTPException(status_code=501, detail="This recorder does not offer holidays")
         if "error" in data:
             # 501 when the camera says it does not offer it, 502 when it failed
             raise _camera_read_failed(data, "holidays")
@@ -5662,8 +5826,11 @@ async def set_nvr_holidays(
         # fails on every Hikvision-specific call → 502/500). This was the
         # root cause of storage/system-info/network/recording-status/
         # holidays/reboot/playback all returning 502 on Hikvision NVRs.
-        vendor=nvr.vendor,
+        vendor=recorder_adapter_vendor(nvr),
     )
+    if not hasattr(adapter, "set_holidays"):
+        # Before the change is staged: it was recorded as a failed write (E1100).
+        raise HTTPException(status_code=501, detail="This recorder does not offer holidays")
     try:
         await adapter.connect()
         # Only what the request names: a default would be written as if it were asked.
@@ -6502,7 +6669,10 @@ async def delete_evidence(
             detail="Evidence is still archiving; cannot delete until it completes or fails",
         )
 
-    await AuditService(db=session).log(
+    # A removed file does not come back, so its record is saved first (E1202).
+    await record_before_handing_out(
+        session,
+        refusal="audit log unavailable; refusing evidence delete",
         action=AuditAction.DELETE,
         resource_type=ResourceType.CAMERA,
         resource_id=arch.camera_id,
@@ -6539,7 +6709,7 @@ async def list_groups(
         .outerjoin(CameraGroupMember, CameraGroup.id == CameraGroupMember.group_id)
         # A deleted camera keeps its groups for the next one on its channel (E594).
         .outerjoin(
-            Camera, and_(Camera.id == CameraGroupMember.camera_id, Camera.deleted_at.is_(None))
+            Camera, and_(Camera.id == CameraGroupMember.camera_id, _cameras_shown(current_user))
         )
         .where(
             CameraGroup.deleted_at.is_(None),
@@ -6587,23 +6757,26 @@ async def create_group(
     session.add(group)
     await session.flush()
 
-    if body.camera_ids:
+    # The same camera twice was an error of the database (E836).
+    if camera_ids := list(dict.fromkeys(body.camera_ids or ())):
         # Validate all camera_ids belong to the user's organization AND a granted
         # site — a site-limited caller must not be able to seed a group with a
         # camera from a sibling site (site_scope_filter is a no-op for super/org).
         cam_result = await session.execute(
-            select(Camera.id).where(
-                Camera.id.in_(body.camera_ids),
+            select(Camera.id, Camera.site_id).where(
+                Camera.id.in_(camera_ids),
                 Camera.organization_id == current_user.organization_id,
                 Camera.deleted_at.is_(None),
                 site_scope_filter(current_user, Camera.site_id),
             )
         )
-        valid_ids = {row[0] for row in cam_result.all()}
-        invalid = [str(c) for c in body.camera_ids if c not in valid_ids]
+        sites = {row.id: row.site_id for row in cam_result.all()}
+        invalid = [str(c) for c in camera_ids if c not in sites]
         if invalid:
             raise HTTPException(status_code=400, detail=f"Cameras not found: {', '.join(invalid)}")
-        for i, cam_id in enumerate(body.camera_ids):
+        for site_id in set(sites.values()):
+            assert_can_access_site(current_user, site_id)  # not with a read-only grant (E836)
+        for i, cam_id in enumerate(camera_ids):
             session.add(
                 CameraGroupMember(
                     group_id=group.id,
@@ -6631,6 +6804,22 @@ async def create_group(
     }
 
 
+#: How many of its cameras a group's page shows.
+_GROUP_CAMERAS_SHOWN = 500
+
+
+def _cameras_shown(current_user: CurrentUser) -> Any:
+    """The cameras a group shows to this caller. A site-limited one sees those of the
+    granted sites alone, and the group may span others."""
+    from app.modules.cameras.models import Camera
+
+    return and_(
+        Camera.organization_id == current_user.organization_id,
+        Camera.deleted_at.is_(None),
+        site_scope_filter(current_user, Camera.site_id),
+    )
+
+
 @group_router.get("/{group_id}", response_model=GroupDetailResponse)
 async def get_group(
     group_id: UUID,
@@ -6652,29 +6841,21 @@ async def get_group(
         raise HTTPException(status_code=404, detail="Group not found")
 
     members_result = await session.execute(
-        select(
-            CameraGroupMember.camera_id, CameraGroupMember.sort_order, Camera.name, Camera.status
-        )
+        select(CameraGroupMember.camera_id, Camera.name, Camera.status)
         .join(Camera, CameraGroupMember.camera_id == Camera.id)
-        .where(
-            CameraGroupMember.group_id == group_id,
-            Camera.organization_id == current_user.organization_id,
-            Camera.deleted_at.is_(None),
-            # Site-grant: a site-limited caller viewing a (possibly cross-site)
-            # group must only see member cameras in their granted sites.
-            site_scope_filter(current_user, Camera.site_id),
-        )
+        .where(CameraGroupMember.group_id == group_id, _cameras_shown(current_user))
         .order_by(CameraGroupMember.sort_order)
-        .limit(500)
+        .limit(_GROUP_CAMERAS_SHOWN)
     )
     members = [
         {
             "camera_id": str(r.camera_id),
-            "sort_order": r.sort_order,
+            # Its place among those shown: a gap told of the others (E837).
+            "sort_order": place,
             "name": r.name,
             "status": r.status,
         }
-        for r in members_result.all()
+        for place, r in enumerate(members_result.all())
     ]
 
     return {
@@ -6695,10 +6876,11 @@ async def _refuse_own_group(
     session: AsyncSession,
     current_user: CurrentUser,
     group_id: UUID,
-    camera_ids: list[UUID] | None = None,
+    cameras: set[UUID] | None = None,
 ) -> None:
     """Ask what a change of the group's grants asks: which cameras are in it decides what
-    they cover. ``camera_ids`` is the new list, None to delete the group."""
+    they cover. ``cameras`` are all that are in it afterwards, those the caller does not see
+    too: they stay, so nothing is asked about them. None to delete the group."""
     from app.models.core import User
     from app.modules.cameras.models import Camera, CameraAccessGrant, CameraGroupMember
 
@@ -6716,8 +6898,8 @@ async def _refuse_own_group(
     grants = rows.tuples().all()
     if not grants:
         return
-    if camera_ids is None:
-        members = set(await group_cameras(session, group_id))
+    if cameras is None:
+        members = set(await group_members(session, group_id))
     else:
         # A deleted camera is on no list the caller could send.
         live = await session.scalars(
@@ -6726,8 +6908,8 @@ async def _refuse_own_group(
             .where(CameraGroupMember.group_id == group_id, Camera.deleted_at.is_(None))
         )
         members = set(live.all())
-    new = set(camera_ids or ())
-    if camera_ids is not None and members == new:
+    new = cameras or set()
+    if cameras is not None and members == new:
         return  # saved with the cameras it has: a new name or color
     if any(grant.user_id == current_user.id for grant, _role in grants):
         _refuse_own_grant(current_user, current_user.id)
@@ -6737,6 +6919,76 @@ async def _refuse_own_group(
     await _refuse_rights_beyond_own(session, current_user, members - new, held | by_role)
 
 
+async def _change_group_cameras(
+    session: AsyncSession, current_user: CurrentUser, group_id: UUID, body: GroupUpdateRequest
+) -> None:
+    """Replace the cameras of a group the caller sees, or add and remove some (E816).
+
+    An account limited to one site sends back the list it was shown with one camera more,
+    and every camera of the other sites left the group. Those stay now, in their order. The
+    caller holds the group's row, so two changes at once do not lose one.
+    """
+    from sqlalchemy import delete as sa_delete
+
+    from app.modules.cameras.models import Camera, CameraGroupMember
+
+    shown = _cameras_shown(current_user)
+    replace = body.camera_ids is not None
+    sent = list(dict.fromkeys((body.camera_ids if replace else body.add_camera_ids) or ()))
+    sites: dict[UUID, UUID] = {}
+    if sent:
+        found = await session.execute(
+            select(Camera.id, Camera.site_id).where(Camera.id.in_(sent), shown)
+        )
+        sites = {row.id: row.site_id for row in found.all()}
+        invalid = [str(c) for c in sent if c not in sites]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"Cameras not found: {', '.join(invalid)}")
+
+    rows = await session.execute(
+        select(CameraGroupMember, Camera.deleted_at, Camera.site_id, shown)
+        .join(Camera)
+        .where(CameraGroupMember.group_id == group_id)
+        .order_by(CameraGroupMember.sort_order, CameraGroupMember.created_at)
+    )
+    members = rows.tuples().all()
+    seen = [member.camera_id for member, *_, is_shown in members if is_shown]
+    if replace and len(seen) > _GROUP_CAMERAS_SHOWN:
+        raise HTTPException(
+            status_code=409,
+            detail=f"This group has more than {_GROUP_CAMERAS_SHOWN} cameras and shows the first "
+            f"{_GROUP_CAMERAS_SHOWN}: a new list would drop the others. Nothing was changed. Use "
+            "add_camera_ids and remove_camera_ids instead of camera_ids.",
+        )
+    gone = set(seen) - set(sent) if replace else set(seen) & set(body.remove_camera_ids or ())
+    wanted = sent if replace else [c for c in dict.fromkeys([*seen, *sent]) if c not in gone]
+    # Who only reads a site puts none of its cameras in and takes none out (E836).
+    sites |= {member.camera_id: site_id for member, _, site_id, _ in members}
+    for site_id in {sites[camera_id] for camera_id in gone | (set(sent) - set(seen))}:
+        assert_can_access_site(current_user, site_id)
+    live = {member.camera_id for member, deleted_at, *_ in members if deleted_at is None}
+    await _refuse_own_group(session, current_user, group_id, (live - gone) | set(wanted))
+
+    # A deleted camera stays in: the next one on its channel takes its groups over (E594),
+    # and the group's grants go on deciding who sees what it recorded (E837).
+    kept = {member.camera_id: member for member, *_ in members if member.camera_id not in gone}
+    # The places of the cameras the caller sees go to theirs in the new order, and what is
+    # left of those comes last; every other camera keeps its place among the rest.
+    mine, left = set(seen), iter(wanted)
+    order = [next(left) if camera_id in mine else camera_id for camera_id in kept]
+    for place, camera_id in enumerate([*order, *left]):
+        if camera_id in kept:
+            kept[camera_id].sort_order = place
+        else:
+            session.add(CameraGroupMember(group_id=group_id, camera_id=camera_id, sort_order=place))
+    if gone:
+        await session.execute(
+            sa_delete(CameraGroupMember).where(
+                CameraGroupMember.group_id == group_id, CameraGroupMember.camera_id.in_(gone)
+            )
+        )
+
+
 @group_router.patch("/{group_id}", response_model=StatusIdResponse)
 async def update_group(
     group_id: UUID,
@@ -6744,15 +6996,18 @@ async def update_group(
     current_user: Annotated[CurrentUser, Depends(require_permissions("cameras.manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
-    """Update a camera group. If camera_ids provided, replaces all members."""
-    from app.modules.cameras.models import Camera, CameraGroup, CameraGroupMember
+    """Update a camera group. ``add_camera_ids`` and ``remove_camera_ids`` change some of its
+    cameras; ``camera_ids`` replaces those of them that you can see."""
+    from app.modules.cameras.models import CameraGroup
 
     result = await session.execute(
-        select(CameraGroup).where(
+        select(CameraGroup)
+        .where(
             CameraGroup.id == group_id,
             CameraGroup.deleted_at.is_(None),
             CameraGroup.organization_id == current_user.organization_id,
         )
+        .with_for_update(key_share=True)
     )
     group = result.scalar_one_or_none()
     if not group:
@@ -6768,47 +7023,11 @@ async def update_group(
         group.icon = body.icon
     group.updated_by = current_user.id
 
-    if body.camera_ids is not None:
-        # Validate all camera_ids belong to the user's organization AND a granted
-        # site (site-limited caller cannot add a sibling-site camera to the group).
-        if body.camera_ids:
-            cam_result = await session.execute(
-                select(Camera.id).where(
-                    Camera.id.in_(body.camera_ids),
-                    Camera.organization_id == current_user.organization_id,
-                    Camera.deleted_at.is_(None),
-                    site_scope_filter(current_user, Camera.site_id),
-                )
-            )
-            valid_ids = {row[0] for row in cam_result.all()}
-            invalid = [str(c) for c in body.camera_ids if c not in valid_ids]
-            if invalid:
-                raise HTTPException(
-                    status_code=400, detail=f"Cameras not found: {', '.join(invalid)}"
-                )
-        await _refuse_own_group(session, current_user, group_id, body.camera_ids)
-        from sqlalchemy import delete as sa_delete
-
-        await session.execute(
-            sa_delete(CameraGroupMember).where(
-                CameraGroupMember.group_id == group_id,
-                # The next camera on a deleted one's channel takes its groups over (E594).
-                # One without a recorder has no channel, and never comes back.
-                CameraGroupMember.camera_id.in_(
-                    select(Camera.id).where(
-                        or_(Camera.deleted_at.is_(None), Camera.nvr_id.is_(None))
-                    )
-                ),
-            )
-        )
-        for i, cam_id in enumerate(body.camera_ids):
-            session.add(
-                CameraGroupMember(
-                    group_id=group.id,
-                    camera_id=cam_id,
-                    sort_order=i,
-                )
-            )
+    if any(
+        cameras is not None
+        for cameras in (body.camera_ids, body.add_camera_ids, body.remove_camera_ids)
+    ):
+        await _change_group_cameras(session, current_user, group_id, body)
 
     await session.commit()
 
@@ -6831,19 +7050,32 @@ async def delete_group(
     current_user: Annotated[CurrentUser, Depends(require_permissions("cameras.manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
-    """Soft-delete a camera group."""
+    """Soft-delete a camera group. Refused while it holds a camera you cannot see."""
     from app.modules.cameras.models import CameraGroup
 
     result = await session.execute(
-        select(CameraGroup).where(
+        select(CameraGroup)
+        .where(
             CameraGroup.id == group_id,
             CameraGroup.deleted_at.is_(None),
             CameraGroup.organization_id == current_user.organization_id,
         )
+        .with_for_update(key_share=True)
     )
     group = result.scalar_one_or_none()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
+    sites = set((await group_members(session, group_id)).values())
+    granted = reachable_site_ids(current_user, need="read")
+    if granted is not None and not sites <= granted:
+        # It took the group from the cameras of the other sites too (E835).
+        raise HTTPException(
+            status_code=403,
+            detail="This group also holds cameras that you have no access to, so you cannot "
+            "delete it. An organization administrator can.",
+        )
+    for site_id in sites:
+        assert_can_access_site(current_user, site_id)
     await _refuse_own_group(session, current_user, group_id)
 
     group.deleted_at = datetime.now(UTC)
@@ -7226,6 +7458,13 @@ def get_access_service(
     return CameraAccessService(db=session)
 
 
+def _grants_organization(current_user: CurrentUser) -> UUID | None:
+    """Whose grants the caller handles: their own organization's, a super administrator's
+    too. With the platform's scope, which is no organization, they saw no grant and could
+    take none away, and a new one failed as if there were one already."""
+    return org_scope_or_platform(current_user) or current_user.organization_id
+
+
 def _refuse_own_grant(current_user: CurrentUser, user_id: UUID | None) -> None:
     """Whoever a grant limits must not lift it themselves: a site admin holds
     cameras.access and could widen or delete their own (E594)."""
@@ -7252,6 +7491,29 @@ def _rights_of_role(role: Any) -> set[str]:
     return {right for right in _RIGHTS if access[right]}
 
 
+def _people_for_grants(current_user: CurrentUser, *columns: Any, need: str = "write") -> Any:
+    """The query of whom the caller can give a camera grant (``columns`` of User): the list
+    offers them, and adding a grant takes nobody else. Active accounts of the caller's own
+    organization, a super administrator's too; for a caller limited to sites, those who
+    reach one they may change (``need``): with a site grant there, or without any, which is
+    every site."""
+    from app.core.tenancy import tenant_filter
+    from app.models.core import User, UserSiteAccess
+
+    people = select(*columns).where(
+        tenant_filter(User, current_user),
+        User.organization_id == current_user.organization_id,
+        User.deleted_at.is_(None),
+        User.is_active.is_(True),
+    )
+    sites = reachable_site_ids(current_user, need=need)
+    if sites is None:
+        return people
+    granted = select(UserSiteAccess.id).where(UserSiteAccess.user_id == User.id)
+    here = granted.where(UserSiteAccess.site_id.in_(sites))
+    return people.where(or_(here.exists(), ~granted.exists()) if sites else false())
+
+
 async def _refuse_rights_beyond_own(
     session: AsyncSession, current_user: CurrentUser, cameras: set[UUID], rights: set[str]
 ) -> None:
@@ -7274,8 +7536,17 @@ async def _refuse_grant_change(
     """``_refuse_own_grant`` and ``_refuse_rights_beyond_own`` for a stored grant. ``new``
     holds the fields to change, None to delete it."""
     from app.models.core import User
-    from app.modules.cameras.models import CameraAccessGrant
+    from app.modules.cameras.models import CameraAccessGrant, CameraGroup
 
+    # The cameras of its group are not changed until this is done, and the grant is read
+    # when nobody changes them (E837). A deleted group's grants are taken away as well:
+    # freesdn:include-deleted
+    of_grant = select(CameraAccessGrant.group_id).where(CameraAccessGrant.id == grant_id)
+    await session.execute(
+        select(CameraGroup.id)
+        .where(CameraGroup.id == of_grant.scalar_subquery())
+        .with_for_update(key_share=True)
+    )
     row = await session.execute(
         select(CameraAccessGrant, User.role)
         .join(User, User.id == CameraAccessGrant.user_id)
@@ -7308,13 +7579,56 @@ async def list_access_grants(
     camera_id: UUID | None = None,
     user_id: UUID | None = None,
 ) -> Any:
-    """List camera access grants, optionally filtered by camera or user."""
+    """List camera access grants, optionally filtered by camera or user: for a
+    site-limited caller, those that cover a camera of their sites (E1125)."""
     grants = await service.list_grants(
-        organization_id=org_scope_or_platform(current_user),  # type: ignore[arg-type]
+        organization_id=_grants_organization(current_user),  # type: ignore[arg-type]
         camera_id=camera_id,
         user_id=user_id,
+        accessible_site_ids=site_ids_for_request(current_user),
     )
+    if not is_unscoped_org_admin(current_user):
+        # Only who may read the list of users gets another person's address.
+        for grant in grants:
+            if grant["user_id"] != str(current_user.id):
+                grant["user_email"] = None
     return {"items": grants, "total": len(grants)}
+
+
+@access_router.get("/people", response_model=PaginatedResponse[CameraAccessPerson])
+async def list_access_people(
+    current_user: Annotated[CurrentUser, Depends(require_permissions("cameras.access"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
+    per_page: Annotated[int, Query(ge=1, le=200)] = 200,
+) -> Any:
+    """List whom the caller can give a camera grant: id, name and role.
+
+    The form took them from ``GET /users/``, which is for organization administrators, and a
+    site administrator holds cameras.access too (E1054). A caller limited to sites finds who
+    reaches one of those they may change: with a site grant there, or without any, which is
+    every site. Organization administrators are left out, whom no camera grant limits
+    (``check_access``), and so is the caller (``_refuse_own_grant``).
+    """
+    from app.models.core import User
+
+    people = _people_for_grants(current_user, User.id, User.full_name.label("name"), User.role)
+    query = people.where(
+        User.id != current_user.id,
+        User.role.not_in(("super_admin", "admin", "org_admin")),
+    )
+    total = await session.scalar(select(func.count()).select_from(query.subquery()))
+    rows = await session.execute(
+        query.order_by(func.lower(User.full_name).nulls_last(), User.id)
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+    )
+    return PaginatedResponse[CameraAccessPerson].create(
+        items=[CameraAccessPerson.model_validate(row) for row in rows],
+        total=total or 0,
+        page=page,
+        per_page=per_page,
+    )
 
 
 @access_router.post(
@@ -7342,44 +7656,54 @@ async def create_access_grant(
                 site_scope_filter(current_user, Camera.site_id),
             )
         )
-        if not result.scalar_one_or_none():
+        camera = result.scalar_one_or_none()
+        if not camera:
             raise HTTPException(status_code=404, detail="Camera not found")
+        # Not with a read-only grant at its site, which cannot change or take the new one
+        # away either (E851).
+        assert_can_access_site(current_user, camera.site_id, need="write")
 
     if body.group_id:
         from app.modules.cameras.models import CameraGroup
 
+        # Its cameras decide what the grant covers: whoever changes them meanwhile waits,
+        # and then finds the grant (E837).
         result = await session.execute(
-            select(CameraGroup).where(
+            select(CameraGroup)
+            .where(
                 CameraGroup.id == body.group_id,
                 CameraGroup.organization_id == current_user.organization_id,
                 CameraGroup.deleted_at.is_(None),
             )
+            .with_for_update(key_share=True)
         )
         if not result.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="Group not found")
         if not await service.group_within_sites(body.group_id, site_ids_for_request(current_user)):
             raise HTTPException(status_code=404, detail="Group not found")
 
-    # Validate user belongs to the same org
-    from app.models.core import User
-
-    result = await session.execute(
-        select(User).where(
-            User.id == body.user_id,
-            User.organization_id == current_user.organization_id,
-        )
-    )
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="User not found in organization")
     await _refuse_rights_beyond_own(
         session, current_user, await _grant_cameras(session, body), _rights_held(body)
     )
+    # Nobody the list of people leaves out for the caller: a stranger, a closed account,
+    # somebody of other sites only.
+    from app.models.core import User
+
+    result = await session.execute(
+        _people_for_grants(current_user, User.id).where(User.id == body.user_id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(
+            status_code=404,
+            detail="User not found in your organization, or the account is disabled, or it "
+            "has no access to a site you can change",
+        )
 
     from sqlalchemy.exc import IntegrityError
 
     try:
         grant = await service.create_grant(
-            organization_id=org_scope_or_platform(current_user),  # type: ignore[arg-type]
+            organization_id=_grants_organization(current_user),  # type: ignore[arg-type]
             user_id=body.user_id,
             camera_id=body.camera_id,
             group_id=body.group_id,
@@ -7404,7 +7728,7 @@ async def create_access_grant(
         action=AuditAction.CREATE,
         resource_type=ResourceType.CAMERA,
         resource_id=body.camera_id or body.group_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_grants_organization(current_user),
         actor_id=current_user.id,
         extra_metadata={
             "grant_type": "camera_access",
@@ -7445,7 +7769,7 @@ async def update_access_grant(
 
     grant = await service.update_grant(
         grant_id=grant_id,
-        organization_id=org_scope_or_platform(current_user),  # type: ignore[arg-type]
+        organization_id=_grants_organization(current_user),  # type: ignore[arg-type]
         # A site-limited caller edits only grants on cameras in their sites;
         # without this the service treated the caller as unrestricted (found
         # in review of 26.11.3).
@@ -7461,7 +7785,7 @@ async def update_access_grant(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.CAMERA,
         resource_id=grant_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_grants_organization(current_user),
         actor_id=current_user.id,
         extra_metadata={"grant_type": "camera_access", "updated_fields": list(updates.keys())},
     )
@@ -7493,7 +7817,7 @@ async def delete_access_grant(
     await _refuse_grant_change(session, current_user, grant_id, None)
     deleted = await service.delete_grant(
         grant_id=grant_id,
-        organization_id=org_scope_or_platform(current_user),  # type: ignore[arg-type]
+        organization_id=_grants_organization(current_user),  # type: ignore[arg-type]
         accessible_site_ids=site_ids_for_request(current_user),
     )
     if not deleted:
@@ -7505,7 +7829,7 @@ async def delete_access_grant(
         action=AuditAction.DELETE,
         resource_type=ResourceType.CAMERA,
         resource_id=grant_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_grants_organization(current_user),
         actor_id=current_user.id,
         extra_metadata={"grant_type": "camera_access"},
     )
@@ -7521,7 +7845,7 @@ async def check_camera_access(
     result = await service.check_access(
         user_id=current_user.id,
         camera_id=camera_id,
-        organization_id=org_scope_or_platform(current_user),  # type: ignore[arg-type]
+        organization_id=_grants_organization(current_user),  # type: ignore[arg-type]
         user_role=current_user.role.value
         if hasattr(current_user.role, "value")
         else str(current_user.role),
@@ -7549,11 +7873,25 @@ async def check_user_camera_access(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if current_user.is_site_limited:
+        # Neither about a camera of another site nor about somebody of other sites only.
+        from app.modules.cameras.models import Camera
+
+        here = _people_for_grants(current_user, User.id, need="read").where(User.id == user_id)
+        if await session.scalar(here) is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        shown = select(Camera.id).where(
+            Camera.id == camera_id,
+            Camera.deleted_at.is_(None),
+            site_scope_filter(current_user, Camera.site_id),
+        )
+        if await session.scalar(shown) is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
 
     access = await service.check_access(
         user_id=user_id,
         camera_id=camera_id,
-        organization_id=org_scope_or_platform(current_user),  # type: ignore[arg-type]
+        organization_id=_grants_organization(current_user),  # type: ignore[arg-type]
         user_role=user.role.value if hasattr(user.role, "value") else str(user.role),
     )
     return access
@@ -7727,7 +8065,9 @@ async def start_playback_hls_stream(
     except CameraNotFoundError:
         raise HTTPException(status_code=404, detail="Camera not found")
 
-    vendor = (getattr(camera, "vendor", "") or "").lower() or "hikvision"
+    # Of the recorder the camera is reached through, if that names one (E1198).
+    vendor = recorder_adapter_vendor(await _camera_nvr(camera, session))
+    vendor = (vendor or getattr(camera, "vendor", "") or "").lower() or "hikvision"
     host, port, username, password = await _resolve_credentials(camera, session, vendor=vendor)
 
     from app.modules.cameras.service import StreamService, camera_media_identity
@@ -8463,6 +8803,7 @@ async def set_lpr_config(
     # enforce site-grant for site-limited callers.
     assert_can_access_site(current_user, camera.site_id, detail="Camera not found")
     await _enforce_camera_access(session, current_user, camera_id, "configure")
+    await _refuse_blocked_names({"api_url": body.api_url})
 
     if not camera.settings:
         camera.settings = {}
@@ -8821,8 +9162,12 @@ async def get_time_drift_summary(
 
     async def _check_nvr_drift(nvr: Any, threshold_seconds: int) -> TimeDriftEntry | None:
         """Check time drift for a single NVR with timeout."""
-        # Skip NVRs that aren't Hikvision (only adapter that supports get_time_info)
-        if nvr.device_type not in ("hikvision", None):  # None = legacy default
+        # Skip NVRs that aren't Hikvision (only adapter that supports get_time_info), and
+        # one that was added over ONVIF: its ISAPI did not answer then. One the polls read
+        # over ISAPI is asked under any name (E1198): skipped, its clock would look right.
+        kind = (nvr.device_type or "").strip().lower()
+        named = recorder_adapter_vendor(nvr) == "hikvision" and kind != "onvif"
+        if not (named or (kind and polled_over_isapi(nvr))):
             return None
         if not nvr.username or not nvr.password_encrypted:
             return None

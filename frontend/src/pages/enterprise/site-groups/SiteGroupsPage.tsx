@@ -12,6 +12,7 @@ import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useSiteStore } from '@/stores/siteStore';
@@ -44,7 +45,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type SiteGroup, type DeviceGroup } from '@/lib/api';
 import { changedChoice, changedDescription } from '@/lib/changedDescription';
@@ -90,12 +91,12 @@ export default function SiteGroupsPage() {
     toast({ variant: 'destructive', title, description: String(detail) });
   };
 
-  const { data: siteGroups, isLoading: sgLoading, isError: sgError, refetch: sgRefetch } = useQuery({
+  const { data: siteGroups, isLoading: sgLoading, isError: sgError, error: sgFailure, refetch: sgRefetch, dataUpdatedAt: sgUpdatedAt } = useQuery({
     queryKey: ['enterprise', 'site-groups'],
     queryFn: () => enterpriseApi.listSiteGroups().then(r => r.data),
   });
 
-  const { data: deviceGroups, isLoading: dgLoading, isError: dgError, refetch: dgRefetch } = useQuery({
+  const { data: deviceGroups, isLoading: dgLoading, isError: dgError, error: dgFailure, refetch: dgRefetch, dataUpdatedAt: dgUpdatedAt } = useQuery({
     // ``selectedSiteId`` is included in the queryKey so the cache splits
     // per site context; ``listDeviceGroups`` now forwards it so the
     // returned rows are actually narrowed to that site (the page
@@ -127,6 +128,7 @@ export default function SiteGroupsPage() {
     onError: errToast(t('SiteGroupsPage.errors.updateSiteGroup')),
   });
 
+  const bulkRun = useBulkRun();
   const deleteSG = useMutation({
     mutationFn: (id: string) => enterpriseApi.deleteSiteGroup(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['enterprise', 'site-groups'] }),
@@ -333,11 +335,11 @@ export default function SiteGroupsPage() {
     },
   ];
 
-  if (sgError && dgError) {
+  if (sgError && dgError && !siteGroups && !deviceGroups) {
     return (
       <div className="space-y-6">
         <PageHeader icon={FolderTree} title={t('SiteGroupsPage.header.title')} description={t('SiteGroupsPage.header.description')} />
-        <ErrorState message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => { sgRefetch(); dgRefetch(); }} />
+        <ErrorState error={sgFailure ?? dgFailure} message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => { sgRefetch(); dgRefetch(); }} />
       </div>
     );
   }
@@ -401,8 +403,9 @@ export default function SiteGroupsPage() {
               </Button>
             )}
           </PageToolbar>
+          <StaleReadBanner show={sgError && !!siteGroups} updatedAt={sgUpdatedAt} onRetry={() => void sgRefetch()} className="mb-4" />
           {sgError && !siteGroups ? (
-            <ErrorState message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => void sgRefetch()} />
+            <ErrorState error={sgFailure} message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => void sgRefetch()} />
           ) : (
             <DataTable
               data={filteredSG} searchQuery={sgSearch}
@@ -435,7 +438,8 @@ export default function SiteGroupsPage() {
                     destructive: true,
                   });
                   if (ok) {
-                    selectedSGs.forEach((sg) => deleteSG.mutate(sg.id));
+                    void bulkRun(selectedSGs, (sg) => sg.name, (sg) => enterpriseApi.deleteSiteGroup(sg.id),
+                      () => queryClient.invalidateQueries({ queryKey: ['enterprise', 'site-groups'] }));
                     setSelectedSGs([]);
                   }
                 },
@@ -459,8 +463,9 @@ export default function SiteGroupsPage() {
               </Button>
             )}
           </PageToolbar>
+          <StaleReadBanner show={dgError && !!deviceGroups} updatedAt={dgUpdatedAt} onRetry={() => void dgRefetch()} className="mb-4" />
           {dgError && !deviceGroups ? (
-            <ErrorState message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => void dgRefetch()} />
+            <ErrorState error={dgFailure} message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => void dgRefetch()} />
           ) : (
             <DataTable
               data={filteredDG} searchQuery={dgSearch}
@@ -493,7 +498,8 @@ export default function SiteGroupsPage() {
                     destructive: true,
                   });
                   if (ok) {
-                    selectedDGs.forEach((dg) => deleteDG.mutate(dg.id));
+                    void bulkRun(selectedDGs, (dg) => dg.name, (dg) => enterpriseApi.deleteDeviceGroup(dg.id),
+                      () => queryClient.invalidateQueries({ queryKey: ['enterprise', 'device-groups'] }));
                     setSelectedDGs([]);
                   }
                 },
@@ -662,7 +668,9 @@ export default function SiteGroupsPage() {
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('SiteGroupsPage.fields.site.label')}</FormLabel>
-                  <ScopeTargetSelect kind="site" value={field.value} onChange={field.onChange} label={t('SiteGroupsPage.fields.site.label')} />
+                  <FormControl>
+                    <ScopeTargetSelect kind="site" value={field.value} onChange={field.onChange} label={t('SiteGroupsPage.fields.site.label')} />
+                  </FormControl>
                   <FormMessage />
                 </FormItem>
               )}

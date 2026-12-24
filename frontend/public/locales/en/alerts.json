@@ -24,6 +24,7 @@
       "placeholder": "Search alerts by title, description, source…"
     },
     "filters": {
+      "acknowledged": "Acknowledged",
       "severityPlaceholder": "Severity",
       "allSeverities": "All severities",
       "critical": "Critical",
@@ -75,6 +76,7 @@
       "activeRules_one": "{{count}} active rule"
     },
     "detail": {
+      "stillToSettle": "This alert was resolved by an automation, or by someone who may not change the firewall. FreeSDN still counts what it is about and can refuse changes to this firewall. Once it is dealt with, resolve the alert here. That needs write access to the firewall.",
       "status": "Status",
       "source": "Source",
       "description": "Description",
@@ -93,6 +95,7 @@
       "confirm": "Confirm suppress"
     },
     "ruleDetail": {
+      "suppressionReason": "Reason",
       "occurrences": "Occurrences",
       "notificationsSent": "Notifications sent",
       "acknowledged": "Acknowledged",
@@ -144,6 +147,7 @@
       "incidentsUpdated_other": "{{count}} updated"
     },
     "status": {
+      "still_to_settle": "Resolved, not settled",
       "firing": "Firing",
       "acknowledged": "Acknowledged",
       "resolved": "Resolved",

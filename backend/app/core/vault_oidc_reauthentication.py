@@ -376,6 +376,8 @@ class VaultOIDCReauthentication:
             audience=self.binding.client_id,
             issuer=self.binding.issuer,
             options={"require": ["iss", "aud", "sub", "exp", "iat", "nonce", "auth_time"]},
+            # For iat alone: ``_fresh`` ends the token at its exp to the second (E957).
+            leeway=_CLOCK_SKEW_SECONDS,
         )
         audience = claims["aud"]
         if type(audience) is list and (
@@ -404,7 +406,7 @@ class VaultOIDCReauthentication:
         if (
             now >= state["exp"]
             or now >= claims["exp"]
-            or claims["iat"] > now
+            or claims["iat"] > now + _CLOCK_SKEW_SECONDS
             or claims["exp"] <= claims["iat"]
             or authenticated > claims["iat"] + _CLOCK_SKEW_SECONDS
             or not state["iat"] - _CLOCK_SKEW_SECONDS <= authenticated <= now + _CLOCK_SKEW_SECONDS

@@ -1,35 +1,45 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""Clearing what a RouterOS firewall rule matches: what an edit sets, what it unsets, in order.
+"""Clearing what a RouterOS firewall rule matches: one PATCH for what an edit sets and clears.
 
-A rule edit is a PATCH of the fields that changed, and a PATCH cannot clear a match.
-Checked on RouterOS 7.25.2 (the lab CHR, 2026-12-10, throwaway rules on TEST-NET
-addresses, deleted after):
+Checked on the lab CHR with throwaway rules on TEST-NET addresses, deleted after: RouterOS
+7.25.2 on 2026-12-10, and 7.25.3 on 2026-12-22 for the PATCH.
 
-- An empty value is refused ("value of range expects range of ip addresses"), and a
-  property the body leaves out stays. ``POST /ip/firewall/<menu>/unset`` with ``.id``
-  and ``value-name`` clears one property (a comma list is refused); a property that was
-  never set unsets as a no-op; ``chain``, ``action`` and ``disabled`` cannot be unset,
-  nor can ``comment``, which clears with an empty PATCH value instead.
+- ``"!name": ""`` in a PATCH clears the property ``name``: every match, ``to-addresses``
+  and ``to-ports``, one or more, beside new values too. One the rule never had changes
+  nothing, and an unknown name is refused.
+- ``!comment``, ``!log-prefix``, ``!log``, ``!chain``, ``!action``, ``!disabled``,
+  ``!reject-with``, ``!address-list``, ``!address-list-timeout`` and ``!passthrough`` are
+  answered 200 and change nothing.
+- An empty value clears a ``comment`` and a ``log-prefix``, and of the matches only
+  ``connection-nat-state``, ``connection-mark``, ``packet-mark`` and the address types. It
+  is refused for an address, a protocol and ``log`` (yes or no), and stays on the rule for
+  a port.
+- A PATCH is made whole or not at all: with a mistyped address or protocol in it nothing of
+  the rule changed.
 - A port match (``src-port``, ``dst-port``, ``port``) needs protocol tcp, udp, udp-lite,
-  dccp or sctp, and a NAT ``to-ports`` tcp, udp, sctp or dccp: unsetting the protocol
-  while one remains is refused, and so is a PATCH to a protocol without ports.
+  dccp or sctp, and a NAT ``to-ports`` tcp, udp, sctp or dccp: a PATCH that leaves one
+  without is refused.
 - A destination NAT rule keeps ``to-addresses`` or ``to-ports`` ("to-addresses or
   to-ports must be specified").
 
-So an edit whose result the router would refuse is refused before anything is written,
-cleared ports go before a change to a protocol without ports, and the protocol is
-cleared last. Without its port and with its old protocol a rule matches more than before
-and after the edit (a drop of tcp port 23 on its way to icmp dropped all of tcp for a
-moment, FreeSDN's own connection too, E529), so a rule that is on is switched off for
-that. A step the router refuses after an earlier one went through is reported
-with what was done: RouterOS has no transaction across calls.
+So an edit is one request, and the rule is the old one or the new one. In several requests
+it was in between one for every port of its old protocol: a drop of tcp port 23 on its way
+to icmp dropped all of tcp, FreeSDN's own connection too (E529), and an accept let all of
+it in, for good when a later request was refused (E753). A rule without what the list above
+says it needs is refused before the edit is sent, in FreeSDN's words.
+
+The client sends a PATCH as ``POST .../set``, which RouterOS answers with an empty list
+whatever it did. After an edit that clears something the rule is read once
+(``apply_rule_edit``).
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
 from typing import Any
+
+from app.adapters.exceptions import AdapterPartlyDoneError
 
 PORT_MATCHES = ("src-port", "dst-port", "port")
 # Names and numbers: RouterOS shows names, an API client may send the number.
@@ -39,12 +49,12 @@ _PORT_PROTOCOLS = frozenset(
 _TO_PORT_PROTOCOLS = frozenset({"tcp", "udp", "dccp", "sctp", "6", "17", "33", "132"})
 # Required by RouterOS, so never cleared.
 NOT_CLEARABLE = ("chain", "action", "disabled")
+# Not cleared by "!name": the value RouterOS takes for an emptied one.
+_EMPTIED = {"comment": "", "log-prefix": "", "log": "no"}
+# How long the look at a rule after its edit may take.
+_LOOK_SECONDS = 10.0
 # Actions that need a translation target (dst-nat checked on the router).
 _TRANSLATING_ACTIONS = frozenset({"dst-nat", "src-nat"})
-
-
-class PartialRuleEdit(RuntimeError):
-    """The router took part of an edit and refused a later step."""
 
 
 def _held(row: dict[str, Any], key: str) -> bool:
@@ -52,21 +62,20 @@ def _held(row: dict[str, Any], key: str) -> bool:
 
 
 def split_edit(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """An edit's values to PATCH and the properties it empties (to unset).
+    """An edit's values and the properties it clears.
 
-    An emptied comment stays in the PATCH: RouterOS clears a comment with an empty
-    value and refuses to unset it.
+    An emptied comment, log prefix or ``log`` is a value (``_EMPTIED``). The keys are plain
+    names: one with a ``!`` is refused before (``refuse_odd_names``).
     """
     sets: dict[str, Any] = {}
     clears: list[str] = []
     for key, value in payload.items():
-        if value is None or value == "":
-            if key == "comment":
-                sets[key] = ""
-            else:
-                clears.append(key)
-        else:
+        if value is not None and value != "":
             sets[key] = value
+        elif key in _EMPTIED:
+            sets[key] = _EMPTIED[key]
+        else:
+            clears.append(key)
     return sets, sorted(clears)
 
 
@@ -105,20 +114,19 @@ def edit_problem(current: dict[str, Any], sets: dict[str, Any], clears: list[str
     return None
 
 
-def _ports_go_first(sets: dict[str, Any], clears: list[str]) -> bool:
-    protocol = str(sets.get("protocol") or "").strip().lower()
-    return (
-        "protocol" in sets
-        and protocol not in _PORT_PROTOCOLS
-        and any(key in clears for key in (*PORT_MATCHES, "to-ports"))
-    )
-
-
-def matches_more_midway(current: dict[str, Any], sets: dict[str, Any], clears: list[str]) -> bool:
-    """Whether the rule ``current`` is on, and matches more than before and after this edit
-    between its steps (``off_first`` of :func:`apply_rule_edit`)."""
-    off = str(current.get("disabled") or "").strip().lower() in ("true", "yes")
-    return not off and _ports_go_first(sets, clears)
+def check_cleared(rule: dict[str, Any], emptied: list[str]) -> None:
+    """An error when the rule, as read after the edit, still has a property the edit
+    clears: RouterOS answers 200 for some it leaves as they were. A cleared log prefix is
+    there too, with an empty value.
+    """
+    kept = [key for key in emptied if _held(rule, key)]
+    if kept:
+        raise AdapterPartlyDoneError(
+            f"The router accepted this edit and did not clear {' and '.join(kept)}: the rule "
+            "still has it. Anything else in the edit may have been made. Check the rule, and "
+            "clear it on the router itself",
+            adapter_id="mikrotik",
+        )
 
 
 async def apply_rule_edit(
@@ -128,65 +136,29 @@ async def apply_rule_edit(
     sets: dict[str, Any],
     clears: list[str],
     *,
-    off_first: bool = False,
     force: bool = False,
-) -> Any:
-    """PATCH what the edit sets and unset what it clears, in an order RouterOS takes.
+) -> tuple[Any, str]:
+    """Set and clear in one PATCH of the rule, which RouterOS makes whole or not at all,
+    and look at the rule afterwards.
 
-    The PATCH goes first (a mistyped value is refused before anything changes), unless
-    it moves the rule to a protocol without ports: then the cleared ports go first, and
-    with ``off_first`` the rule is off until the PATCH, which switches it on again.
-    The protocol is cleared last. Returns the PATCH's answer, or what was cleared.
+    Returns the router's answer, and a note when the rule could not be read or is gone.
+    The router has accepted the edit then, so it is made: nothing is sent again.
     """
-    port_clears = [key for key in clears if key in PORT_MATCHES or key == "to-ports"]
-    later = [key for key in clears if key not in port_clears and key != "protocol"]
-    if "protocol" in clears:
-        later.append("protocol")
-    ports_first = _ports_go_first(sets, clears)
-    if off_first:
-        sets = {"disabled": "false", **sets}
-
-    def unset(name: str) -> tuple[str, str, Callable[[], Awaitable[Any]]]:
-        return (
-            f"clearing {name}",
-            f"cleared {name}",
-            lambda: client.unset_firewall_rule_property(menu, rid, name, force=force),
+    path = f"/ip/firewall/{menu}/{rid}"
+    body = {**sets, **{f"!{name}": "" for name in clears}}
+    answer = await client.patch(path, body, force=force)
+    try:
+        async with asyncio.timeout(_LOOK_SECONDS):
+            rule = await client.get(path)
+    except Exception:  # noqa: BLE001 - whatever becomes of the read, the edit is made
+        rule = None
+    if isinstance(rule, list):
+        rule = rule[0] if rule else None
+    emptied = sorted([*clears, *(key for key, value in sets.items() if value == "")])
+    if not isinstance(rule, dict) or not rule.get(".id"):
+        return answer, (
+            "FreeSDN could not look at the rule afterwards: check on the router that "
+            f"{' and '.join(emptied)} {'is' if len(emptied) == 1 else 'are'} cleared"
         )
-
-    patch = (
-        f"setting {', '.join(sets)}",
-        f"set {', '.join(sets)}",
-        lambda: client.patch(f"/ip/firewall/{menu}/{rid}", sets, force=force),
-    )
-    steps = [unset(name) for name in port_clears]
-    if sets:
-        steps = [*steps, patch] if ports_first else [patch, *steps]
-    steps += [unset(name) for name in later]
-    if off_first:
-        steps.insert(
-            0,
-            (
-                "switching the rule off",
-                "switched the rule off, to be on again at the end",
-                lambda: client.patch(
-                    f"/ip/firewall/{menu}/{rid}", {"disabled": "true"}, force=force
-                ),
-            ),
-        )
-
-    done: list[str] = []
-    answer: Any = None
-    for doing, did, call in steps:
-        try:
-            result = await call()
-        except Exception as exc:
-            if not done:
-                raise
-            raise PartialRuleEdit(
-                f"The router took part of this edit ({'; '.join(done)}), then refused "
-                f"{doing}: {exc}. Check the rule on the router"
-            ) from exc
-        done.append(did)
-        if call is patch[2]:
-            answer = result
-    return answer if answer is not None else {"cleared": clears}
+    check_cleared(rule, emptied)
+    return answer, ""

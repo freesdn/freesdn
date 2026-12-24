@@ -226,6 +226,7 @@
       "checking": "正在检查…"
     },
     "reconnect": {
+      "lastError": "上次错误：",
       "resetToast": "重连已重置",
       "resetFailed": "重置重连失败",
       "retrying": "正在重连… 第 {{attempt}}/{{max}} 次尝试（{{seconds}}秒后重试）",
@@ -233,6 +234,7 @@
       "reset": "重置"
     },
     "health": {
+      "notChecked": "未检查",
       "title": "健康历史",
       "uptime": "在线时长：",
       "avg": "平均：{{value}}ms",
@@ -242,9 +244,10 @@
       "healthy": "健康",
       "unhealthy": "不健康",
       "latency": "延迟：",
-      "cut": "仅显示最近 {{shown}} 次检查，最早到 {{date}}。上方的可用率只涵盖这些检查。"
+      "sampled": "{{shown}} 次检查，均匀分布在所选时间内。实际检查次数更多；上方的可用率按这些检查计算。"
     },
     "connectionCard": {
+      "notChecked": "FreeSDN 看不到此隧道是否连通。填写其远程 IP（隧道内的地址）后，FreeSDN 会对它执行 ping。",
       "endpoint": "端点：",
       "localIp": "本地 IP：",
       "latency": "延迟：",
@@ -301,6 +304,8 @@
       "setupKeyKeepHelp": "已保存的密钥不会显示。留空可保留它。"
     },
     "deleteDialog": {
+      "takesDown": "FreeSDN 会先断开此 VPN。只能通过它访问的设备将离线；如果您也是通过它连接的，您的连接同样会中断。",
+      "staysConnected": "服务器仍会保持与 Tailscale 的连接。如需离开 tailnet，请先断开连接。",
       "deletedToast": "连接已删除",
       "deletedDesc": "{{name}} 已移除。",
       "deleteFailed": "删除连接失败",
@@ -345,7 +350,7 @@
       "remoteSubnets": "远程子网",
       "remoteSubnetsHelp": "可通过此 VPN 连接访问的子网列表，以逗号分隔。",
       "healthCheckIp": "健康检查 IP",
-      "healthCheckIpHelp": "用于 VPN 健康监测的 ping 目标 IP 地址。",
+      "healthCheckIpHelp": "此站点的连接测试所 ping 的 IP 地址。",
       "saveConfiguration": "保存配置",
       "wireguardInterfacePlaceholder": "例如：wg0",
       "networkGroupPlaceholder": "例如：office-network",
@@ -353,6 +358,7 @@
       "healthCheckIpPlaceholder": "例如：192.168.1.1"
     },
     "templateDialog": {
+      "typeNotPushed": "FreeSDN 自身只能在网关上配置 WireGuard 隧道。启用此类型的隧道时会被拒绝，除非已通过 API 提供完整的网关配置（OPNsense 上的 OpenVPN）。",
       "createdToast": "模板已创建",
       "createdDesc": "{{name}} 已创建。",
       "createFailed": "创建模板失败",
@@ -366,7 +372,7 @@
       "topologyHubSpoke": "中心辐射",
       "topologyFullMesh": "全网状",
       "defaultSubnets": "默认子网",
-      "defaultSubnetsHelp": "默认包含的 CIDR，以逗号分隔。",
+      "defaultSubnetsHelp": "以逗号分隔的 CIDR，仅作为备注随模板保存。隧道传输的是其两个站点的子网。",
       "creating": "创建中…",
       "createTemplate": "创建模板"
     },
@@ -386,6 +392,8 @@
       "certScanFailed": "证书扫描失败"
     },
     "wsEvents": {
+      "healthDegradedNamed": "{{name}} 响应缓慢：{{latency}} ms，上限为 {{limit}} ms。",
+      "tunnelStatusChangedTo": "一个 VPN 隧道的新状态：{{status}}。",
       "connectionDown": "VPN 连接断开",
       "connectionDownNamed": "{{name}} 已断开连接。",
       "connectionDownGeneric": "一个 VPN 连接已断开。",
@@ -397,7 +405,6 @@
       "tunnelStatusChanged": "隧道状态已变更",
       "tunnelStatusChangedNamed": "{{name}} 现在为 {{status}}。",
       "tunnelStatusChangedGeneric": "一个 VPN 隧道的状态已变更。",
-      "updated": "已更新",
       "reconnectStarted": "重连已开始",
       "reconnectStartedNamed": "正在尝试重连 {{name}}…",
       "reconnectStartedGeneric": "VPN 重连尝试已开始。",
@@ -492,15 +499,16 @@
       "certificates": "证书"
     },
     "overlayDiscovery": {
+      "unread": "{{names}} 没有响应。仅在其中的设备未列在此处。",
       "heading": "在您的网格中发现",
-      "subtitle": "在已连接的覆盖网络（Tailscale / NetBird）上发现的设备。采纳以进行管理，或忽略它。",
+      "subtitle": "在已连接的覆盖网络（Tailscale / NetBird）上发现的设备。可将其纳管，也可忽略。",
       "refresh": "刷新",
       "loadError": "加载覆盖网络发现失败。",
       "emptyTitle": "未发现设备",
       "emptyOffBody": "未连接覆盖网络。启用 VPN 提供商（Tailscale 或 NetBird），以便 FreeSDN 查看您网格中的设备。",
       "emptyOnBody": "尚未在您的网格中发现其他设备。新的对等节点将自动显示在此处。",
       "noSiteTitle": "请先选择站点",
-      "noSiteBody": "在采纳已发现的设备之前，请在顶部栏中选择一个站点。",
+      "noSiteBody": "在纳管已发现的设备之前，请在顶部栏中选择一个站点。",
       "ignoredTitle": "已忽略设备"
     },
     "tailscaleTab": {
@@ -524,8 +532,9 @@
       "emptyDescription": "请先创建站点，然后为每个站点的网络配置 VPN 访问。"
     },
     "eventsTab": {
+      "siteLimited": "您的账户只能看到自己站点的事件。不属于任何站点的事件不会显示。",
       "heading": "VPN 事件",
-      "subtitle": "过去 24 小时的 VPN 连接和隧道事件，最新的在前，最多 100 条。",
+      "subtitle": "过去 24 小时的 VPN 连接和隧道事件，最新的在前，最多 200 条。",
       "severityLabel": "严重程度：",
       "loadError": "加载 VPN 事件失败。",
       "searchPlaceholder": "搜索事件…",
@@ -612,7 +621,7 @@
       "scanning": "扫描中…",
       "scanCertificates": "扫描证书",
       "emptyTitle": "未来 90 天内没有已知证书到期",
-      "emptyDescription": "运行证书扫描，查找 FreeSDN 尚未知晓的 VPN 证书。",
+      "emptyDescription": "运行证书扫描，在各站点的 VPN 设置中查找证书。OpenVPN 连接不在扫描范围内。",
       "colSite": "站点",
       "colVpnType": "VPN 类型",
       "colSubject": "主题",
@@ -622,6 +631,7 @@
       "itemName": "证书"
     },
     "statusLabel": {
+      "not_checked": "未检查",
       "connected": "已连接",
       "active": "活动",
       "online": "在线",
@@ -649,8 +659,7 @@
       "other": "{{count}} 条隧道"
     },
     "error": {
-      "title": "加载拓扑数据失败",
-      "description": "请确认 VPN 和站点 API 可访问，然后重试刷新。"
+      "title": "加载拓扑数据失败"
     },
     "empty": {
       "title": "未配置 S2S 隧道",

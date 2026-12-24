@@ -61,8 +61,8 @@ async function submitPasswordChange() {
   await user.click(screen.getByLabelText('User menu'));
   await user.click(await screen.findByText('Change password'));
   await fillIn(user, screen.getByLabelText('Current password'), 'old-password');
-  await fillIn(user, screen.getByLabelText('New password'), 'new-password-1');
-  await fillIn(user, screen.getByLabelText('Confirm new password'), 'new-password-1');
+  await fillIn(user, screen.getByLabelText('New password'), 'New-password-1');
+  await fillIn(user, screen.getByLabelText('Confirm new password'), 'New-password-1');
   await user.click(screen.getByRole('button', { name: /change password/i }));
 }
 
@@ -88,7 +88,7 @@ describe('TopBar account dialogs: server errors', () => {
     expect(screen.queryByText('Failed to change password')).not.toBeInTheDocument();
     expect(postCalls).toHaveBeenCalledWith('/auth/password', {
       current_password: 'old-password',
-      new_password: 'new-password-1',
+      new_password: 'New-password-1',
     });
   }, 15_000);
 

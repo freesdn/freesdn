@@ -15,7 +15,7 @@ import { renderWithProviders } from '@/test-utils';
 import AutomationPage from '../AutomationPage';
 
 // Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 40_000 });
 
 const oldAdapter = api.defaults.adapter;
 const NAME = 'Notify on uplink loss';
@@ -83,6 +83,15 @@ it('saves the stored actions back in place, the mask kept, when nothing is typed
   expect(sent[0].body.actions).toEqual(ACTIONS);
 });
 
+it('refuses an emptied cooldown instead of saving a rule without one', async () => {
+  const user = userEvent.setup();
+  const dialog = await openEdit(user);
+  await user.clear(within(dialog).getByLabelText('Cooldown (seconds)'));
+  await save(user, dialog);
+  expect(await within(dialog).findByText('Enter a number')).toBeInTheDocument();
+  expect(sent).toHaveLength(0);
+});
+
 it('changes the recipient and the URL', async () => {
   const user = userEvent.setup();
   const dialog = await openEdit(user);
@@ -146,6 +155,27 @@ it('saves a rule whose Slack and webhook actions have no target of their own', a
   const name = within(dialog).getByDisplayValue(NAME);
   await user.clear(name);
   await user.type(name, 'Uplink loss');
+  await save(user, dialog);
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0].body.actions).toEqual(ACTIONS);
+});
+
+// Camera and Fabric actions work but are only created through the API (services/automation.py). The form showed an
+// empty field for them.
+it.each([
+  ['camera.snapshot', { camera_id: 'c-1' }, 'Camera snapshot'],
+  ['fabric.operation', { operation: 'lights.on' }, 'Fabric operation'],
+  ['delay', { seconds: 5 }, 'Delay'],
+])('names a stored %s action and keeps its settings', async (action_type, params, label) => {
+  ACTIONS = [{ action_type, params }, STORED_ACTIONS[0]];
+  const user = userEvent.setup();
+  const dialog = await openEdit(user);
+  const type = within(dialog).getByRole('combobox', { name: 'Action 1 type' });
+  expect(type).toHaveTextContent(label);
+  expect(within(dialog).getAllByText('The settings of this action are kept. They can only be changed through the API.')).toHaveLength(1);
+  await user.click(within(dialog).getByRole('combobox', { name: 'Action 2 type' }));
+  expect(screen.queryByRole('option', { name: label })).not.toBeInTheDocument();
+  await user.keyboard('{Escape}');
   await save(user, dialog);
   await waitFor(() => expect(sent).toHaveLength(1));
   expect(sent[0].body.actions).toEqual(ACTIONS);

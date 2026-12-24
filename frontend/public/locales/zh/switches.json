@@ -723,9 +723,11 @@
       "viewPorts": "查看端口"
     },
     "list": {
+      "untagged": "{{count}} 个无标记",
+      "tagged": "{{count}} 个已标记",
+      "portsUnknown": "控制器未说明所在端口",
       "title": "VLAN 配置",
       "description": "分配到此交换机端口的 VLAN",
-      "portCounts": "{{untagged}} 个无标记，{{tagged}} 个已标记",
       "dhcp": "DHCP",
       "default": "默认",
       "vlanName": "VLAN {{vid}}"

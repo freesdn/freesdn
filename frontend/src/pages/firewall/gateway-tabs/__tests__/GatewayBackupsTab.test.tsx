@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GatewayBackupsTab, type GatewayBackupsTabProps } from '../GatewayBackupsTab';
+import { signInAs } from '@/pages/voip/__tests__/viewOnly';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -21,6 +22,11 @@ const base = {
 function show(extra: Record<string, unknown>) {
   return render(<GatewayBackupsTab {...({ ...base, ...extra } as GatewayBackupsTabProps)} />);
 }
+
+beforeEach(() => {
+  // The export and the comparison are for super admins.
+  signInAs('super_admin', ['*']);
+});
 
 describe('gateway configuration comparison availability', () => {
   const unknown = [

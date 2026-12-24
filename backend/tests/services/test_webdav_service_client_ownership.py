@@ -180,10 +180,7 @@ async def test_delete_result_preserves_truthful_catalogue(monkeypatch, tmp_path,
             catalogue_present = await db.get(Backup, UUID(backup_id)) is not None
         observe(request, f, response, catalogue_present=catalogue_present,
                 stored_files=len(f.peer.files), scenario=scenario)
-        if scenario == "redirect":
-            assert response.status_code == 503
-            assert catalogue_present and len(f.peer.files) == 1
-        else:
-            assert response.status_code == 204
-            assert not catalogue_present and not f.peer.files
+        # A file that is not there may be on the server this one replaced (E919).
+        assert response.status_code == 503 and catalogue_present
+        assert len(f.peer.files) == (1 if scenario == "redirect" else 0)
         assert f.clients and all(client.is_closed for client in f.clients)

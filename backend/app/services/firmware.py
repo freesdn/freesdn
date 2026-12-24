@@ -404,7 +404,17 @@ class PersistentFirmwareService:
 
         total = (await session.execute(count_q)).scalar() or 0
         offset = (page - 1) * page_size
-        q = q.order_by(DeviceFirmwareStatus.updated_at.desc()).offset(offset).limit(page_size)
+        # A check writes all its rows at one time: without a second key the database's own
+        # order decided, and a device was on two pages or on none (E1108).
+        q = (
+            q.order_by(
+                DeviceFirmwareStatus.updated_at.desc(),
+                DeviceFirmwareStatus.device_name,
+                DeviceFirmwareStatus.id,
+            )
+            .offset(offset)
+            .limit(page_size)
+        )
         rows = (await session.execute(q)).scalars().all()
 
         return {"items": rows, "total": total, "page": page, "page_size": page_size}
@@ -673,7 +683,10 @@ class PersistentFirmwareService:
 
             # Check min_version requirement
             current_ver = getattr(device, "firmware_version", None) or ""
-            if fw.min_version and current_ver and current_ver < fw.min_version:
+            # Compared as versions: as texts, "7.9" was newer than "7.16" (E1111).
+            current_key = _version_key(current_ver)
+            minimum_key = _version_key(fw.min_version or "")
+            if current_key and minimum_key and current_key < minimum_key:
                 warnings.append(
                     {
                         "device_id": str(device.id),

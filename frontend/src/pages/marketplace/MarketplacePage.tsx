@@ -39,7 +39,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { isUpdateAvailable } from '@/lib/plugin-version';
+import { isUpdateAvailable, pluginUpdateOffer } from '@/lib/plugin-version';
 import { EmptyState, FailedRead } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 // Gate marketplace installs behind an explicit AlertDialog confirmation,
@@ -60,6 +60,7 @@ import {
 import { formatLocale } from '@/lib/formatLocale';
 import { formatDecimal } from '@/lib/number';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useStepBack } from '@/hooks/useStepBack';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -149,7 +150,8 @@ function PluginCard({
   // could only say "installed", which is why a plugin with a newer version in
   // the catalogue sat here reading "Installed" for ever with no way to update.
   installedVersion: string | null;
-  // "disabled" or "error": it is installed, does not run, and the server updates only one that runs.
+  // "disabled" or "error": it is installed and does not run. A disabled one is enabled before its update; one in
+  // "error" is repaired by it.
   installedStatus: string | null;
   onInstall: () => void;
   onUpgrade: () => void;
@@ -162,7 +164,7 @@ function PluginCard({
   const isInstalled = installedVersion !== null;
   const newer = isUpdateAvailable(installedVersion, plugin.latest_version);
   const runs = installedStatus === null || installedStatus === 'installed';
-  const updateAvailable = newer && runs;
+  const offer = pluginUpdateOffer(installedStatus, installedVersion, plugin.latest_version);
   return (
     <Card className="flex flex-col transition-shadow hover:shadow-md">
       <CardContent noOffset className="flex flex-1 flex-col p-4">
@@ -192,18 +194,25 @@ function PluginCard({
           </div>
         </div>
 
-        <p className="mt-3 flex-1 text-sm text-muted-foreground line-clamp-2">
-          {plugin.short_description}
-        </p>
+        {/* The clamp is on its own element: stretched by the row's height, it showed half of a third line. */}
+        <div className="mt-3 flex-1">
+          <p title={plugin.short_description} className="line-clamp-2 text-sm text-muted-foreground">{plugin.short_description}</p>
+        </div>
 
         <div className="mt-3 flex flex-wrap gap-1">
           <Badge variant="secondary" className="text-xs">{t(`MarketplacePage.categories.${plugin.category}`, { defaultValue: plugin.category })}</Badge>
           {plugin.tags.slice(0, 2).map((t) => (
             <Badge key={t} variant="outline" className="text-xs">{t}</Badge>
           ))}
+          {plugin.tags.length > 2 && (
+            <Badge variant="outline" className="text-xs" title={plugin.tags.slice(2).join(', ')}>+{plugin.tags.length - 2}</Badge>
+          )}
         </div>
 
-        {newer && !runs && (
+        {installedStatus === 'error' && offer && (
+          <p className="mt-3 text-xs text-destructive">{t('MarketplacePage.card.notRunning')}</p>
+        )}
+        {newer && installedStatus === 'disabled' && (
           <p className="mt-3 text-xs text-muted-foreground">{t('MarketplacePage.card.enableToUpdate', { version: plugin.latest_version })}</p>
         )}
         <div className="mt-3 flex items-center justify-between gap-3">
@@ -218,12 +227,12 @@ function PluginCard({
             )}
           </div>
 
-          {isInstalled && !updateAvailable ? (
+          {isInstalled && !offer ? (
             <Button size="sm" variant="outline" disabled>
               {runs ? <CheckCircle className="mr-1.5 h-3.5 w-3.5 text-success" /> : <CircleOff className="mr-1.5 h-3.5 w-3.5" />}
               {t(runs ? 'MarketplacePage.card.installed' : installedStatus === 'disabled' ? 'MarketplacePage.card.disabled' : 'MarketplacePage.card.notRunning')}
             </Button>
-          ) : !canInstall ? null : updateAvailable ? (
+          ) : !canInstall ? null : offer ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button size="sm" disabled={installing}>
@@ -232,23 +241,23 @@ function PluginCard({
                   ) : (
                     <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
                   )}
-                  {t('MarketplacePage.card.updateTo', { version: plugin.latest_version })}
+                  {t(offer === 'repair' ? 'MarketplacePage.card.reinstall' : 'MarketplacePage.card.updateTo', { version: plugin.latest_version })}
                 </Button>
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
                   <AlertDialogTitle>
-                    {t('MarketplacePage.updateDialog.title')}
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairTitle' : 'MarketplacePage.updateDialog.title')}
                   </AlertDialogTitle>
                   <AlertDialogDescription>
-                    {t('MarketplacePage.updateDialog.body', {
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairBody' : 'MarketplacePage.updateDialog.body', {
                       name: plugin.name,
                       from: installedVersion,
                       to: plugin.latest_version,
                     })}
                     <br />
                     <br />
-                    {t('MarketplacePage.updateDialog.warning')}
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairWarning' : 'MarketplacePage.updateDialog.warning')}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -256,7 +265,7 @@ function PluginCard({
                     {t('PluginDetailPage.installDialog.cancel')}
                   </AlertDialogCancel>
                   <AlertDialogAction onClick={onUpgrade}>
-                    {t('MarketplacePage.updateDialog.confirm')}
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairConfirm' : 'MarketplacePage.updateDialog.confirm')}
                   </AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
@@ -344,6 +353,8 @@ export default function MarketplacePage() {
         .then((r) => r.data),
   });
 
+  useStepBack(page, data?.pages, setPage);
+
   const { data: categoryData } = useQuery<{ categories: CategoryCount[] }>({
     queryKey: ['marketplace-categories'],
     queryFn: () => api.get('/marketplace/plugins/categories').then((r) => r.data),
@@ -363,8 +374,9 @@ export default function MarketplacePage() {
   const installMutation = useMutation({
     mutationFn: (slug: string) =>
       api.post(`/marketplace/plugins/${slug}/install`).then((r) => r.data),
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
       queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] });
       setInstallingSlug(null);
       // An install that landed but left the plugin's endpoints on the previous
@@ -384,8 +396,9 @@ export default function MarketplacePage() {
   const upgradeMutation = useMutation({
     mutationFn: (slug: string) =>
       api.post(`/marketplace/plugins/${slug}/upgrade`).then((r) => r.data),
+    // Also after a failure: the server may have installed or replaced it, and only its start failed.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
       queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] });
       setInstallingSlug(null);
       setRestartNote(data?.restart_required ? (data.note ?? null) : null);
@@ -443,7 +456,7 @@ export default function MarketplacePage() {
           resultsPending={isLoading}
         />
         <Select value={category} onValueChange={(v) => { setCategory(v); setPage(1); }}>
-          <SelectTrigger aria-label={t('common:filterLabels.category')} className="w-full sm:w-48">
+          <SelectTrigger aria-label={t('common:filterLabels.category')} className="w-full sm:w-auto sm:min-w-[192px] sm:max-w-[280px]">
             <SelectValue placeholder={t('MarketplacePage.categories.all')} />
           </SelectTrigger>
           <SelectContent>
@@ -464,7 +477,7 @@ export default function MarketplacePage() {
         <Select value={sort} onValueChange={(v) => { setSort(v); setPage(1); }}>
           {/* w-40 clipped the default label to "Most..." in EN and ES alike.
               Match the category select's width so every option fits. */}
-          <SelectTrigger aria-label={t('common:filterLabels.sort')} className="w-full sm:w-48">
+          <SelectTrigger aria-label={t('common:filterLabels.sort')} className="w-full sm:w-auto sm:min-w-[192px] sm:max-w-[280px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

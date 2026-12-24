@@ -347,6 +347,26 @@ def test_the_cli_agrees_with_the_sandbox_about_blocked_imports():
     )
 
 
+def test_the_check_knows_which_sdk_parts_a_plugin_can_import():
+    """E932: ``freesdn-sdk check`` refuses an import of an SDK part the alias does not
+    offer, from its own list of the parts and their names. The list is this alias."""
+    from app.plugins.sdk_alias import install_freesdn_sdk_alias
+
+    install_freesdn_sdk_alias()
+    offered = {
+        name: {attr for attr in vars(module) if not attr.startswith("_")}
+        for name, module in sys.modules.items()
+        if name.startswith("freesdn_sdk.")
+    }
+    source = (_sdk_root() / "cli.py").read_text(encoding="utf-8")
+    known = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "_SERVER_SDK_PARTS"
+    )
+    assert known == offered
+
+
 def test_the_registry_plugins_pass_the_check_that_gates_publishing():
     """
     The property that matters, against the real plugins rather than the rule in

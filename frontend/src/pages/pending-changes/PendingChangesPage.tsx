@@ -63,6 +63,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { useConfirm } from '@/hooks';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
 import { useSiteStore } from '@/stores/siteStore';
@@ -132,8 +133,10 @@ const SOURCE_LIMIT = 500;
  * One list per kind of change. ``bulk`` holds ``bulk.*`` and ``site.*``; the system list is the controller's and
  * takes one prefix, so the site's own ``monitoring.*`` (SNMP, syslog) is asked for on its own.
  */
-function readSources(controllerId: string, siteId: string, status: ChangeStatus) {
+function readSources(controllerId: string, siteId: string | null, status: ChangeStatus) {
   const params = { status, limit: SOURCE_LIMIT };
+  const system = () => gatewaySystemApi.listPending(controllerId, { ...params, feature_prefix: 'system.' });
+  if (!siteId) return [system()];
   return [
     gatewayVpnApi.listPendingChanges(controllerId, siteId, params),
     gatewayFirmwareApi.listPendingChanges(controllerId, siteId, params),
@@ -144,7 +147,7 @@ function readSources(controllerId: string, siteId: string, status: ChangeStatus)
     gatewayHotspotApi.listPending(controllerId, siteId, params),
     gatewayRoutingApi.listPending(controllerId, siteId, params),
     gatewaySwitchAdvancedApi.listPending(controllerId, siteId, params),
-    gatewaySystemApi.listPending(controllerId, { ...params, feature_prefix: 'system.' }),
+    system(),
     gatewaySystemApi.listPending(controllerId, { ...params, feature_prefix: 'monitoring.' }),
   ];
 }
@@ -170,6 +173,7 @@ export default function PendingChangesPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
   const { t } = useTranslation('pendingChanges');
+  const confirm = useConfirm();
   useMinuteTick(); // "held: made 10 minutes ago" keeps up with the clock
 
   const {
@@ -178,7 +182,7 @@ export default function PendingChangesPage() {
     error: controllersError,
     refetch: refetchControllers,
   } = useQuery({
-    queryKey: ['controllers-for-pending', selectedSiteId],
+    queryKey: ['controllers', 'for-pending', selectedSiteId],
     queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined) }),
   });
   // The firewalls are kept apart from the controllers, and stage changes of their own.
@@ -188,7 +192,7 @@ export default function PendingChangesPage() {
     error: gatewaysError,
     refetch: refetchGateways,
   } = useQuery({
-    queryKey: ['gateways-for-pending', selectedSiteId],
+    queryKey: ['fw-gateways', 'for-pending', selectedSiteId],
     queryFn: () => gatewayApi.getAll({ site_id: selectedSiteId ?? undefined, limit: 200 }),
   });
   const controllers = (controllersResp?.data as { items?: QueueDevice[] })?.items ?? [];
@@ -202,7 +206,10 @@ export default function PendingChangesPage() {
   // 403: this user has no firewalls to see, which is no failure.
   const firewallsFailed = !!gatewaysError && (gatewaysError as { response?: { status?: number } }).response?.status !== 403;
   const queueVendor = OWN_QUEUE[devices.find((d) => d.id === controllerId)?.controller_type ?? ''];
-  const ready = controllerId && (queueVendor || siteId);
+  // Without a site, an Omada controller still has changes of its own (Gateway System: SMTP, certificate, admins). Its
+  // link here carries no site, and the page asked for one instead of showing them.
+  const controllerOnly = !!controllerId && !queueVendor && !siteId;
+  const ready = !!controllerId;
 
   // Aggregate from every feature endpoint
   const aggregateQuery = useQuery({
@@ -218,11 +225,13 @@ export default function PendingChangesPage() {
       // other failure is counted and shown (release gate 16): the page said
       // "Inbox zero" while every source was failing. When no scope answers,
       // the query fails and the page shows its error state.
-      const settled = await Promise.allSettled(readSources(controllerId!, siteId!, statusFilter));
+      const settled = await Promise.allSettled(readSources(controllerId!, siteId, statusFilter));
       const rejected = settled.filter(
         (r): r is PromiseRejectedResult => r.status === 'rejected',
       );
-      if (rejected.length === settled.length) throw rejected[0].reason;
+      // The controller's own changes may be closed to this role; with no site picked there is nothing else to read yet.
+      const closed = controllerOnly && (rejected[0]?.reason as { response?: { status?: number } } | undefined)?.response?.status === 403;
+      if (rejected.length === settled.length && !closed) throw rejected[0].reason;
       const lists = settled.map((r) =>
         r.status === 'fulfilled' ? ((r.value.data as PendingChangeResponse[]) ?? []) : [],
       );
@@ -408,7 +417,7 @@ export default function PendingChangesPage() {
           </div>
           {firewallsFailed && controllers.length > 0 ? (
             <div className="sm:col-span-3">
-              <ErrorState variant="compact" message={t('PendingChangesPage.errors.firewallsFailed')} onRetry={() => refetchGateways()} />
+              <ErrorState variant="compact" error={gatewaysError} message={t('PendingChangesPage.errors.firewallsFailed')} onRetry={() => refetchGateways()} />
             </div>
           ) : null}
         </CardContent>
@@ -449,6 +458,9 @@ export default function PendingChangesPage() {
             </Button>
           </CardHeader>
           <CardContent>
+            {controllerOnly ? (
+              <p role="status" className="mb-3 text-sm text-muted-foreground">{t('PendingChangesPage.list.noSite')}</p>
+            ) : null}
             {unreadSources > 0 && !aggregateQuery.isError ? (
               <p role="alert" className="mb-3 text-sm text-warning">
                 {t('PendingChangesPage.errors.someSourcesFailed', {
@@ -486,9 +498,12 @@ export default function PendingChangesPage() {
               )
             ) : aggregateQuery.isError ? (
               <ErrorState
+                error={aggregateQuery.error}
                 message={t('PendingChangesPage.errors.loadFailed')}
                 onRetry={() => aggregateQuery.refetch()}
               />
+            ) : items.length === 0 && controllerOnly ? (
+              <EmptyState icon={Inbox} title={t('PendingChangesPage.empty.pickControllerSite')} />
             ) : items.length === 0 && !everySourceAnswered ? (
               // Not "Inbox zero": a source that could not be read may hold changes.
               <EmptyState
@@ -585,7 +600,16 @@ export default function PendingChangesPage() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => discardMut.mutate(it.id)}
+                              onClick={async () => {
+                                // The staged work is lost with one press; the drawer for the same changes asks too.
+                                const ok = await confirm({
+                                  title: t('common:PendingChangesDrawer.confirmDiscard.title'),
+                                  description: `${t('common:PendingChangesDrawer.confirmDiscard.body')} ${it.feature}${it.target_id ? ` (${it.target_id})` : ''}`,
+                                  confirmLabel: t('common:PendingChangesDrawer.actions.discard'),
+                                  destructive: true,
+                                });
+                                if (ok) discardMut.mutate(it.id);
+                              }}
                               disabled={!mayChange(it) || discardMut.isPending}
                               aria-label={t('PendingChangesPage.actions.discardTooltip')} title={t('PendingChangesPage.actions.discardTooltip')}
                             >

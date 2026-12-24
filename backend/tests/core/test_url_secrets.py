@@ -14,7 +14,12 @@ import time
 
 import pytest
 
-from app.core.url_secrets import mask_url_credentials, mask_url_credentials_in
+from app.core.redaction import _key_is_sensitive
+from app.core.url_secrets import (
+    mask_url_credentials,
+    mask_url_credentials_in,
+    may_hold_credential,
+)
 
 REVIEW_INPUTS = [
     # Rounds before the whole-value rule.
@@ -231,3 +236,79 @@ def test_many_keys_masked_alike_are_numbered_in_linear_time() -> None:
     masked = mask_url_credentials_in(payload, lambda _value: "***", lambda _name: False)
     assert time.perf_counter() - started < 2.0
     assert len(masked) == 20_000
+
+
+ADDRESSES = [
+    # A hardware address with the pair "ca" (E1239), first to last.
+    *(":".join("ca" if i == n else f"{i:02x}" for i in range(6)) for n in range(6)),
+    "02:CA:53:6E:AE:A0",
+    "02:00:5e:ff:fe:ca:00:01",  # EUI-64
+    ":".join(["ca", "10"] * 8),  # MD5 fingerprint
+    ":".join(["10", "CA"] * 10),  # SHA-1
+    ":".join(["ca"] * 32),  # SHA-256
+    "2001:db8::ca:1",
+    "2001:db8:ca::1",
+    "2001:db8:0:0:0:0:ca:1",
+    "::ca:1",
+    "fe80::ca:1%eth0",
+]
+
+
+@pytest.mark.parametrize("address", ADDRESSES)
+@pytest.mark.parametrize(
+    "text",
+    ["{}", "Device {}: no answer", "mac={}", '{{"at": "{}"}}', "http://[{}]:8443/x", "{}/64"],
+)
+def test_a_whole_address_is_no_name_and_value(address: str, text: str) -> None:
+    shown = text.format(address)
+    assert not may_hold_credential(shown, _key_is_sensitive)
+
+
+def test_a_hardware_address_after_a_label_or_percent_encoded_stays() -> None:
+    for text in ("mac:02:ca:53:6e:ae:a0", "x?mac=02%3Aca%3A53%3A6e%3Aae%3Aa0"):
+        assert not may_hold_credential(text, _key_is_sensitive)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # What stands before or after an address is judged as it was.
+        "password 02:ca:53:6e:ae:a0",
+        "password 2001:db8::ca:1",
+        "password=02:ca:53:6e:ae:a0",
+        "password:02:ca:53:6e:ae:a0",
+        "02:ca:53:6e:ae:a0 password=SECRET",
+        "2001:db8::1 token: SECRET",
+        "https://u:02:ca:53:6e:ae:a0@h/",
+        "02:ca:53:6e:ae:a0@h",
+        # No whole address: "ca" is a name.
+        "ca=SECRET",
+        "ca: SECRET",
+        "ca:02:00:5e:00:53:01",
+        "02:ca:53:6e:ae",
+        "ca::1",
+        "2001:db8::ca:1::2",
+        # A line break before the name.
+        "failed\ntoken=SECRET",
+        "HTTP 400\r\nToken: SECRET",
+        "x?a=failed%0Atoken=SECRET",
+        "host\tpassword: SECRET",
+    ],
+)
+def test_beside_or_without_a_whole_address_it_is_hidden(text: str) -> None:
+    assert may_hold_credential(text, _key_is_sensitive)
+
+
+def test_a_numbered_phone_setting_before_an_address_stays_hidden() -> None:
+    """P196 is a phone's end-user password, and "196::" would be an address."""
+    from app.modules.voip.setting_secrets import is_secret_setting
+
+    assert may_hold_credential("196:02:00:5e:00:53:01", is_secret_setting)
+    assert may_hold_credential("196:2001:db8::1", is_secret_setting)
+
+
+def test_long_runs_of_pairs_and_groups_are_read_in_linear_time() -> None:
+    started = time.perf_counter()
+    for text in ("02:" * 50_000 + "x", "2001:" * 50_000 + "x", ":" * 100_000, "02:0g:" * 40_000):
+        may_hold_credential(text, _key_is_sensitive)
+    assert time.perf_counter() - started < 5

@@ -48,6 +48,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from app.core.logging import setup_logging
 from app.core.private_files import touch_private
 
 logger = logging.getLogger("app.modules.collector.run")
@@ -325,10 +326,7 @@ async def _run() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    setup_logging(os.getenv("LOG_LEVEL", "INFO"))
     logger.info("FreeSDN collector runner starting (dedicated UDP listener process)")
     asyncio.run(_run())
 

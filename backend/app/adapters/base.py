@@ -103,7 +103,7 @@ _BLOCKED_HOSTNAMES = frozenset(
 _HOST_TEXT = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(:[0-9]{1,5})?|[0-9a-f:.]+")
 
 
-def validate_host(host: str) -> str:
+def validate_host(host: str, *, resolve: bool = True) -> str:
     """Validate a host string is safe to connect to (SSRF prevention).
 
     Blocks:
@@ -121,6 +121,10 @@ def validate_host(host: str) -> str:
     spaces or another scheme never reach the caller, so the address a caller
     builds a URL from is the one this function checked.
     Raises ValueError if the host is blocked.
+
+    ``resolve=False`` leaves out the lookup of a host name, which waits for the name
+    server: for code in the event loop whose connection checks each address it goes to
+    (``app.core.http_client``).
     """
     # Some forms accept a full URL ("https://nvr.lan:8443"); keep an http(s)
     # scheme, refuse any other, drop the path.
@@ -172,10 +176,12 @@ def validate_host(host: str) -> str:
         # not a literal (found in review of 26.11.3).
         from app.core.security_utils import _resolve_hostname, is_ssrf_blocked_ip
 
-        try:
-            resolved = _resolve_hostname(clean)
-        except (OSError, ValueError):
-            resolved = []
+        resolved: list[str] = []
+        if resolve:
+            try:
+                resolved = _resolve_hostname(clean)
+            except (OSError, ValueError):
+                resolved = []
         if clean == "localhost" or any(is_ssrf_blocked_ip(ip) for ip in resolved):
             raise ValueError(f"Blocked host: {clean} resolves to an SSRF-unsafe address") from None
 
@@ -518,7 +524,10 @@ class BaseAdapter(ABC):
             password: Authentication password
             **kwargs: Additional vendor-specific configuration
         """
-        self.host = validate_host(host)
+        # Without a lookup: an adapter is made in the event loop, and a name server that
+        # does not answer held up every other request (E871). Its connections go through
+        # the shared clients, which check each address they connect to.
+        self.host = validate_host(host, resolve=False)
         self.username = username
         self.password = password
         self.config = kwargs
@@ -616,8 +625,13 @@ class BaseAdapter(ABC):
     # =========================================================================
 
     async def __aenter__(self) -> "BaseAdapter":
-        """Async context manager entry."""
-        await self.connect()
+        """Async context manager entry. ``__aexit__`` never runs for an entry that failed:
+        what a refused or interrupted connect left open is closed here (E717)."""
+        try:
+            await self.connect()
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:

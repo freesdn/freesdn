@@ -24,7 +24,7 @@ from app.adapters.exceptions import AdapterRefusedError
 from app.adapters.mikrotik.adapter import MikroTikAdapter
 from app.adapters.opnsense.adapter import OPNsenseAdapter, _tunnel_tag
 from app.adapters.pfsense.adapter import PfSenseAdapter
-from app.adapters.wireguard_link import UNSETTLED_SIDE
+from app.adapters.wireguard_link import UNSETTLED_SIDE, side_name
 
 TUNNEL = "5d2c0c55-e7e0-4c5a-9b1d-2a7e0c55e7e3"
 PEER_KEY = base64.b64encode(bytes([3]) * 32).decode()
@@ -49,10 +49,19 @@ def _side() -> dict[str, Any]:
     }
 
 
+def _listed(*rows: dict[str, Any]) -> dict[str, Any]:
+    return {"rows": list(rows), "total": len(rows), "current": 1, "rowCount": -1}
+
+
 def _opnsense(**api: Any) -> OPNsenseAdapter:
+    """An OPNsense without the side, and with a peer an earlier push left of it."""
     adapter = OPNsenseAdapter(host="192.0.2.1", username="key", password="secret")
     fake = MagicMock()
     fake.refuse_wireguard_off = AsyncMock()
+    fake.get_wireguard_servers = AsyncMock(return_value=_listed())
+    fake.get_wireguard_peers = AsyncMock(
+        return_value=_listed({"uuid": "old", "name": side_name(TUNNEL)})
+    )
     fake.add_wireguard_server = AsyncMock(return_value={"uuid": "server-1"})
     fake.add_wireguard_peer = AsyncMock(return_value={"uuid": "peer-1"})
     fake.delete_wireguard_server = AsyncMock()
@@ -65,9 +74,12 @@ def _opnsense(**api: Any) -> OPNsenseAdapter:
 
 
 def _pfsense(**api: Any) -> PfSenseAdapter:
+    """As :func:`_opnsense`, for pfSense."""
     adapter = PfSenseAdapter(host="192.0.2.1", username="key", password="secret")
     fake = MagicMock()
     fake.get_wireguard_settings = AsyncMock(return_value={"enable": True})
+    fake.get_wireguard_tunnels = AsyncMock(return_value=[])
+    fake.get_wireguard_peers = AsyncMock(return_value=[{"id": 0, "descr": side_name(TUNNEL)}])
     fake.add_wireguard_tunnel = AsyncMock(return_value={"name": "tun_wg0"})
     fake.add_wireguard_peer = AsyncMock()
     fake.apply_wireguard_changes = AsyncMock()
@@ -82,6 +94,7 @@ def _pfsense(**api: Any) -> PfSenseAdapter:
 def _mikrotik(**api: Any) -> MikroTikAdapter:
     adapter = MikroTikAdapter(host="192.0.2.1", username="u", password="p")
     fake = MagicMock()
+    fake.get = AsyncMock(return_value=[])
     fake.add_wireguard_interface = AsyncMock(return_value={".id": "*21"})
     fake.add_wireguard_peer = AsyncMock(return_value={".id": "*22"})
     for name, value in api.items():
@@ -357,8 +370,15 @@ async def test_a_removal_refused_before_anything_went_is_a_plain_failure(
 
 
 async def test_a_routeros_side_replaced_in_part_is_unsettled() -> None:
-    """The earlier side's peer went, its interface did not: the router holds part of it."""
-    adapter = _routeros_with_side(delete_wireguard_interface=AsyncMock(side_effect=_refused()))
+    """One peer left of an earlier side without its interface went, another did not: the
+    router holds part of it."""
+    from app.adapters.wireguard_link import side_name
+
+    left = [{".id": i, "interface": "*21", "comment": side_name(TUNNEL)} for i in ("*22", "*23")]
+    adapter = _routeros_with_side(
+        get=AsyncMock(side_effect=lambda path: left if path.endswith("/peers") else []),
+        delete_wireguard_peer=AsyncMock(side_effect=[None, _refused()]),
+    )
 
     result = await adapter.push_vpn_config("aa:bb", _side())
 
@@ -653,6 +673,8 @@ def _opnsense_answering(monkeypatch: Any, add_answer: Any, sent: list[str]) -> O
             return httpx.Response(200, json={"result": "deleted"})
         if "reconfigure" in request.url.path:
             return httpx.Response(200, json={"result": "ok"})
+        if "/search" in request.url.path:
+            return httpx.Response(200, json=_listed())
         return httpx.Response(200, json={"result": "saved", "uuid": "peer-1"})
 
     adapter = OPNsenseAdapter(host="192.0.2.1", username="key", password="secret")
@@ -1022,6 +1044,7 @@ async def test_a_pfsense_removal_reads_the_listings_only_where_wireguard_is() ->
         wireguard_package_installed=AsyncMock(return_value=False),
     )
 
+    assert await adapter.side_renamed(TUNNEL) is None  # asked before a removal (E1102)
     result = await adapter.remove_vpn_config("aa:bb", TUNNEL)
 
     assert result.success
@@ -1684,6 +1707,10 @@ def _pfsense_closing(monkeypatch: Any, sent: list[str]) -> PfSenseAdapter:
             raise httpx.CloseError("the connection closed after the request left")
         if request.url.path.endswith("/vpn/wireguard/settings"):
             return httpx.Response(200, json={"data": {"enable": True}})
+        if request.url.path.endswith("/vpn/wireguard/tunnels"):
+            return httpx.Response(200, json={"data": []})
+        if request.url.path.endswith("/vpn/wireguard/peers"):
+            return httpx.Response(200, json={"data": [{"id": 0, "descr": side_name(TUNNEL)}]})
         return httpx.Response(200, json={"data": {}})
 
     adapter = PfSenseAdapter(host="192.0.2.1", username="key", password="secret")

@@ -181,7 +181,7 @@
       "eventTypePlaceholder": "p. ej. device.status.changed, camera.alert.tamper",
       "minimumCount": "Recuento mínimo",
       "timeWindow": "Ventana de tiempo (segundos)",
-      "anomalyDescription": "Compara la última lectura de la métrica con sus lecturas recientes y se activa cuando se aleja del promedio más que la desviación que indiques.",
+      "anomalyDescription": "Compara cada dispositivo con sus propias lecturas anteriores y alerta cuando dos lecturas seguidas se alejan del promedio más que la desviación que indiques.",
       "timingBehavior": "Tiempos y comportamiento",
       "checkInterval": "Intervalo de comprobación (segundos)",
       "checkIntervalHint": "Con qué frecuencia evaluar",
@@ -617,8 +617,8 @@
     },
     "measurementCoverage": "{{measured}} / {{total}} registros de estado con mediciones",
     "measurementCoverage_one": "{{measured}} / {{total}} registro de estado con mediciones",
-    "unmeasured_one": "{{count}} dispositivo no tiene registro de salud. FreeSDN mide cada pocos minutos los dispositivos cuyo estado de ciclo de vida es Administrado.",
-    "unmeasured_other": "{{count}} dispositivos no tienen registro de salud. FreeSDN mide cada pocos minutos los dispositivos cuyo estado de ciclo de vida es Administrado.",
+    "unmeasured_one": "{{count}} dispositivo no tiene registro de salud. FreeSDN mide cada pocos minutos los dispositivos que gestiona. No mide los que esperan su adopción, los que están en mantenimiento o fuera de servicio ni los que nadie ha adoptado.",
+    "unmeasured_other": "{{count}} dispositivos no tienen registro de salud. FreeSDN mide cada pocos minutos los dispositivos que gestiona. No mide los que esperan su adopción, los que están en mantenimiento o fuera de servicio ni los que nadie ha adoptado.",
     "unmeasuredLink": "Ver estados de ciclo de vida"
   },
   "IncidentsPage": {
@@ -682,6 +682,7 @@
       "closed": "Cerrado"
     },
     "severity": {
+      "info": "Información",
       "critical": "Crítica",
       "high": "Alta",
       "medium": "Media",
@@ -861,6 +862,40 @@
     }
   },
   "NotificationProvidersPage": {
+    "fields": {
+      "smtp_host": "Servidor SMTP",
+      "port": "Puerto",
+      "username": "Nombre de usuario",
+      "password": "Contraseña",
+      "from_email": "Correo del remitente",
+      "from_email_sender_signature": "Correo del remitente (firma de remitente)",
+      "from_email_verified": "Correo del remitente (verificado)",
+      "gmail_address": "Dirección de Gmail",
+      "from_name": "Nombre del remitente",
+      "from_number": "Número del remitente",
+      "whatsapp_number": "Número de WhatsApp",
+      "use_tls": "Usar TLS",
+      "default_channel": "Canal predeterminado",
+      "bot_name": "Nombre del bot",
+      "icon_emoji": "Emoji del icono",
+      "theme_color": "Color del tema",
+      "display_name": "Nombre visible",
+      "server_url": "URL del servidor",
+      "topic": "Tema",
+      "access_token": "Token de acceso",
+      "application_token": "Token de aplicación",
+      "endpoint_url": "URL del punto de conexión",
+      "custom_headers": "Encabezados personalizados",
+      "http_method": "Método HTTP",
+      "webhook_url": "URL del webhook",
+      "sending_domain": "Dominio de envío",
+      "region": "Región",
+      "aws_region": "Región de AWS",
+      "api_key": "Clave de API",
+      "app_password": "Contraseña de aplicación",
+      "hmac_secret": "Secreto HMAC",
+      "server_api_token": "Token de API del servidor"
+    },
     "typeNames": {
       "smtp": "Correo SMTP",
       "slack_webhook": "Webhook de Slack",
@@ -870,6 +905,7 @@
       "twilio_whatsapp": "WhatsApp de Twilio"
     },
     "common": {
+      "noLimit": "Sin límite",
       "default": "Predeterminado",
       "never": "nunca",
       "cancel": "Cancelar",
@@ -973,6 +1009,8 @@
       "setDefaultFailed": "Error al establecer el predeterminado"
     },
     "form": {
+      "notInAlertRules": "Las reglas de alerta todavía no pueden enviar a {{channel}}. Solo los mensajes de prueba y la API usan este proveedor.",
+      "rateHint": "El máximo de mensajes que envía. 0 significa sin límite.",
       "title": {
         "edit": "Editar proveedor",
         "selectType": "Seleccionar tipo de proveedor",
@@ -1063,6 +1101,7 @@
       "viewConfig": "Ver configuración (enmascarada)"
     },
     "channels": {
+      "whatsapp": "WhatsApp",
       "email": "Correo electrónico",
       "slack": "Slack",
       "sms": "SMS",
@@ -1130,6 +1169,7 @@
       "failed": "No se pudo cargar la configuración resuelta."
     },
     "inspector": {
+      "pushError": "La última aplicación falló: {{reason}}",
       "title": "Inspector de configuración",
       "description": "Modelo de configuración de tres estados de {{name}}",
       "loading": "Cargando configuración…",
@@ -1544,7 +1584,7 @@
     "deviceTypes": {
       "all": "Todos los tipos",
       "accessPoint": "Punto de acceso",
-      "switch": "Conmutador",
+      "switch": "Switch",
       "router": "Router",
       "gateway": "Puerta de enlace"
     },
@@ -1561,7 +1601,6 @@
       "createFailed": "No se pudo crear la plantilla",
       "updateFailed": "No se pudo actualizar la plantilla",
       "deleteFailed": "No se pudo eliminar la plantilla",
-      "duplicateFailed": "No se pudo duplicar la plantilla",
       "loadFailed": "No se pudieron cargar las plantillas de configuración"
     },
     "tableItemName": "plantillas"
@@ -1575,6 +1614,7 @@
       "loadFailed": "No se pudieron cargar los datos de la topología. Inténtalo de nuevo."
     },
     "stats": {
+      "cut": "No todos los dispositivos están en este mapa. Admite {{max}} como máximo, con las puertas de enlace, los switches y los puntos de acceso primero. Los números cuentan solo lo que se muestra, y un dispositivo puede parecer sin conexión porque su vecino no está en el mapa.",
       "devices": "Dispositivos",
       "links": "Enlaces",
       "orphans": "Huérfanos",

@@ -9,6 +9,476 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.4] - 2026-12-24 - Devices land in the right site, and an unfinished plugin update is undone
+
+The fourth public beta of FreeSDN 27.01. FreeSDN asks before it sends a login to an
+address on the internet, a device is adopted once and into the site that was meant, a
+tunnel that is pushed again is changed in place, and a plugin update that does not finish
+is undone. Pages say what could not be read, where they showed a zero or an empty list. It
+is a beta: **back up your data before upgrading**, and report what you find.
+
+### Upgrade notes
+
+- **No database migrations since 27.01.0-beta.1.** Coming from an older version, the
+  upgrade notes of the betas below apply as well.
+- **A login goes to a public address only after a yes.** Adding, moving or testing a
+  controller, a gateway or a phone system on the internet, and testing a phone there, is
+  asked about; a script gets 409 and repeats the request with `confirm_public_host=true`.
+  A camera or a recorder at a public address is refused at once; before, it was refused at
+  its first read.
+- **OPNsense: give the API key two rights.** Without "Diagnostics: Configuration History"
+  FreeSDN cannot put the firewall back, so it asks before an alias change, and up to
+  OPNsense 26.1 also before a rule or source NAT change; a VLAN distribution that needs
+  one is refused. Without "Diagnostics: PF Table IP addresses" it does not notice aliases
+  that were saved in OPNsense and never applied.
+- **Proxmox: the account FreeSDN uses needs two rights.** Restarting or shutting down a
+  node needs `Sys.Audit` on that node, because FreeSDN refuses while a running task would
+  be cut off, such as a backup or a clone. Saving a cloud-init address needs the right to
+  read the guest's configuration, `VM.Audit`.
+- **Backups on S3: let the access key read objects, list the bucket and delete**
+  (`GetObject`, `ListBucket`, `DeleteObject`). Without `GetObject` FreeSDN cannot confirm
+  what is stored there: older full backups stay, and the storage location says why.
+  Without `ListBucket` backups work, but S3 does not say when a file is missing, so
+  FreeSDN may write a small test object, look it up and delete it. The connection test
+  names the right that is missing.
+- **With an HTTP proxy, add the names of your UniFi controllers to `NO_PROXY`.** When
+  `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` is set inside the containers, a UniFi
+  controller that was saved by its name is now reached by that name, so its address in
+  `NO_PROXY` no longer keeps it away from the proxy. Leave the address there too: the test
+  before saving can use it.
+- **High availability: do not install, update or uninstall plugins while the API replicas
+  run different FreeSDN versions.** An older replica does not announce a plugin update it
+  is running, and a newer one would take it for one that was cut off and undo it.
+- **High availability: the load balancer has new settings, and has to be started with
+  them.** It waits longer for an answer, takes large uploads and holds 4096 connections,
+  where 256 were enough for 128 open pages at most. `install.sh` starts it again. If you
+  build and start with `docker compose` yourself, run `up -d --force-recreate ha-lb` once
+  with your usual files, because Compose does not see that only this file changed. While a
+  replica is lost, a change can be answered with 502 for a short time.
+- **A controller or a phone system whose name has no address answers 502.** It was 400, as
+  if the address were forbidden. The message says to check the name and the DNS server.
+- **Ten wrong passwords in an hour sign an account out everywhere** and revoke its API
+  keys, so its scripts need new ones. Counted are those asked for as proof on an account
+  page, for a change of a password or a second factor. Five wrong codes do the same.
+- **An automation writes only where its author may write.** A step of an automation rule
+  or a Connection that changes something is refused at a site where the author has read
+  access only. Look through the rules of people whose access is limited to sites.
+- **Look at your anomaly rules.** A device alerts only after two unusual readings in a
+  row. A rule with a very short window of its own fires only when the window holds at
+  least three readings per device, or seven where it watches one device; without a window
+  of its own, FreeSDN chooses one that fits.
+- **Slack and Teams show the text of a message as it is written.** Links and mentions in
+  `<...>` for Slack, and Markdown for Teams, appear as plain text, also in your own texts
+  and templates. So the name of a device cannot become a link or a mention.
+- **Check the send limits of your notification providers.** Emptying the field stored 0,
+  which means no limit, without saying so. The page now says it, and an emptied field
+  keeps its last number.
+- **`device.updated` is sent only when something changed:** the name, an address, the
+  model, the firmware, the controller or the site. It was sent for every device in every
+  run, so do not use it as a sign of life; a change of the status has its own event,
+  `device.status.changed`.
+- **Staged changes with a setting FreeSDN does not know are refused.** On Proxmox such a
+  setting was dropped without a word; on a MikroTik, `numbers` and names that begin with
+  `.` or `!` or hold a space are refused. Discard such a change that was staged before the
+  update, and stage it again.
+- **A storage location that is in use keeps its backups.** It cannot be deleted, or
+  pointed to another folder, bucket, port or TrueNAS, while backups would get out of
+  reach, and a new address needs the login again. A TrueNAS that FreeSDN signs in to with
+  a password is refused as a location, because it takes backup files only with an API key.
+- **Some actions need another permission.** Putting a camera into a group or taking it out
+  needs write access to the camera's site. Changing the settings of a firewall's
+  configuration backups, or starting one, needs write access to its site; with read access
+  the versions can still be read and compared. Testing a saved gateway without the
+  certificate check that is saved for it needs `firewall.manage_rules`.
+- **n8n: use the node 2.1.0 with this release.** The node 2.0.0 cannot restart a device or make
+  a VLAN, because it sends neither the confirmation nor the site that FreeSDN asks for.
+- **n8n: a step fails when FreeSDN says that the action failed,** where it ended green
+  before; look at workflows that go on after such a step. "Get Clients" lists every client
+  of the site, no longer the first 200.
+- **Some values read differently, because they were wrong.** The load of an OpenWrt router
+  was shown 65536 times too high, and a recorded tunnel of which FreeSDN knows only the
+  public endpoint reads "not checked", no longer "connected". A ZFS pool shows the space
+  that can be used, without the parity, and the capacity warning counts from it, so a pool
+  can cross its warning level. When that space cannot be read for about an hour, the raw
+  size counts again, and a new warning says so.
+- **The menu shows only what a role may open.** Operators and viewers no longer see NVRs,
+  and viewers no longer see Agents, Discovery, Drivers, Observability and Log Explorer. In
+  the settings, site administrators no longer see SSO providers, nor AI providers without
+  the right `ai.admin`. The server refused them these already.
+
+- **Valkey hands its data to the disk by itself.** The two scripts that start Valkey now
+  ask for a write to the disk every second, beside Valkey and not inside it. An
+  `appendfsync` that you set yourself stays. In a high availability setup, each node takes
+  this at its next start.
+- **The first setup of a second factor asks for the password.** An account without a
+  password needs a sign-in within the last ten minutes. An administrator who lost the
+  second factor can be helped on the server with `manage.py remove-mfa`.
+- **Omada: SNMP and syslog settings need `controller:write`,** as applying them already
+  did. A custom role or an API key with `network:write` alone can no longer stage them.
+- **`install.sh` keeps the overlays you start with.** It remembers the VPN overlay or the
+  second server in a small file beside the env file, and stops before an upgrade that
+  would drop one that is in use. The new option `--overlay` names one. Without `--tier`,
+  it stops where the host runs Pro or Max, or where several env files are there, and
+  names what it found.
+
+### Security updates
+
+- **Data exports and imports can be listed, read and downloaded only by administrators**
+  of the organization.
+- **Nobody can take somebody else's email address as a username.** A new username with an
+  @ can only be the account's own address, and a custom role cannot take the short name of
+  a built-in one.
+- **The audit log records more:** password resets, a second factor switched on, off or
+  reset, ended sessions, changes to organizations, roles, sites and sign-in providers, and
+  data exports and imports with their downloads. A wrong code at the sign-in is recorded
+  with its account.
+- **Read access to a site stays read access.** It is no longer enough to give other people
+  that site's cameras or to change the configuration backups of its firewall, and a camera
+  group with cameras of sites an account cannot see cannot be deleted by it.
+- **A stored login stays with the server it was saved for,** at a storage location as well
+  as in the test of a gateway.
+- **A staged change on a MikroTik reaches only the row that was checked.**
+- **An ONVIF camera connection is checked again where it arrives.** One that ends at an
+  address FreeSDN does not connect to is closed before anything is sent.
+- **Tokens and keys that an error message quotes are hidden in the logs.** This concerns
+  values that were pasted with a line break. Replacing such a token is sensible where old
+  logs were shared with others.
+- **Dependencies:** sanitize-html in the user interface of the Prometheus image is updated
+  to 2.18.2 for GHSA-8g6g-w2rq-xcmc. Three more packages, used only to build or test, have
+  fixed versions too.
+
+- **MAC addresses and IPv6 addresses are shown in messages again,** where a part of the
+  address looked like the name of a secret, and the name of a secret right after a line
+  break is now recognised.
+- **What a webhook cannot sign is not sent.** When its secret or its address cannot be read,
+  because `SECRET_KEY` changed, the delivery fails with that reason, and the other webhooks
+  still get the event.
+- **The assistant keeps to the rights of the person who asks.** It shows automation rules
+  and their runs only to administrators of the organization.
+- **The audit chain holds for every number.** Some numbers are stored in another form than
+  they were signed in, and such a record looked changed.
+- **The public health address asks no worker.** Each call made every worker answer and held a
+  database connection for a second.
+- **VPN tunnel events are for people who may see both sites of the tunnel.**
+
+### Added
+
+- **An account that signs in only through SSO can switch its second factor off.** The page
+  asked for a password that such an account does not have; it now takes a code from the
+  authenticator app or a backup code. The forms to change a password are gone for such an
+  account.
+- **An account without an organization can be given one.** Somebody who registered where
+  there are several organizations saw nothing; the Users page marks such an account, and a
+  super administrator chooses the organization.
+- **"Resolved, not settled" is a state of an alert.** An alert about an OPNsense that a
+  change locked FreeSDN out of can be resolved by an automation, or by somebody who may
+  not change the firewall. The page then says that a person who may still has to resolve
+  it.
+- **A Proxmox change whose outcome stayed unknown can be marked as resolved.** A backup,
+  restore, snapshot, clone, power action or move to another cluster held its guest back
+  for good. A move to another cluster is now followed to its end.
+- **Camera groups can be edited.** A save changes only the cameras that were put in or
+  taken out; before, it also took out those of sites the editor cannot see.
+- **A device that waits for its adoption offers it on its page,** with the reason when an
+  earlier try failed. The button is there only where the server would take it.
+- **Each VPN configuration of a site can be tested,** not only the primary one.
+
+### Changed
+
+- **A tunnel that is pushed again is changed in place** on a MikroTik, an OPNsense and a
+  pfSense. FreeSDN removed its side and made it new, and what was set by hand on it was
+  lost or left dead. It now changes only what differs, and the undo puts the old values
+  back. On a pfSense there is no undo when the push changed the side's own key, and taking
+  the endpoint away there makes the peer new, so a preshared key set by hand has to be
+  entered again. The answer says both.
+- **OPNsense: FreeSDN asks before it loads somebody else's aliases.** An alias that was
+  saved in OPNsense and never applied took effect with FreeSDN's next alias or WireGuard
+  change, and before OPNsense 26.1 with every change that reloads the rules. FreeSDN now
+  names it and asks, or refuses where nobody can be asked, as in a VLAN distribution. It
+  finds aliases of addresses, networks and ranges, and those that were switched off.
+- **MikroTik: more ways to cut FreeSDN off are asked about or refused.** Switching on an
+  interface brings its routes back, so it is asked about. The VLAN page and the undo of a
+  distribution no longer delete the bridge VLAN entry by which FreeSDN surely comes in.
+- **A message of an automation says what happened.** An action without a text of its own
+  sent an empty one; it now names the rule, the event, the device and the site.
+- **An incident rule on an event that FreeSDN does not store is refused.** It was saved,
+  shown as active and never opened an incident. One that exists can still be renamed or
+  switched off.
+- **Everybody who is signed in sees that read-only mode is on.** Operators had no sign of
+  it and did not see why a change was refused. The link to the switch is shown only to
+  those who may use it.
+- **A change to many rows takes the rows that are shown and gives one message,** with the
+  names that failed and why. Rows that a search had hidden were changed too on some pages,
+  and turning PoE off for several ports now asks first.
+
+- **A WiFi edit sends only what it is about.** On Omada, a saved form sent the name, the
+  security, the band and the VLAN again each time. A band that FreeSDN does not know is
+  refused; 6 GHz alone was sent as all three bands.
+- **OPNsense: FreeSDN asks before it loads a WireGuard change that brings waiting
+  firewall changes with it,** and before it starts the traffic shaper with waiting
+  changes that would cut it off. A site-to-site tunnel is refused before its first side
+  is written. After a WireGuard change FreeSDN looks whether it still gets in, and
+  raises a critical alert when it does not.
+- **A discovery and an adoption wait for a busy controller.** An adoption that met one failed;
+  it now tries again for up to an hour and says what it waits for.
+- **A restart of FreeSDN checks first.** `install.sh` looks at the disk, the configuration
+  and the images before it stops anything, and a slow start of the database step gets up
+  to 30 minutes. The watchdog leaves a service alone while it starts.
+
+### Fixed
+
+- **Accounts: a sign-in through a provider** no longer fails when the provider's clock is
+  up to 30 seconds ahead. A full vault backup can be confirmed with an Active Directory
+  account, and an emptied logout address or scope list of a provider is removed.
+- **Accounts: the list of users opens again** where one account has a very short username
+  or an address that ends in `.local`.
+- **Accounts: forms offer what the server takes.** For an SSO provider, an organization
+  administrator was offered "Admin" as the default role, which the server refuses, and
+  "Site admin" was missing. The form for a new password names the rules it misses, and
+  after too many wrong passwords the sign-in page says why you were signed out.
+- **The audit log's filter finds every new, changed or deleted thing.** "Create", "Update"
+  and "Delete" left out API keys, controllers, stored logins and more, in the list and in
+  the CSV file, and did not say so.
+- **Alerts: an anomaly rule judges every device.** It looked only at the device that was
+  read last, and raised alerts about healthy ones. The alert now names the devices that
+  are off.
+- **Alerts: smaller corrections.** A threshold rule looks past the first 1000 devices, a
+  text that is too long for Slack is cut, where Slack refused it, and a reopened incident
+  stays open.
+- **SLA reports keep their turn.** A report that was due is no longer lost when its
+  schedule is saved or approved again, and a period is not reported twice. When a weekly
+  one moves to another day, the days in between are reported too.
+- **Automation: a new device is announced after it is stored.** A webhook or an automation
+  that asked for it at once was told that there is none. The steps of a Connection keep
+  their numbers after one failed.
+- **OPNsense: a load says what it knows about the way back.** When FreeSDN does not know
+  the configuration from before a waiting change, it asks before the load and names the
+  history entry to restore by hand, where it finds one. A second lockout with another
+  cause gets an alert of its own, and a VLAN distribution that would be stopped by an
+  earlier one is refused before its first step.
+- **A MikroTik rule edit is made whole or not at all.** An edit that cleared something was
+  several requests, and when the router refused one of them, the rule stayed half changed
+  or switched off. On a router with a full routing table, a confirmed change is no longer
+  told to try again each time.
+- **A tunnel that was renamed by hand keeps its peer.** On an OPNsense, a pfSense and a
+  MikroTik, FreeSDN took it for a missing one and removed its peer while it was running. A
+  push or a removal now leaves it alone and names the tunnel.
+- **An edit on a gateway keeps the rest.** On an OPNsense, an edited VLAN could get a new
+  device, and the edit of a cron job was refused. On a pfSense, addresses keep their
+  descriptions, and on a MikroTik, changing one of two NTP servers leaves the other.
+- **Gateway pages say what could not be read,** with a retry, and a passed connection test
+  shows what the server adds to it. A slow configuration download costs only the rules of
+  an OPNsense, not its whole sync, and is tried again after half an hour. An OpenWrt login
+  that lacks a right is no longer called a wrong password.
+- **Pages of an Omada gateway show what they left out.** The VPN page shows the settings
+  of each protocol; a site with a WireGuard interface and no peers read "Nothing
+  configured". The result of a speed test is waited for, a minute at most, where it was
+  read once after three seconds.
+- **Pending changes are easier to find.** The page stays in the menu while the Firewall
+  module is off, because changes of Proxmox, TrueNAS and other devices wait there too.
+  From Gateway System it opens with the controller's own changes, where it asked for a
+  site, and a factory reset or a firmware upgrade is no longer called "create".
+- **MikroTik and UniFi pages show values they left out:** MikroTik DNS entries of every
+  type and lists longer than 200 rows, where UniFi static routes go, and UniFi rules that
+  allow but were shown as "deny".
+- **Configuration backups: a shorter interval counts from the last export.** It waited for
+  the date of the old one.
+- **Backups: a delete no longer hangs on a dead network mount.** It ends after 20 seconds
+  with the reason, and the deletes in one folder take turns.
+- **Backups: a file that its storage does not have is not taken for deleted.** The record
+  stays until you forget it. An S3 key that may not look, or a TrueNAS whose dataset is
+  locked, does not count as a missing file, and the message says what is wrong.
+- **Backups: the cleanup keeps the only complete copy of a schedule,** and an older full
+  backup goes only when the newer one was seen. Backups stay reachable when their server
+  gets a new address, and a slow S3 storage no longer holds up the whole server.
+- **Backups: the page offers what the server takes.** Backups can be kept for up to 3650
+  days and up to 1000 of them; the page stopped at 365 and 100. A schedule can use the
+  time zones of the setup and the browser's own, where nine were offered.
+- **Storage: a pool without redundancy says so.** A stripe had the same check mark as a
+  RAIDZ2.
+- **Plugins: an update that fails or does not finish is undone.** An upgrade step that
+  failed was only logged, and the page said "upgraded". The version before now comes back,
+  also when FreeSDN was restarted in the middle, and a failed update can be repaired by
+  updating again.
+- **Plugins: a step that hangs no longer blocks an update, a disable or an uninstall.**
+  Each has a time limit, so the page gets its answer. While a plugin is being updated,
+  other changes to it are refused, and when only its start fails, the page says that it is
+  installed.
+- **Plugins: a request that is refused is not a failure of the plugin.** A person without
+  the right for it, or a wrong value, counted as one, and the plugin could be paused for
+  everybody. The answer now says what was refused.
+- **Plugins: what a plugin stores while it starts or stops is kept.** It could be lost
+  when FreeSDN itself was started or stopped.
+- **High availability: a change goes to one API replica only.** A slow one could be sent
+  to the second replica too, and so reach a device twice. Slow answers no longer take a
+  healthy replica out of use, and uploads over 1 MB work.
+- **Editing a Proxmox guest changes only what you changed.** Saving a description could
+  change the number of cores, and a new cloud-init address removed the gateway and the
+  IPv6 address, in a staged change too. An address is not saved over a change that
+  somebody made in Proxmox at that moment. Emptied tags and descriptions are removed, and
+  "Backup now" without compression runs.
+- **Proxmox: a move that deletes the source is refused while the guest waits for a
+  restart,** because its saved changes would be lost.
+- **Proxmox: a read that failed gives the reason,** where the page said "not found", and a
+  VM without a running guest agent says so. The backup age report names the storage it
+  could not read. A firewall rule edit that empties a field is refused; it was reported as
+  done.
+- **A Hikvision camera takes what was drawn, and a save changes only what it names.** The
+  first mask, line or area on a camera was not taken over as drawn, and a save could set
+  other values, such as the sensitivity, to a default. A privacy mask with fewer than four
+  points, a line with one, an area with fewer than three and an unknown direction of a
+  line are refused; they were left out, and the save was reported as done. A line that
+  watches both ways is shown with its arrows.
+- **Cameras: buttons for evidence are active only for those who may use them.** In
+  multi-playback, operators and viewers could press them, and the server refused.
+- **Cameras: a recorder that does not offer something says so.** The storage, the channel
+  status and the holidays of an ONVIF recorder looked like a failed read, with "Try
+  again".
+- **Phones: after a restore a phone keeps what works.** It keeps its extension, phone
+  system and template when those of the backup do not come back, and the report names
+  every phone once, with the reason. A move to another site says when the extension was
+  not linked again.
+- **A device is adopted once, and into the site that was meant.** One that is in use on
+  its controller, or being adopted there, gets no second adoption. A job looks again right
+  before it sends one, and asks for the device when the answer was lost.
+- **A device that two controllers list stays where it is.** They took it from each other
+  at every run. A failed UniFi adoption can be sent again, and Discovery marks hosts that
+  are in FreeSDN already.
+- **The pages of a switch show this switch only.** The events and alerts of an Omada
+  switch were those of its whole site, and a failed read looked like "nothing configured".
+  Ports, PoE and errors that nobody reported read "unknown", not 0.
+- **The network map says when it leaves devices out.** It shows 500 at most, network gear
+  first; before, phones could be shown without their switch. Links of an Omada device that
+  could not be read stay.
+- **VPN status says what was checked.** A tunnel that its service reports as down is no
+  longer healthy because its address answers another way, and one lost ping of a public
+  endpoint is no outage. An edited configuration is unchecked until its next test, and an
+  IPv6 endpoint typed without brackets keeps its port.
+- **The VPN page offers the next step.** A tunnel whose keys were just made offered only
+  Disable; it offers Enable now. The dialog says what the deletion of a connection does:
+  WireGuard, OpenVPN and NetBird are taken down, Tailscale stays connected. Up to 200
+  connections are listed, no longer the first 50.
+- **A name server that does not answer no longer holds up the whole server.** FreeSDN
+  looked up the names of controllers, gateways, phone systems and cameras in a way that
+  made every other request wait.
+- **"Some data failed to load" is gone where nothing failed.** Operators and viewers saw
+  it on every visit of the dashboard, and everybody did while the camera module was off.
+- **A page stays when a refresh fails.** One failed read replaced the whole page, said
+  "not found" or closed an open dialog with what was typed in it. The page now says that
+  it could not refresh, and how old it is.
+- **Pages follow live changes again.** Messages about networks, gateways, backups,
+  Connections, overlay networks and Omada never reached the open page. Lists offer what
+  was added a moment ago, and the counts of alerts and incidents agree everywhere.
+- **Forms save what was typed.** 70000 typed as a port could be saved as 7000, and an
+  emptied number as 0. The result of a connection test goes away when the values change,
+  and a double click sends a request once.
+- **Filters find what they name.** "5 GHz" on the WiFi page left out every network on 2.4
+  and 5 GHz. There is a choice for 6 GHz, for acknowledged alerts, and for more states of
+  access points, cameras and recorders.
+- **A message stays as long as it takes to read it.** A long one was gone after a few
+  seconds.
+- **Small fixes.** A PoE schedule gives way to an edit, an import updates the address and
+  the time zone of a site, and agent releases can be published over plain http. Call
+  History says which phone system gives no call records. The uplink ports of a 48-port
+  UniFi switch can be set, and the form of a WhatsApp provider says that alert rules
+  cannot send through it. More texts are translated into Spanish and Chinese, such as the
+  form for a storage location, the audit log has a word for each action, dialogs, filters
+  and the flow of a Connection fit on a phone, and labels and progress bars work with a
+  screen reader.
+
+- **Queued jobs survive a kill of Valkey on a very slow disk.** Under heavy writing, Valkey
+  could wait for the disk so long that it was stopped, and jobs of the last seconds were
+  lost.
+- **WiFi and settings of Omada and UniFi: what is saved is what was meant.** The settings of
+  an Omada controller are read, sent whole and read back. The page says which VLAN a
+  network really uses. On UniFi, a DHCP range moves with its subnet, and QoS rules, traffic
+  rules and traffic routes keep the settings that FreeSDN does not show. A read that this
+  Omada version does not have says so, instead of "cannot be reached".
+- **Switches: a part of a list is not taken for all of it.** Link groups and port profiles
+  that a controller did not send yet were removed. A port profile that belongs to a
+  controller can no longer be edited here, because the next sync read it back. When the
+  answer to a restart is lost, the page says that the outcome is unknown.
+- **Lists open with odd stored values.** One site, controller, device or camera rule with a
+  value outside the limits took the whole list away. Names and addresses such as
+  `jo@corp.local` from a directory are accepted at the sign-in.
+- **The last three tries for a password or a code say how many are left.**
+- **OPNsense and pfSense: counters and routes.** Interface counters come from the interface
+  itself, and are empty when the firewall gives none; they were those of one address. A
+  static route takes the address of a gateway and saves its name.
+- **Log collector: lines and counts are as they arrive.** A syslog line of an unknown form
+  keeps its text and severity, UniFi access points keep their name, old records are
+  deleted in small steps, and the status says how many packets were dropped and why. One
+  impossible flow record no longer drops the others.
+- **Analytics counts what is there.** Clients online now and clients seen in the range are
+  two numbers, deleted sites and devices and closed alerts are left out, and percentiles,
+  top issues and the SLA trend are right.
+- **Catalogue plugins say what happened and do nothing twice.** All but Hello World have a new
+  version. They no longer send a ticket or a device twice after a lost answer, name what they
+  skipped and why, and keep an alert open until the problem is over.
+- **Pages wait for a busy server.** Too many requests or a restart of FreeSDN ended the
+  session and showed the sign-in page.
+- **Edge agent and high availability: a failed standby copy is made again,** and a backup copy
+  to another place is tried again after ten minutes.
+
+### API
+
+- New query parameter `confirm_public_host` on the add, change and test routes of gateways
+  and phone systems, the connection test and site lookup of controllers, the test routes
+  of phones, `POST /api/v1/voip/fleet/bulk/connect`,
+  `POST /api/v1/discovery/test-credentials` and the controller steps of the setup. The 409
+  has the type `confirmation_required`, now also where a controller is saved.
+- `confirm_cut_off` is also taken by the routes for firewall rules, bulk rule changes,
+  source NAT and aliases of a gateway.
+- `DELETE /api/v1/backups/<id>` answers 423 while other deletes in the same folder run:
+  try again. It answers 503 when the folder does not answer or the storage does not have
+  the file; the record stays.
+- New 409: deleting or moving a storage location that is in use, a change to a plugin that
+  is being updated, a plugin update by upload to the version that already runs, and a new
+  email for an account whose username is the old address (send both). When only the start
+  of a plugin fails, the answer is an error whose text says that the plugin is installed.
+- New 422: a firmware job with `scheduled_at`, which ran at once; an incident rule on an
+  event that is not stored; and null for a field that cannot be empty of an account, a
+  webhook or a Connection. A staged change with a setting that FreeSDN does not know gets
+  400 (Proxmox, MikroTik).
+- Failed reads are errors: 501 for a read that a switch's controller or a recorder does
+  not have, 502 for a read that failed on a controller or on Proxmox, and 409 for a live
+  page of an Omada controller without a login. Proxmox reads answer 404 only when Proxmox
+  says that the object does not exist.
+- What a plugin refuses a person gets 403, 404, 409 or 422, no longer 500.
+- A save of a camera's masks, lines, areas, face detection or schedule keeps every setting
+  that is left out or null; for one left out, a default was written before. Too few points
+  and an unknown direction get 400.
+- Null instead of a made-up number: `ssid_overrides` of an access point that was not read,
+  PoE totals and `client_count` of a controller, `total_errors` of the ports in
+  `GET /api/v1/analytics/dashboard/enterprise`, `tagged_ports` and `untagged_ports` of a
+  switch's VLANs, and `health_pct` of a VPN connection whose tunnel no check has looked
+  at.
+- New fields: `can_be_adopted` of devices and access points, `is_live` of an access point,
+  `truncated` and `max_nodes` of the network map, `still_to_settle` of an alert,
+  `has_local_password` in `GET /api/v1/auth/me`, `unreplayed` in the dead letters of a
+  webhook, and `unread` in `GET /api/v1/vpn/discovery`.
+- `PATCH /api/v1/cameras/groups/<id>` takes `add_camera_ids` and `remove_camera_ids`.
+  `camera_ids` replaces only the cameras the caller can see, and gets 409 when these are
+  more than 500.
+- `POST /api/v1/auth/mfa/setup`, `/disable` and `POST /api/v1/users/<id>/mfa/reset` take
+  `code` from an account without a password. Too many wrong passwords or codes get 429 and
+  end the sessions.
+- `POST /api/v1/vpn/sites/<id>/test` takes `config_id`, and `PATCH` of a user takes
+  `organization_id` for an account that has none. In a cloud-init address, `gw=` removes
+  the gateway; one that is not named stays.
+
+- A question answered with 409 `confirmation_required` names the parameter that answers it in
+  `error.confirm_with`, on most routes that ask.
+- New: `vlan_in_force` of a WiFi network, `clients.wired` in
+  `GET /api/v1/analytics/dashboard/enterprise`, `dropped_lookup_failed` in the status of the
+  collector, and `skipped` in the answer of `POST /api/v1/discovery/topology-edges/batch`.
+- `POST /api/v1/ztp/jobs/<id>/retry` answers 409 while another job adopts the device, and
+  `DELETE /api/v1/tasks/<id>` says in `revoked` whether the task really ends.
+- `POST /api/v1/backups/restore` answers 422 to `target_site_id` and `target_device_ids`. Both
+  were ignored, and everything was restored. This is so since 27.01.0-beta.3.
+- `POST /api/v1/auth/mfa/enable` says how many tries are left, and answers 429 at the fifth
+  wrong code.
+
 ## [27.01.0-beta.3] - 2026-12-23 - The wizard adds controllers, and FreeSDN asks before it cuts itself off
 
 The third public beta of FreeSDN 27.01. The setup wizard can add a controller again,
@@ -56,8 +526,8 @@ upgrading**, and report what you find.
   accounts that are not limited to sites.
 - **API keys no longer register edge agents or create users.** Both need a signed-in
   person.
-- **n8n node:** "Confirm Reboot" has to be turned on, also in saved workflows, and a new
-  VLAN needs a Site ID.
+- **A VLAN that is made through the API needs a site** (`site_id`). (Corrected with
+  27.01.0-beta.4: this line spoke of an n8n node that was not published.)
 - **Ring groups made earlier without a prefix** may carry "ringall" as their name prefix
   on the phone system. Clear it there.
 - **Sites filled by a controller show a real health value for the first time**, and SLA
@@ -302,8 +772,9 @@ not.
 
 ### New
 
-- **Gateways:** WireGuard and OpenVPN on pfSense, MikroTik and OPNsense from
-  the gateway page, including site-to-site WireGuard tunnels; MikroTik IPsec
+- **Gateways:** WireGuard and OpenVPN on pfSense and OPNsense from the gateway
+  page, which shows them on MikroTik; site-to-site WireGuard tunnels on all
+  three through the API; MikroTik IPsec
   (read, and staged proposal writes), diagnostics, logs, ARP and IP services;
   editing and moving firewall rules; OPNsense source NAT, traffic shaper and
   static routes; OpenWrt source NAT and static routes; the VPN page says why a

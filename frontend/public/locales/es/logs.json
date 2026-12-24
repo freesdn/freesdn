@@ -36,10 +36,10 @@
       "30d": "Últimos 30 días"
     },
     "attentionTypes": {
-      "security": "seguridad",
-      "error": "error",
-      "anomaly": "anomalía",
-      "incident": "incidente"
+      "security": "Seguridad",
+      "error": "Error",
+      "anomaly": "Anomalía",
+      "incident": "Incidente"
     },
     "charts": {
       "noData": "Sin datos",

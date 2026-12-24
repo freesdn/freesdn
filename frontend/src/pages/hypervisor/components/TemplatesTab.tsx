@@ -13,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
@@ -37,12 +37,12 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
   const { toast } = useToast();
 
   // Fetch all VMs + CTs to find templates
-  const { data: allVmsResp, isLoading: vmsLoading, isError: vmsError, error: vmsFailure, refetch: refetchVms } = useQuery({
+  const { data: allVmsResp, isLoading: vmsLoading, isError: vmsError, error: vmsFailure, refetch: refetchVms, dataUpdatedAt: vmsUpdatedAt } = useQuery({
     queryKey: ['hypervisor', 'templates', controllerId, 'qemu'],
     queryFn: () => hypervisorApi.getAllVMs(controllerId, 'qemu'),
     enabled: !!controllerId,
   });
-  const { data: allCtsResp, isLoading: ctsLoading, isError: ctsError, error: ctsFailure, refetch: refetchCts } = useQuery({
+  const { data: allCtsResp, isLoading: ctsLoading, isError: ctsError, error: ctsFailure, refetch: refetchCts, dataUpdatedAt: ctsUpdatedAt } = useQuery({
     queryKey: ['hypervisor', 'templates', controllerId, 'lxc'],
     queryFn: () => hypervisorApi.getAllVMs(controllerId, 'lxc'),
     enabled: !!controllerId,
@@ -110,8 +110,11 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
   const isLoading = vmsLoading || ctsLoading;
   const isError = vmsError || ctsError;
 
-  if (isError) {
-    return <ErrorState message={getApiErrorMessage(vmsFailure ?? ctsFailure, t('TemplatesTab.error.fetch'))} onRetry={() => { if (vmsError) void refetchVms(); if (ctsError) void refetchCts(); }} />;
+  const retry = () => { if (vmsError) void refetchVms(); if (ctsError) void refetchCts(); };
+
+  // A refresh that failed leaves the templates, and the deploy dialog somebody may have open.
+  if ((vmsError && !allVmsResp) || (ctsError && !allCtsResp)) {
+    return <ErrorState message={getApiErrorMessage(vmsFailure ?? ctsFailure, t('TemplatesTab.error.fetch'))} onRetry={retry} />;
   }
 
   if (isLoading) {
@@ -122,18 +125,26 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
     );
   }
 
+  const stale = (
+    <StaleReadBanner show={isError} updatedAt={Math.min(vmsError ? vmsUpdatedAt : Infinity, ctsError ? ctsUpdatedAt : Infinity)} onRetry={retry} className="mb-4" />
+  );
+
   if (templates.length === 0) {
     return (
-      <EmptyState
-        icon={FileBox}
-        title={t('TemplatesTab.empty.title')}
-        description={t('TemplatesTab.empty.description')}
-      />
+      <>
+        {stale}
+        <EmptyState
+          icon={FileBox}
+          title={t('TemplatesTab.empty.title')}
+          description={t('TemplatesTab.empty.description')}
+        />
+      </>
     );
   }
 
   return (
     <>
+      {stale}
       <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
         {templates.map((tpl) => (
           <Card key={`${tpl.node}-${tpl.vmid}`} className="group">

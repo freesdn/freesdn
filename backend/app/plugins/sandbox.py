@@ -472,7 +472,17 @@ def restrict_plugin_builtins(mod: ModuleType, plugin_id: str) -> None:
         # Allow other imports through the real __import__. Do NOT rewrite
         # builtins on imported modules: they may be shared core modules, and
         # mutating them corrupts runtime behavior outside the plugin itself.
-        return _builtins.__import__(name, *args, **kwargs)
+        try:
+            return _builtins.__import__(name, *args, **kwargs)
+        except PluginSecurityError as exc:
+            # The package's own import of os is refused as well: the plugin would reach os
+            # through the package's namespace. Its author never wrote that import and was
+            # told that the plugin did (E1146).
+            raise PluginSecurityError(
+                f"Plugin '{plugin_id}' imports '{name}' while it loads, and that package "
+                f"needs a module that is blocked then. Import '{name}' inside the method "
+                f"that uses it, not at the top of the plugin. ({exc})"
+            ) from exc
 
     # Build restricted builtins dict
     restricted = {}

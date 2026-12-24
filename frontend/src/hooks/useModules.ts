@@ -261,3 +261,11 @@ export function useIsModuleEnabled(moduleId: string): boolean {
   return enabledModules.includes(moduleId);
 }
 
+/**
+ * Whether a module is known to be switched off, so that a page of another module does not ask for its data. False
+ * while the modules are still being read, and for an account without an organization: the server decides then, and
+ * answers 403 for a module that is off.
+ */
+export function useModuleOff(moduleId: string): boolean {
+  return useModuleStore((s) => s.isLoaded && s.orgModules.length > 0 && !s.enabledModules.includes(moduleId));
+}

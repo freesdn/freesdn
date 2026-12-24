@@ -11,8 +11,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { validatedAggregate } from './gateway-tabs/gatewayAggregateRead';
+import { useAwaitedRead } from './gateway-tabs/useAwaitedRead';
 import { validatedSystemRead } from './gateway-tabs/gatewaySystemRead';
-import { GatewayLiveReadNotice } from './gateway-tabs/GatewayLiveReadNotice';
+import { GatewayLiveReadNotice, GatewayReadProblems } from './gateway-tabs/GatewayLiveReadNotice';
 import { type MouseEvent, useState, useCallback, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -29,11 +30,10 @@ import {
   Zap,
   Loader2,
   Power,
-  AlertTriangle,
 } from 'lucide-react';
-import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayExportConfig, useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -53,7 +53,6 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useAskedRequest } from '@/hooks/useAskedRequest';
 import { useGatewayConfigDownload } from '@/hooks/use-gateway-config-download';
-import { useAuthStore } from '@/stores/authStore';
 import {
   gatewayApi,
   throwIfSyncFailed,
@@ -120,17 +119,17 @@ import { MikroTikBackupTab } from './mikrotik-tabs/MikroTikBackupTab';
 import { MikroTikTopologyTab } from './mikrotik-tabs/MikroTikTopologyTab';
 import { MikroTikSnmpTab } from './mikrotik-tabs/MikroTikSnmpTab';
 import { OpenWrtTab } from './openwrt-tabs/OpenWrtTab';
+import type { Answer } from '@/lib/api/asked';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { isDeviceBusyError, liveReadQueryOptions, pollUntilFinal } from '@/lib/api/liveRead';
 import { everySite } from '@/lib/api/everyRow';
 import { LiveReadStatus } from '@/components/ui/live-read-status';
-import { useUnsupportedGatewayReads } from './gateway-tabs/unsupportedGatewayReads';
 import { formatDateTime } from '@/lib/formatLocale';
 import { zonedTime } from '@/lib/zonedTime';
 import { statusText } from '@/lib/statusText';
 import { formatElapsedMs } from '@/lib/duration';
-import { testResultLine } from './gatewayTestResultLine';
+import { passedTestToast } from './gatewayTestResultLine';
 import { hostOverrideName, reservationName } from './gateway-tabs/gatewayRowNames';
 
 // ─── Component ─────────────────────────────────────────────────────────
@@ -138,7 +137,6 @@ import { hostOverrideName, reservationName } from './gateway-tabs/gatewayRowName
 export default function GatewayDetailPage() {
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   // Reads that answered 501 (the gateway cannot answer them): not failures, so not in the partial-load banner.
-  const unsupportedReads = useUnsupportedGatewayReads(id);
   const navigate = useNavigate();
   const { t } = useTranslation('firewall');
   // The server's own rules (modules/firewall/gateway_api.py); MikroTik and OpenWrt changes go through their own routes.
@@ -153,9 +151,7 @@ export default function GatewayDetailPage() {
   const { toast } = useToast();
   const ask = useAskedRequest();
   const configDownload = useGatewayConfigDownload(id);
-  const canExportOpenWrtConfig = useAuthStore((state) =>
-    state.user?.role === 'super_admin' && state.hasPermission('controller:write'),
-  );
+  const mayExportConfig = useMayExportConfig();
 
   // Valid tab keys · URL param is validated against this set
   const VALID_TABS = new Set([
@@ -236,10 +232,10 @@ export default function GatewayDetailPage() {
   const [showShaperRuleForm, setShowShaperRuleForm] = useState(false);
   const [showIdsSettings, setShowIdsSettings] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<{
-    open: boolean; label: string; name: string; fn: (confirmed: boolean) => Promise<any>; keys: string[];
+    open: boolean; label: string; name: string; fn: (confirmed: boolean, answer: Answer) => Promise<any>; keys: string[];
     backupInventory?: GatewayBackupMetadata[];
   }>({ open: false, label: '', name: '', fn: async () => {}, keys: [] });
-  const openDelete = (label: string, name: string, fn: (confirmed: boolean) => Promise<any>, keys: string[], backupInventory?: GatewayBackupMetadata[]) =>
+  const openDelete = (label: string, name: string, fn: (confirmed: boolean, answer: Answer) => Promise<any>, keys: string[], backupInventory?: GatewayBackupMetadata[]) =>
     setDeleteDialog({ open: true, label, name, fn, keys, backupInventory });
 
   // ─── Gateway data ─────────────────────────────────────────────────
@@ -257,7 +253,7 @@ export default function GatewayDetailPage() {
   // ─── Sites (for site name display) ────────────────────────────────
 
   const { data: sitesData } = useQuery({
-    queryKey: ['sites-list'],
+    queryKey: ['sites', 'names'],
     queryFn: everySite,
     staleTime: 60_000,
   });
@@ -266,7 +262,7 @@ export default function GatewayDetailPage() {
 
   // ─── Live data queries (loaded per-tab) ───────────────────────────
 
-  const { data: statusData, isError: statusError } = useQuery({
+  const { data: statusData } = useQuery({
     queryKey: ['gateways', id, 'status'],
     queryFn: () => gatewayApi.getStatus(id!),
     enabled: !!id && activeTab === 'overview',
@@ -280,15 +276,16 @@ export default function GatewayDetailPage() {
     enabled: !!id && activeTab === 'overview',
     refetchInterval: pollUntilFinal(60_000),
   });
-  const deviceSummaryLoading = deviceSummaryPending || deviceSummaryFetching;
+  const awaited = useAwaitedRead(id);
+  const deviceSummaryLoading = awaited('device-summary', { isPending: deviceSummaryPending, isFetching: deviceSummaryFetching, isError: deviceSummaryError });
 
-  const { data: rulesData, isLoading: rulesLoading, isError: rulesError } = useQuery({
+  const { data: rulesData, isLoading: rulesLoading } = useQuery({
     queryKey: ['gateways', id, 'firewall-rules'],
     queryFn: () => gatewayApi.getFirewallRules(id!),
     enabled: !!id && activeTab === 'rules',
   });
 
-  const { data: natData, isLoading: natLoading, isError: natError } = useQuery({
+  const { data: natData, isLoading: natLoading } = useQuery({
     queryKey: ['gateways', id, 'nat-rules'],
     queryFn: () => gatewayApi.getNATRules(id!),
     enabled: !!id && activeTab === 'nat',
@@ -310,7 +307,7 @@ export default function GatewayDetailPage() {
 
   // WireGuard and OpenVPN show on the MikroTik VPN tab too (RouterOS answers both reads since bd9efa5cb / ceb1a2ed5).
   const wgOvpnTab = activeTab === 'vpn' || activeTab === 'mtk-vpn';
-  const { data: wireguardData, isLoading: wgLoading, isError: wgError } = useQuery({
+  const { data: wireguardData, isLoading: wgLoading } = useQuery({
     queryKey: ['gateways', id, 'wireguard'],
     queryFn: () => gatewayApi.getWireGuard(id!),
     enabled: !!id && wgOvpnTab,
@@ -328,13 +325,13 @@ export default function GatewayDetailPage() {
     enabled: !!id && wgOvpnTab,
   });
 
-  const { data: interfacesData, isLoading: interfacesLoading, isError: interfacesError } = useQuery({
+  const { data: interfacesData, isLoading: interfacesLoading } = useQuery({
     queryKey: ['gateways', id, 'interfaces'],
     queryFn: () => gatewayApi.getInterfaces(id!),
     enabled: !!id && activeTab === 'interfaces',
   });
 
-  const { data: dhcpData, isLoading: dhcpLoading, isError: dhcpError } = useQuery({
+  const { data: dhcpData, isLoading: dhcpLoading } = useQuery({
     queryKey: ['gateways', id, 'dhcp'],
     queryFn: () => gatewayApi.getDHCP(id!),
     enabled: !!id && activeTab === 'dhcp',
@@ -346,7 +343,7 @@ export default function GatewayDetailPage() {
     enabled: !!id && activeTab === 'dhcp',
   });
 
-  const { data: dnsOverridesData, isLoading: dnsOvLoading, isError: dnsOvError } = useQuery({
+  const { data: dnsOverridesData, isLoading: dnsOvLoading } = useQuery({
     queryKey: ['gateways', id, 'dns-overrides'],
     queryFn: () => gatewayApi.getDNSOverrides(id!),
     enabled: !!id && activeTab === 'dns',
@@ -358,13 +355,13 @@ export default function GatewayDetailPage() {
     enabled: !!id && activeTab === 'dns',
   });
 
-  const { data: aliasesData, isLoading: aliasesLoading, isError: aliasesError } = useQuery({
+  const { data: aliasesData, isLoading: aliasesLoading } = useQuery({
     queryKey: ['gateways', id, 'aliases'],
     queryFn: () => gatewayApi.getAliases(id!),
     enabled: !!id && activeTab === 'aliases',
   });
 
-  const { data: staticRoutesData, isLoading: routesLoading, isError: routesError } = useQuery({
+  const { data: staticRoutesData, isLoading: routesLoading } = useQuery({
     queryKey: ['gateways', id, 'static-routes'],
     queryFn: () => gatewayApi.getStaticRoutes(id!),
     enabled: !!id && activeTab === 'routing',
@@ -389,7 +386,7 @@ export default function GatewayDetailPage() {
     enabled: !!id && activeTab === 'ids',
   });
 
-  const { data: idsAlertsData, isLoading: idsAlertsLoading, isError: idsAlertsError } = useQuery({
+  const { data: idsAlertsData, isLoading: idsAlertsLoading } = useQuery({
     queryKey: ['gateways', id, 'ids-alerts'],
     queryFn: () => gatewayApi.getIDSAlerts(id!, { limit: 500 }),
     enabled: !!id && activeTab === 'ids',
@@ -445,11 +442,13 @@ export default function GatewayDetailPage() {
     enabled: !!id && activeTab === 'overview',
   });
 
+  // Their routes name a gateway of the firewall. Its names come with the health read.
+  const routeByName = gw?.vendor === 'opnsense' || gw?.vendor === 'pfsense';
   const { data: healthData, isPending: healthPending, isFetching: healthFetching, isError: healthError, failureReason: healthFailure, refetch: retryHealth } = useQuery({
     queryKey: ['gateways', id, 'health'],
     queryFn: async () => validatedSystemRead(await gatewayApi.getGatewayHealth(id!), id!, 'health'),
     ...liveReadQueryOptions(),
-    enabled: !!id && activeTab === 'overview',
+    enabled: !!id && (activeTab === 'overview' || (showRouteForm && routeByName)),
     refetchInterval: pollUntilFinal(30_000),
   });
 
@@ -623,7 +622,7 @@ export default function GatewayDetailPage() {
     enabled: !!id && activeTab === 'dhcp',
   });
 
-  const { data: keaLeasesData, isLoading: keaLeasesLoading, isError: keaLeasesError } = useQuery({
+  const { data: keaLeasesData, isLoading: keaLeasesLoading } = useQuery({
     queryKey: ['gateways', id, 'kea-dhcpv4-leases'],
     queryFn: () => gatewayApi.getKeaDHCPv4Leases(id!),
     enabled: !!id && activeTab === 'dhcp',
@@ -731,7 +730,7 @@ export default function GatewayDetailPage() {
   const { data: configDiffData, isPending: configDiffPending, isFetching: configDiffFetching, isError: configDiffError, refetch: refetchConfigDiff } = useQuery({
     queryKey: ['gateways', id, 'config-diff'],
     queryFn: () => gatewayApi.getConfigDiff(id!),
-    enabled: !!id && activeTab === 'backups',
+    enabled: !!id && activeTab === 'backups' && mayExportConfig,
     ...liveReadQueryOptions(),
   });
 
@@ -750,7 +749,7 @@ export default function GatewayDetailPage() {
     onSuccess: (res) => {
       const r = res.data;
       if (r.success) {
-        toast({ title: t('GatewayDetailPage.toasts.connectionOk'), description: testResultLine({ ...r, hostname: r.hostname || gw?.host }) });
+        toast(passedTestToast(t('GatewayDetailPage.toasts.connectionOk'), { ...r, hostname: r.hostname || gw?.host }));
       } else {
         toast({ title: t('GatewayDetailPage.toasts.connectionFailed'), description: r.message, variant: 'destructive' });
       }
@@ -857,19 +856,6 @@ export default function GatewayDetailPage() {
     mutationFn: (host: string) => gatewayApi.runDNSLookup(id!, { hostname: host }),
     onError: diagnosticErrorToast(t('GatewayDetailPage.diagnostics.dnsLookup')),
   });
-
-  // Aggregate isError across the most-used live queries on each tab. When
-  // any of them fails we surface a single banner above the tabs so empty
-  // tables don't silently hide a failed read.
-  const failedRead = (flag: boolean, read: string) => flag && !unsupportedReads.has(read);
-  const hasQueryError =
-    gwError || failedRead(statusError, 'status') || failedRead(rulesError, 'firewall-rules') ||
-    failedRead(interfacesError, 'interfaces') || failedRead(servicesError, 'services') ||
-    failedRead(natError, 'nat-rules') || failedRead(vpnError, 'vpn') || failedRead(wgError, 'wireguard') ||
-    failedRead(dhcpError, 'dhcp') || failedRead(keaLeasesError, 'kea-dhcpv4-leases') ||
-    failedRead(dnsOvError, 'dns-overrides') || failedRead(aliasesError, 'aliases') ||
-    failedRead(routesError, 'static-routes') || failedRead(idsAlertsError, 'ids-alerts') ||
-    failedRead(backupsErrorFlag, 'backups');
 
   // ─── Loading state ────────────────────────────────────────────────
 
@@ -997,6 +983,7 @@ export default function GatewayDetailPage() {
           gatewayName={gw.name}
         />
         <StaleReadBanner show={gwError} updatedAt={gwUpdatedAt} onRetry={() => void refetchGw()} />
+        <GatewayReadProblems gatewayId={id!} />
 
         <StatsGrid
           columns={3}
@@ -1233,7 +1220,7 @@ export default function GatewayDetailPage() {
                 open={pendingDrawerOpen}
                 onOpenChange={setPendingDrawerOpen}
               />
-              {canExportOpenWrtConfig && (
+              {mayExportConfig && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1301,6 +1288,7 @@ export default function GatewayDetailPage() {
         />
 
         <StaleReadBanner show={gwError} updatedAt={gwUpdatedAt} onRetry={() => void refetchGw()} />
+        <GatewayReadProblems gatewayId={id!} />
         <LiveReadStatus deviceId={id} />
         <OpenWrtTab controllerId={id!} />
         <PendingChangesDrawer
@@ -1318,7 +1306,7 @@ export default function GatewayDetailPage() {
   const liveStatus = statusData?.data;
   const deviceSummary = deviceSummaryLoading || deviceSummaryError ? {} : deviceSummaryData?.data?.summary ?? {};
   const firmwareLoading = firmwarePending || firmwareFetching;
-  const healthLoading = healthPending || healthFetching;
+  const healthLoading = awaited('health', { isPending: healthPending, isFetching: healthFetching, isError: healthError });
   const firmware = firmwareLoading || firmwareError ? {} : firmwareData?.data?.firmware ?? {};
   const gwHealth = healthLoading || healthError ? [] : healthData?.data?.gateways ?? [];
   const rules = rulesData?.data?.rules ?? [];
@@ -1409,14 +1397,7 @@ export default function GatewayDetailPage() {
         gatewayName={gw.name}
       />
 
-      {hasQueryError && (
-        <Card className="border-destructive">
-          <CardContent noOffset className="p-4 flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
-            <span className="text-sm">{t('GatewayDetailPage.errors.partialLoad')}</span>
-          </CardContent>
-        </Card>
-      )}
+      <GatewayReadProblems gatewayId={id!} />
 
       {/* Quick stats */}
       <StatsGrid
@@ -1504,7 +1485,7 @@ export default function GatewayDetailPage() {
             vendorLabel={vendorLabel}
             onAddRule={() => { setEditingRule(null); setShowRuleForm(true); }}
             onEditRule={(rule, vid) => { setEditingRule({ rule, vid }); setShowRuleForm(true); }}
-            onDeleteRule={(r, vid) => openDelete(t('GatewayDetailPage.resources.firewallRule'), r.description || r.descr || vid, (confirmed) => gatewayApi.deleteVendorRule(id!, vid, confirmed), ['firewall-rules'])}
+            onDeleteRule={(r, vid) => openDelete(t('GatewayDetailPage.resources.firewallRule'), r.description || r.descr || vid, (_, answer) => gatewayApi.deleteVendorRule(id!, vid, answer), ['firewall-rules'])}
           />
         </TabsContent>
 
@@ -1521,7 +1502,7 @@ export default function GatewayDetailPage() {
             onEditNatRule={gw?.vendor === 'opnsense' ? (r) => { setEditingSnat(r); setShowSnatForm(true); } : undefined}
             onAddPortForward={() => { setEditingPortFwd(null); setShowPortFwdForm(true); }}
             onEditPortForward={(r) => { setEditingPortFwd(r); setShowPortFwdForm(true); }}
-            onDeleteNatRule={ifGatewayCan(gw?.vendor, 'sourceNat', (r, vid) => openDelete(t('GatewayDetailPage.resources.natRule'), r.description || vid, () => gatewayApi.deleteSourceNATRule(id!, vid), ['nat-rules']))}
+            onDeleteNatRule={ifGatewayCan(gw?.vendor, 'sourceNat', (r, vid) => openDelete(t('GatewayDetailPage.resources.natRule'), r.description || vid, (confirmed) => gatewayApi.deleteSourceNATRule(id!, vid, confirmed), ['nat-rules']))}
             onDeletePortForward={(r, vid) => openDelete(t('GatewayDetailPage.resources.portForward'), r.description || vid, () => gatewayApi.deletePortForward(id!, vid), ['port-forwards'])}
           />
         </TabsContent>
@@ -1639,7 +1620,7 @@ export default function GatewayDetailPage() {
             aliasesLoading={aliasesLoading}
             onAddAlias={() => { setEditingAlias(null); setShowAliasForm(true); }}
             onEditAlias={(r) => { setEditingAlias(r); setShowAliasForm(true); }}
-            onDeleteAlias={(r, vid) => openDelete(t('GatewayDetailPage.resources.alias'), r.name || vid, (confirmed) => gatewayApi.deleteAlias(id!, vid, confirmed), ['aliases'])}
+            onDeleteAlias={(r, vid) => openDelete(t('GatewayDetailPage.resources.alias'), r.name || vid, (_, answer) => gatewayApi.deleteAlias(id!, vid, answer), ['aliases'])}
           />
         </TabsContent>
 
@@ -1866,7 +1847,7 @@ export default function GatewayDetailPage() {
         gatewayId={id!}
         resourceLabel={deleteDialog.label}
         resourceName={deleteDialog.name}
-        deleteFn={(confirmed) => backupDeleteCurrent ? deleteDialog.fn(confirmed) : Promise.reject(new Error('Backup inventory is no longer current'))}
+        deleteFn={(confirmed, answer) => backupDeleteCurrent ? deleteDialog.fn(confirmed, answer) : Promise.reject(new Error('Backup inventory is no longer current'))}
         queryKeys={deleteDialog.keys}
       />
       <FirewallRuleFormDialog open={showRuleForm} onOpenChange={setShowRuleForm} gatewayId={id!} vendor={gw.vendor} rule={editingRule?.rule} vendorRuleId={editingRule?.vid} />
@@ -1879,7 +1860,7 @@ export default function GatewayDetailPage() {
       <WireGuardServerFormDialog open={showWgServerForm} onOpenChange={setShowWgServerForm} gatewayId={id!} item={editingWgServer} />
       <WireGuardPeerFormDialog open={showWgPeerForm} onOpenChange={setShowWgPeerForm} gatewayId={id!} item={editingWgPeer} />
       <OpenVPNInstanceFormDialog open={showOvpnForm} onOpenChange={setShowOvpnForm} gatewayId={id!} vendor={gw.vendor} item={editingOvpn} />
-      <StaticRouteFormDialog open={showRouteForm} onOpenChange={setShowRouteForm} gatewayId={id!} item={editingRoute} />
+      <StaticRouteFormDialog open={showRouteForm} onOpenChange={setShowRouteForm} gatewayId={id!} item={editingRoute} gatewayNames={routeByName ? gwHealth.map((g: { name?: unknown }) => String(g.name)) : undefined} />
       <ShaperPipeFormDialog open={showPipeForm} onOpenChange={setShowPipeForm} gatewayId={id!} vendor={gw.vendor} item={showPipeForm ? editingShaper : null} />
       <ShaperQueueFormDialog open={showQueueForm} onOpenChange={setShowQueueForm} gatewayId={id!} pipes={shaperPipes} item={showQueueForm ? editingShaper : null} />
       <ShaperRuleFormDialog open={showShaperRuleForm} onOpenChange={setShowShaperRuleForm} gatewayId={id!} pipes={shaperPipes} queues={shaperQueues} item={showShaperRuleForm ? editingShaper : null} />

@@ -408,3 +408,61 @@ async def test_a_node_whose_storage_cannot_be_read_is_unavailable_not_absent(mon
     reading = await _read_proxmox(monkeypatch, nodes, failed)
     assert [(pool.name, pool.status) for pool in reading.pools] == [("pve1/*", "UNAVAIL")]
     assert summarize_health(reading.pools, reading.alerts, reading.disk_temps)["status"] != "ok"
+
+
+class _RaidzNas:
+    """Three 4 TB disks in RAIDZ1: the disks hold 12, the data can have 8."""
+
+    def __init__(self, datasets: object) -> None:
+        self._datasets = datasets
+        self._open = True
+
+    async def get_pools(self) -> list[object]:
+        from app.adapters.truenas.models import Pool, PoolUsage
+
+        usage = PoolUsage(size=12_000, allocated=10_000, free=2_000, fragmentation="3%")
+        return [Pool(name="tank", status="ONLINE", healthy=True, usage=usage)]
+
+    async def get_datasets(self, names: list[str]) -> list[object]:
+        assert names == ["tank"]
+        if isinstance(self._datasets, Exception):
+            # An answer that is too large closes the connection.
+            self._open = False
+            raise self._datasets
+        return self._datasets  # type: ignore[return-value]
+
+    async def get_alerts(self) -> list[object] | None:
+        return [{"level": "CRITICAL", "klass": "x"}] if self._open else None
+
+    async def get_disk_temperatures(self) -> dict[str, object]:
+        return {}
+
+    async def disconnect(self) -> None:
+        return None
+
+
+async def test_the_capacity_warning_counts_what_the_page_shows(monkeypatch):
+    """E979: the monitor counted from the raw size of the disks, 83.3 % here, and gave no
+    warning, while the page showed 90 % of what can be stored."""
+    from types import SimpleNamespace
+
+    from app.modules.storage.health import summarize_health
+    from app.modules.storage.providers import _TrueNASProvider
+
+    root = SimpleNamespace(
+        name="tank", usage=SimpleNamespace(used_bytes=7_200, available_bytes=800)
+    )
+    for datasets, percent, over in (([root], 90.0, ["tank"]), (RuntimeError("closed"), 83.3, [])):
+
+        async def build(_ctrl, datasets=datasets):
+            return _RaidzNas(datasets)
+
+        monkeypatch.setattr("app.services.adapter_truenas_storage.build_truenas_adapter", build)
+        reading = await _TrueNASProvider().read(SimpleNamespace())
+        summary = summarize_health(reading.pools, reading.alerts, reading.disk_temps)
+        assert summary["pools"][0]["capacity_pct"] == percent
+        assert summary["over_capacity_pools"] == over
+        assert reading.pools[0].usage.fragmentation == "3%"
+        assert reading.raw_capacity is (not over)
+        # Read before the datasets, whose answer can cost the connection.
+        assert summary["critical_alerts"] == 1

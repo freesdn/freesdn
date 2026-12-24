@@ -356,8 +356,9 @@ class TrueNASClient:
             raise TrueNASAPIError("TrueNAS /pool returned non-list")
         return data
 
-    async def list_datasets(self) -> list[dict[str, Any]]:
-        """Return the raw ``GET /pool/dataset`` payload."""
+    async def list_datasets(self, names: list[str] | None = None) -> list[dict[str, Any]]:
+        """Return the raw ``GET /pool/dataset`` payload, which knows no filter: ``names`` is
+        for the WebSocket client."""
         data = await self._get_json(EP_DATASET)
         if not isinstance(data, list):
             raise TrueNASAPIError("TrueNAS /pool/dataset returned non-list")

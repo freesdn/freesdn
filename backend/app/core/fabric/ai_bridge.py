@@ -60,6 +60,7 @@ def _make_handler(op: Any):  # noqa: ANN201 — returns an async tool handler
     async def _handler(user: Any, db: Any, **kwargs: Any) -> dict[str, Any]:
         from app.core.fabric.execution import OperationContext
         from app.core.fabric.executor import operation_executor
+        from app.core.site_access import reachable_site_ids
 
         ctx = OperationContext(
             organization_id=user.organization_id,
@@ -78,14 +79,9 @@ def _make_handler(op: Any):  # noqa: ANN201 — returns an async tool handler
             # the AI assistant to do the same thing, because the assistant's
             # tool call built a context with no grant in it.
             #
-            # getattr-guarded because this handler takes ``user: Any`` (the AI
-            # tool-invocation path, not a FastAPI dependency), so it may be
-            # handed a principal shape without these attributes.
-            accessible_site_ids=(
-                getattr(user, "accessible_site_ids", None)
-                if getattr(user, "is_site_limited", False)
-                else None
-            ),
+            # The sites its grants allow at the level of the operation's kind, which the
+            # tool is registered with (``site_need``), as for the request.
+            accessible_site_ids=reachable_site_ids(user),
         )
         result = await operation_executor.execute(op, ctx)
         return result.to_dict()
@@ -99,7 +95,7 @@ def register_fabric_ops_as_ai_tools() -> int:
     Additive + idempotent + fail-soft: a bad op never aborts the batch, an
     op-id already in the registry is left untouched, and a re-run adds nothing.
     """
-    from app.core.fabric.operations import OperationTier
+    from app.core.fabric.operations import OperationTier, site_need
     from app.core.fabric.registry import fabric_registry
     from app.modules.ai.tools import TOOL_REGISTRY, AITool, register_tool
 
@@ -137,6 +133,7 @@ def register_fabric_ops_as_ai_tools() -> int:
                 parameters=op.input_schema or {"type": "object", "properties": {}},
                 handler=_make_handler(op),
                 permission=op.permission,
+                site_need=site_need(op),
             )
             # Fail loudly if a refactor ever diverges the two gates.
             assert tool.permission == op.permission  # noqa: S101

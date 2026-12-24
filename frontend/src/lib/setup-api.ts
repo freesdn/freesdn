@@ -4,6 +4,7 @@
  * FreeSDN - Setup Wizard API
  */
 import { api } from './api';
+import { toPublicHost } from './api/asked';
 
 // First-run setup needs the one-time code the installer prints (see
 // backend/app/setup/setup_code.py). It is kept for this browser tab only and
@@ -340,16 +341,16 @@ export const setupApi = {
   /**
    * Test controller connection
    */
-  testController: async (data: ControllerAddRequest): Promise<ControllerTestResult> => {
-    const response = await api.post('/setup/controllers/test', data);
+  testController: async (data: ControllerAddRequest, confirmed = false): Promise<ControllerTestResult> => {
+    const response = await api.post('/setup/controllers/test', data, toPublicHost(confirmed));
     return response.data;
   },
 
   /**
    * Add controller
    */
-  addController: async (data: ControllerAddRequest): Promise<ControllerAddResponse> => {
-    const response = await api.post('/setup/controllers', data);
+  addController: async (data: ControllerAddRequest, confirmed = false): Promise<ControllerAddResponse> => {
+    const response = await api.post('/setup/controllers', data, toPublicHost(confirmed));
     return response.data;
   },
 
@@ -377,11 +378,11 @@ export const setupApi = {
     client_secret?: string;
     omada_id?: string;
     cloud_region?: string;
-  }): Promise<{
+  }, confirmed = false): Promise<{
     remote_sites: Array<{ id: string; name: string }>;
     freesdn_sites: Array<{ id: string; name: string }>;
   }> => {
-    const response = await api.post('/controllers/probe-remote-sites', data);
+    const response = await api.post('/controllers/probe-remote-sites', data, toPublicHost(confirmed));
     return response.data;
   },
 

@@ -1345,7 +1345,7 @@ class RemoteMigrateRequest(BaseModel):
         """The shared adapter check: a private address is where another cluster lives.
 
         It was refused here, so no cluster on the same network could be the target.
-        Loopback, link-local and metadata addresses still are.
+        Loopback, link-local and metadata addresses still are. The route looks a name up.
         """
         from app.adapters.base import validate_host
 
@@ -1357,7 +1357,7 @@ class RemoteMigrateRequest(BaseModel):
         if "/" in v or "[" in v or v.count(":") == 1:
             # The endpoint Proxmox is sent names host and port apart.
             raise ValueError("target_host takes a host name or address; use target_port for a port")
-        return validate_host(v)
+        return validate_host(v, resolve=False)
 
     @field_validator("target_token")
     @classmethod

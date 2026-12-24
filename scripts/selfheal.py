@@ -22,10 +22,14 @@ Usage:
   python scripts/selfheal.py --dev --monitor           # dev overlay
   python scripts/selfheal.py --env-file .env.pro --restart
 
-  Stack target (pick one; default: .env if present, else --tier required):
+  Without an action it shows the status. scripts/start.sh and start.ps1 without
+  arguments bring the stack up.
+
+  Stack target (pick one; default: the one environment file there is):
     --tier lite|pro|max   use .env.<tier> + docker-compose.yml
     --dev                 add docker-compose.dev.yml + .env.dev
     --ha                  add docker-compose.ha.yml
+    --overlay FILE        add this Compose file (docker-compose.vpn.yml)
     --env-file PATH       explicit env file
     --project NAME        override the compose project name
     A docker-compose.override.yml beside docker-compose.yml is used, as install.sh does.
@@ -48,11 +52,19 @@ import sys
 import time
 import urllib.request
 from collections import deque
+from concurrent import futures
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from install_config import compose_files
+from install_config import (
+    compose_files,
+    down_arguments,
+    flags_for,
+    left_out,
+    more_files,
+    remember,
+)
 
 # Force UTF-8 output on Windows (box-drawing chars otherwise crash cp1252).
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -70,6 +82,11 @@ BACKOFF_BASE = 5               # seconds; per-service heal backoff base
 BACKOFF_CAP = 300              # seconds; max backoff
 CRASH_LOOP_THRESHOLD = 5       # restarts within the window → quarantine
 CRASH_LOOP_WINDOW = 600        # seconds
+# Seconds a service may be "starting". Docker ends that sooner: it calls the API unhealthy
+# after its start_period and five more probes, about 31 minutes, and then it is restarted.
+STARTING_LIMIT = 2400
+CREATED_LIMIT = 60             # seconds a container may wait for its first start by itself
+UP_NOTE_INTERVAL = 60          # seconds between two lines while `up` says nothing
 
 # Infra services are healed BEFORE the app tier that depends on them. Matched by
 # substring against the compose SERVICE name (tier/profile agnostic).
@@ -88,7 +105,7 @@ class C:
 
 def _log(icon: str, msg: str, color: str = "") -> None:
     ts = time.strftime("%H:%M:%S")
-    print(f" {C.DIM}{ts}{C.RESET}  {icon}  {color}{msg}{C.RESET}")
+    print(f" {C.DIM}{ts}{C.RESET}  {icon}  {color}{msg}{C.RESET}", flush=True)
 
 
 def log_ok(m: str) -> None: _log("✅", m, C.GREEN)
@@ -125,6 +142,8 @@ class Target:
     """How to invoke `docker compose` for the chosen tier/overlay."""
     compose_args: list[str]              # e.g. ["--env-file", ".env.pro", "-f", "docker-compose.yml"]
     label: str
+    env_file: str
+    files: list[str]
 
     def compose(self, args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
         return run(["docker", "compose", *self.compose_args, *args], timeout=timeout)
@@ -143,9 +162,15 @@ def resolve_target(ns: argparse.Namespace) -> Target:
     elif ns.tier:
         env_file = f".env.{ns.tier}"
         label_bits.append(ns.tier)
-    elif (PROJECT_DIR / ".env").exists():
-        env_file = ".env"
-        label_bits.append("env")
+    else:
+        names = (".env", ".env.lite", ".env.pro", ".env.max")
+        there = [name for name in names if (PROJECT_DIR / name).exists()]
+        if len(there) > 1:
+            log_err(f"There is more than one: {', '.join(there)}. Pass --tier or --env-file.")
+            sys.exit(3)
+        if there:
+            env_file = there[0]
+            label_bits.append(env_file.removeprefix(".env.") if env_file != ".env" else "env")
 
     if ns.ha:
         label_bits.append("ha")
@@ -159,12 +184,13 @@ def resolve_target(ns: argparse.Namespace) -> Target:
     else:
         log_err("No tier selected and no .env present. Pass --tier lite|pro|max, --dev, or --env-file.")
         sys.exit(3)
-    for file in compose_files(PROJECT_DIR, dev=ns.dev, ha=ns.ha):
+    files = compose_files(PROJECT_DIR, dev=ns.dev, ha=ns.ha, overlays=ns.overlay)
+    for file in files:
         compose_args += ["-f", file]
     if ns.project:
         compose_args = ["-p", ns.project, *compose_args]
 
-    return Target(compose_args=compose_args, label=" ".join(label_bits) or "default")
+    return Target(compose_args, " ".join(label_bits) or "default", env_file, files)
 
 
 # ─── Discovery ────────────────────────────────────────────────────────────────
@@ -187,9 +213,18 @@ class Svc:
         if self.state != "running":
             return False
         # If a healthcheck is defined, require it to pass; else running is enough.
-        if self.health in ("", "none"):
-            return True
-        return self.health == "healthy"
+        # "off" is pg-backup that never had a key (discover): nothing a restart repairs.
+        return self.health in ("", "none", "healthy", "off")
+
+    @property
+    def starting(self) -> bool:
+        """On its way up, as Docker sees it. One that Docker keeps restarting also is, for
+        a moment, each time: that is a crash loop, not a start."""
+        return (
+            self.state == "running"
+            and self.health == "starting"
+            and self.restart_count < CRASH_LOOP_THRESHOLD
+        )
 
 
 def _parse_ps(stdout: str) -> list[dict]:
@@ -236,6 +271,17 @@ def discover(target: Target) -> list[Svc]:
             except (ValueError, IndexError):
                 pass
             svc.oom_killed = len(parts) > 1 and parts[1].strip().lower() == "true"
+        if svc.service == "pg-backup" and svc.state == "running" and svc.health != "healthy":
+            # Without a public key it writes no dumps and stays unhealthy on purpose, which
+            # every new installation is until its key is made. One that has made a dump had
+            # a key: that one is gone or has expired, and nobody meant the backups to stop.
+            look = "cd /backups/.metrics && cat pg_backup.prom && ls pg_backup.last_success"
+            told = (run(["docker", "exec", name, "sh", "-c", look]).stdout or "").splitlines()
+            if "freesdn_pg_backup_enabled 0" in told:
+                if "pg_backup.last_success" not in told:
+                    svc.health = "off"
+                elif svc.health == "unhealthy":
+                    svc.health = "no key"
         svcs.append(svc)
     return svcs
 
@@ -270,6 +316,8 @@ class HealState:
     """Per-service heal bookkeeping for backoff + crash-loop detection."""
     attempts: int = 0
     next_allowed: float = 0.0                         # epoch; don't heal before this
+    starting_since: float = 0.0                       # epoch; 0: not starting or created
+    told: bool = False                                # escalated; a restart is no help
     restarts: deque = field(default_factory=lambda: deque(maxlen=CRASH_LOOP_THRESHOLD * 2))
     quarantined: bool = False
 
@@ -311,7 +359,9 @@ def heal(target: Target, svc: Svc, state: dict[str, HealState]) -> None:
     log_action(f"healing {svc.service} (attempt {st.attempts + 1}, restart_count={svc.restart_count})…")
     res = target.compose(["restart", svc.service], timeout=90)
 
-    tripped = st.record_restart(now)
+    # Also five in a row without getting healthy in between: a slow start spreads them.
+    tripped = st.record_restart(now) or st.attempts + 1 >= CRASH_LOOP_THRESHOLD
+    st.starting_since = 0.0
     if res.returncode == 0:
         log_ok(f"restarted {svc.service}")
     else:
@@ -323,7 +373,7 @@ def heal(target: Target, svc: Svc, state: dict[str, HealState]) -> None:
     if tripped:
         st.quarantined = True
         escalate("crash-loop", svc.service,
-                 f"{CRASH_LOOP_THRESHOLD}+ restarts within {CRASH_LOOP_WINDOW}s — "
+                 f"{CRASH_LOOP_THRESHOLD}+ restarts without getting healthy: "
                  f"quarantined (no further auto-restart). exit={svc.exit_code} oom={svc.oom_killed}")
 
 
@@ -341,7 +391,31 @@ def check_disk(min_gb: float = 5.0, floor_gb: float = 2.0) -> bool:
     return True
 
 
+def can_restart(target: Target) -> bool:
+    """Whether the stack would come up again, asked before it is stopped: a full disk, a
+    file Compose refuses or a missing image left FreeSDN down (E1113)."""
+    if not check_disk():
+        return False
+    listed = target.compose(["config", "--images"])
+    if listed.returncode != 0:
+        # Compose quotes the line it does not understand, and that may hold a password.
+        log_err("Docker Compose does not accept the configuration; see the reason with: "
+                f"docker compose {' '.join(target.compose_args)} config --quiet")
+        return False
+    images = sorted(set(listed.stdout.split()))
+    missing = [i for i in images if run(["docker", "image", "inspect", i]).returncode != 0]
+    if missing:
+        log_err(f"not installed: {', '.join(missing)}. Run ./install.sh, which builds them")
+    return not missing
+
+
 # ─── Reporting ────────────────────────────────────────────────────────────────
+def warn_backups_off(svcs: list[Svc]) -> None:
+    if any(s.health == "off" for s in svcs):
+        log_warn("Database backups are OFF: pg-backup has no usable public key. "
+                 "Run ./scripts/backup-keygen.sh")
+
+
 def report(target: Target, svcs: list[Svc]) -> None:
     banner(f"FreeSDN Stack — {target.label}")
     if not svcs:
@@ -359,6 +433,7 @@ def report(target: Target, svcs: list[Svc]) -> None:
     healthy = sum(1 for s in svcs if s.ok)
     print()
     (log_ok if healthy == len(svcs) else log_warn)(f"{healthy}/{len(svcs)} services healthy")
+    warn_backups_off(svcs)
 
 
 # ─── Workflows ────────────────────────────────────────────────────────────────
@@ -368,6 +443,7 @@ def wait_for_healthy(target: Target) -> bool:
         svcs = discover(target)
         if svcs and all(s.ok for s in svcs):
             log_ok(f"All {len(svcs)} services healthy")
+            warn_backups_off(svcs)
             return True
         ready = sum(1 for s in svcs if s.ok)
         total = len(svcs) or 1
@@ -387,13 +463,44 @@ def wait_for_healthy(target: Target) -> bool:
 def heal_cycle(target: Target, state: dict[str, HealState]) -> list[Svc]:
     """One supervision pass: infra first, then app tier; heal what's unhealthy."""
     svcs = discover(target)
-    unhealthy = [s for s in svcs if not s.ok]
-    if not unhealthy:
-        # Recovery: decay attempt counters for services that are healthy again.
-        for s in svcs:
-            st = state.get(s.service)
-            if st and not st.quarantined and st.attempts:
+    now = time.time()
+    unhealthy = []
+    for s in svcs:
+        st = state.setdefault(s.service, HealState())
+        if s.ok:
+            st.told = False
+            if not st.quarantined:
+                # Recovery: decay the attempt counter of a service that is healthy again.
                 st.attempts = max(0, st.attempts - 1)
+        if not s.starting and s.state != "created":
+            st.starting_since = 0.0
+        elif not st.starting_since:
+            st.starting_since = now
+            log_info(f"{s.service} is starting: left alone")
+
+    def left_alone(s: Svc) -> bool:
+        return s.starting and now - state[s.service].starting_since < STARTING_LIMIT
+
+    # Compose starts the workers and the backup when the API is healthy; until then they are
+    # "created". A restart does not wait for that: they ran beside the database changes.
+    under_way = any(left_alone(s) for s in svcs)
+    for s in svcs:
+        st = state[s.service]
+        if s.health == "no key":
+            if not st.told:
+                st.told = True
+                escalate("backups-stopped", s.service,
+                         "the database backups worked and have stopped: their public key is "
+                         "gone, expired or cannot be used. The log of pg-backup says which; "
+                         "put a key that works in its place (scripts/backup-keygen.sh)")
+        elif s.state == "created":
+            if not under_way and now - st.starting_since >= CREATED_LIMIT:
+                unhealthy.append(s)
+        # A restart takes an API away from the database change it is in the middle of, and
+        # it begins again. Only one that starts for ever is a fault.
+        elif not s.ok and not left_alone(s):
+            unhealthy.append(s)
+    if not unhealthy:
         return svcs
     # Dependency-aware: heal infra before dependents, give deps a beat to settle.
     infra = [s for s in unhealthy if s.is_infra]
@@ -407,6 +514,18 @@ def heal_cycle(target: Target, state: dict[str, HealState]) -> list[Svc]:
     for s in app:
         heal(target, s, state)
     return svcs
+
+
+def bring_up(target: Target) -> subprocess.CompletedProcess:
+    """``up -d`` with the installed images: Compose builds one that is missing, install.sh
+    all of them. It returns when the API is healthy, after the database changes of an
+    upgrade, and says nothing until then: what it waits for is told every minute."""
+    with futures.ThreadPoolExecutor(1) as pool:
+        job = pool.submit(target.compose, ["up", "-d"], STARTING_LIMIT + 900)
+        while not futures.wait([job], timeout=UP_NOTE_INTERVAL).done:
+            names = [s.service for s in discover(target) if s.starting]
+            log_info(f"still waiting for {', '.join(names) or 'Docker'}")
+        return job.result()
 
 
 def monitor(target: Target) -> int:
@@ -448,6 +567,7 @@ def main() -> int:
     p.add_argument("--tier", choices=["lite", "pro", "max"], help="use .env.<tier>")
     p.add_argument("--dev", action="store_true", help="dev overlay (.env.dev + docker-compose.dev.yml)")
     p.add_argument("--ha", action="store_true", help="add the HA overlay")
+    p.add_argument("--overlay", action="append", default=[], help="add this Compose file")
     p.add_argument("--env-file", help="explicit env file")
     p.add_argument("--project", help="override compose project name")
     # actions
@@ -472,17 +592,33 @@ def main() -> int:
         return monitor(target)
     if ns.stop:
         banner(f"Stopping — {target.label}")
-        r = target.compose(["down"], timeout=120)
+        # Compose leaves the containers of a file it is not told of, and the labels that
+        # name the file go with the others: the next start asks for what is noted here.
+        gone = more_files(PROJECT_DIR, target.env_file, target.files, ns.project or "")
+        remember(PROJECT_DIR, target.env_file, [*target.files, *gone])
+        more = down_arguments(PROJECT_DIR, target.env_file, gone)
+        r = target.compose([*more, "down"], timeout=300)
         (log_ok if r.returncode == 0 else log_err)("stack stopped" if r.returncode == 0 else "stop had errors")
+        if gone:
+            log_info(f"it ran with {', '.join(gone)}: start it again with {flags_for(gone)}")
         return r.returncode
     if ns.up or ns.restart:
+        said = left_out(PROJECT_DIR, target.env_file, target.files, ns.project or "")
+        if said:
+            log_err(said)
+            return 3
+        remember(PROJECT_DIR, target.env_file, target.files)
         if ns.restart:
+            if not can_restart(target):
+                log_err("Nothing was stopped")
+                return 1
             banner(f"Restarting — {target.label}")
-            target.compose(["down"], timeout=120)
-        if not check_disk():
+            if target.compose(["down"], timeout=300).returncode != 0:
+                log_warn("stop had errors; starting again")
+        elif not check_disk():
             return 1
         banner(f"Bringing up — {target.label}")
-        r = target.compose(["up", "-d", "--build"], timeout=900)
+        r = bring_up(target)
         if r.returncode != 0:
             log_err("up failed")
             for line in (r.stderr or "").strip().splitlines()[-6:]:

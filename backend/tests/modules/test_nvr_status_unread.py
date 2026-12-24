@@ -61,6 +61,17 @@ def test_the_nvr_source_says_which_recorders_a_task_reads(kind, login, read) -> 
     assert _source().status_read(_row(kind, login=login)) is read
 
 
+@pytest.mark.parametrize(
+    ("vendor", "read"), [("Dahua", False), ("Annke", True), ("House brand", True), (None, True)]
+)
+def test_a_recorder_the_polls_leave_out_for_its_maker_is_unread(vendor, read) -> None:
+    """E1198. Fails on the old source, which went by the type alone: "hikvision" is also the
+    type of a recorder saved without one, and the polls no longer read a Dahua."""
+    row = _row("hikvision")
+    row.vendor = vendor
+    assert _source().status_read(row) is read
+
+
 def test_an_unread_recorder_past_the_window_is_imported_unknown() -> None:
     from app.services.device_sync import DEVICE_STALE_AFTER, _imported_status
 

@@ -63,9 +63,9 @@ class NormalizedSystemInfo(BaseModel):
     release_description: str = ""
     uptime: int = 0
     localtime: int = 0
-    load_1m: int = 0
-    load_5m: int = 0
-    load_15m: int = 0
+    load_1m: float = 0
+    load_5m: float = 0
+    load_15m: float = 0
     memory_total: int = 0
     memory_free: int = 0
     memory_buffered: int = 0

@@ -188,6 +188,7 @@ async def test_foreign_mac_never_reassigns_or_updates_existing_inventory(
         await seed_device(f, f.external, f.foreign)
     else:
         inserted = False
+        first_look = "SELECT devices.devices.mac_address"
 
         @asynccontextmanager
         async def isolated_session():
@@ -198,7 +199,7 @@ async def test_foreign_mac_never_reassigns_or_updates_existing_inventory(
                 async def observed_execute(statement, *args, **kwargs):
                     nonlocal inserted
                     result = await execute(statement, *args, **kwargs)
-                    if not inserted and "devices.devices.mac_address IN" in str(statement):
+                    if not inserted and str(statement).startswith(first_look):
                         inserted = True
                         # Commit after the real preload SELECT, before its caller INSERT.
                         await seed_device(f, f.external, f.foreign)
@@ -605,7 +606,7 @@ async def test_authority_rows_cannot_change_during_inventory_transaction(
             else:
                 attempts.append(False)
 
-    monkeypatch.setattr(discovery, "publish_device_event", check_independent_write)
+    monkeypatch.setattr(discovery, "_note_unlisted", check_independent_write)
     result = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert result["success"] is True
     assert attempts == [True]

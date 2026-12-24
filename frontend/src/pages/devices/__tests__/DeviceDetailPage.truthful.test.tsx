@@ -20,9 +20,11 @@ vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: notify.toast }) 
 const oldAdapter = api.defaults.adapter;
 let device: Record<string, unknown>;
 let ports: { port_number: number; status: string }[] | null;
+const adopt = vi.fn<(method?: string) => [unknown, number]>();
 
 beforeEach(() => {
   notify.toast.mockClear();
+  adopt.mockReset();
   device = {
     id: 'd-1', name: 'sw-core', device_type: 'switch', model: 'S24', manufacturer: 'omada', mac_address: '00:11:22:33:44:55',
     ip_address: '10.0.0.2', firmware_version: '1.0', serial_number: null, status: 'online', is_active: true, is_managed: true,
@@ -43,6 +45,11 @@ beforeEach(() => {
       throw Object.assign(new Error('500'), { isAxiosError: true, config, response: make({ detail: 'The server failed' }, 500) });
     }
     if (/\/reboot/.test(url)) return make({ success: true, message: 'Reboot command sent', device_id: 'd-1' });
+    if (url.endsWith('/devices/d-1/adopt')) {
+      const [data, status] = adopt(config.method);
+      if (status === 200) return make(data);
+      throw Object.assign(new Error(String(status)), { isAxiosError: true, config, response: make(data, status) });
+    }
     if (url.endsWith('/devices/d-1')) return make(device);
     return make({ items: [], total: 0 });
   };
@@ -98,11 +105,10 @@ describe('DeviceDetailPage', () => {
     expect(await screen.findByText(text)).toBeInTheDocument();
   });
 
-  it('does not count clients the server did not count', async () => {
+  it('shows the 0 clients the server counted', async () => {
     open();
-    // The reply for one device always holds client_count: 0.
     const label = await screen.findByText('Connected clients');
-    expect(label.closest('div')!.parentElement).toHaveTextContent('Connected clients-');
+    expect(label.closest('div')!.parentElement).toHaveTextContent('Connected clients0');
   });
 });
 
@@ -120,4 +126,62 @@ it('offers no change to an account that may only look', async () => {
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }
+});
+
+describe('adoption', () => {
+  const button = () => screen.queryByRole('button', { name: 'Adopt' });
+
+  it.each([[false], [undefined]])('is not offered while the server says %s', async (value) => {
+    device.can_be_adopted = value;
+    device.status = 'unknown';
+    open();
+    expect(await screen.findByText('Connected clients')).toBeInTheDocument();
+    expect(button()).not.toBeInTheDocument();
+    expect(screen.queryByText('Not adopted')).not.toBeInTheDocument();
+  });
+
+  it('is sent once, says so, and is no longer offered after that', async () => {
+    const user = userEvent.setup();
+    Object.assign(device, { can_be_adopted: true, status: 'unknown', lifecycle_error: 'No rule adopts it: somebody had its controller forget it' });
+    adopt.mockImplementation(() => {
+      Object.assign(device, { can_be_adopted: false, status: 'adopting', lifecycle_error: null });
+      return [{ success: true, message: 'x', device_id: 'd-1' }, 200];
+    });
+    open();
+    expect(await screen.findByText('Not adopted')).toBeInTheDocument();
+    expect(screen.getByText('No rule adopts it: somebody had its controller forget it')).toBeInTheDocument();
+    await user.click(button()!);
+    await waitFor(() => expect(button()).not.toBeInTheDocument());
+    expect(adopt.mock.calls).toEqual([['post']]);
+    expect(notify.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Adoption sent' }));
+    expect(screen.getByText('Adoption in progress')).toBeInTheDocument();
+  });
+
+  it("shows the server's reason for a refusal and reads the device again", async () => {
+    const user = userEvent.setup();
+    Object.assign(device, { can_be_adopted: true, status: 'adoption_failed' });
+    adopt.mockImplementation(() => {
+      Object.assign(device, { can_be_adopted: false, status: 'online' });
+      return [{ detail: 'Device already adopted' }, 409];
+    });
+    open();
+    // The status badge says it, too.
+    expect((await screen.findAllByText('Adoption failed')).length).toBeGreaterThan(0);
+    await user.click(button()!);
+    await waitFor(() => expect(notify.toast).toHaveBeenCalledWith(expect.objectContaining({ description: 'Device already adopted', variant: 'destructive' })));
+    await waitFor(() => expect(button()).not.toBeInTheDocument());
+  });
+
+  it('is off for an account the server would refuse', async () => {
+    const before = useAuthStore.getState().user;
+    Object.assign(device, { can_be_adopted: true, status: 'unknown' });
+    useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['device:read', 'device:update', 'device:reboot'] }) });
+    try {
+      open();
+      expect(await screen.findByText('Not adopted')).toBeInTheDocument();
+      expect(button()).toBeDisabled();
+    } finally {
+      act(() => useAuthStore.setState({ user: before }));
+    }
+  });
 });

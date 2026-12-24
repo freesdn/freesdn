@@ -123,6 +123,22 @@ describe('ControllersPage bulk delete', () => {
     expect(lastToast().description).not.toMatch(/successfully/);
     expect(lastToast().description).toMatch(/Deleted: 0\. Not deleted: 2\./);
   });
+
+  it('has the lists read again that showed what went with the controllers', async () => {
+    const user = userEvent.setup();
+    vi.mocked(controllersApi.delete).mockResolvedValue({ data: {} } as never);
+    const { queryClient } = mount();
+    const kept = ['devices', 'switches', 'access-points', 'vlans', 'wifi-networks', 'port-profiles'].map((key) => [key, { siteId: null }]);
+    for (const key of kept) {
+      queryClient.setQueryDefaults(key, { gcTime: Infinity });
+      queryClient.setQueryData(key, {});
+    }
+    await selectAll(user);
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(notify.toast).toHaveBeenCalled());
+    expect(kept.filter((key) => !queryClient.getQueryState(key)?.isInvalidated)).toEqual([]);
+  });
 });
 
 describe('ControllersPage counts and filters', () => {
@@ -133,6 +149,11 @@ describe('ControllersPage counts and filters', () => {
     await screen.findByRole('button', { name: 'HQ Omada' });
     expect(card('Disconnected').textContent).toMatch(/^1Disconnected/);
     expect(card('Disconnected').textContent).toContain('Needs attention');
+  });
+
+  it('does not count a device nobody has asked yet as not online', async () => {
+    mount([{ ...row('a', 'HQ Omada', 'omada', 'connected'), device_count: 5, unknown_device_count: 2 } as never]);
+    expect((await screen.findAllByText('2 online, 1 not online, 2 unknown')).length).toBeGreaterThan(0);
   });
 
   it('asks for no attention when nothing is down', async () => {

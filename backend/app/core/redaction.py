@@ -325,6 +325,11 @@ def _key_is_sensitive(key: str) -> bool:
     return False
 
 
+def key_is_sensitive(key: str) -> bool:
+    """Whether a value under ``key`` is one :func:`redact_secrets` masks."""
+    return _key_is_sensitive(key)
+
+
 def redact_secrets(payload: Any, *, depth: int = 0) -> Any:
     """Return ``payload`` with sensitive keys masked as ``"***"``.
 
@@ -434,6 +439,46 @@ __all__ = ["holds_redaction_mark", "redact_secrets", "redact_list"]
 
 #: What a masked value reads as.
 REDACTED_MARK = _REDACTED
+#: What FreeSDN's reads of Omada's own settings show in its place
+#: (``services/adapter_omada_system``).
+SETTINGS_MARK = "***redacted***"
+
+
+def only_asterisks(text: str) -> bool:
+    """Whether ``text`` is how a device shows a hidden value: three asterisks or more and
+    nothing else (one is a wildcard)."""
+    return len(text) >= 3 and not text.strip("*")
+
+
+def hidden_value_sent(
+    payload: Any,
+    marks: frozenset[str],
+    *,
+    asterisks: bool = False,
+    path: str = "",
+    depth: int = 0,
+) -> str | None:
+    """Where ``payload`` holds one of ``marks`` as a whole value, else None. The name it
+    stands under does not matter: a read hides more than the secrets' own names (a text
+    with a login in it, a vendor's name for a key). ``asterisks``: a device's own sign
+    (:func:`only_asterisks`) counts too."""
+    if isinstance(payload, str):
+        return path if payload in marks or (asterisks and only_asterisks(payload)) else None
+    if depth > 32:
+        return None
+    if isinstance(payload, dict):
+        items = [(f"{path}.{key}" if path else str(key), item) for key, item in payload.items()]
+    elif isinstance(payload, (list, tuple)):
+        items = [(f"{path}[{index}]", item) for index, item in enumerate(payload)]
+    else:
+        return None
+    for name, item in items:
+        found = hidden_value_sent(item, marks, asterisks=asterisks, path=name, depth=depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
 #: A secret shorter than this is not masked where it stands in a text: the whole text
 #: is (masking "ab" alone would take every other "ab" and still leave the text a clue).
 SHORT_SECRET = 8

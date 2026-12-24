@@ -13,7 +13,7 @@ The chapter's invariants:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -290,3 +290,153 @@ class TestBuildDiscoveryTopology:
             n["ip_address"] for n in result_super["nodes"] if n["type"] == "host"
         }
         assert "10.10.10.10" in super_ips
+
+
+async def test_the_links_of_two_agents_are_told_apart(
+    db_session: AsyncSession, org_and_site
+) -> None:
+    """E858: a link names its agent's port only ("agent-iface:eth0"), so the map drew the
+    neighbours of two agents on one node. The ids stay as the page knows them."""
+    from app.models.agents import RemoteAgent
+    from app.models.devices import TopologyEdge
+
+    org_id, site_id = org_and_site
+    agents = [
+        RemoteAgent(
+            site_id=site_id,
+            organization_id=org_id,
+            name=name,
+            agent_key=f"key-{uuid4().hex}",
+            status="online",
+        )
+        for name in ("north", "south")
+    ]
+    db_session.add_all(agents)
+    await db_session.flush()
+    for n, agent in enumerate([*agents, None]):
+        edge_id = await _add_edge(
+            db_session,
+            site_id=site_id,
+            organization_id=org_id,
+            local_interface="eth0",
+            chassis=f"aa:bb:cc:dd:ee:0{n}",
+            port="Gi1/0/1",
+        )
+        edge = await db_session.get(TopologyEdge, edge_id)
+        edge.discovered_by_agent_id = agent.id if agent else None
+    await db_session.flush()
+
+    result = await build_discovery_topology(db_session, organization_id=org_id, site_id=site_id)
+
+    links = {e["target"]: e for e in result["edges"]}
+    assert {target: e["agent_id"] for target, e in links.items()} == {
+        "aa:bb:cc:dd:ee:00": str(agents[0].id),
+        "aa:bb:cc:dd:ee:01": str(agents[1].id),
+        "aa:bb:cc:dd:ee:02": None,
+    }
+    assert {e["source"] for e in links.values()} == {"agent-iface:eth0"}
+
+
+async def test_a_scanned_link_an_agent_heard_before_stays_for_a_day(
+    db_session: AsyncSession, org_and_site
+) -> None:
+    """E1107: a scan in the agent's window found the link again and left it with the id of
+    the agent that heard it last week: it went from the map an hour later, not a day."""
+    from app.api.v1.endpoints import discovery
+    from app.core.dependencies import CurrentUser
+    from app.models.agents import RemoteAgent
+    from app.models.core import User
+    from app.models.devices import TopologyEdge
+
+    org_id, site_id = org_and_site
+    agent = RemoteAgent(
+        site_id=site_id,
+        organization_id=org_id,
+        name="north",
+        agent_key=f"key-{uuid4().hex}",
+        status="offline",
+    )
+    db_session.add(agent)
+    await db_session.flush()
+    edge_id = await _add_edge(
+        db_session,
+        site_id=site_id,
+        organization_id=org_id,
+        local_interface="eth0",
+        chassis="AA:BB:CC:DD:EE:07",
+        port="Gi1/0/7",
+    )
+    edge = await db_session.get(TopologyEdge, edge_id)
+    edge.discovered_by_agent_id = agent.id
+    edge.last_seen = datetime.now(UTC) - timedelta(days=7)
+    await db_session.flush()
+
+    found = {
+        "local_interface": "eth0",
+        "neighbor_chassis_id": "AA:BB:CC:DD:EE:07",
+        "neighbor_port_id": "Gi1/0/7",
+    }
+    answer = await discovery.push_topology_edges(
+        discovery._TopologyEdgesRequest(site_id=site_id, edges=[found]),
+        session=db_session,
+        current_user=CurrentUser(
+            user=User(id=uuid4(), organization_id=org_id, role="org_admin", email="a@example.test"),
+            permissions=["*"],
+        ),
+    )
+    assert (answer["created"], answer["updated"]) == (0, 1)
+    await db_session.refresh(edge)
+    assert edge.last_seen > datetime.now(UTC) - timedelta(minutes=5)
+    edge.last_seen = datetime.now(UTC) - timedelta(hours=2)  # two hours later
+    await db_session.flush()
+
+    result = await build_discovery_topology(db_session, organization_id=org_id, site_id=site_id)
+
+    assert [e["target"] for e in result["edges"]] == ["AA:BB:CC:DD:EE:07"]
+
+
+async def test_a_link_nobody_hears_any_more_leaves_the_map(
+    db_session: AsyncSession, org_and_site
+) -> None:
+    """E1107: the link of a cable that was moved stayed on the map for good, beside the new
+    one. A running agent hears a neighbour every minute, a scan in its window only once."""
+    from app.models.agents import RemoteAgent
+    from app.models.devices import TopologyEdge
+
+    org_id, site_id = org_and_site
+    agent = RemoteAgent(
+        site_id=site_id,
+        organization_id=org_id,
+        name="north",
+        agent_key=f"key-{uuid4().hex}",
+        status="online",
+    )
+    db_session.add(agent)
+    await db_session.flush()
+    seen = {}
+    for name, heard_by, ago in (
+        ("heard now", agent, timedelta(minutes=2)),
+        ("agent restarted", agent, timedelta(minutes=50)),
+        ("cable moved", agent, timedelta(minutes=70)),
+        ("scanned last night", None, timedelta(hours=20)),
+        ("scanned last week", None, timedelta(days=7)),
+    ):
+        edge_id = await _add_edge(
+            db_session,
+            site_id=site_id,
+            organization_id=org_id,
+            local_interface="eth0",
+            chassis=name,
+            port="Gi1/0/1",
+        )
+        edge = await db_session.get(TopologyEdge, edge_id)
+        edge.discovered_by_agent_id = heard_by.id if heard_by else None
+        edge.last_seen = seen[name] = datetime.now(UTC) - ago
+    await db_session.flush()
+
+    result = await build_discovery_topology(db_session, organization_id=org_id, site_id=site_id)
+
+    on_the_map = {e["target"]: e for e in result["edges"]}
+    assert set(on_the_map) == {"heard now", "agent restarted", "scanned last night"}
+    for name, edge in on_the_map.items():
+        assert edge["last_seen"] == seen[name].isoformat()

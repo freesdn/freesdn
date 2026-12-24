@@ -367,6 +367,7 @@
       "summary": "布局：{{layout}} · {{count}} 个摄像头"
     },
     "sidebar": {
+      "editGroupAria": "编辑分组 {{name}}",
       "groups": "分组",
       "allCameras": "所有摄像头",
       "newGroup": "新建分组",
@@ -537,7 +538,6 @@
       "createTemplateFailed": "创建模板失败",
       "scheduleApplied": "已为 {{count}} 个摄像头应用计划",
       "applyScheduleFailed": "应用计划失败",
-      "groupMembersUnknown": "无法读取该组的摄像头，因此未添加任何摄像头。",
       "scheduleAppliedPartial": "计划已应用于 {{total}} 个摄像头中的 {{succeeded}} 个，{{failed}} 个失败"
     },
     "deleteDialog": {
@@ -697,6 +697,7 @@
       "delete": "删除 NVR “{{name}}”？此操作无法撤销。"
     },
     "toasts": {
+      "takenOver": "新摄像头所在通道上原有的摄像头已删除，新摄像头沿用其访问权限。访问权限：{{grants}}，分组：{{groups}}。",
       "syncSuccess": "NVR 同步成功",
       "syncFailed": "NVR 同步失败",
       "deleteFailed": "删除 NVR 失败",
@@ -818,6 +819,7 @@
       }
     },
     "channels": {
+      "lastSynced": "此录像机不报告实时通道状态。卡片显示的是上次同步时的状态。",
       "empty": "未找到通道。请尝试同步 NVR。",
       "syncNow": "立即同步",
       "chShort": "CH {{n}}",
@@ -850,6 +852,7 @@
       "actionOpenDetail": "打开通道详情"
     },
     "storage": {
+      "notOffered": "此录像机不提供存储信息。",
       "noStatusFor_one": "录像机未说明 {{count}} 块磁盘是否正常。",
       "realtimeTitle": "实时存储与健康",
       "disksDetected": "检测到 {{count}} 块磁盘",
@@ -1281,7 +1284,7 @@
   },
   "RegionEditDialog": {
     "lineDesc": "在图像上点击两个点以放置绊线。",
-    "polygonDesc": "点击添加点、拖动调整。至少 3 个点构成区域。",
+    "polygonDesc": "点击添加点、拖动调整。至少 {{n}} 个点构成区域。",
     "loadingSnapshot": "正在加载摄像头快照…",
     "snapshotFailed": "无法加载摄像头快照。您仍可绘制区域；区域按其在画面中的位置放置。",
     "cancel": "取消",

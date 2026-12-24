@@ -227,7 +227,6 @@ export function UniFiWlanGroupsTab({
           <ul className="space-y-2">
             {groups.map((g) => {
               const label = g.name || g._id;
-              const wlanCount = g.wlan_ids?.length ?? 0;
               return (
                 <li
                   key={g._id}
@@ -237,9 +236,8 @@ export function UniFiWlanGroupsTab({
                     <div className="text-sm font-medium">{label}</div>
                     <div className="text-xs text-muted-foreground font-mono">
                       {g._id}
-                      {` · ${t('UniFiWlanGroupsTab.wlanCount', {
-                        count: wlanCount,
-                      })}`}
+                      {/* Without the list the number is not known: "0 SSIDs" invites removing a group in use. */}
+                      {g.wlan_ids && ` · ${t('UniFiWlanGroupsTab.wlanCount', { count: g.wlan_ids.length })}`}
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
@@ -278,16 +276,9 @@ export function UniFiWlanGroupsTab({
                 : t('UniFiWlanGroupsTab.dialog.createTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiWlanGroupsTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.wlangroups.
-                {confirm?.kind === 'delete' ? 'delete' : 'create'}
-              </code>{' '}
-              {t('UniFiWlanGroupsTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.kind === 'delete' ? confirm.label : confirm?.name}
-              </code>
-              {t('UniFiWlanGroupsTab.dialog.suffix')}
+              {confirm?.kind === 'delete'
+                ? t('UniFiStage.delete', { name: confirm.label })
+                : t('UniFiStage.create', { name: confirm?.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

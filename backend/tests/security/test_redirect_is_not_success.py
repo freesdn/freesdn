@@ -57,7 +57,7 @@ async def _probe() -> Any:
     from app.api.v1.endpoints.discovery import TestCredentialRequest, test_credentials
 
     return await test_credentials(
-        TestCredentialRequest(ip_address="8.8.8.8", username="admin", password="pw"),
+        TestCredentialRequest(ip_address="192.168.1.10", username="admin", password="pw"),
         SimpleNamespace(),
         _Session(),
     )

@@ -18,20 +18,27 @@ rows in memory.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import select
 
 import app.services.adapter_mikrotik_reach as reach
 import app.services.adapter_mikrotik_vpn as vpn
+from app.adapters._response_limits import ResponseTooLargeError
+from app.adapters.exceptions import AdapterTimeoutError
 from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient
 from app.api.v1.endpoints.adapter_omada_vpn import _service_for_feature
 from app.db.models import Controller
 from app.models.core import Organization, Site
+from app.models.staging import AdapterPendingChange
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_staging import AdapterStagingService
 
@@ -61,7 +68,7 @@ EDIT = {"_edit_format": "changed_fields"}
 OLD_KEY, NEW_KEY = "b2xk" * 10 + "b2s=", "bmV3" * 10 + "bmU="
 
 #: How the client's writes begin.
-_WRITES = {"add", "update", "unset", "enable", "disable", "move", "delete", "patch", "post"}
+_WRITES = {"add", "update", "enable", "disable", "move", "delete", "patch", "post"}
 
 
 class Router:
@@ -187,6 +194,14 @@ class Router:
         ]
         self.raw: list[dict[str, Any]] = []
         self.routing_rules: list[dict[str, Any]] = []
+        self.addresses: list[dict[str, Any]] = [
+            {"address": "192.0.2.1/24", "interface": "ether1"},
+            {"address": "10.0.0.1/24", "interface": "bridge"},
+        ]
+        #: An exception: the read fails.
+        self.dhcp: Any = []
+        self.vrrp: list[dict[str, Any]] = []
+        self.macvlans: list[dict[str, Any]] = []
         self.mangle: list[dict[str, Any]] = []
         self.services: list[dict[str, Any]] = [
             {".id": "*1", "name": "www-ssl", "port": "443", "disabled": "false"},
@@ -223,17 +238,21 @@ class Router:
             ids = [row[".id"] for row in self.filter]
             self.filter.insert(ids.index(before) if before in ids else len(ids), new)
             self.settling[new[".id"]] = 2
-        elif name == "patch" and args[0].startswith("/ip/firewall/filter/"):
-            self._edited(args[0].rpartition("/")[2], args[1])
+        elif name == "patch" and args[0].startswith("/ip/firewall/"):
+            menu, rid = args[0].split("/")[3:]
+            self._edited(rid, args[1], menu)
         elif name == "update_firewall_filter_rule":
             self._edited(*args)
         elif name in ("enable_firewall_filter_rule", "disable_firewall_filter_rule"):
             self._edited(args[0], {"disabled": str(name.startswith("disable")).lower()})
 
-    def _edited(self, rid: str, fields: dict[str, Any]) -> None:
-        for number, row in enumerate(self.filter):
+    def _edited(self, rid: str, fields: dict[str, Any], menu: str = "filter") -> None:
+        rows = getattr(self, menu)
+        for number, row in enumerate(rows):
             if row[".id"].lower() == rid.lower():
-                self.filter[number] = new = {**row, **fields}
+                gone = {name[1:] for name in fields if name.startswith("!")}
+                new = {key: v for key, v in {**row, **fields}.items() if key not in gone}
+                rows[number] = new = {k: v for k, v in new.items() if k[0] != "!"}
                 if row.get("disabled") == "true" != new.get("disabled"):
                     self.settling[row[".id"]] = 2
 
@@ -274,13 +293,29 @@ class Router:
         ]
 
     async def get_ip_addresses(self) -> list[dict[str, Any]]:
-        return [
-            {"address": "192.0.2.1/24", "interface": "ether1"},
-            {"address": "10.0.0.1/24", "interface": "bridge"},
-        ]
+        return self.addresses
+
+    async def get(self, path: str) -> Any:
+        if path.startswith("/ip/firewall/"):  # a rule by its id, after an edit of it
+            menu, rid = path.split("/")[3:]
+            return next(row for row in getattr(self, menu) if row[".id"] == rid)
+        rows = {
+            "/ip/dhcp-client": self.dhcp,
+            "/interface/vrrp": self.vrrp,
+            "/interface/macvlan": self.macvlans,
+        }[path]
+        if isinstance(rows, Exception):
+            raise rows
+        return list(rows)
 
     async def get_routes(self) -> list[dict[str, Any]]:
         return self.routes
+
+    async def count_rows(self, menu: str, *where: str) -> int:
+        if menu == "/ip/route":
+            return len(self.routes)
+        assert menu == "/ip/firewall/address-list"
+        return sum(where == (f"list={row['list']}",) for row in self.lists)
 
     async def get_wireguard_peers(self) -> list[dict[str, Any]]:
         return self.peers
@@ -974,7 +1009,7 @@ ASKS: dict[str, Case] = {
         "*1",
         {"allowed-address": "10.9.0.0/24"},
         _behind_a_tunnel,
-        "office",
+        "office on wg0, which does not carry it with the new allowed addresses",
     ),
     "a peer that takes its address over": (
         PEER,
@@ -2459,7 +2494,6 @@ async def test_a_session_without_an_address_leaves_the_other_one_known(
 def _may_not_read(router: Router) -> None:
     """The real client's read of the open sessions, answered as RouterOS answers a login
     whose group has no right to it."""
-    client = MikroTikClient(host=MGMT, username="freesdn", password="synthetic", port=443)
     answer = MagicMock(status_code=500, text="x")
     answer.json.return_value = {
         "detail": "not enough permissions (9)",
@@ -2469,8 +2503,15 @@ def _may_not_read(router: Router) -> None:
     http = AsyncMock()
     http.is_closed = False
     http.request = AsyncMock(return_value=answer)
-    client._client = http
-    router.get_active_sessions = client.get_active_sessions  # type: ignore[method-assign]
+
+    async def sessions() -> list[dict[str, Any]]:
+        # A client for each read: the real one gets its other reads answered in between,
+        # and one that only fails opens its breaker, which is no answer about a right.
+        client = MikroTikClient(host=MGMT, username="freesdn", password="synthetic", port=443)
+        client._client = http
+        return await client.get_active_sessions()
+
+    router.get_active_sessions = sessions  # type: ignore[method-assign]
 
 
 @pytest.mark.parametrize(
@@ -3072,11 +3113,11 @@ async def test_an_interface_is_not_deleted_on_what_was_not_read(
     assert (await _apply(db_session, change, confirmed=True)).status == "applied"
 
 
-async def test_a_switch_off_asks_about_what_was_not_read(
+async def test_a_switch_off_waits_for_what_was_not_read(
     db_session: Any, controller: Any, router: Router
 ) -> None:
-    """E258: asked, and with the operator's answer it is made: the refusal is for what is
-    known."""
+    """E258: asked about. E757: the operator's answer made it while the routes were not read,
+    and those tell whether FreeSDN surely comes in by it; it is made once they are."""
 
     async def refused() -> list[dict[str, Any]]:
         raise RuntimeError("busy")
@@ -3084,6 +3125,9 @@ async def test_a_switch_off_asks_about_what_was_not_read(
     router.get_routes = refused  # type: ignore[method-assign]
     change = await _stage(db_session, controller, SWITCH, "create", OFF, "*7")
     assert "could not read the routes" in await _refused(db_session, change)
+    assert "try again" in await _refused(db_session, change, confirmed=True)
+    assert router.writes == []
+    del router.get_routes  # type: ignore[method-assign]
     assert (await _apply(db_session, change, confirmed=True)).status == "applied"
 
 
@@ -3247,6 +3291,14 @@ def _by_a_name(*others: dict[str, Any]) -> Callable[[Router], None]:
         ]
 
     return listed
+
+
+def _for_an_hour(router: Router) -> None:
+    """E693: somebody listed FreeSDN's address with a timeout and wrote the name of another
+    entry for its comment. The router calls such a row dynamic too, and it stays when the
+    name goes."""
+    _by_a_name()(router)
+    router.lists[1]["timeout"] = "59m30s"
 
 
 def _by_two_names(router: Router) -> None:
@@ -3487,6 +3539,132 @@ async def test_any_other_vlan_entry_is_still_deleted(
     change = await _stage(db_session, controller, BRIDGE_VLAN, "delete", {}, "*1")
     assert (await _apply(db_session, change, confirmed=True)).status == "applied"
     assert router.writes == [("delete_bridge_vlan", ("*1",))]
+
+
+async def _no_answer(*_args: Any, **_kw: Any) -> Any:
+    """What the real client raises for a read without an answer."""
+    raise AdapterTimeoutError("no answer") from httpx.ReadTimeout("")
+
+
+#: The end of what FreeSDN comes in by, staged.
+ENDS: dict[str, tuple[str, str, str, dict[str, Any], Callable[[Router], None]]] = {
+    "a peer switched off": (PEER, "update", "*1", {"disabled": "true"}, _behind_a_tunnel),
+    "its interface switched off": (SWITCH, "create", "*7", {"enabled": False}, _behind_a_tunnel),
+    "a VLAN taken elsewhere": (VLAN, "update", "*A", {"vlan-id": "98"}, _behind_a_vlan),
+    "a bridge's VLAN entry deleted": (BRIDGE_VLAN, "delete", "*1", {}, _by_a_vlan_entry()),
+}
+
+
+@pytest.mark.parametrize("name", ENDS)
+async def test_a_confirmed_end_is_refused_while_a_read_fails(
+    db_session: Any, controller: Any, router: Router, name: str
+) -> None:
+    """E757: a sure end is refused, confirmed or not. Staged, it went through once that was
+    confirmed while the router did not answer what tells that it is one."""
+    feature, operation, target, payload, setup = ENDS[name]
+    setup(router)
+    router.get_active_sessions = _no_answer  # type: ignore[method-assign]
+    change = await _stage(db_session, controller, feature, operation, payload, target)
+    words = await _refused(db_session, change, confirmed=True)
+    assert router.writes == []
+    assert (
+        "FreeSDN could not read the open sessions, so it cannot rule out that this surely cuts "
+        "it off. Nothing was changed; try again, or make this change on the router itself"
+    ) in words, words
+    assert "confirmed=true" not in words
+
+
+@pytest.mark.parametrize("name", ENDS)
+async def test_a_confirmed_end_goes_on_when_no_other_try_would_tell(
+    db_session: Any, controller: Any, router: Router, name: str
+) -> None:
+    """E755: a table that is too large to take is so at the next try as well, and the change
+    was refused every time. The question about it says why."""
+    feature, operation, target, payload, setup = ENDS[name]
+    setup(router)
+
+    async def too_large() -> Any:
+        raise ResponseTooLargeError("response body 67108865 bytes exceeds 67108864 cap")
+
+    router.get_routes = too_large  # type: ignore[method-assign]
+    change = await _stage(db_session, controller, feature, operation, payload, target)
+    if operation != "delete":
+        words = await _refused(db_session, change)
+        assert "the routes (the router's answer is too large)" in words, words
+        assert "confirmed=true" in words
+    assert (await _apply(db_session, change, confirmed=True)).status == "applied"
+
+
+@pytest.mark.parametrize("name", [*ENDS, "another interface switched off"])
+async def test_a_confirmed_end_goes_on_past_a_full_routing_table(
+    db_session: Any,
+    controller: Any,
+    router: Router,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    """E784: a full routing table is not read within the time a read has, now or at any
+    other try. That was told to try again, and the change was refused every time, also that
+    of an interface FreeSDN does not use. The router says how many routes it has."""
+    monkeypatch.setattr(reach, "READ_SECONDS", 0.3)
+    another = (SWITCH, "create", "*2", {"enabled": False}, _nothing)
+    feature, operation, target, payload, setup = ENDS.get(name, another)
+    setup(router)
+
+    async def slow() -> Any:
+        await asyncio.sleep(1)
+        return router.routes
+
+    async def many(menu: str, *_where: str) -> int:
+        return 950_000 if menu == "/ip/route" else 1
+
+    router.get_routes = slow  # type: ignore[method-assign]
+    router.count_rows = many  # type: ignore[method-assign]
+    change = await _stage(db_session, controller, feature, operation, payload, target)
+    if operation != "delete":
+        words = await _refused(db_session, change)
+        assert "the routes (more than 10000 rows)" in words, words
+        assert "confirmed=true" in words
+    assert (await _apply(db_session, change, confirmed=True)).status == "applied"
+
+
+@pytest.mark.parametrize("count", [3, "refused"])
+async def test_a_slow_table_that_is_not_long_is_still_worth_another_try(
+    db_session: Any,
+    controller: Any,
+    router: Router,
+    monkeypatch: pytest.MonkeyPatch,
+    count: int | str,
+) -> None:
+    """E784, E757: the router is only slow now, or does not count for FreeSDN."""
+    monkeypatch.setattr(reach, "READ_SECONDS", 0.3)
+
+    async def slow() -> Any:
+        await asyncio.sleep(1)
+        return router.routes
+
+    async def counted(_menu: str, *_where: str) -> int:
+        if count == "refused":
+            raise MikroTikAPIError("no such command", error_code=400)
+        return int(count)
+
+    router.get_routes = slow  # type: ignore[method-assign]
+    router.count_rows = counted  # type: ignore[method-assign]
+    change = await _stage(db_session, controller, SWITCH, "create", {"enabled": False}, "*2")
+    words = await _refused(db_session, change, confirmed=True)
+    assert "FreeSDN could not read the routes, so it cannot rule out" in words, words
+    assert "try again" in words and router.writes == []
+
+
+@pytest.mark.parametrize("name", ["that is off", "of a bridge that does not filter"])
+async def test_an_entry_that_decides_nothing_is_deleted_while_a_read_fails(
+    db_session: Any, controller: Any, router: Router, name: str
+) -> None:
+    """E757: what was not read could not make its delete a sure end."""
+    OTHER_ENTRIES[name](router)
+    router.get_active_sessions = _no_answer  # type: ignore[method-assign]
+    change = await _stage(db_session, controller, BRIDGE_VLAN, "delete", {}, "*1")
+    assert (await _apply(db_session, change, confirmed=True)).status == "applied"
 
 
 def _drops_nothing_yet(router: Router) -> None:
@@ -3794,6 +3972,7 @@ MAY_GO: dict[str, tuple[str, str, Callable[[Router], None]]] = {
             ),
         ),
     ),
+    "a name that is the comment of its address for an hour": (LIST, "*1", _for_an_hour),
     "a name for another address": (
         LIST,
         "*9",
@@ -4057,24 +4236,634 @@ UNREAD: dict[str, tuple[str, str, dict[str, Any], str | None]] = {
 }
 
 
-async def test_a_rule_that_loses_its_port_is_off_meanwhile(
-    db_session: Any, controller: Any, router: Router
+@pytest.mark.parametrize("feature", [RULE, NAT, MANGLE])
+async def test_a_rule_loses_its_port_with_its_protocol(
+    db_session: Any, controller: Any, router: Router, feature: str
 ) -> None:
-    """E529: a drop of tcp port 23 made one of icmp loses the port first, as RouterOS takes
-    no port with icmp. Until the protocol followed it dropped all of tcp, and FreeSDN's own
-    connection could not send that second step. It is off for the two."""
-    router.filter.insert(
-        0, {".id": "*9", "chain": "input", "action": "drop", "protocol": "tcp", "dst-port": "23"}
+    """E529: a drop of tcp port 23 made one of icmp lost the port first, and until the
+    protocol followed it dropped all of tcp, FreeSDN's own connection too. Switched off for
+    that (E688), a rule that lets FreeSDN in did not let its next step in, and one that
+    stayed on let all of tcp in when that step was refused (E753). Both are one PATCH."""
+    chain, rows = {
+        RULE: ("input", router.filter),
+        NAT: ("dstnat", router.nat),
+        MANGLE: ("prerouting", router.mangle),
+    }[feature]
+    action = "drop" if feature == RULE else "accept"
+    rows.insert(
+        0, {".id": "*9", "chain": chain, "action": action, "protocol": "tcp", "dst-port": "23"}
     )
     edit = {**EDIT, "protocol": "icmp", "dst-port": ""}
-    change = await _stage(db_session, controller, RULE, "update", edit, "*9")
+    change = await _stage(db_session, controller, feature, "update", edit, "*9")
     assert (await _apply(db_session, change, confirmed=True)).status == "applied"
-    rule = "/ip/firewall/filter/*9"
+    menu = feature.removesuffix("_rule").rpartition(".")[2]
     assert router.writes == [
-        ("patch", (rule, {"disabled": "true"})),
-        ("unset_firewall_rule_property", ("filter", "*9", "dst-port")),
-        ("patch", (rule, {"disabled": "false", "protocol": "icmp"})),
+        ("patch", (f"/ip/firewall/{menu}/*9", {"protocol": "icmp", "!dst-port": ""}))
     ]
+    assert "message" not in (change.applied_response or {}), "the rule was looked at"
+
+
+async def test_the_only_rule_that_lets_it_in_stays_on_meanwhile(
+    db_session: Any, controller: Any, router: Router
+) -> None:
+    """E688: that rule was switched off first too, and FreeSDN's next step did not get in."""
+    router.filter[4] = {
+        ".id": "*4",
+        "chain": "input",
+        "action": "accept",
+        "protocol": "tcp",
+        "dst-port": "443",
+    }
+    edit = {**EDIT, "protocol": "!icmp", "dst-port": ""}
+    change = await _stage(db_session, controller, RULE, "update", edit, "*4")
+    assert (await _apply(db_session, change)).status == "applied"
+    assert router.writes == [
+        ("patch", ("/ip/firewall/filter/*4", {"protocol": "!icmp", "!dst-port": ""}))
+    ]
+
+
+#: Changes with a key that is no property's name. RouterOS reads ``!name`` as "clear name".
+ODD_NAMES: dict[str, tuple[str, str, dict[str, Any], str]] = {
+    "a filter rule's match": (RULE, "update", {**EDIT, "!src-address": "x"}, "!src-address"),
+    "a mangle rule's match": (MANGLE, "update", {**EDIT, "!src-address": ""}, "!src-address"),
+    "a NAT rule's match": (NAT, "update", {**EDIT, "!dst-address": ""}, "!dst-address"),
+    "a route's gateway": (ROUTE, "update", {"!gateway": ""}, "!gateway"),
+    "a peer's networks": (PEER, "update", {"!allowed-address": ""}, "!allowed-address"),
+    "an interface's port": (TUNNEL, "update", {"!listen-port": ""}, "!listen-port"),
+    # Answered 200 and not done.
+    "a chain": (RULE, "update", {**EDIT, "!chain": ""}, "!chain"),
+    "an action": (RULE, "update", {**EDIT, "!action": ""}, "!action"),
+    "a switch": (RULE, "update", {**EDIT, "!disabled": ""}, "!disabled"),
+    "a comment": (RULE, "update", {**EDIT, "!comment": ""}, "!comment"),
+    # The router takes the value, the check saw a clear.
+    "a value beside it": (RULE, "update", {**EDIT, "dst-port": "10", "!dst-port": ""}, "!dst-port"),
+    # Switched off by the plain name, so nobody was asked.
+    "a new rule": (
+        RULE,
+        "create",
+        {"chain": "input", "action": "drop", "disabled": "true", "!disabled": ""},
+        "!disabled",
+    ),
+    "a space": (RULE, "update", {**EDIT, "src-address ": ""}, "src-address "),
+    # E844: these name the row a request is for, and RouterOS goes by the first one.
+    "another rule": (RULE, "update", {**EDIT, "comment": "x", "numbers": "*4"}, "numbers"),
+    "another route": (ROUTE, "update", {"comment": "x", "numbers": "*1"}, "numbers"),
+    "another rule's id": (RULE, "update", {**EDIT, "comment": "x", ".id": "*4"}, ".id"),
+    "a switch of another rule": (
+        "mikrotik.firewall.filter_toggle",
+        "create",
+        {"enabled": True, "numbers": "*4"},
+        "numbers",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ODD_NAMES)
+async def test_a_key_that_is_no_name_is_not_staged(
+    db_session: Any, controller: Any, router: Router, name: str
+) -> None:
+    """E753: what a change may cut off is judged by the plain names. A mangle rule's match, a
+    route's gateway or a peer's networks cleared by ``!name`` counted as no change. E844: and
+    by the rule the change is for, while ``numbers`` had the router change another one."""
+    feature, operation, payload, key = ODD_NAMES[name]
+    target = None if operation == "create" else "*9"
+    with pytest.raises(HTTPException) as refused:
+        await _stage(db_session, controller, feature, operation, payload, target)
+    assert refused.value.status_code == 400
+    assert repr(key) in refused.value.detail and "nothing was staged" in refused.value.detail
+    ours = AdapterPendingChange.organization_id == controller.reach_org
+    assert (await db_session.scalars(select(AdapterPendingChange).where(ours))).all() == []
+
+
+@pytest.mark.parametrize("name", ODD_NAMES)
+async def test_a_key_that_is_no_name_is_not_sent(
+    db_session: Any, controller: Any, router: Router, name: str
+) -> None:
+    """E753, E844: the same for a change staged before the update, also when its question is
+    answered. It stays pending, to be discarded."""
+    feature, operation, payload, key = ODD_NAMES[name]
+    plain = {k: value for k, value in payload.items() if k != key}
+    target = None if operation == "create" else "*9"
+    change = await _stage(db_session, controller, feature, operation, plain, target)
+    change.payload = payload
+    await db_session.commit()
+    with pytest.raises(HTTPException) as refused:
+        await _apply(db_session, change, confirmed=True)
+    assert refused.value.status_code == 400, refused.value.detail
+    assert repr(key) in refused.value.detail and "nothing was written" in refused.value.detail
+    await db_session.refresh(change)
+    assert change.status == "pending"
+    assert router.writes == []
+
+
+#: A port RouterOS stores as another one, and answers 200.
+OTHER_PORTS = [
+    (TUNNEL, "create", {"name": "wg9", "listen-port": "99999"}, "listen-port"),
+    (TUNNEL, "update", {"listen-port": 65536}, "listen-port"),
+    (TUNNEL, "update", {"listen-port": "0"}, "listen-port"),
+    (PEER, "update", {"endpoint-port": "65537"}, "endpoint-port"),
+]
+
+
+@pytest.mark.parametrize(("feature", "operation", "payload", "key"), OTHER_PORTS)
+async def test_a_port_the_router_stores_as_another_one_is_refused(
+    db_session: Any,
+    controller: Any,
+    router: Router,
+    feature: str,
+    operation: str,
+    payload: dict[str, Any],
+    key: str,
+) -> None:
+    """E870: RouterOS stored a listen port of 99999 as 34463, and the change said applied.
+    It is not staged, and one staged before the update is not sent."""
+    target = None if operation == "create" else "*1"
+    with pytest.raises(HTTPException) as refused:
+        await _stage(db_session, controller, feature, operation, payload, target)
+    assert refused.value.status_code == 400
+    assert refused.value.detail.startswith(f"{key} must be a port from 1 to 65535")
+    assert "nothing was staged" in refused.value.detail
+    ours = AdapterPendingChange.organization_id == controller.reach_org
+    assert (await db_session.scalars(select(AdapterPendingChange).where(ours))).all() == []
+
+    good = {**payload, key: "51821"}
+    change = await _stage(db_session, controller, feature, operation, good, target)
+    change.payload = payload
+    await db_session.commit()
+    with pytest.raises(HTTPException) as refused:
+        await _apply(db_session, change, confirmed=True)
+    assert refused.value.status_code == 400, refused.value.detail
+    assert key in refused.value.detail and "nothing was written" in refused.value.detail
+    await db_session.refresh(change)
+    assert change.status == "pending"
+    assert router.writes == []
+
+
+async def test_a_clear_the_router_left_out_is_to_be_checked(
+    db_session: Any, controller: Any, router: Router
+) -> None:
+    """E753: the router accepts the edit, and the rule still has the match when it is read
+    afterwards. The change said "applied"; now it keeps what was not cleared."""
+    row = {".id": "*9", "chain": "forward", "action": "drop", "src-address": "203.0.113.0/24"}
+    router.filter.append(row)
+    router.patch = AsyncMock(return_value=[])  # type: ignore[attr-defined]
+    edit = {**EDIT, "src-address": ""}
+    change = await _stage(db_session, controller, RULE, "update", edit, "*9")
+    with pytest.raises(HTTPException) as failed:
+        await _apply(db_session, change, confirmed=True)
+    assert failed.value.status_code == 502
+    assert "did not clear src-address" in failed.value.detail
+    await db_session.refresh(change)
+    assert change.status == "reconciliation_required"
+    assert "did not clear src-address" in change.failure_reason
+    router.patch.assert_awaited_once()
+
+
+@pytest.mark.parametrize("look", ["seen", "lost", "refused", "gone"])
+async def test_an_edit_is_applied_whatever_becomes_of_the_look_at_it(
+    db_session: Any, controller: Any, router: Router, look: str
+) -> None:
+    """E753: the router has accepted the edit when the rule is read afterwards. No answer to
+    that read, or a rule that is gone, is no unknown outcome: the change is applied, says
+    that nobody looked, and is not sent again."""
+    router.filter.append(dict(WEB))
+    _by_the_real_client(router, "", look)
+    edit = {**EDIT, "protocol": "icmp", "dst-port": "", "src-address": "203.0.113.9"}
+    change = await _stage(db_session, controller, RULE, "update", edit, "*9")
+    await _apply(db_session, change)
+    await db_session.refresh(change)
+    assert (change.status, change.failure_reason) == ("applied", None)
+    assert [name for name, _args in router.writes] == ["set"]
+    note = (change.applied_response or {}).get("message")
+    assert (note is None) == (look == "seen")
+    if note is not None:
+        assert "not look at the rule afterwards: check on the router that dst-port is" in note
+
+
+def _by_the_real_client(router: Router, fault: str, look: str = "seen") -> None:
+    """The edit of a filter rule goes through the real client, and the router answers it as
+    RouterOS does. ``fault``: what becomes of the edit. "lost": it is not made, "made": it is,
+    both without an answer; "down": there is no connection. ``look``: what becomes of the
+    read of the rule after it."""
+
+    def looked(request: httpx.Request) -> httpx.Response:
+        if look == "lost":
+            raise httpx.ReadTimeout("", request=request)
+        if look == "refused":
+            return httpx.Response(500, json={"error": 500, "message": "Internal Server Error"})
+        if look == "gone":
+            return httpx.Response(404, json={"error": 404, "message": "Not Found"})
+        rid = request.url.path.rpartition("/")[2]
+        return httpx.Response(200, json=next(r for r in router.filter if r[".id"] == rid))
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return looked(request)
+        body = json.loads(request.content)
+        router.writes.append((request.url.path.rpartition("/")[2], (body,)))
+        if fault == "down":
+            raise httpx.ConnectError("", request=request)
+        if fault == "lost":
+            raise httpx.ReadTimeout("", request=request)
+        at = next(n for n, row in enumerate(router.filter) if row[".id"] == body[".id"])
+        gone = {name[1:] for name in body if name.startswith("!")}
+        new = {key: v for key, v in {**router.filter[at], **body}.items() if key[0] != "!"}
+        new = {key: value for key, value in new.items() if key not in gone}
+        wrong = "ports can be specified if proto is tcp" if new["protocol"] != "tcp" else ""
+        wrong = wrong if new.get("dst-port") else ""
+        if new.get("src-address") == "203.0.113.400":
+            wrong = "value of range expects range of ip addresses"
+        if new["protocol"] == "icpm":
+            wrong = "input does not match any value of protocol"
+        if "hunter2" in new.get("comment", ""):
+            wrong = f"invalid value for argument comment: {new['comment']}"
+        if wrong:
+            says = {"error": 400, "message": "Bad Request", "detail": wrong}
+            return httpx.Response(400, json=says)
+        router.filter[at] = new
+        if fault == "made":
+            raise httpx.ReadTimeout("", request=request)
+        return httpx.Response(200, json=[])
+
+    client = MikroTikClient(host=MGMT, username="freesdn", password="synthetic", port=443)
+    client._client = httpx.AsyncClient(
+        base_url=f"https://{MGMT}", transport=httpx.MockTransport(answer)
+    )
+    router.patch = client.patch  # type: ignore[attr-defined]
+    tables = router.get
+
+    async def get(path: str) -> Any:
+        return await (client.get if path.startswith("/ip/firewall/") else tables)(path)
+
+    router.get = get  # type: ignore[method-assign]
+
+
+#: A rule that lets the world in on one port.
+WEB = {
+    ".id": "*9",
+    "chain": "input",
+    "action": "accept",
+    "protocol": "tcp",
+    "dst-port": "443",
+}
+MADE = {
+    ".id": "*9",
+    "chain": "input",
+    "action": "accept",
+    "protocol": "icmp",
+    "src-address": "203.0.113.9",
+}
+NOT_TOLD = "may or may not have been applied"
+
+
+@pytest.mark.parametrize(
+    ("fault", "wrong", "after", "status", "said"),
+    [
+        ("", {"src-address": "203.0.113.400"}, WEB, "failed", "expects range of ip addresses"),
+        ("", {"protocol": "icpm"}, WEB, "failed", "does not match any value of protocol"),
+        # The router's words are hidden when they may hold a credential.
+        ("", {"comment": "password=hunter2-of-nobody"}, WEB, "failed", "credential"),
+        ("lost", {}, WEB, "reconciliation_required", NOT_TOLD),
+        ("made", {}, MADE, "reconciliation_required", NOT_TOLD),
+        ("down", {}, WEB, "failed", "AdapterConnectionError"),
+    ],
+)
+async def test_an_accept_rule_does_not_stay_open_after_a_failed_edit(
+    db_session: Any,
+    controller: Any,
+    router: Router,
+    fault: str,
+    wrong: dict[str, str],
+    after: dict[str, Any],
+    status: str,
+    said: str,
+) -> None:
+    """E753: such a rule stayed on while its ports were cleared and then its protocol was
+    changed. When that last step was refused or lost, it let in every port of tcp. What the
+    router says of an edit it refuses is told: a mistyped protocol is found only there."""
+    router.filter.append(dict(WEB))
+    _by_the_real_client(router, fault)
+    edit = {**EDIT, "protocol": "icmp", "dst-port": "", "src-address": "203.0.113.9", **wrong}
+    change = await _stage(db_session, controller, RULE, "update", edit, "*9")
+    with pytest.raises(HTTPException) as failed:
+        await _apply(db_session, change)
+    assert router.filter[-1] == after
+    # Nothing was changed before it, and it is not sent again after a lost answer.
+    assert [name for name, _args in router.writes] == ["set"]
+    await db_session.refresh(change)
+    assert change.status == status, change.failure_reason
+    assert failed.value.status_code == 502
+    assert said in str(failed.value.detail), failed.value.detail
+    if status == "failed":
+        assert said in change.failure_reason, change.failure_reason
+    assert "hunter2" not in f"{failed.value.detail} {change.failure_reason}"
+
+
+ON = {"enabled": True}
+
+#: A static route to FreeSDN's network by a neighbour on 10.9.0.0/30; it is not in use while
+#: the router has no address there.
+BY_A_NEIGHBOUR = {
+    ".id": "*6",
+    "dst-address": "198.51.100.0/24",
+    "gateway": "10.9.0.1",
+    "distance": "1",
+    "inactive": "true",
+}
+
+
+def _off(
+    *addresses: tuple[str, str],
+    routes: tuple[dict[str, str], ...] = (),
+    dhcp: Any = (),
+    more: Callable[[Router], None] = _nothing,
+) -> Callable[[Router], None]:
+    """ether2 is off, with these addresses (and their interfaces), routes and DHCP clients."""
+
+    def setup(router: Router) -> None:
+        router.interfaces[1] |= {"disabled": "true", "running": "false"}
+        router.addresses += [{"address": a, "interface": i} for a, i in addresses]
+        router.routes += [dict(route) for route in routes]
+        router.dhcp = dhcp
+        more(router)
+
+    return setup
+
+
+def _a_vlan_on_it(router: Router, **state: str) -> None:
+    router.vlans.append({".id": "*D", "name": "iot", "vlan-id": "30", "interface": "ether2"})
+    router.interfaces.append({".id": "*D", "name": "iot", "type": "vlan", **state})
+
+
+def _on_a_line(router: Router) -> None:
+    """The address of a point to point line: the other end is its network."""
+    router.addresses.append(
+        {"address": "10.9.0.2/32", "network": "10.9.0.1", "interface": "ether2"}
+    )
+
+
+#: A default route by a host, and the route to that host.
+BY_A_HOST = (
+    {".id": "*7", "dst-address": "0.0.0.0/0", "gateway": "203.0.113.1", "inactive": "true"},
+    {
+        ".id": "*8",
+        "dst-address": "203.0.113.1/32",
+        "gateway": "10.9.0.1",
+        "scope": "10",
+        "inactive": "true",
+    },
+)
+
+
+def _another_on_it(kind: str) -> Callable[[Router], None]:
+    def setup(router: Router) -> None:
+        rows = router.vrrp if kind == "vrrp" else router.macvlans
+        rows.append({".id": "*E", "name": "second", "interface": "ether2"})
+        router.interfaces.append({".id": "*E", "name": "second", "type": kind})
+
+    return setup
+
+
+def _a_modem_that_is_off(router: Router) -> None:
+    router.interfaces.append(
+        {".id": "*E", "name": "ppp-out1", "type": "ppp-out", "disabled": "true"}
+    )
+
+
+def _a_line_that_is_off(router: Router) -> None:
+    router.pppoe[0]["disabled"] = "true"
+    router.interfaces.append(
+        {".id": "*9", "name": "pppoe-out1", "type": "pppoe-out", "disabled": "true"}
+    )
+
+
+def _its_vlan_is_off(router: Router) -> None:
+    router.interfaces[6]["disabled"] = "true"
+    router.vlans[0]["disabled"] = "true"
+    router.addresses.append({"address": "198.51.100.1/24", "interface": "mgmt"})
+
+
+#: What is switched on, on which router, and the route named ("": nothing is asked).
+SWITCHED_ON: dict[str, tuple[str, str, str, dict[str, Any], Callable[[Router], None], str]] = {
+    "its address covers FreeSDN's network": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("198.51.100.1/24", "ether2")),
+        "to 198.51.100.0/24 by ether2): that may come up with ether2",
+    ),
+    "a VLAN on it has such an address": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("198.51.100.1/24", "iot"), more=_a_vlan_on_it),
+        "to 198.51.100.0/24 by iot): that may come up with ether2",
+    ),
+    "a static route by a neighbour on it": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("10.9.0.2/30", "ether2"), routes=(BY_A_NEIGHBOUR,)),
+        "to 198.51.100.0/24 by 10.9.0.1): that may come up with ether2",
+    ),
+    "a static route by the other end of a line": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(routes=(BY_A_NEIGHBOUR,), more=_on_a_line),
+        "to 198.51.100.0/24 by 10.9.0.1): that may come up with ether2",
+    ),
+    "a default route by a host behind a neighbour on it": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("10.9.0.2/30", "ether2"), routes=BY_A_HOST),
+        "to 0.0.0.0/0 by 203.0.113.1): that may come up with ether2",
+    ),
+    "a default route by a host behind another neighbour": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(
+            ("10.9.0.2/30", "ether2"),
+            routes=(BY_A_HOST[0], {**BY_A_HOST[1], "gateway": "10.7.0.1"}),
+        ),
+        "",
+    ),
+    "a VRRP interface on it has such an address": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("198.51.100.1/24", "second"), more=_another_on_it("vrrp")),
+        "to 198.51.100.0/24 by second): that may come up with ether2",
+    ),
+    "a MACVLAN interface on it has such an address": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("198.51.100.1/24", "second"), more=_another_on_it("macvlan")),
+        "to 198.51.100.0/24 by second): that may come up with ether2",
+    ),
+    "a PPP client, which may add a default route": (
+        SWITCH,
+        "create",
+        "*E",
+        ON,
+        _a_modem_that_is_off,
+        "to 0.0.0.0/0 by ppp-out1): that may come up with ppp-out1",
+    ),
+    "its DHCP client adds a default route": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(dhcp=({"interface": "ether2", "add-default-route": "yes"},)),
+        "to 0.0.0.0/0 by ether2): that may come up with ether2",
+    ),
+    "the DHCP clients are not read": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(dhcp=RuntimeError("not permitted")),
+        "to 0.0.0.0/0 by ether2): that may come up with ether2",
+    ),
+    "a PPPoE client with a default route": (
+        SWITCH,
+        "create",
+        "*9",
+        ON,
+        _a_line_that_is_off,
+        "to 0.0.0.0/0 by pppoe-out1): that may come up with pppoe-out1",
+    ),
+    "a VLAN switched on by its edit": (
+        VLAN,
+        "update",
+        "*A",
+        {"disabled": "false"},
+        _its_vlan_is_off,
+        "to 198.51.100.0/24 by mgmt): that may come up with mgmt",
+    ),
+    "it is on already": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        lambda router: router.addresses.append(
+            {"address": "198.51.100.1/24", "interface": "ether2"}
+        ),
+        "",
+    ),
+    "its address is of another network": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("10.9.0.2/30", "ether2")),
+        "",
+    ),
+    "its address is off": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(
+            more=lambda router: router.addresses.append(
+                {"address": "198.51.100.1/24", "interface": "ether2", "disabled": "true"}
+            )
+        ),
+        "",
+    ),
+    "that static route is off": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(("10.9.0.2/30", "ether2"), routes=({**BY_A_NEIGHBOUR, "disabled": "true"},)),
+        "",
+    ),
+    "the VLAN on it stays off": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(
+            ("198.51.100.1/24", "iot"),
+            more=lambda router: _a_vlan_on_it(router, disabled="true"),
+        ),
+        "",
+    ),
+    "its DHCP client adds a farther default route": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(
+            dhcp=(
+                {
+                    "interface": "ether2",
+                    "add-default-route": "yes",
+                    "default-route-distance": "10",
+                },
+            )
+        ),
+        "",
+    ),
+    "its DHCP client adds no default route": (
+        SWITCH,
+        "create",
+        "*2",
+        ON,
+        _off(dhcp=({"interface": "ether2", "add-default-route": "no"},)),
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", SWITCHED_ON)
+async def test_an_interface_switched_on_brings_its_routes_back(
+    db_session: Any, controller: Any, router: Router, name: str
+) -> None:
+    """E713: the same address or default route made by hand asked first; switched on with
+    its interface it took the answers to FreeSDN over without a word. E754: not found were a
+    route that comes back by another one, and one by the other end of a point to point
+    address; E757: a VRRP or MACVLAN interface on it, and a PPP client."""
+    feature, operation, target, payload, setup, named = SWITCHED_ON[name]
+    setup(router)
+    change = await _stage(db_session, controller, feature, operation, payload, target)
+    if named:
+        words = await _refused(db_session, change)
+        assert router.writes == []
+        assert named in words and "confirmed=true" in words, words
+        assert change.status == "pending"
+    applied = await _apply(db_session, change, confirmed=bool(named))
+    assert applied.status == "applied"
+    assert router.writes
+
+
+@pytest.mark.parametrize("menu", ["get_routes", "get_ip_addresses", "get_interfaces"])
+async def test_an_interface_is_not_switched_on_unasked_when_its_routes_are_not_read(
+    db_session: Any, controller: Any, router: Router, menu: str
+) -> None:
+    """E713: what is not read is not ruled out."""
+    _off()(router)
+
+    async def refused() -> list[dict[str, Any]]:
+        raise RuntimeError("not permitted")
+
+    setattr(router, menu, refused)
+    change = await _stage(db_session, controller, SWITCH, "create", ON, "*2")
+    words = await _refused(db_session, change)
+    assert "FreeSDN could not read the" in words and "confirmed=true" in words, words
+    assert router.writes == []
 
 
 @pytest.mark.parametrize("name", UNREAD)

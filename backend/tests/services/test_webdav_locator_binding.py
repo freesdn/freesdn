@@ -18,7 +18,12 @@ PIN = "93.184.216.34"
 BODY = b"owned-webdav-locator-control"
 OPERATIONS = ["load", "delete", "exists", "get_size"]
 REFUSALS = {
-    "foreign-host": "webdav://unrelated.example.test:8443/dav/backups/owned.fsdn",
+    "private-address": "webdav://10.0.0.5:8443/dav/backups/owned.fsdn",
+    "earlier-host-other-port": "webdav://earlier.example.test:9443/dav/backups/owned.fsdn",
+    "earlier-host-outside-root": "webdav://earlier.example.test:8443/dav/unrelated/owned.fsdn",
+    "earlier-host-userinfo": "webdav://user@earlier.example.test:8443/dav/backups/owned.fsdn",
+    "earlier-host-query": "webdav://earlier.example.test:8443/dav/backups/owned.fsdn?to=other",
+    "earlier-host-fragment": "webdav://earlier.example.test:8443/dav/backups/owned.fsdn#other",
     "loopback": "webdav://127.0.0.1:8443/dav/backups/owned.fsdn",
     "metadata": "webdav://169.254.169.254/dav/backups/owned.fsdn",
     "foreign-port": f"webdav://{PIN}:9443/dav/backups/owned.fsdn",
@@ -31,6 +36,10 @@ COMPATIBLE = {
     "relative-control": "/backups/owned.fsdn",
     "pinned-control": f"webdav://{PIN}:8443/dav/backups/owned.fsdn",
     "configured-hostname": f"webdav://{HOST}:8443/dav/backups/owned.fsdn",
+    # E919: the server had another address or name when it wrote these. The request goes to
+    # the configured server all the same.
+    "earlier-address": "webdav://8.8.8.8:8443/dav/backups/owned.fsdn",
+    "earlier-host": "webdav://earlier.example.test:8443/dav/backups/owned.fsdn",
 }
 
 
@@ -156,6 +165,8 @@ async def test_webdav_compatible_locator_preserves_configured_pin(monkeypatch, r
 async def test_webdav_own_saved_locator_preserves_configured_scheme(monkeypatch, request, scheme, base_path):
     async with owned_backend(monkeypatch, scheme=scheme, base_path=base_path) as f:
         locator = await f.backend.save("owned-id", BODY, "owned.fsdn")
+        # E919: the name, not the address behind it today.
+        assert locator.startswith(f"webdav://{HOST}:8443{base_path}/backups/")
         put = [x for x in f.requests if x["method"] == "PUT"]
         assert len(put) == 1
         original_path = put[0]["path"]

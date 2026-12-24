@@ -42,8 +42,7 @@ from fastapi import HTTPException
 
 from app.adapters.opnsense.client import NotInEffectError
 from app.core.url_secrets import reply_text
-from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_opnsense_firewall import refuse_while_rules_wait, search_rows
+from app.services.adapter_opnsense_firewall import ReloadsTheRules, search_rows
 
 # (feature, operation) → bound client method name. The applier
 # uses this to dispatch — same pattern Omada services use.
@@ -161,10 +160,9 @@ _APPLY_ONLY_FEATURES = frozenset(
 )
 
 
-class GatewayOpnsenseVpnService(GatewayServiceBase):
+class GatewayOpnsenseVpnService(ReloadsTheRules):
     """Live reads + staged writes for OPNsense VPN config (WG/OVPN/IPsec)."""
 
-    SUPPORTED_CONTROLLER_TYPE = "opnsense"
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
@@ -265,6 +263,9 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
             ctrl.id, side_identity(ctrl)
         )
 
+    def _reload_of(self, change: Any) -> str | None:
+        return change.feature if change.feature in _APPLY_ONLY_FEATURES else None
+
     def build_applier(self, change: Any) -> Any:
         """Return an awaitable that pushes ``change`` to the controller.
 
@@ -314,9 +315,9 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
                 # operator already passed force=true at the apply
                 # endpoint, which is the high-level dual-gate.
                 if c.feature in _APPLY_ONLY_FEATURES:
-                    await refuse_while_rules_wait(self.db, c.controller_id, c.feature, client)
                     # No payload, no target — just commit.
-                    return await method(force=True)
+                    async with self._reload(c, client):
+                        return await method(force=True)
                 if c.feature in _IPSEC_SESSION_FEATURES:
                     # connect/disconnect by tunnel uuid, no body.
                     if not target_id:

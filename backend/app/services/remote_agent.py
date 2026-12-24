@@ -29,6 +29,7 @@ import hmac
 import json
 import logging
 import secrets
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -433,6 +434,96 @@ class CommandTimeoutError(AgentError):
 # =============================================================================
 
 
+class _LinesOverTheRate:
+    """The syslog lines and traps an agent sends past the rate of its connection.
+
+    An agent up to 1.0.5 passes on up to 100 lines a second. Each of them waited its
+    turn, so the agent's heartbeat and the answers to its keepalive waited behind them,
+    and a live agent read as offline or lost its connection again and again (E1130).
+    They are dropped here, counted and said once a minute. Every other report still
+    waits its turn: it says something no later one repeats.
+    """
+
+    #: Frames looked at in a second to find these; past it a line waits as well, so a
+    #: flood costs no more than this.
+    READ_PER_SECOND = 200
+    #: No line is longer: the agent cuts one at 8 KB, and JSON may write a character in 6.
+    LONGEST_FRAME = 64 * 1024
+    SAY_EVERY_SECONDS = 60.0
+
+    def __init__(self, agent_id: str) -> None:
+        from app.core.ws_rbac import ConnectionRateLimiter
+
+        self._agent_id = agent_id
+        self._reads = ConnectionRateLimiter(max_per_second=self.READ_PER_SECOND)
+        self._count = 0
+        self._said: float | None = None
+
+    def dropped(self, raw: str) -> bool:
+        """Whether this frame over the rate is one of them, and is dropped."""
+        if len(raw) > self.LONGEST_FRAME or not self._reads.check():
+            return False
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return False
+        if not self._is_line(data):
+            return False
+        self._count += 1
+        now = time.monotonic()
+        if self._said is None or now - self._said >= self.SAY_EVERY_SECONDS:
+            logger.warning(
+                "Agent %s sends more syslog lines and traps than its connection takes; "
+                "%d dropped since this was last said",
+                self._agent_id,
+                self._count,
+            )
+            self._said, self._count = now, 0
+        return True
+
+    @staticmethod
+    def _is_line(data: Any) -> bool:
+        if not isinstance(data, dict):
+            return False
+        if data.get("type") == AgentReportType.LOG:
+            return True
+        payload = data.get("payload")
+        return (
+            data.get("type") == AgentReportType.DEVICE_EVENT
+            and isinstance(payload, dict)
+            and payload.get("event_type") == "snmp_trap"
+        )
+
+
+#: A clock this many seconds off is named. What an agent finds carries its own time, and
+#: from a clock a day behind no adopted device ever came online, without a word (E1142).
+_CLOCK_OFF_SECONDS = 300
+
+#: At most this many listeners that do not run are shown for an agent (E1199).
+_MOST_LISTENERS_DOWN = 10
+
+
+def _one_line(value: Any, longest: int) -> str:
+    return " ".join(value.split())[:longest] if isinstance(value, str) else ""
+
+
+def _listeners_down(said: Any) -> list[dict[str, str | None]]:
+    """The listeners an agent says do not run: a few short plain texts, whatever it
+    sent. ``since`` is an ISO time or None."""
+    down: list[dict[str, str | None]] = []
+    for row in said[:_MOST_LISTENERS_DOWN] if isinstance(said, list) else []:
+        if isinstance(row, dict) and (name := _one_line(row.get("name"), 40)):
+            since = _wire_time(row.get("since"))
+            down.append(
+                {
+                    "name": name,
+                    "reason": _one_line(row.get("reason"), 200),
+                    "since": since.isoformat() if since else None,
+                }
+            )
+    return down
+
+
 class AgentConnection:
     """
     Manages WebSocket connection to a single remote agent.
@@ -458,6 +549,7 @@ class AgentConnection:
 
         self._rate_limiter = ConnectionRateLimiter(max_per_second=10)
         self._rate_warned = False
+        self._clock_warned = False
         # Hard per-frame size cap (bytes). Big enough for a full 5000-host scan
         # batch, small enough to refuse a memory-bomb frame.
         self._max_frame_bytes = 16 * 1024 * 1024
@@ -644,6 +736,7 @@ class AgentConnection:
             self._detached = True
 
     async def _receive_forever(self) -> None:
+        lines = _LinesOverTheRate(str(self.info.agent_id))
         while self._running:
             try:
                 # Read as text first so we can enforce a size cap + rate limit
@@ -658,6 +751,8 @@ class AgentConnection:
                     )
                     continue
                 if not self._rate_limiter.check():
+                    if lines.dropped(raw):
+                        continue
                     # Slow the agent down instead of hanging up on it. Closing
                     # lost every report still in flight: ten scans reporting at
                     # once (lab, 2026-12-10) cut the agent off and left five of
@@ -696,6 +791,26 @@ class AgentConnection:
             finally:
                 self._handling = False
 
+    def _clock_offset(self, sent: datetime, received: datetime) -> int | None:
+        """How many seconds the agent's clock is ahead of this server's (below zero:
+        behind), or None for one that is right. Said once per connection. The agent's
+        times are not shifted by it: the clock that is wrong may be the server's."""
+        if sent.tzinfo is None:
+            sent = sent.replace(tzinfo=UTC)
+        offset = int((sent - received).total_seconds())
+        if abs(offset) <= _CLOCK_OFF_SECONDS:
+            return None
+        if not self._clock_warned:
+            self._clock_warned = True
+            logger.warning(
+                "The clock of agent %s is %s %s this server's. The devices it finds can "
+                "stay offline; set the time of both machines, best with NTP.",
+                self.info.agent_id,
+                timedelta(seconds=abs(offset)),
+                "ahead of" if offset > 0 else "behind",
+            )
+        return offset
+
     async def _handle_report(self, report: AgentReport) -> bool:
         """Process incoming report from agent. False when a handler could not save it
         for a reason a later send gets past (:class:`ReportNotSaved`)."""
@@ -719,6 +834,7 @@ class AgentConnection:
             self.info.memory_percent = _as_float(payload.get("memory_percent"))
             self.info.disk_percent = _as_float(payload.get("disk_percent"))
             self.info.version = payload.get("version") or self.info.version
+            clock_offset = self._clock_offset(report.timestamp, self.info.last_heartbeat)
 
             # Persist heartbeat freshness + telemetry back to the DB.
             #
@@ -758,6 +874,13 @@ class AgentConnection:
                 # stored verbatim and then 500'd every later read.
                 caps = payload.get("capabilities")
                 if isinstance(caps, dict) and caps:
+                    # What is wrong there now; the next heartbeat after it takes it away.
+                    down = _listeners_down(caps.pop("listeners_down", None))
+                    caps.pop("clock_offset_seconds", None)
+                    if down:
+                        caps["listeners_down"] = down
+                    if clock_offset is not None:
+                        caps["clock_offset_seconds"] = clock_offset
                     values["capabilities"] = caps
                 elif caps:
                     logger.warning(

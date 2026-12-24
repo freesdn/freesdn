@@ -226,6 +226,17 @@ async def test_a_vlans_tag_does_not_find_a_tagged_uplink() -> None:
 # ── E384 ─────────────────────────────────────────────────────────────────────
 
 
+async def test_an_answer_without_port_profiles_is_a_failure() -> None:
+    """E1182: it read as "none", and the sync removes what is not in the list. A site
+    without a profile answers an empty list."""
+    adapter, controller = _adapter(rows={"/rest/portconf": None})
+    assert (await adapter.get_port_profiles()).success is False
+
+    controller.rows["/rest/portconf"] = []
+    result = await adapter.get_port_profiles()
+    assert (result.success, result.data) == (True, [])
+
+
 async def test_port_profiles_have_the_names_the_sync_reads() -> None:
     """E384: the rows carry ``_id`` and network ids; the sync reads ``id`` and VLANs, and
     imported none of them."""
@@ -282,6 +293,30 @@ async def test_each_controller_is_asked_for_its_own_site() -> None:
         controller.site.clear()
         assert await read(second)
         assert controller.site == ["default"]
+
+
+@pytest.mark.parametrize(
+    ("row", "may_wait"),
+    [
+        ({"adopted": False, "state": 2}, True),
+        ({"adopted": False, "state": 0}, True),
+        ({"adopted": False}, True),
+        ({"adopted": False, "state": 7}, None),
+        ({"adopted": False, "state": 5}, None),
+        ({"adopted": False, "state": 4}, None),
+        ({"adopted": True, "state": 0}, None),
+        ({"adopted": True, "state": 1}, None),
+    ],
+)
+async def test_the_status_says_that_a_device_may_wait_for_its_adoption(
+    row: dict[str, Any], may_wait: bool | None
+) -> None:
+    """E833: it never did, so a job could not tell. Not of one that its state says is being
+    worked on: those numbers are from memory, no recording has such a device (E798)."""
+    mac = "02:00:00:00:00:01"
+    adapter, _ = _adapter(rows={f"/stat/device/{mac}": [{"mac": mac, **row}]})
+
+    assert (await adapter.get_device_status(mac)).get("may_wait_for_adoption") is may_wait
 
 
 async def test_a_discovery_that_cannot_read_the_devices_fails() -> None:

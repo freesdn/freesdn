@@ -16,13 +16,15 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
+from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -52,11 +54,16 @@ from app.models.devices import (
     PortStatus,
 )
 from app.modules.network.models import LinkAggregationGroup, Network, PortProfile
-from app.services.adapter_factory import build_adapter_for_controller
+from app.services.adapter_factory import (
+    AdapterNotFoundError,
+    build_adapter_for_controller,
+    get_adapter_class,
+)
 from app.services.controller_records import of_live_controller
-from app.services.controller_sync import client_mac_key
+from app.services.controller_sync import APPLIED_PROFILE, client_mac_key
 from app.services.device_metadata import firmware_update_known
 from app.services.device_writes import (
+    adapter_implements,
     device_action,
     limit_page_writes,
     mark_port_uncertain,
@@ -154,7 +161,9 @@ class VlanConfig(BaseModel):
 
     mode: str = "access"
     #: Null when the last sync did not learn it: VLAN 1 is a VLAN like another (E639).
-    native_vlan: int | None = Field(default=None, ge=1, le=4094)
+    #: Without the range of ``VlanChangeIn``: one port with another number (4095 is every
+    #: VLAN on some switches) took the whole list away (E1081).
+    native_vlan: int | None = None
     tagged_vlans: list[int] = Field(default_factory=list)
     #: "all" for a port that carries every VLAN of the controller tagged, "none", "list"
     #: for those of ``tagged_vlans``; null when that is not known.
@@ -173,7 +182,15 @@ class VlanChangeIn(BaseModel):
     tagged_vlans: _Tagged = Field(default_factory=list)
 
 
-class PoeConfig(BaseModel):
+class PoeConfigOut(BaseModel):
+    """A port's PoE settings as the switch has them; ``PoeConfig`` has the limits of a write."""
+
+    enabled: bool = False
+    mode: Literal["auto", "manual", "fixed"] = "auto"
+    power_limit: float | None = None
+
+
+class PoeConfig(PoeConfigOut):
     """PoE settings for one port.
 
     ``priority`` used to live here. The dialog collected it, this schema
@@ -182,8 +199,6 @@ class PoeConfig(BaseModel):
     rather than kept as a control that does nothing.
     """
 
-    enabled: bool = False
-    mode: Literal["auto", "manual", "fixed"] = "auto"
     power_limit: float | None = Field(default=None, ge=0.0, le=95.0)
 
 
@@ -205,12 +220,12 @@ class StpConfigOut(BaseModel):
     bpdu_guard: bool | None = None
 
 
-class SecurityConfig(BaseModel):
+class SecurityConfigOut(BaseModel):
     #: Master toggle. False means "FreeSDN is not managing port security here",
     #: NOT "actively disable whatever the switch has". The two are very
     #: different on a port someone configured by hand.
     enabled: bool = False
-    mac_limit: int | None = Field(default=None, ge=1, le=4092)
+    mac_limit: int | None = None
     violation_action: Literal["restrict", "shutdown", "drop"] = "restrict"
     #: OPTIONAL on purpose. This was ``bool = False``, and the port dialog has
     #: no 802.1X control at all, so every save arrived with the DEFAULT and the
@@ -218,6 +233,10 @@ class SecurityConfig(BaseModel):
     #: said nothing about 802.1X", which is what the UI actually means.
     dot1x_enabled: bool | None = None
     dot1x_mode: Literal["auto", "force_auth", "force_unauth", "disable"] = "auto"
+
+
+class SecurityConfig(SecurityConfigOut):
+    mac_limit: int | None = Field(default=None, ge=1, le=4092)
 
 
 class PortStatusOut(BaseModel):
@@ -265,9 +284,9 @@ class SwitchPortOut(BaseModel):
     mtu: int | None = None
     flow_control: bool | None = None
     vlan_config: VlanConfig | None = None
-    poe_config: PoeConfig | None = None
+    poe_config: PoeConfigOut | None = None
     stp_config: StpConfigOut | None = None
-    security_config: SecurityConfig | None = None
+    security_config: SecurityConfigOut | None = None
     status: PortStatusOut = Field(default_factory=PortStatusOut)
     last_status_change: str | None = None
     #: A write failed half way, so the switch can differ from this until the next sync.
@@ -512,6 +531,26 @@ def _tagged_mode(port: DevicePort) -> Literal["all", "none", "list"] | None:
     return mode if mode in ("all", "none", "list") else None
 
 
+async def _online_clients(session: AsyncSession, device_ids: list[UUID]) -> dict[UUID, int]:
+    """The clients online on each switch, not every one it ever had (E1183). A switch with
+    no client record is not in the answer: only there the number its controller reports
+    stands in."""
+    counts = await session.execute(
+        select(
+            DeviceClient.device_id,
+            func.count(DeviceClient.id).filter(DeviceClient.is_online.is_(True)),
+        )
+        .where(DeviceClient.device_id.in_(device_ids))
+        .group_by(DeviceClient.device_id)
+    )
+    return dict(counts.tuples().all())
+
+
+def _reported_clients(meta: dict[str, Any]) -> int:
+    """The controller's own count from the last sync: normalized, or as Omada names it."""
+    return meta.get("client_count") or meta.get("clientNum") or 0
+
+
 def _recorded_vlans(port: DevicePort) -> tuple[int | None, list[int], str]:
     """A port's native VLAN (None: not known), tagged VLANs and mode in FreeSDN's record."""
     meta = port.port_metadata or {}
@@ -552,7 +591,7 @@ def _port_to_out(port: DevicePort) -> SwitchPortOut:
     poe_config = None
     if is_poe_port(port):
         mode = poe_value(meta, "mode")
-        poe_config = PoeConfig(
+        poe_config = PoeConfigOut(
             enabled=port.is_poe_enabled,
             # The PoE page stored other words here ("poe+"), and one such port made the
             # whole list a 500 (E460).
@@ -672,6 +711,34 @@ def _validate_passthrough_config(config: Any, _depth: int = 0) -> dict[str, Any]
 def _mac_key(value: Any) -> str:
     """A MAC address without separators or case, to compare two spellings of one."""
     return re.sub(r"[^0-9A-F]", "", str(value or "").upper())
+
+
+#: How many rows of the site's log are read to find those of one switch: the most that a
+#: request could ask for before.
+_LOG_ROWS = 500
+
+
+#: A MAC address in a text, with any of the usual separators.
+_A_MAC = re.compile(
+    r"\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\b|\b(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}\b"
+)
+
+
+def _of_this_switch(rows: list[dict[str, Any]], device: Device, limit: int) -> list[dict[str, Any]]:
+    """The rows of a controller's log that name this switch, and no others: an empty list is
+    an answer. The controller spells a MAC its own way (Omada with dashes), so none matched,
+    and then the log of the whole site was shown as this switch's (E855). A row without a
+    device of its own counts when its text names the switch's MAC."""
+    own = _mac_key(device.mac_address)
+    if not own:
+        return []
+
+    def names_it(row: dict[str, Any]) -> bool:
+        if row.get("device_mac"):
+            return _mac_key(row["device_mac"]) == own
+        return any(_mac_key(mac) == own for mac in _A_MAC.findall(str(row.get("message") or "")))
+
+    return [row for row in rows if names_it(row)][:limit]
 
 
 async def _has_several_sites(session: AsyncSession, device: Device) -> bool:
@@ -1027,6 +1094,10 @@ def _record_port(
     """
     # A new dict: a change inside the old one is not saved.
     meta = {**(port.port_metadata or {}), **{k: v for k, v in settings.items() if v is not None}}
+    if APPLIED_PROFILE not in settings and not (
+        native_vlan is None and tagged_vlans is None and settings.get("stp_enabled") is None
+    ):
+        meta.pop(APPLIED_PROFILE, None)  # its settings are not the profile's any more
     if native_vlan is not None:
         port.vlan_id = native_vlan
         meta.pop("pvid", None)
@@ -1118,7 +1189,7 @@ async def _get_adapter_for_device(device: Device) -> Any:
     # cloud metadata endpoints. Mirrors the central enforcement in
     # GatewayServiceBase so direct adapter callers stay consistent
     # with the gateway-feature path.
-    GatewayServiceBase._validate_controller_host(ctrl.host or "")
+    await GatewayServiceBase.allowed_addresses(ctrl.host)
 
     # A page's live read waits briefly for the controller's turn, or is answered
     # with its last response (app/services/device_live_read.py).
@@ -1194,15 +1265,7 @@ async def list_switches(
     devices = result.scalars().all()
 
     # Batch: count clients per device (single query, avoids N+1)
-    device_ids = [d.id for d in devices]
-    clients_counts: dict[str, int] = {}
-    if device_ids:
-        cc_result = await session.execute(
-            select(DeviceClient.device_id, func.count(DeviceClient.id))
-            .where(DeviceClient.device_id.in_(device_ids))
-            .group_by(DeviceClient.device_id)
-        )
-        clients_counts = {str(row[0]): row[1] for row in cc_result.all()}
+    clients_counts = await _online_clients(session, [d.id for d in devices])
 
     # Batch: count VLANs per controller (single query, avoids N+1)
     ctrl_ids = list({d.controller_id for d in devices if d.controller_id})
@@ -1257,10 +1320,7 @@ async def list_switches(
                 hardware_version=meta.get("hardware_version"),
                 update_available=firmware_update_known(meta),
                 vlans_configured=vlans_count,
-                connected_clients=clients_counts.get(str(d.id), 0)
-                or meta.get("client_count")
-                or meta.get("clientNum")
-                or 0,
+                connected_clients=clients_counts.get(d.id, _reported_clients(meta)),
             )
         )
 
@@ -1286,7 +1346,34 @@ def _profile_tagged_mode(p: PortProfile) -> Literal["all", "none", "list"] | Non
     return mode
 
 
-def _profile_to_out(p: PortProfile) -> SwitchPortProfileOut:
+async def _ports_using(session: AsyncSession, profiles: Sequence[PortProfile]) -> Counter[str]:
+    """How many ports have each profile (by its id): those FreeSDN wrote it to last, and
+    of an imported one those its controller has it on.
+
+    The stored number was that of the last time it was applied, whatever had it already
+    or got something else since (E1185).
+    """
+    written = DevicePort.port_metadata[APPLIED_PROFILE].astext
+    assigned = DevicePort.port_metadata["profile_id"].astext
+    imported = {(p.controller_id, p.external_id): str(p.id) for p in profiles if p.external_id}
+    ports = await session.execute(
+        select(Device.controller_id, written, assigned)
+        .join(DevicePort, DevicePort.device_id == Device.id)
+        .where(
+            Device.deleted_at.is_(None),
+            or_(
+                written.in_([str(p.id) for p in profiles]),
+                assigned.in_([external_id for _, external_id in imported]),
+            ),
+        )
+    )
+    # What FreeSDN wrote to a port counts before the profile it overrides there.
+    return Counter(
+        mine or imported.get((controller_id, theirs), "") for controller_id, mine, theirs in ports
+    )
+
+
+def _profile_to_out(p: PortProfile, ports_using: int = 0) -> SwitchPortProfileOut:
     """Serialize a PortProfile ORM record to the API shape."""
     return SwitchPortProfileOut(
         id=str(p.id),
@@ -1301,7 +1388,7 @@ def _profile_to_out(p: PortProfile) -> SwitchPortProfileOut:
         voice_vlan=p.voice_vlan,
         poe_enabled=p.poe_enabled,
         stp_enabled=p.stp_enabled,
-        ports_using=p.ports_using,
+        ports_using=ports_using,
         created_at=p.created_at.isoformat() if p.created_at else None,
         updated_at=p.updated_at.isoformat() if p.updated_at else None,
     )
@@ -1331,7 +1418,12 @@ async def _assert_controller_in_org(
     res = await session.execute(
         select(Controller.site_id)
         .join(Site, Controller.site_id == Site.id)
-        .where(Controller.id == controller_id, Site.organization_id == org_id)
+        .where(
+            Controller.id == controller_id,
+            Controller.deleted_at.is_(None),
+            Site.organization_id == org_id,
+            Site.deleted_at.is_(None),
+        )
     )
     row = res.first()
     if row is None:
@@ -1384,6 +1476,39 @@ async def _get_profile_for_org(
     return profile
 
 
+def _refuse_imported(profile: PortProfile) -> None:
+    """409 for a profile the sync reads from its controller: a change here was undone by
+    the next sync, and a deleted one came back (E1182)."""
+    if profile.external_id is not None and profile.controller_id is not None:
+        raise HTTPException(
+            409,
+            detail=(
+                "This port profile belongs to its controller, and every sync reads it from "
+                "there again. Nothing was changed; change or delete it on the controller."
+            ),
+        )
+
+
+async def _is_synced(session: AsyncSession, profile: PortProfile) -> bool:
+    """Whether the sync still reads an imported profile's site from its controller. When it
+    does not, it does not remove the profile either, and nobody could. With mappings it reads
+    the mapped sites, and the controller's own for a first site that is not mapped."""
+    from app.models.core import Controller
+
+    controller = await session.scalar(
+        select(Controller).where(
+            Controller.id == profile.controller_id,
+            Controller.deleted_at.is_(None),
+            Controller.is_active.is_(True),
+            Controller.sync_enabled.is_(True),
+        )
+    )
+    if controller is None:
+        return False
+    mapped = {site_id.lower() for site_id in controller.site_mappings.values()}
+    return not mapped or str(profile.site_id) in {str(controller.site_id), *mapped}
+
+
 @router.get("/profiles", response_model=list[SwitchPortProfileOut])
 async def list_profiles(
     site_id: str | None = Query(None),
@@ -1407,7 +1532,8 @@ async def list_profiles(
         q = q.where(PortProfile.site_id == site_id)
     result = await session.execute(q)
     profiles = result.scalars().all()
-    return [_profile_to_out(p) for p in profiles]
+    using = await _ports_using(session, profiles)
+    return [_profile_to_out(p, using[str(p.id)]) for p in profiles]
 
 
 @router.post("/profiles", response_model=SwitchPortProfileOut, status_code=201)
@@ -1469,6 +1595,7 @@ async def update_profile(
     """Update a DB-backed switch port profile (partial)."""
     org_id = _org_id(_user)
     profile = await _get_profile_for_org(session, profile_id, org_id, _user)
+    _refuse_imported(profile)
 
     site_limited = getattr(_user, "is_site_limited", False)
     fields = data.model_dump(exclude_unset=True)
@@ -1485,6 +1612,10 @@ async def update_profile(
         # grant; explicit null/empty fails closed for them.
         if site_limited:
             raise HTTPException(404, detail="Site not found")
+        profile.site_id = None
+        if profile.created_by is None:
+            # One without a site is found by who made it (``_profile_org_scope``).
+            profile.created_by = getattr(_user, "id", None)
         fields.pop("site_id")
     if "controller_id" in fields and fields["controller_id"]:
         ctrl_site_id = await _assert_controller_in_org(session, fields["controller_id"], org_id)
@@ -1492,6 +1623,7 @@ async def update_profile(
         profile.controller_id = UUID(fields["controller_id"])
         fields.pop("controller_id")
     elif "controller_id" in fields:
+        profile.controller_id = None
         fields.pop("controller_id")
 
     for key, value in fields.items():
@@ -1500,7 +1632,7 @@ async def update_profile(
 
     await session.commit()
     await session.refresh(profile)
-    return _profile_to_out(profile)
+    return _profile_to_out(profile, (await _ports_using(session, [profile]))[str(profile.id)])
 
 
 @router.delete("/profiles/{profile_id}")
@@ -1514,6 +1646,8 @@ async def delete_profile(
 
     org_id = _org_id(_user)
     profile = await _get_profile_for_org(session, profile_id, org_id, _user)
+    if profile.external_id is not None and await _is_synced(session, profile):
+        _refuse_imported(profile)
     profile.deleted_at = datetime.now(UTC)
     profile.updated_by = getattr(_user, "id", None)
     await session.commit()
@@ -1562,14 +1696,9 @@ async def get_switch(
         vlans_count = len({p.vlan_id for p in ports if p.vlan_id})
 
     # Count connected clients — DB first, fallback to controller-reported count
-    clients_result = await session.execute(
-        select(func.count(DeviceClient.id)).where(DeviceClient.device_id == device.id)
+    clients_count = (await _online_clients(session, [device.id])).get(
+        device.id, _reported_clients(meta)
     )
-    clients_count = clients_result.scalar() or 0
-    if not clients_count:
-        # Use controller-reported client count from device_metadata (set during sync)
-        # clientNum is the raw Omada field; client_count is the normalized one
-        clients_count = meta.get("client_count") or meta.get("clientNum") or 0
 
     # Determine fan status
     fan_info = meta.get("fan_status", [])
@@ -1808,14 +1937,10 @@ async def refresh_switch(
 
     await session.flush()
 
-    clients_result = await session.execute(
-        select(func.count(DeviceClient.id)).where(DeviceClient.device_id == device.id)
-    )
-    db_clients_count = clients_result.scalar() or 0
     # Use controller-reported count as fallback (more accurate for switches
     # since it counts all devices passing through, not just directly-connected)
     controller_clients = switch_detail.get("client_count", 0) if switch_detail else 0
-    clients_count = db_clients_count or controller_clients
+    clients_count = (await _online_clients(session, [device.id])).get(device.id, controller_clients)
 
     return {
         "success": True,
@@ -2248,6 +2373,7 @@ async def apply_profile(
                 loopback_detect_enabled=data.loopback_detection,
                 voice_vlan_enabled=None if voice is None else True,
                 voice_vlan_id=None if voice is None else ids[voice],
+                **{APPLIED_PROFILE: str(profile.id)},
             )
             done.append(port.port_number)
     # What did reach the switch is kept, and the answer says how far it got.
@@ -2268,8 +2394,6 @@ async def apply_profile(
                 ),
             ) from e
 
-    profile.ports_using = len(done)
-    await session.commit()
     return {"success": True, "ports_updated": len(done)}
 
 
@@ -2414,6 +2538,12 @@ async def delete_lag(
         raise HTTPException(502, detail="Controller error")
     if not result.success:
         raise_for_adapter_result(result)
+    await session.execute(
+        delete(LinkAggregationGroup).where(
+            LinkAggregationGroup.device_id == device.id, LinkAggregationGroup.lag_id == lag_id
+        )
+    )
+    await session.commit()
     return AdapterActionResponse(
         success=True,
         message=f"LAG {lag_id} deleted",
@@ -2476,7 +2606,8 @@ async def get_switch_vlans(
     """Get VLANs/networks configured on this switch's controller.
 
     Returns VLAN definitions with port membership counts computed from
-    the switch's port data.
+    the switch's port data: null where that says nothing of its ports' VLANs, as with
+    UniFi, for which 0 was answered (E864).
     """
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
 
@@ -2497,17 +2628,18 @@ async def get_switch_vlans(
     )
     ports = ports_result.scalars().all()
 
+    recorded = [(*_recorded_vlans(p)[:2], _tagged_mode(p)) for p in ports]
+    natives_known = any(native for native, _, _ in recorded)
+    tags_known = any(tags or mode for _, tags, mode in recorded)
+
     vlans_out = []
     for net in networks:
-        untagged = 0
-        tagged = 0
-        for p in ports:
-            meta = p.port_metadata or {}
-            if p.vlan_id == net.vlan_id or meta.get("native_vlan") == net.vlan_id:
-                untagged += 1
-            tag_list = meta.get("tagged_vlans") or []
-            if net.vlan_id in tag_list:
-                tagged += 1
+        untagged = sum(native == net.vlan_id for native, _, _ in recorded)
+        # A port that tags "all" has no list: it tags each VLAN but its own native one.
+        tagged = sum(
+            native != net.vlan_id if mode == "all" else net.vlan_id in tags
+            for native, tags, mode in recorded
+        )
         vlans_out.append(
             {
                 "id": str(net.id),
@@ -2519,8 +2651,8 @@ async def get_switch_vlans(
                 "subnet": net.subnet,
                 "cidr": net.cidr,
                 "dhcp_enabled": net.dhcp_enabled,
-                "untagged_ports": untagged,
-                "tagged_ports": tagged,
+                "untagged_ports": untagged if natives_known else None,
+                "tagged_ports": tagged if tags_known else None,
             }
         )
 
@@ -2615,6 +2747,8 @@ async def get_stp_config(
     try:
         async with adapter:
             data = await adapter.get_switch_stp_config()
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("STP config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -2779,6 +2913,8 @@ async def get_igmp_config(
     try:
         async with adapter:
             data = await adapter.get_switch_igmp_config(device.mac_address)
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("IGMP config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -2873,6 +3009,8 @@ async def get_mirror_config(
     try:
         async with adapter:
             data = await adapter.get_switch_mirror_config(device.mac_address)
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Mirror config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -2925,6 +3063,8 @@ async def get_static_routes(
     try:
         async with adapter:
             routes = await adapter.get_static_routes()
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Static routes fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -3068,6 +3208,8 @@ async def get_mac_table(
     try:
         async with adapter:
             entries = await adapter.get_switch_mac_table(device.mac_address)
+    except NotImplementedError:
+        raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("MAC table fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -3305,23 +3447,13 @@ async def get_device_events(
     adapter = await _get_adapter_for_device(device)
     try:
         async with adapter:
-            all_events = await adapter.get_events(limit=limit)
+            all_events = await adapter.get_events(limit=_LOG_ROWS)
     except NotImplementedError:
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Events fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    all_events = adapter_read_data(all_events) or []
-    # Filter events to this device by MAC
-    mac = device.mac_address
-    device_events = [
-        ev
-        for ev in all_events
-        if (isinstance(ev, dict) and ev.get("device_mac") == mac)
-        or (hasattr(ev, "device_mac") and ev.device_mac == mac)
-    ]
-    # If no device-specific events found, return all (may be site-level)
-    return device_events if device_events else all_events[:limit]
+    return _of_this_switch(adapter_read_data(all_events) or [], device, limit)
 
 
 @router.get("/{switch_id}/alerts")
@@ -3331,29 +3463,34 @@ async def get_device_alerts(
     session: AsyncSession = Depends(get_session),
     _user: Any = Depends(require_permissions("network:read")),
 ) -> Any:
-    """Get active alerts from the controller."""
+    """Get active alerts from the controller, filtered to this device."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
     try:
         async with adapter:
-            alerts = await adapter.get_alerts(limit=limit)
+            alerts = await adapter.get_alerts(limit=_LOG_ROWS)
     except NotImplementedError:
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Alerts fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    alerts = adapter_read_data(alerts) or []
-    mac = device.mac_address
-    device_alerts = [
-        a
-        for a in alerts
-        if (isinstance(a, dict) and a.get("device_mac") == mac)
-        or (hasattr(a, "device_mac") and a.device_mac == mac)
-    ]
-    return device_alerts if device_alerts else alerts[:limit]
+    return _of_this_switch(adapter_read_data(alerts) or [], device, limit)
 
 
 # ---------- Connected Clients ----------
+
+
+def _reads_clients(device: Device) -> bool:
+    """Whether there is a controller to ask for a switch's clients. Asked of the adapter's
+    class, so a UniFi controller, which has no such read, need not be there: while it was
+    offline, or busy, the page got an error in place of the stored rows, its only source."""
+    if device.controller is None:
+        return False
+    try:
+        adapter_class = get_adapter_class(device.controller.controller_type)
+    except AdapterNotFoundError:
+        return False
+    return adapter_implements(adapter_class, "get_switch_clients")
 
 
 @router.get("/{switch_id}/clients")
@@ -3367,22 +3504,31 @@ async def get_switch_clients(
     Tries the adapter's switch-specific client method which attempts:
     1. Omada ``/switches/{mac}/clients`` endpoint (switch-scoped)
     2. Full client list filtered by switchMac + clients on downstream APs
-    Falls back to DB DeviceClient records.
+
+    What FreeSDN has on record answers only where there is nothing to ask: no controller,
+    or a vendor without this read. A read that failed is an error, and one that found nobody
+    an empty list: both were answered with the clients of the last sync as if they were
+    connected now (E856).
     """
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     raw_mac = (device.mac_address or "").upper().replace("-", ":").replace(".", ":")
 
-    # --- Source 1: adapter switch-specific clients ---
-    try:
-        adapter = await _get_adapter_for_device(device)
-        async with adapter:
-            switch_clients = adapter_read_data(await adapter.get_switch_clients(raw_mac))
-            if switch_clients:
-                return switch_clients
-    except Exception as e:
-        logger.debug("Adapter switch clients failed: %s", e)
+    if _reads_clients(device):
+        try:
+            adapter = await _get_adapter_for_device(device)
+            async with adapter:
+                answer = await adapter.get_switch_clients(raw_mac)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Switch clients fetch error: %s", e, exc_info=True)
+            raise HTTPException(502, detail="Controller error")
+        try:
+            return adapter_read_data(answer) or []
+        except HTTPException as e:
+            if e.status_code != 501:
+                raise
 
-    # --- Source 3: DB DeviceClient records as fallback ---
     db_result = await session.execute(
         select(DeviceClient).where(
             DeviceClient.device_id == device.id,
@@ -3398,7 +3544,9 @@ async def get_switch_clients(
                 "hostname": dc.hostname,
                 "ip_address": dc.ip_address,
                 "connection_type": "wireless" if dc.ssid else "wired",
-                "activity": (dc.tx_bytes or 0) + (dc.rx_bytes or 0),
+                # A rate, which FreeSDN does not have: the bytes since the client connected
+                # were shown as one (E856).
+                "activity": None,
                 "last_seen": dc.last_seen.isoformat() if dc.last_seen else None,
             }
             for dc in db_clients
@@ -3991,6 +4139,8 @@ async def get_port_profiles(
         async with adapter:
             result = await adapter.get_port_profiles()
         return adapter_read_data(result) or []
+    except NotImplementedError:
+        return []  # this controller has no such list
     except (AdapterError, HTTPException):
         raise
     except Exception as e:

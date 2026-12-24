@@ -204,7 +204,7 @@ async def stage_site_system_change(
     user: Annotated[CurrentUser, Depends(require_permissions("network:write"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
-    # Site-scoped endpoint requires only ``network:write``. Lock it to
+    # Site-scoped endpoint requires only ``network:write`` for site.*. Lock it to
     # site.*/monitoring.* features so a site operator cannot stage a
     # ``system.admin`` create here and then ride the apply-time
     # dispatcher into the controller-level service.
@@ -216,6 +216,13 @@ async def stage_site_system_change(
                 "features; use the controller-scoped endpoint with "
                 "controller:write for system.* features"
             ),
+        )
+    # What applying and discarding it ask for (``_required_apply_permission``): staged with
+    # ``network:write`` alone, a change could not be taken back by who staged it (E1168).
+    if feature.startswith("monitoring.") and not user.has_permission("controller:write"):
+        raise HTTPException(
+            403,
+            detail=f"feature {feature!r} requires controller:write permission to stage",
         )
     svc = GatewaySystemService(session)
     change = await svc.stage_change(

@@ -362,19 +362,80 @@ def _missing_privilege(resp: httpx.Response) -> tuple[str, str] | None:
     return acl_path, privileges
 
 
-# Proxmox's own optimistic lock (PVE::Tools::assert_if_modified): a write carrying a
-# ``digest`` that no longer matches the stored configuration is refused under the
-# configuration lock, before anything is written, with HTTP 500 and this message.
-# A definite refusal, not a server failure after dispatch (lab PVE 9.3.1, a firewall
-# rule deletion with a stale digest, 2026-12-08).
-_DIGEST_REFUSAL = "detected modified configuration - file changed by other user? Try again."
+# Proxmox's own optimistic lock: a write carrying a ``digest`` that no longer matches the
+# stored configuration is refused under the configuration lock, before anything is written,
+# with HTTP 500 and one of these messages. A definite refusal, not a server failure after
+# dispatch.
+_DIGEST_REFUSALS = frozenset(
+    {
+        # PVE::Tools::assert_if_modified. Seen on the lab: a firewall rule deletion with a
+        # stale digest (PVE 9.3.1, 2026-12-08). By Proxmox's public source (pve-container)
+        # a container's configuration and disk resize answer it as well.
+        "detected modified configuration - file changed by other user? Try again.",
+        # A VM's configuration, by the public source (qemu-server, PVE/API2/Qemu.pm); not
+        # seen on the lab yet. Proxmox VE 7 spells it "missmatch", and answers a disk resize
+        # with it too: from VE 8 on that is checked in the resize's task, which then fails.
+        "checksum mismatch (file change by other user?)",
+        "checksum missmatch (file change by other user?)",
+    }
+)
 
 
 def _digest_refused(resp: httpx.Response, body: Any) -> bool:
     message = body.get("message") if isinstance(body, dict) else None
     return (
-        resp.status_code == 500 and isinstance(message, str) and message.strip() == _DIGEST_REFUSAL
+        resp.status_code == 500 and isinstance(message, str) and message.strip() in _DIGEST_REFUSALS
     )
+
+
+# Why Proxmox answers no guest agent call of a VM (PVE::QemuServer::Agent,
+# assert_agent_available), with HTTP 500 and before it asks the guest: in its JSON message,
+# from a version without that in the status line. The names are what the pages go by (E732).
+_GUEST_AGENT_REFUSALS = {
+    "qemu guest agent is not running": "GUEST_AGENT_NOT_RUNNING",
+    "no qemu guest agent configured": "GUEST_AGENT_NOT_ENABLED",
+}
+_VM_NOT_RUNNING_RE = re.compile(r"vm \d+ is not running")
+
+
+def _guest_agent_refusal(path: str, resp: httpx.Response, body: Any) -> str | None:
+    if resp.status_code != 500 or "/agent/" not in path:
+        return None
+    message = body.get("message") if isinstance(body, dict) else None
+    said = (message if isinstance(message, str) else resp.reason_phrase).strip().lower()
+    if _VM_NOT_RUNNING_RE.fullmatch(said):
+        return "GUEST_AGENT_VM_STOPPED"
+    return _GUEST_AGENT_REFUSALS.get(said)
+
+
+# How Proxmox says that what a read names does not exist (E945): a guest has no
+# configuration file on that node (PVE::AbstractConfig), a task no log (PVE::API2::Tasks),
+# a disk no device (PVE::Diskmanage). With any other text the read has failed.
+_NO_GUEST_CONFIG_RE = re.compile(r"Configuration file '[^']+' does not exist")
+
+
+def _object_missing(path: str, resp: httpx.Response, body: Any) -> bool:
+    answer = body if isinstance(body, dict) else {}
+    if "/tasks/" in path:
+        errors = answer.get("errors")
+        said = errors.get("upid") if isinstance(errors, dict) else None
+        return resp.status_code == 400 and isinstance(said, str) and said.strip() == "no such task"
+    if resp.status_code != 500:
+        return False
+    message = answer.get("message")
+    said = (message if isinstance(message, str) else resp.reason_phrase).strip()
+    if path.endswith("/config"):
+        return _NO_GUEST_CONFIG_RE.fullmatch(said) is not None
+    return path.endswith("/disks/smart") and said == "not a valid block device"
+
+
+def _guest_was_not_asked(path: str, refusal: str | None) -> bool:
+    """Whether a refused guest agent write reached nothing (E779). Proxmox checks before each
+    command it gives the guest: one for exec, three for file-write (open, which empties the
+    file, write and close). Only the VM's options, read once, are the same for all three."""
+    if refusal is None:
+        return False
+    return path.endswith("/agent/exec") or refusal == "GUEST_AGENT_NOT_ENABLED"
 
 
 _connection_cache = _ConnectionCache(ttl=30)
@@ -502,6 +563,8 @@ class ProxmoxApiError(Exception):
         missing_privilege: str | None = None,
         acl_path: str | None = None,
         digest_mismatch: bool = False,
+        guest_agent: str | None = None,
+        not_found: bool = False,
     ):
         super().__init__(message)
         self.status_code = status_code
@@ -513,6 +576,10 @@ class ProxmoxApiError(Exception):
         # Set when Proxmox refused a write whose digest no longer matched: nothing
         # was written.
         self.digest_mismatch = digest_mismatch
+        # Set when the VM's guest agent cannot be asked (``_GUEST_AGENT_REFUSALS``).
+        self.guest_agent = guest_agent
+        # Set when Proxmox said that what a read names does not exist (``_object_missing``).
+        self.not_found = not_found
 
     def __str__(self) -> str:
         return _redact_error_text(super().__str__())
@@ -654,6 +721,9 @@ class ProxmoxClient:
             if self.config.token_id or self.config.token_secret:
                 if not (self.config.token_id and self.config.token_secret):
                     raise ProxmoxApiError("Incomplete API token credentials")
+                # The HTTP library refuses such a header, and quotes it in its error.
+                if re.search(r"[\s\0]", self.config.token_id + self.config.token_secret):
+                    raise ProxmoxApiError("The API token holds a line break or a space")
                 # API token — no login needed, just set header
                 self._authentication_mode = "token"
                 self._http.headers["Authorization"] = (
@@ -838,6 +908,10 @@ class ProxmoxClient:
             return await count_device_write(send)
         return await count_device_read(send)
 
+    def refuses_writes(self) -> bool:
+        """Whether read-only mode refuses a write now."""
+        return read_only_refuses_write(_is_adapter_read_only())
+
     async def _request_uncounted(
         self,
         method: str,
@@ -859,7 +933,7 @@ class ProxmoxClient:
         # every mutation except an approved staged apply. ``force=True`` does
         # not lift it (the hypervisor UI sends force on power/clone/migrate/
         # delete, which made "writes disabled" a label rather than a lock).
-        if method_upper in _WRITE_METHODS and read_only_refuses_write(_is_adapter_read_only()):
+        if method_upper in _WRITE_METHODS and self.refuses_writes():
             _record_request_metric(method_upper, "read_only_blocked")
             raise AdapterReadOnlyError(
                 "ADAPTER_READ_ONLY is set — Proxmox write refused. Set "
@@ -1040,9 +1114,11 @@ class ProxmoxClient:
             _record_error(f"http_{resp.status_code}")
             # A server/proxy failure may occur after dispatch. It is not proof
             # that a mutation was rejected, and must never invite a blind replay.
-            # Proxmox's digest refusal is the one 5xx that is: see _DIGEST_REFUSAL.
+            # Two refusals of Proxmox's own are: see _DIGEST_REFUSALS, _guest_was_not_asked.
             digest_mismatch = _digest_refused(resp, body)
-            if method_upper in _WRITE_METHODS and resp.status_code >= 500 and not digest_mismatch:
+            guest_agent = _guest_agent_refusal(path, resp, body)
+            refused = digest_mismatch or _guest_was_not_asked(path, guest_agent)
+            if method_upper in _WRITE_METHODS and resp.status_code >= 500 and not refused:
                 raise AdapterOutcomeUnknownError(
                     "Proxmox server failed after write dispatch; reconcile before retrying",
                     adapter_id="proxmox",
@@ -1059,6 +1135,8 @@ class ProxmoxClient:
                 acl_path=denied[0] if denied else None,
                 missing_privilege=denied[1] if denied else None,
                 digest_mismatch=digest_mismatch,
+                guest_agent=guest_agent,
+                not_found=method_upper not in _WRITE_METHODS and _object_missing(path, resp, body),
             )
 
         # A successful HTTP status without a valid API envelope is not an

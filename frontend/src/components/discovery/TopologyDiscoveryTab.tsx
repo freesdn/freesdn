@@ -30,10 +30,11 @@ import {
   MarkerType,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { RefreshCw, Network, Server, CheckCircle2 } from 'lucide-react';
+import { Cable, RefreshCw, Network, Server, CheckCircle2 } from 'lucide-react';
 import {
   discoveryApi,
   type DiscoveryTopologyHostNode,
@@ -43,6 +44,7 @@ import { Link } from 'react-router-dom';
 import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
 import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 import { vendorLabel } from '@/components/ui/type-badge';
+import { linkEnds, type LinkEndData } from './linkEnds';
 
 interface Props {
   siteId?: string;
@@ -136,9 +138,25 @@ export function SubnetNodeView({ data }: NodeProps) {
   );
 }
 
+export function LinkEndNodeView({ data }: NodeProps) {
+  const { t } = useTranslation('common');
+  const { port, name } = data as LinkEndData;
+  return (
+    <div className="px-3 py-2 rounded border border-dashed border-border bg-card text-card-foreground shadow-sm text-xs" data-testid="discovery-link-end">
+      <Handle type="target" position={Position.Top} className="!bg-muted-foreground" />
+      <div className="flex items-center gap-1.5 font-medium">
+        <Cable className="h-3 w-3 text-muted-foreground" />
+        {port ? t('TopologyDiscoveryTab.agentPort', { port }) : name}
+      </div>
+      <Handle type="source" position={Position.Bottom} className="!bg-muted-foreground" />
+    </div>
+  );
+}
+
 const nodeTypes = {
   host: HostNodeView,
   subnet: SubnetNodeView,
+  linkEnd: LinkEndNodeView,
 };
 
 // ---------- Layout (simple deterministic placement) ----------
@@ -216,7 +234,7 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
   const flowColorMode = useResolvedColorMode();
   const flowAriaLabels = useFlowAriaLabels();
   const { t } = useTranslation('common');
-  const { data, isLoading, isError, refetch } = useQuery({
+  const read = useQuery({
     queryKey: ['discovery-topology', siteId],
     queryFn: async () => {
       const resp = await discoveryApi.getDiscoveryTopology({
@@ -228,6 +246,7 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
     enabled: !!siteId,
     refetchInterval: 60_000,
   });
+  const { data, isLoading, isError, refetch } = read;
 
   const { rfNodes, rfEdges } = useMemo(() => {
     if (!data) return { rfNodes: [], rfEdges: [] };
@@ -239,8 +258,17 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
     );
 
     const { nodes } = layoutGraph(hosts, subnets);
+    const { links, ends } = linkEnds(data.edges, hosts);
+    // The agent's ports go beside the first subnet, so a line down to a host crosses no box; the neighbours that are
+    // no host of the list go above the subnets.
+    let ports = 0;
+    let others = 0;
+    ends.forEach((end, id) => {
+      const position = end.port ? { x: ++ports * -220, y: 20 } : { x: others++ * 220, y: -130 };
+      nodes.push({ id, type: 'linkEnd', position, data: end, draggable: true });
+    });
 
-    const edges: Edge[] = data.edges.map((e) => {
+    const edges: Edge[] = [...data.edges.filter((e) => e.type === 'subnet_member'), ...links].map((e) => {
       const isSubnet = e.type === 'subnet_member';
       return {
         id: e.id,
@@ -274,8 +302,8 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
-          <CardTitle className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <CardTitle className="flex flex-wrap items-center gap-2">
             <Network className="h-5 w-5 text-sky-600" />
             {t('TopologyDiscoveryTab.title')}
             {data ? (
@@ -309,11 +337,8 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
         </div>
       </CardHeader>
       <CardContent>
-        {isError ? (
-          <div className="text-sm text-destructive p-4">
-            {t('TopologyDiscoveryTab.error')}
-          </div>
-        ) : isLoading ? (
+        <ReadProblem read={read} message={t('TopologyDiscoveryTab.error')} className="mb-3" />
+        {isError && !data ? null : isLoading ? (
           <div className="text-sm text-muted-foreground p-4">
             {t('TopologyDiscoveryTab.loading')}
           </div>
@@ -328,8 +353,8 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
               colorMode={flowColorMode}
               nodes={rfNodes}
               edges={labelFlowEdges(rfEdges, rfNodes, (n) => {
-                const d = n.data as { subnet?: { cidr?: string }; host?: { hostname?: string | null; ip_address?: string } };
-                return d.subnet?.cidr ?? d.host?.hostname ?? d.host?.ip_address ?? undefined;
+                const d = n.data as { subnet?: { cidr?: string }; host?: { hostname?: string | null; ip_address?: string } } & LinkEndData;
+                return d.subnet?.cidr ?? d.host?.hostname ?? d.host?.ip_address ?? d.name ?? (d.port ? t('TopologyDiscoveryTab.agentPort', { port: d.port }) : undefined);
               })}
               nodeTypes={nodeTypes}
               fitView
@@ -339,7 +364,7 @@ export function TopologyDiscoveryTab({ siteId }: Props) {
             >
               <Background gap={20} />
               <Controls />
-              <MiniMap pannable zoomable />
+              <MiniMap pannable zoomable className="max-sm:hidden" />
             </ReactFlow>
           </div>
         )}

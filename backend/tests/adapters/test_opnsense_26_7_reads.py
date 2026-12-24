@@ -8,7 +8,10 @@ ones opnsense/core 26.1 and 26.7 route. A path a box does not route answers
 path left is NOT_SUPPORTED (a 501 on the page), not a 502.
 """
 
+import logging
+
 import httpx
+import pytest
 
 from app.adapters.exceptions import AdapterConnectionError
 from app.adapters.opnsense.adapter import _CUT_SHORT, _NO_SUCH_API, _failed
@@ -497,3 +500,130 @@ async def test_netflow_with_a_collector_is_enabled() -> None:
     assert result.success, result.error
     assert result.data["netflow"]["enabled"] is True and result.data["netflow"]["running"] is True
     assert result.data["netflow"]["interfaces"] == "lan"
+
+
+EXPORT = "/api/interfaces/overview/export"
+NETSTAT = "/api/diagnostics/interface/getInterfaceStatistics"
+COUNTERS = {
+    "bytes received": "4200",
+    "bytes transmitted": "900",
+    "packets received": "42",
+    "packets transmitted": "9",
+    "input errors": "3",
+    "output errors": "0",
+    "collisions": "0",
+}
+
+
+def interface(device: str, **more: object) -> dict:
+    return {"identifier": device, "description": device, "device": device, "status": "up", **more}
+
+
+def netstat() -> dict:
+    """The device's own row, then one for each of its addresses."""
+    link = {
+        "name": "vtnet0",
+        "network": "<Link#1>",
+        "address": "00:00:5e:00:53:01",
+        "received-packets": 42,
+        "received-errors": 3,
+        "dropped-packets": 0,
+        "received-bytes": 4200,
+        "sent-packets": 9,
+        "send-errors": 0,
+        "sent-bytes": 900,
+        "collisions": 0,
+    }
+    of_an_address = {
+        "name": "vtnet0",
+        "network": "192.0.2.0/24",
+        "address": "192.0.2.1",
+        "received-packets": 40,
+        "received-bytes": 4000,
+        "sent-packets": 8,
+        "sent-bytes": 800,
+    }
+    return {
+        "statistics": {
+            "[LAN] (vtnet0) / 00:00:5e:00:53:01": link,
+            "[LAN] (vtnet0) / 192.0.2.1": of_an_address,
+        }
+    }
+
+
+def counted(row: dict) -> tuple:
+    of = ("bytes_received", "bytes_sent", "packets_received", "packets_sent")
+    return tuple(row[name] for name in (*of, "errors_in", "errors_out", "collisions"))
+
+
+async def test_interface_counters_are_the_overviews() -> None:
+    """E1048: they were looked for by device name in the other read, which names its rows
+    otherwise, and each came out as 0."""
+    rows = [interface("vtnet0", statistics=COUNTERS), interface("vtnet1")]
+    result, requests = await read("get_interfaces", {EXPORT: rows, NETSTAT: netstat()})
+
+    assert result.success, result.error
+    lan, other = result.data["interfaces"]
+    assert counted(lan) == (4200, 900, 42, 9, 3, 0, 0)
+    assert counted(other) == (None,) * 7
+    assert requests == [("GET", EXPORT)]
+
+
+async def test_interface_counters_of_an_older_overview_are_the_devices_own_row() -> None:
+    """E1048: without them in the overview. The rows of its addresses count the same traffic."""
+    wire = {EXPORT: [interface("vtnet0"), interface("vtnet1")], NETSTAT: netstat()}
+    result, _ = await read("get_interfaces", wire)
+
+    lan, other = result.data["interfaces"]
+    assert counted(lan) == (4200, 900, 42, 9, 3, 0, 0)
+    assert counted(other) == (None,) * 7
+
+
+async def test_interfaces_are_listed_without_their_counters() -> None:
+    """E1048: a counter FreeSDN could not read is unknown, not 0, and no reason to show no
+    interfaces."""
+    result, _ = await read("get_interfaces", {EXPORT: [interface("vtnet0")]})
+
+    assert result.success, result.error
+    (lan,) = result.data["interfaces"]
+    assert lan["status"] == "up" and counted(lan) == (None,) * 7
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "get_dyndns_accounts",
+        "get_proxy_blacklists",
+        "get_dhcp_relay_status",
+        "get_haproxy_servers",
+        "get_haproxy_status",
+        "get_tailscale_status",
+        "get_netbird_status",
+        "get_crowdsec_status",
+        "get_telegraf_status",
+        "get_proxy_settings",
+    ],
+)
+async def test_a_plugin_that_is_not_installed_is_no_error_in_the_log(method: str, caplog) -> None:
+    """E1053: each visit of the DNS tab logged an error with a traceback, as the Dynamic DNS
+    plugin was not installed. The page says that it is not supported."""
+    caplog.set_level(logging.INFO, "app.adapters.opnsense")
+
+    result, _ = await read(method, {})
+
+    assert result.error_code == "NOT_SUPPORTED"
+    logged = [line for line in caplog.records if line.name.startswith("app.adapters.opnsense")]
+    assert any("has no such API" in line.getMessage() for line in logged)
+    assert all(line.levelno <= logging.INFO and line.exc_info is None for line in logged)
+
+
+async def test_a_dynamic_dns_read_that_fails_is_a_warning(caplog) -> None:
+    """E1053: any other failure stays one."""
+    broken = {"/api/dyndns/accounts/searchAccount": httpx.ReadError("closed")}
+    result, _ = await read("get_dyndns_accounts", broken)
+
+    assert not result.success and result.error_code != "NOT_SUPPORTED"
+    assert any(
+        line.levelno == logging.WARNING and "Dynamic DNS" in line.getMessage()
+        for line in caplog.records
+    )

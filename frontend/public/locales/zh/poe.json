@@ -12,6 +12,7 @@
       "partialLoad": "部分数据加载失败。结果可能不完整。"
     },
     "capability": {
+      "notRead": "无法检查此设备是否支持 PoE 控制，因此控制保持关闭。",
       "title": "PoE 控制不可用",
       "defaultReason": "此设备不支持 PoE 控制。"
     },
@@ -72,6 +73,11 @@
       "allDevicesPlaceholder": "所有设备",
       "allDevices": "所有设备",
       "bulk": {
+        "confirmOff": {
+          "title": "关闭 PoE？",
+          "body": "这些端口上的设备将立即断电。",
+          "action": "关闭"
+        },
         "enable": "启用（{{count}}）",
         "disable": "禁用（{{count}}）",
         "cancel": "取消",

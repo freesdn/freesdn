@@ -99,5 +99,6 @@ def enforce_mikrotik_preflight(
         what = _ASKED_FOR.get(feature or "", "is a catastrophic / irreversible MikroTik operation")
         raise confirmation_required(
             f"{feature} ({operation}) {what}; re-apply with confirmed=true "
-            "(the Pending-Changes drawer's typed-APPLY step)"
+            "(the Pending-Changes drawer's typed-APPLY step)",
+            confirm_with="confirmed",
         )

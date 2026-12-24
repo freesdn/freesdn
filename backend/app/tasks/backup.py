@@ -354,7 +354,7 @@ def run_scheduled_backups(self) -> dict[str, Any]:
 
                         newest_first = (
                             await session.execute(
-                                select(Backup.id, Backup.omitted_contributors)
+                                select(Backup.id, Backup.omitted_contributors, Backup.metadata_json)
                                 .where(
                                     Backup.schedule_id == schedule_id,
                                     Backup.status == BackupStatus.COMPLETED,

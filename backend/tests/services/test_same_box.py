@@ -57,6 +57,10 @@ class Dns(dict[str, list[str]]):
 def dns(monkeypatch: pytest.MonkeyPatch) -> Dns:
     names = Dns()
     monkeypatch.setattr(same_box, "_lookup", names.lookup)
+    # The saves look the name up themselves, once for all their checks.
+    monkeypatch.setattr(
+        "app.core.security_utils._resolve_hostname", lambda name: names.get(name, [])
+    )
     return names
 
 

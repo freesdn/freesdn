@@ -34,7 +34,7 @@ async def profiles(db_session, monkeypatch):
             {"uuid": uuid, "name": "wg0", "listen_port": 51820, "public_key": "synthetic-public-key"}
             for uuid in ("server-a", "server-b")
         ]},
-    )), close=AsyncMock())
+    )), disconnect=AsyncMock())
     monkeypatch.setattr("app.services.brain_vpn._get_adapter_for_controller", AsyncMock(return_value=adapter))
     return BrainVPNService(db_session), org, site, controller
 

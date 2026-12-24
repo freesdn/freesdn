@@ -163,8 +163,8 @@ def test_port_profiles_keep_their_own_voice_vlan() -> None:
 
 def test_the_surviving_vlan_range_checks_still_hold() -> None:
     with pytest.raises(ValidationError):
-        sw.VlanConfig(native_vlan=4095)
-    assert sw.VlanConfig(native_vlan=4094).native_vlan == 4094
+        sw.VlanChangeIn(native_vlan=4095)
+    assert sw.VlanChangeIn(native_vlan=4094).native_vlan == 4094
 
 
 # ── 4. the agent scan that never left the database ───────────────

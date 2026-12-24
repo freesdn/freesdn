@@ -65,6 +65,7 @@
       "loadError": "Could not read the controller's health."
     },
     "breakdown": {
+      "unknown": "Unknown",
       "title": "Device breakdown",
       "total": "Total",
       "online": "Online",
@@ -181,6 +182,7 @@
     "copyValue": "Copy {{label}}"
   },
   "ControllersPage": {
+    "unknownDevices": "{{count}} unknown",
     "header": {
       "title": "Controllers",
       "description": "Manage SDN controllers and gateways (Omada, UniFi, OPNsense, pfSense, MikroTik, OpenWrt). For cameras, PBX, or hypervisors, use their dedicated pages."

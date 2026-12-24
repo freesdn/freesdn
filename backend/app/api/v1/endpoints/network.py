@@ -14,6 +14,7 @@ Frontend expects these routes under ``/network/``.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from datetime import UTC
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -51,10 +52,11 @@ from app.modules.network.models import (
     TopologyLink,
     WifiNetwork,
 )
+from app.modules.network.service import client_is_listed
 from app.services import vlan_records
 from app.services.adapter_factory import enter_record_site, get_adapter, sites_of_records
 from app.services.controller_records import of_live_controller
-from app.services.device_writes import controller_scope, write_through_staging
+from app.services.device_writes import controller_scope, write_through_staging, yes_answers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -217,10 +219,26 @@ class WifiNetworkOut(BaseModel):
     ssid: str
     security: str = "wpa2_personal"
     vlan_id: int | None = None
+    vlan_in_force: str | None = Field(
+        None,
+        description=(
+            "The VLANs of a network that vlan_id cannot say as one number, in the "
+            'controller\'s own text: several ("10,20"), a range ("10-12") or those of a '
+            "network chosen on the controller. Null when vlan_id has the VLAN, when there is "
+            "none, and when the controller gives no such text. Beside a vlan_id, the "
+            "controller has not taken that one, and these are still in force. Read-only."
+        ),
+    )
     site_id: str | None = None
     hidden: bool = False
     enabled: bool = True
-    band: str = "both"
+    band: str = Field(
+        "both",
+        description=(
+            'The bands: "2.4ghz", "5ghz", "6ghz", "both" (2.4 and 5 GHz), "all", or '
+            '"unknown" for a setting of the controller FreeSDN has no name for.'
+        ),
+    )
     client_isolation: bool = False
     band_steering: bool = False
     fast_roaming: bool = False
@@ -320,7 +338,10 @@ class WifiNetworkUpdate(BaseModel):
     _v_security = field_validator("security")(
         classmethod(lambda _cls, v: _validate_wifi_security(v))
     )  # type: ignore[arg-type]
-    _v_band = field_validator("band")(classmethod(lambda _cls, v: _validate_wifi_band(v)))  # type: ignore[arg-type]
+    # "unknown" is what FreeSDN answered; a form sends it back unchanged.
+    _v_band = field_validator("band")(
+        classmethod(lambda _cls, v: v if v == "unknown" else _validate_wifi_band(v))
+    )  # type: ignore[arg-type]
 
 
 class WifiListResponse(BaseModel):
@@ -1634,7 +1655,19 @@ async def _ask_before_a_vlan_goes(
     if str(ctrl.controller_type) != "mikrotik" or wanted is None:
         return  # the adapter refuses what is no tag
     client = adapter._api
-    writes = await vlan_delete_writes(client, ctrl.id, wanted)
+    unread = ""
+    try:
+        writes = await vlan_delete_writes(client, ctrl.id, wanted)
+    except Exception as exc:  # noqa: BLE001 - unread is not "it does not"
+        unread = failure_name(exc)
+    if unread:
+        # Raised here, not above: with the timeout as its context it reads as a write whose
+        # answer was lost, and none was sent (E690).
+        raise HTTPException(
+            502,
+            detail=f"FreeSDN could not read the router's VLANs ({unread}), so it cannot tell "
+            "whether it comes in by this one. Nothing was sent; try again",
+        )
     if doubts := await what_writing_could_cut(session, client, writes, confirmed=confirmed):
         raise confirmation_required(
             JudgedText(
@@ -1758,6 +1791,7 @@ async def _push_vlan_to_controller(
             force=True,
             actor_id=actor_id,
             return_failed_result=True,
+            answers=yes_answers(confirmed=confirmed),
         )
         # CONV-001: Omada/base adapters return AdapterResult(success=False) WITHOUT
         # raising (controller rejection / read-only refusal), so inspect the result
@@ -2189,7 +2223,7 @@ async def create_wifi(
     if await _wifi_goes_to_a_controller(session, wifi):
         # Refused before the row is saved: a create the controller cannot be sent
         # answered with a saved row and a sync warning.
-        _refuse_unsendable_wifi(wifi.security, needs_key=not data.password)
+        _refuse_unsendable_wifi(wifi.security, needs_key=not data.password, band=wifi.band)
         if not wifi.enabled:
             raise HTTPException(
                 422,
@@ -2223,11 +2257,15 @@ async def update_wifi(
 ) -> dict[str, Any]:
     org_id = _org_id(_user)
     result = await session.execute(
-        select(WifiNetwork).where(
+        select(WifiNetwork)
+        .where(
             WifiNetwork.id == wifi_id,
             WifiNetwork.deleted_at.is_(None),
             WifiNetwork.site_id.in_(_org_site_filter(org_id)),
         )
+        # Until the save below: of two edits at once, the later one wrote its note of what
+        # is unsent over the other's.
+        .with_for_update()
     )
     wifi = result.scalar_one_or_none()
     if not wifi:
@@ -2240,8 +2278,16 @@ async def update_wifi(
         if value is not None or field not in _NEVER_EMPTY
     }
     password = update_data.pop("password", None)
-    # The edit form sends every field on each save; only a changed one is a change.
+    # The edit form of 27.01.0-beta.3 and before, still open in a browser, sends every field
+    # on each save; only a changed one is a change. A request that names some of them asks
+    # for those, whatever FreeSDN's record says: it can be older than the controller, and
+    # "synced" was answered with nothing sent. A null VLAN then means none, also where the
+    # record has null for several VLANs. Of that old form, a value that a sync or another
+    # person changed after the page was opened still counts as an edit and goes back to
+    # what the page showed: the request does not say which record it was made from.
     changed = {field for field, value in update_data.items() if getattr(wifi, field) != value}
+    is_the_form = data.model_fields_set >= _WIFI_FIELDS_SENT.union(_WIFI_FIELDS_NOT_SENT)
+    about = changed if is_the_form else set(update_data)
     new_ssid = update_data.get("ssid")
     if "ssid" in changed and new_ssid and wifi.site_id is not None:
         # A rename to a name the site already has is refused before anything is saved,
@@ -2263,15 +2309,17 @@ async def update_wifi(
             ),
         )
     if goes_to_a_controller:
-        # The SSID's security as it will be saved, changed or not: every update sends it,
-        # so one FreeSDN cannot send is refused before anything is saved. A change to a
-        # personal security from one without a key needs a key with it.
+        # The SSID's security as it will be saved, changed or not: the controller takes an
+        # SSID only whole, so an edit of an enterprise or PPSK SSID would send its own
+        # settings back in a form no recording holds. Refused before anything is saved. A
+        # change to a personal security from one without a key needs a key with it.
         security = update_data.get("security", wifi.security)
         _refuse_unsendable_wifi(
             security,
             needs_key="security" in changed
             and wifi.security not in _OMADA_KEY_VERSIONS
             and not password,
+            band=update_data["band"] if "band" in about else None,
         )
         if "enabled" in changed:
             # The controller turns an SSID on or off per access point, not in the SSID's
@@ -2279,11 +2327,13 @@ async def update_wifi(
             raise HTTPException(422, detail=_SSID_ON_OFF_REASON)
     for field, value in update_data.items():
         setattr(wifi, field, value)
-    # The VLAN goes out with an edit that is about it, and again after one that did not
-    # reach the controller. FreeSDN's record of it can be old, or say "none" for several
-    # VLANs: sent with every edit, a rename moved the network or turned its VLANs off.
-    known = wifi.wifi_metadata or {}  # what the controller had at the last sync or write
-    vlan_asked = "vlan_id" in changed or known.get("vlan_id") != wifi.vlan_id
+    # A field goes out with an edit that is about it, and again after one that did not
+    # reach the controller. FreeSDN's record can be older than the controller's settings:
+    # sent whole with every edit, a rename gave an SSID its old security, band or VLAN back.
+    # What an edit is about is noted as unsent until the controller has taken it.
+    asked = (about | set((wifi.wifi_metadata or {}).get(_WIFI_UNSENT, ()))) & _WIFI_FIELDS_SENT
+    if goes_to_a_controller:
+        _note_unsent_wifi(wifi, asked)
 
     await session.commit()
     await session.refresh(wifi)
@@ -2293,15 +2343,22 @@ async def update_wifi(
         wifi,
         action="update",
         password=password,
-        vlan_asked=vlan_asked,
+        asked=asked,
         actor_id=_user.id,
     )
     await _answer_outcome_unknown(session, sync)
-    if vlan_asked and sync["controller_synced"]:
-        sent = wifi.vlan_id
-        await session.refresh(wifi)  # a sync can have written the row while the change waited
-        wifi.vlan_id = sent
-        wifi.wifi_metadata = {**(wifi.wifi_metadata or {}), "vlan_id": sent}
+    if asked and goes_to_a_controller and sync["controller_synced"]:
+        sent = {field: getattr(wifi, field) for field in asked}
+        # A sync, or another edit, can have written the row while the change waited.
+        await session.refresh(wifi, with_for_update=True)
+        for field, value in sent.items():
+            setattr(wifi, field, value)
+        still = (wifi.wifi_metadata or {}).get(_WIFI_UNSENT, ())
+        _note_unsent_wifi(wifi, set(still) - asked)
+        if "vlan_id" in asked:  # the text of the VLANs before
+            wifi.wifi_metadata = {
+                k: v for k, v in wifi.wifi_metadata.items() if k != "vlan_in_force"
+            }
         await session.commit()
         await session.refresh(wifi)
     out = _wifi_to_out(wifi)
@@ -2464,6 +2521,11 @@ def _wifi_to_out(w: WifiNetwork) -> WifiNetworkOut:
         ssid=w.ssid,
         security=w.security,
         vlan_id=w.vlan_id,
+        vlan_in_force=(
+            None
+            if w.vlan_id and "vlan_id" not in meta.get(_WIFI_UNSENT, ())
+            else meta.get("vlan_in_force")
+        ),
         site_id=str(w.site_id) if w.site_id else None,
         hidden=w.hidden,
         enabled=w.enabled,
@@ -2497,6 +2559,21 @@ _WIFI_FIELDS_NOT_SENT = (
 )
 
 
+# The WiFi fields an update sends, each only with an edit that is about it.
+_WIFI_FIELDS_SENT = frozenset({"ssid", "security", "band", "hidden", "vlan_id"})
+
+#: In ``wifi_metadata``: the fields of an edit that the controller has not taken yet, for the
+#: next edit to send again. A sync writes the record and its metadata as the controller has
+#: them, which ends the wait too.
+_WIFI_UNSENT = "freesdn_not_sent"
+
+
+def _note_unsent_wifi(wifi: WifiNetwork, fields: set[str]) -> None:
+    """Note ``fields`` as the ones the controller still has to take (none: no note)."""
+    meta = {k: v for k, v in (wifi.wifi_metadata or {}).items() if k != _WIFI_UNSENT}
+    wifi.wifi_metadata = {**meta, _WIFI_UNSENT: sorted(fields)} if fields else meta
+
+
 async def _wifi_goes_to_a_controller(session: AsyncSession, wifi: WifiNetwork) -> bool:
     """Whether ``_push_wifi_to_controller`` would send an update of ``wifi`` anywhere.
 
@@ -2524,10 +2601,11 @@ async def _push_wifi_to_controller(
     action: str,
     password: str | None = None,
     *,
-    vlan_asked: bool = True,
+    asked: Collection[str] = _WIFI_FIELDS_SENT,
     actor_id: UUID | None = None,
     raise_refusal: bool = False,
 ) -> dict[str, Any]:
+    """``asked``: the fields an update is about; the controller keeps its own others."""
     refused: ControllerRefusedError | None = None
     try:
         ctrl_id = wifi.controller_id
@@ -2548,6 +2626,9 @@ async def _push_wifi_to_controller(
         if not ctrl:
             # It was "synced", with nothing sent; a delete removes FreeSDN's record.
             raise ControllerRefusedError(409, _CONTROLLER_REMOVED_RECORD_ONLY, record_only=True)
+        if action == "update" and not asked and not password:
+            # The form saved as it was: there is nothing to send.
+            return {"controller_synced": True, "controller_warning": None}
 
         adapter = await _get_adapter_for_controller(ctrl)
         wlan_group_id = (wifi.wifi_metadata or {}).get("wlan_group_id")
@@ -2584,12 +2665,21 @@ async def _push_wifi_to_controller(
                     return created
                 elif action == "update":
                     config = {}
-                    if wifi.ssid:
+                    if "ssid" in asked:
                         config["name"] = wifi.ssid
-                    config.update(_omada_key_settings(wifi.security, password))
-                    config["broadcast"] = not wifi.hidden
-                    config["security"] = _map_security_to_omada(wifi.security)
-                    config["band"] = _map_band_to_omada(wifi.band)
+                    if "security" in asked:
+                        config.update(_omada_key_settings(wifi.security, password))
+                        config["security"] = _map_security_to_omada(wifi.security)
+                    elif password:
+                        # The WPA version stays the controller's. A key is in force only on
+                        # a personal SSID, so one the record calls personal is sent as one.
+                        config["pskSetting"] = {"securityKey": password}
+                        if wifi.security in _OMADA_KEY_VERSIONS:
+                            config["security"] = _map_security_to_omada(wifi.security)
+                    if "hidden" in asked:
+                        config["broadcast"] = not wifi.hidden
+                    if "band" in asked:
+                        config["band"] = _map_band_to_omada(wifi.band)
                     # VLAN was sent on CREATE and silently dropped on UPDATE, so
                     # changing an existing SSID's VLAN saved the new id in FreeSDN,
                     # returned ``controller_synced: true``, and left the controller
@@ -2601,10 +2691,10 @@ async def _push_wifi_to_controller(
                     # Clearing the VLAN has to be sent too. Omitting the keys when
                     # vlan_id is empty would make "remove the VLAN tag" the one edit
                     # that still silently does nothing.
-                    if vlan_asked and wifi.vlan_id:
+                    if "vlan_id" in asked and wifi.vlan_id:
                         config["vlanEnable"] = True
                         config["vlanId"] = wifi.vlan_id
-                    elif vlan_asked:
+                    elif "vlan_id" in asked:
                         config["vlanEnable"] = False
                     # ``enabled`` is not sent: the controller turns an SSID on or off
                     # per access point (6.3), so update_wifi refuses a change of it
@@ -2629,15 +2719,12 @@ async def _push_wifi_to_controller(
             feature="network.wifi",
             operation=action,
             target_id=wifi.external_id or str(wifi.id),
-            # The ledger keeps whether a key was sent, never the key.
+            # What is sent, and the SSID's name. The ledger keeps whether a key was sent,
+            # never the key.
             payload={
                 "ssid": wifi.ssid,
-                "security": wifi.security,
-                "band": wifi.band,
-                "vlan_id": wifi.vlan_id,
-                "hidden": wifi.hidden,
+                **{field: getattr(wifi, field) for field in sorted(asked)},
                 "password": password,
-                **({"enabled": bool(wifi.enabled)} if action == "update" else {}),
             },
             perform=_write_wifi,
             # The WiFi routes have never taken a force flag; unchanged.
@@ -2723,11 +2810,16 @@ _SSID_ON_OFF_REASON = (
 )
 
 
-def _refuse_unsendable_wifi(security: str, *, needs_key: bool = False) -> None:
+def _refuse_unsendable_wifi(
+    security: str, *, needs_key: bool = False, band: str | None = None
+) -> None:
     """A 422 before anything is saved, for a security an Omada SSID write cannot carry,
-    or a personal one with no key to send (the controller refuses a key version alone)."""
+    or a personal one with no key to send (the controller refuses a key version alone).
+    ``band``: the one to send, refused when its number is not known."""
     if security in _OMADA_UNSENDABLE_SECURITY:
         raise HTTPException(422, detail=_unsendable_security_reason(security))
+    if band is not None and band not in _OMADA_BANDS:
+        raise HTTPException(422, detail=_unsendable_band_reason(band))
     if needs_key and security in _OMADA_KEY_VERSIONS:
         raise HTTPException(
             422,
@@ -2750,16 +2842,24 @@ def _omada_key_settings(security: str, password: str | None) -> dict[str, Any]:
     return {"pskSetting": psk} if psk else {}
 
 
+#: An Omada SSID's bands as numbers. 6 GHz alone is not here: no recording holds its
+#: number, and it was sent as 7, which put the SSID on 2.4 and 5 GHz too.
+_OMADA_BANDS = {"2.4ghz": 1, "5ghz": 2, "both": 3, "all": 7}
+
+
+def _unsendable_band_reason(band: str) -> str:
+    return (
+        f"The band {band} cannot be set on the controller from FreeSDN: the controller's "
+        "number for it is not known. Nothing was changed; set it on the controller itself."
+    )
+
+
 def _map_band_to_omada(band: str) -> int:
-    """Map FreeSDN band string → Omada band enum."""
-    _map = {
-        "2.4ghz": 1,
-        "5ghz": 2,
-        "both": 3,
-        "all": 7,
-        "6ghz": 7,
-    }
-    return _map.get(band, 3)
+    """Map FreeSDN band string → Omada band enum. A band without a known number is refused,
+    never sent as 2.4 and 5 GHz."""
+    if band not in _OMADA_BANDS:
+        raise ControllerRefusedError(422, _unsendable_band_reason(band))
+    return _OMADA_BANDS[band]
 
 
 # =====================================================================
@@ -2779,6 +2879,8 @@ async def list_clients(
     session: AsyncSession = Depends(get_session),
     _user: Any = Depends(get_current_active_user),
 ) -> dict[str, Any]:
+    # Which clients of a deleted device are left out: ``client_is_listed``.
+    # freesdn:include-deleted
     dev_q = select(Device.id).where(
         tenant_filter(Device, _user),
     )
@@ -2792,7 +2894,7 @@ async def list_clients(
         except (ValueError, TypeError):
             pass
     org_devices = dev_q.scalar_subquery()
-    q = select(DeviceClient).where(DeviceClient.device_id.in_(org_devices))
+    q = select(DeviceClient).where(DeviceClient.device_id.in_(org_devices), client_is_listed())
     if search:
         escaped_search = escape_like(search)
         q = q.where(
@@ -2828,7 +2930,7 @@ async def list_clients(
     total_q = select(func.count()).select_from(q.subquery())
     total = (await session.execute(total_q)).scalar() or 0
 
-    q = q.offset(skip).limit(limit).order_by(DeviceClient.last_seen.desc())
+    q = q.offset(skip).limit(limit).order_by(DeviceClient.last_seen.desc(), DeviceClient.id)
     result = await session.execute(q)
     items = [
         NetworkClientOut(
@@ -2859,6 +2961,7 @@ async def get_client(
     session: AsyncSession = Depends(get_session),
     _user: Any = Depends(get_current_active_user),
 ) -> dict[str, Any]:
+    # freesdn:include-deleted
     org_devices = (
         select(Device.id)
         .where(
@@ -2870,6 +2973,7 @@ async def get_client(
         select(DeviceClient).where(
             DeviceClient.id == client_id,
             DeviceClient.device_id.in_(org_devices),
+            client_is_listed(),
         )
     )
     c = result.scalar_one_or_none()
@@ -3117,7 +3221,7 @@ async def list_network_devices(
     total_q = select(func.count()).select_from(q.subquery())
     total = (await session.execute(total_q)).scalar() or 0
 
-    q = q.offset(skip).limit(limit).order_by(Device.name)
+    q = q.offset(skip).limit(limit).order_by(Device.name, Device.id)
     result = await session.execute(q)
     items = [
         NetworkDeviceOut(
@@ -3324,11 +3428,12 @@ async def get_topology(
         for d in devices
     ]
 
-    # Get links
+    # Get links: those between two of the nodes. One with an end that is deleted, or that
+    # this caller or the site filter leaves out, was counted and could not be drawn (E1106).
     links_result = await session.execute(
         select(TopologyLink).where(
-            TopologyLink.source_device_id.in_(device_ids)
-            | TopologyLink.target_device_id.in_(device_ids)
+            TopologyLink.source_device_id.in_(device_ids),
+            TopologyLink.target_device_id.in_(device_ids),
         )
     )
     topo_links = links_result.scalars().all()

@@ -26,7 +26,7 @@ import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 
 import app.tasks.alert_rules as alert_tasks
 from app.db.base import LogBase
@@ -759,6 +759,7 @@ async def test_an_anomaly_does_not_read_a_sample_stamped_in_the_future(fleet):  
         ("hot", 12.0, 200),
         ("hot", 11.0, 100),
         ("hot", 500.0, -300),
+        ("hot", 500.0, -400),  # two in a row are an anomaly, were they read (E963)
     )
     await _rule(
         fleet,
@@ -1736,6 +1737,25 @@ async def _series_point(fleet, key: str, labels_hash: str, value: float, ago: fl
         await logdb.commit()
 
 
+async def _went_off(
+    fleet,  # noqa: F811
+    value: float,
+    ago: float,
+    labels_hash: str | None = None,
+) -> None:
+    """A series of ``hot`` that read as the others do until its two newest readings: both
+    ``value``, the newest ``ago`` seconds old. One that has read so since its first has a
+    level of its own, and a single one is judged by the next (E963)."""
+    own = labels_hash or _own_hash(fleet, "hot")
+    for reading, earlier in ((12.0, 60), (13.0, 40), (value, 2), (value, 0)):
+        await _series_point(fleet, "hot", own, reading, ago + earlier)
+
+
+#: Another device's ordinary readings: one device's jump is three deviations off only
+#: among enough of them.
+_ORDINARY = [("cool", 10.0 + i % 4, 300 + i * 20) for i in range(32)]
+
+
 async def test_a_normal_anomaly_sample_clears_only_its_own_sites_alert(fleet):  # noqa: F811
     """the latest sample's site was known, and every open
     alert of the rule was marked clear: a normal sample at one site resolved another
@@ -2343,14 +2363,8 @@ async def test_the_sample_that_breached_read_again_does_not_clear_an_anomaly(fle
 
 
 async def test_an_anomaly_records_the_series_that_breached(fleet):  # noqa: F811
-    await _points(
-        fleet,
-        ("cool", 10.0, 600),
-        ("cool", 12.0, 500),
-        ("cool", 11.0, 400),
-        ("cool", 13.0, 300),
-        ("hot", 500.0, 60),
-    )
+    await _points(fleet, *_ORDINARY)
+    await _went_off(fleet, 500.0, 60)
     await _rule(
         fleet,
         rule_type="anomaly",
@@ -2371,14 +2385,8 @@ async def test_an_anomaly_with_a_baseline_past_any_date_is_still_checked(
     """a stored baseline window past what a date can hold
     overflowed the cutoff, so the rule failed on every check (tried again each minute)
     and never fired. It reads as the longest window a plan keeps metrics for."""
-    await _points(
-        fleet,
-        ("cool", 10.0, 600),
-        ("cool", 12.0, 500),
-        ("cool", 11.0, 400),
-        ("cool", 13.0, 300),
-        ("hot", 500.0, 60),
-    )
+    await _points(fleet, *_ORDINARY)
+    await _went_off(fleet, 500.0, 60)
     await _rule(
         fleet,
         rule_type="anomaly",
@@ -2392,15 +2400,10 @@ async def test_an_anomaly_with_a_baseline_past_any_date_is_still_checked(
 
 
 async def test_a_newer_sample_still_anomalous_does_not_clear_an_anomaly(fleet):  # noqa: F811
-    await _points(
-        fleet,
-        ("cool", 10.0, 600),
-        ("cool", 12.0, 500),
-        ("cool", 11.0, 400),
-        ("cool", 13.0, 300),
-        ("hot", 500.0, 60),  # newer than the alert's last occurrence, still anomalous
-        ("cool", 12.0, 30),  # the latest sample read: normal, of another device
-    )
+    # The latest sample read is normal, of another device.
+    await _points(fleet, *_ORDINARY, ("cool", 12.0, 30))
+    # Newer than the alert's last occurrence, still anomalous.
+    await _went_off(fleet, 500.0, 60)
     rule = await _rule(
         fleet,
         rule_type="anomaly",
@@ -2414,7 +2417,9 @@ async def test_a_newer_sample_still_anomalous_does_not_clear_an_anomaly(fleet): 
         series=[_series(fleet, "hot", _own_hash(fleet, "hot"))],
     )
 
-    assert (await _evaluate(fleet))["alerts_fired"] == 0
+    # Counted on the open alert, whichever device's sample is the newest (E963).
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    assert [a.id for a in await _alerts(fleet)] == [alert.id]
     assert CLEAR_SEEN_KEY not in await _meta(alert)
 
 
@@ -2439,14 +2444,8 @@ async def test_a_breach_seen_later_is_not_added_to_an_alert_fired_without_its_se
     """an anomaly fired before its series were recorded
     took the series of another device of its site that breached later, and became one
     judged by it."""
-    await _points(
-        fleet,
-        ("cool", 10.0, 600),
-        ("cool", 12.0, 500),
-        ("cool", 11.0, 400),
-        ("cool", 13.0, 300),
-        ("hot", 500.0, 60),
-    )
+    await _points(fleet, *_ORDINARY)
+    await _went_off(fleet, 500.0, 60)
     rule = await _rule(
         fleet,
         rule_type="anomaly",
@@ -2569,15 +2568,9 @@ async def test_a_newer_anomalous_reading_withdraws_an_earlier_clear_mark(fleet):
     """the device that breached read anomalous again,
     another device supplied the newest sample of all, reading normal; the earlier clear
     mark stayed and resolved the alert."""
-    await _points(
-        fleet,
-        ("cool", 10.0, 600),
-        ("cool", 12.0, 500),
-        ("cool", 11.0, 400),
-        ("cool", 13.0, 300),
-        ("hot", 500.0, 60),  # the device that breached, anomalous again
-        ("cool", 12.0, 30),  # the newest sample of all: normal, another device
-    )
+    # The newest sample of all: normal, another device.
+    await _points(fleet, *_ORDINARY, ("cool", 12.0, 30))
+    await _went_off(fleet, 500.0, 60)  # the device that breached, anomalous again
     rule = await _rule(
         fleet,
         rule_type="anomaly",
@@ -2599,7 +2592,9 @@ async def test_a_newer_anomalous_reading_withdraws_an_earlier_clear_mark(fleet):
         },
     )
 
-    assert (await _evaluate(fleet))["alerts_fired"] == 0
+    # Counted on the open alert, whichever device's sample is the newest (E963).
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    assert [a.id for a in await _alerts(fleet)] == [alert.id]
     assert CLEAR_SEEN_KEY not in await _meta(alert)
     assert await _auto_resolve(fleet) == 0
 
@@ -4107,7 +4102,7 @@ async def test_a_threshold_past_28_digits_restarts_when_the_check_reads_it_other
         ),
         pytest.param(
             "anomaly",
-            {"metric": "device.cpu_usage", "baseline_window_seconds": 6000},
+            {"metric": "device.cpu_usage", "baseline_window_seconds": 32_400},
             {"metric": "device.cpu_usage"},
             False,
             id="a baseline equal to the derived one",
@@ -7783,15 +7778,9 @@ async def test_an_anomalous_sample_judged_again_later_is_no_recovery(fleet):  # 
     """the device that breached stopped reporting; as
     other devices moved the baseline, its last anomalous sample read normal and
     resolved the alert without a new reading from it."""
-    await _points(
-        fleet,
-        ("cool", 10.0, 600),
-        ("cool", 12.0, 500),
-        ("cool", 11.0, 400),
-        ("cool", 13.0, 300),
-        ("hot", 500.0, 60),  # the device that breached, then silent
-        ("cool", 12.0, 30),
-    )
+    # Too few for a baseline of its own: the devices share one.
+    await _points(fleet, *_ORDINARY[:20], ("cool", 12.0, 30))
+    await _went_off(fleet, 500.0, 60)  # the device that breached, then silent
     rule = await _anomaly_rule(fleet)
     alert = await _open_alert(
         fleet,
@@ -7800,7 +7789,9 @@ async def test_an_anomalous_sample_judged_again_later_is_no_recovery(fleet):  # 
         born="anomaly",
         series=[_series(fleet, "hot", _own_hash(fleet, "hot"))],
     )
-    assert (await _evaluate(fleet))["alerts_fired"] == 0
+    # Counted on the open alert, whichever device's sample is the newest (E963).
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    assert [a.id for a in await _alerts(fleet)] == [alert.id]
     assert BREACH_AT_KEY in await _meta(alert)
 
     # Other devices move the baseline until 500 reads normal.
@@ -7820,8 +7811,8 @@ async def test_an_anomaly_records_every_series_of_its_site_that_breached(fleet):
     recorded the one with the newest sample, and resolved once that one recovered."""
     other = "b" * 16
     await _points(fleet, *[("cool", 12.0 + (i % 3), 900 - i * 20) for i in range(32)])
-    await _series_point(fleet, "hot", _own_hash(fleet, "hot"), 500.0, 60)
-    await _series_point(fleet, "hot", other, 500.0, 50)
+    await _went_off(fleet, 500.0, 60)
+    await _went_off(fleet, 500.0, 50, other)
     await _anomaly_rule(fleet)
 
     assert (await _evaluate(fleet))["alerts_fired"] == 1
@@ -7972,10 +7963,12 @@ async def test_one_series_later_breach_does_not_hide_anothers(fleet):  # noqa: F
             BREACH_AT_KEY: {hot: (datetime.now(UTC) - timedelta(seconds=10)).timestamp()},
         },
     )
-    await _series_point(fleet, "hot", other, 500.0, 30)  # delayed, before hot's breach
+    await _went_off(fleet, 500.0, 30, other)  # delayed, before hot's breach
     await _series_point(fleet, "hot", _own_hash(fleet, "hot"), 13.0, 5)  # hot is normal
 
-    assert (await _evaluate(fleet))["alerts_fired"] == 0
+    # The delayed one is counted on the open alert too (E963).
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    assert [a.id for a in await _alerts(fleet)] == [alert.id]
     meta = await _meta(alert)
     assert CLEAR_SEEN_KEY not in meta
     assert _series(fleet, "hot", other) in meta[BREACH_SERIES_KEY]
@@ -8270,8 +8263,8 @@ async def test_every_series_of_a_site_is_judged_past_a_page(fleet, monkeypatch):
 
     monkeypatch.setattr(alert_rules_module, "ANOMALY_SERIES_PAGE", 1)
     await _points(fleet, *[("cool", 12.0 + (i % 3), 900 - i * 20) for i in range(30)])
-    # Cool's newest is anomalous; hot's, the newest of all, is normal (nothing fires).
-    await _points(fleet, ("cool", 500.0, 20), ("hot", 13.0, 5))
+    # Cool's two newest are anomalous; hot's, the newest of all, is normal.
+    await _points(fleet, ("cool", 500.0, 40), ("cool", 500.0, 20), ("hot", 13.0, 5))
     rule = await _anomaly_rule(fleet)
     alert = await _open_alert(
         fleet,
@@ -8322,16 +8315,31 @@ async def test_every_series_read_page_by_page_can_recover(fleet, monkeypatch):  
 async def test_an_anomaly_is_judged_on_the_floats_themselves(fleet, values):  # noqa: F811
     """G11-3 each sample is summed as the float it is, and
     the deviation is measured however small or large the spread."""
-    await _points(fleet, *[("cool", value, 300 - i * 100) for i, value in enumerate(values)])
-    await _anomaly_rule(fleet)
+    # Five readings to measure by, and the last value twice: one alone is no anomaly.
+    *usual, last = values
+    readings = [*(usual[i % 2] for i in range(5)), last, last]
+    await _points(fleet, *[("hot", value, 800 - i * 100) for i, value in enumerate(readings)])
+    # No metric counted in whole units: those have a spread of 1 at least.
+    async with get_logdb_celery_factory()() as logdb:
+        await logdb.execute(
+            update(MetricDataPoint)
+            .where(MetricDataPoint.organization_id == fleet["org"])
+            .values(metric_name="lab.voltage")
+        )
+        await logdb.commit()
+    await _rule(
+        fleet,
+        rule_type="anomaly",
+        conditions={"metric": "lab.voltage", "std_dev_threshold": 3},
+    )
     assert (await _evaluate(fleet))["alerts_fired"] == 1
 
 
 @pytest.mark.parametrize(
     ("steps", "fired"),
     [
-        pytest.param((1, 3, 3, 6), 1, id="binary z 3.18 fires"),
-        pytest.param((0, 5, 3, 10), 0, id="binary z 2.91 does not"),
+        pytest.param((1, 2, 1, 2, 1, 4, 4), 1, id="binary z 4.75 fires"),
+        pytest.param((0, 1, 0, 1, 0, 2, 2), 0, id="binary z 2.92 does not"),
     ],
 )
 async def test_an_anomaly_near_1e18_is_judged_on_the_binary_values(  # noqa: F811
@@ -8340,10 +8348,11 @@ async def test_an_anomaly_near_1e18_is_judged_on_the_binary_values(  # noqa: F81
     fired,
 ):
     """G11-13: the window was summed through each float's shortest text, up to 64 off
-    near 10**18: a deviation of 3.18 was read as 2.89 and never fired, one of 2.91 as
-    3.16 and fired."""
+    near 10**18: a deviation of 4.75 was read as 2.92 and never fired, one of 2.92 as
+    4.75 and fired."""
     await _points(
-        fleet, *[("cool", 1e18 + step * 128.0, 400 - i * 100) for i, step in enumerate(steps)]
+        fleet,
+        *[("hot", 1e18 + step * 128.0, 800 - i * 100) for i, step in enumerate(steps)],
     )
     await _anomaly_rule(fleet)
     assert (await _evaluate(fleet))["alerts_fired"] == fired
@@ -8374,7 +8383,7 @@ async def test_the_only_anomaly_past_five_thousand_samples_names_its_device_and_
     called the last of them the newest, so the only anomaly, at the newest time past
     them, was never judged. It fires for its device's series, judged at its sample."""
     await _points(fleet, *[("cool", 12.0 + (i % 3), 1500 - i * 0.2) for i in range(6000)])
-    await _points(fleet, ("hot", 500.0, 5))
+    await _went_off(fleet, 500.0, 5)
     await _anomaly_rule(fleet)
 
     assert (await _evaluate(fleet))["alerts_fired"] == 1
@@ -8383,7 +8392,9 @@ async def test_the_only_anomaly_past_five_thousand_samples_names_its_device_and_
     async with get_logdb_celery_factory()() as logdb:
         sampled = (
             await logdb.execute(
-                select(MetricDataPoint.time).where(MetricDataPoint.device_id == fleet["hot"])
+                select(func.max(MetricDataPoint.time)).where(
+                    MetricDataPoint.device_id == fleet["hot"]
+                )
             )
         ).scalar_one()
     meta = await _meta(alert)
@@ -8840,7 +8851,8 @@ async def test_an_anomaly_check_of_more_sites_than_parameters_recovers(  # noqa:
 async def test_an_anomaly_spread_past_the_largest_float_is_stored(fleet):  # noqa: F811
     """G11-3 a spread past the largest float became
     infinity, which the alert's details cannot hold; the alert never fired."""
-    await _points(fleet, ("cool", -1.7e308, 300), ("cool", 1.7e308, 200), ("hot", 1.5e308, 100))
+    readings = [-1.7e308, 1.7e308, -1.7e308, 1.7e308, -1.7e308, 1.5e308, 1.5e308]
+    await _points(fleet, *[("hot", value, 800 - i * 100) for i, value in enumerate(readings)])
     await _rule(
         fleet,
         rule_type="anomaly",
@@ -8988,7 +9000,7 @@ async def test_a_series_firing_again_does_not_hide_anothers_late_sample(fleet): 
     the first series reading normal resolved the alert over the late anomaly."""
     late = "c" * 16
     await _points(fleet, *[("cool", 12.0 + (i % 3), 900 - i * 20) for i in range(32)])
-    await _points(fleet, ("hot", 500.0, 20))
+    await _went_off(fleet, 500.0, 20)
     rule = await _anomaly_rule(fleet)
     hot = _series(fleet, "hot", _own_hash(fleet, "hot"))
     assert (await _evaluate(fleet))["alerts_fired"] == 1  # born
@@ -9003,10 +9015,12 @@ async def test_a_series_firing_again_does_not_hide_anothers_late_sample(fleet): 
     assert alert.extra_metadata[JUDGED_AT_KEY][hot] > born.extra_metadata[JUDGED_AT_KEY][hot]
     assert JUDGED_AT_KEY not in AlertResponse.model_validate(alert).extra_metadata
     stamped = alert.last_occurrence_at - timedelta(seconds=1)
-    await _series_point(fleet, "hot", late, 900.0, (datetime.now(UTC) - stamped).total_seconds())
+    await _went_off(fleet, 900.0, (datetime.now(UTC) - stamped).total_seconds(), late)
     await _points(fleet, ("hot", 13.0, 0))  # the series that fired reads normal
 
-    assert (await _evaluate(fleet))["alerts_fired"] == 0
+    # The late one is counted on the open alert too (E963).
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    assert [a.id for a in await _alerts(fleet)] == [alert.id]
     meta = await _meta(alert)
     assert CLEAR_SEEN_KEY not in meta
     assert _series(fleet, "hot", late) in meta[BREACH_SERIES_KEY]
@@ -9239,6 +9253,7 @@ async def test_a_quiet_devices_spike_is_judged_on_its_own_samples(
         fleet,
         *[("cool", 50.0 + (i % 2), 900 - i * 20) for i in range(quiet_samples)],
         *[("hot", 100.0 * (i % 2), 890 - i * 20) for i in range(40)],
+        ("cool", 70.0, 25),
         ("cool", 70.0, 5),
     )
     await _anomaly_rule(fleet)

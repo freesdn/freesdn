@@ -235,7 +235,7 @@ export function UniFiDnsTab({
             value={recordKind}
             onValueChange={(v) => setRecordKind(v as DnsKind)}
           >
-            <SelectTrigger aria-label={t('UniFiDnsTab.fields.recordKind')} className="w-40 text-sm">
+            <SelectTrigger aria-label={t('UniFiDnsTab.fields.recordKind')} className="w-auto min-w-[160px] max-w-[280px] text-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -405,19 +405,9 @@ export function UniFiDnsTab({
                 : t('UniFiDnsTab.dialog.createTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiDnsTab.dialog.stagePrefix')}{' '}
-              <code className="font-mono">
-                unifi.dns.
-                {confirm?.kind === 'delete' ? 'delete' : 'create'}_
-                {confirm?.recordKind}
-              </code>{' '}
-              {t('UniFiDnsTab.dialog.against')}{' '}
-              <code className="font-mono">
-                {confirm?.kind === 'delete'
-                  ? confirm.label
-                  : confirm?.form.name}
-              </code>
-              {t('UniFiDnsTab.dialog.suffix')}
+              {confirm?.kind === 'delete'
+                ? t('UniFiStage.delete', { name: confirm.label })
+                : t('UniFiStage.create', { name: confirm?.form.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

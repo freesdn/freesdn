@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { Link } from 'react-router-dom';
 import { Activity, CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -46,7 +47,7 @@ function _formatRelative(
 
 export function FleetActivityPanel() {
   const { t } = useTranslation('common');
-  const { data: runs = [], isLoading, isError, refetch } = useQuery({
+  const read = useQuery({
     queryKey: ['fleet-runs'],
     queryFn: async () => {
       const resp = await agentFleetApi.runs({ limit: 20 });
@@ -54,6 +55,7 @@ export function FleetActivityPanel() {
     },
     refetchInterval: 30_000,
   });
+  const { data: runs = [], isLoading, refetch } = read;
 
   return (
     <Card>
@@ -74,11 +76,8 @@ export function FleetActivityPanel() {
         </div>
       </CardHeader>
       <CardContent>
-        {isError ? (
-          <div className="text-sm text-destructive p-4">
-            {t('FleetActivityPanel.error')}
-          </div>
-        ) : isLoading ? (
+        <ReadProblem read={read} message={t('FleetActivityPanel.error')} className="mb-3" />
+        {read.isError && !read.data ? null : isLoading ? (
           <div className="text-sm text-muted-foreground p-4">
             {t('FleetActivityPanel.loading')}
           </div>

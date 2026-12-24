@@ -5,16 +5,17 @@ import type { KeyboardEvent, MouseEvent } from 'react';
  * a click (the shared DataTable does the same for clickable rows).
  *
  * `role: 'button'` is only right when the element holds no other control; a card or row with buttons or links
- * inside passes `{ role: null }` and stays a focusable group.
+ * inside passes `{ role: null }` and stays a focusable group. `expanded` is for one that opens and closes a part below.
  */
 export function pressable(
   onActivate: (() => void) | undefined,
-  { role = 'button' }: { role?: 'button' | null } = {},
-): { role?: 'button'; tabIndex?: number; onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void } {
+  { role = 'button', expanded }: { role?: 'button' | null; expanded?: boolean } = {},
+): { role?: 'button'; tabIndex?: number; 'aria-expanded'?: boolean; onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void } {
   if (!onActivate) return {};
   return {
     ...(role ? { role } : {}),
     tabIndex: 0,
+    ...(expanded === undefined ? {} : { 'aria-expanded': expanded }),
     onKeyDown: (e) => {
       // Keys typed on a control inside the card belong to that control.
       if (e.target !== e.currentTarget) return;

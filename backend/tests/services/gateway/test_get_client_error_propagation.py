@@ -66,7 +66,9 @@ def _service() -> GatewayServiceBase:
     svc.staging = MagicMock()
     # Isolate the unit from host DNS / SSRF pinning — irrelevant to the
     # exception-propagation behaviour under test, and keeps it offline.
-    svc._pin_controller_host = lambda controller: controller.host  # type: ignore[assignment]
+    svc._pin_controller_host = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda controller: controller.host
+    )
     return svc
 
 
@@ -151,14 +153,15 @@ async def test_a_pooled_adapter_is_bound_to_the_address_it_connects_to(monkeypat
     to the old address."""
     svc = _service()
     seen: list[str | None] = []
-    answers = iter(["192.0.2.10", "192.0.2.10", "192.0.2.20"])
 
     async def _shared(**kwargs):
         seen.append(kwargs.get("settings_key"))
         return SimpleNamespace(_connected=True, client=SimpleNamespace())
 
     monkeypatch.setattr(adapter_pool, "get_or_create_shared", _shared)
-    svc._pin_controller_host = lambda _controller: next(answers)  # type: ignore[assignment]
+    svc._pin_controller_host = AsyncMock(  # type: ignore[method-assign]
+        side_effect=["192.0.2.10", "192.0.2.10", "192.0.2.20"]
+    )
     controller = _omada_controller()
     for _ in range(3):
         await svc._get_client(controller)

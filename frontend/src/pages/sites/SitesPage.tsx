@@ -38,7 +38,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { ViewOnlyNote } from '@/components/auth/writeAccess';
 import {
@@ -397,7 +397,7 @@ export default function SitesPage() {
 
   // Fetch organisations for filter (super_admin only)
   const { data: orgs = [] } = useQuery<{ id: string; name: string; slug: string }[]>({
-    queryKey: ['organizations-list'],
+    queryKey: ['organizations', 'names'],
     queryFn: async () => {
       const r = await api.get('/organizations', { params: { per_page: 200 } });
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -411,6 +411,9 @@ export default function SitesPage() {
     data: allSites = [],
     isLoading,
     error,
+    isLoadingError,
+    isRefetchError,
+    dataUpdatedAt,
     refetch,
   } = useQuery<Site[]>({
     queryKey: ['sites', selectedOrgId],
@@ -728,7 +731,7 @@ export default function SitesPage() {
     [navigate, mayChangeSite, t],
   );
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -767,6 +770,7 @@ export default function SitesPage() {
           disabled: !mayCreate,
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayChange} />
 
@@ -825,7 +829,7 @@ export default function SitesPage() {
             value={selectedOrgId ?? '__all__'}
             onValueChange={(v) => setSelectedOrgId(v === '__all__' ? undefined : v)}
           >
-            <SelectTrigger aria-label={t('common:filterLabels.organization')} className="w-full sm:w-[200px]">
+            <SelectTrigger aria-label={t('common:filterLabels.organization')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]">
               <SelectValue placeholder={t('SitesPage.toolbar.allOrganizations')} />
             </SelectTrigger>
             <SelectContent>
@@ -839,7 +843,7 @@ export default function SitesPage() {
           </Select>
         )}
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]">
             <SelectValue placeholder={t('SitesPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>

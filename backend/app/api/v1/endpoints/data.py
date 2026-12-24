@@ -15,17 +15,22 @@ REST API for data import/export operations:
   GET    /imports            - List import jobs
   GET    /imports/{id}       - Get import job status
   POST   /imports/{id}/rollback - Rollback a completed import
+
+Every route asks for an administrator, the reads too: an export holds the email and
+role of every user and the address of every controller and device (E952).
 """
 
+import contextlib
+import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
@@ -44,11 +49,14 @@ from app.schemas.import_export import (
     ImportJobResponse,
     ImportValidationResult,
 )
+from app.services.audit import log_request_change
 from app.services.import_export import (
     DATA_DIR,
     DataImportExportService,
     exported_file_is_limited,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -125,6 +133,7 @@ async def get_job_summary(
     """Get summary of import/export activity scoped to user's organization."""
     from app.models.import_export import ExportJob, ImportJob, JobStatus
 
+    require_admin(user)
     org_id = _org_id(user)
 
     # Fetch org-scoped summary (all counters constrained to this organization)
@@ -195,18 +204,50 @@ async def get_job_summary(
     return DataJobSummary(**data)
 
 
-async def _close_unqueued(session: AsyncSession, job: Any, nothing: str) -> None:
+async def _record_data_job(
+    session: AsyncSession,
+    request: Request | None,
+    user: User,
+    job: Any,
+    action: str,
+    changes: dict[str, Any] | None = None,
+) -> None:
+    """Record who made, downloaded, started or rolled back an export or import (E955)"""
+    await log_request_change(
+        session,
+        request,
+        actor=user,
+        action=action,
+        resource_type=action.partition(".")[0],
+        resource=job,
+        organization_id=job.organization_id,
+        changes=changes,
+    )
+
+
+async def _close_unqueued(session: AsyncSession, job: Any, nothing: str) -> bool:
     """End a job the broker did not take, with the reason: it read "pending" for good, and
-    no worker was ever told about it (E536)."""
+    no worker was ever told about it (E536). False when it is not pending any more: the
+    broker had taken it, only its answer was lost, and a worker has the job (E1189)."""
     from app.models.import_export import JobStatus
 
-    job.status = JobStatus.FAILED
-    job.error_message = (
-        f"It could not be queued: the task queue did not answer. Nothing was {nothing}; "
-        "start it again"
+    model = type(job)
+    closed = await session.execute(
+        update(model)
+        .where(model.id == job.id, model.status == JobStatus.PENDING)
+        .values(
+            status=JobStatus.FAILED,
+            completed_at=datetime.now(UTC),
+            error_message=(
+                f"It could not be queued: the task queue did not answer. Nothing was {nothing}; "
+                "start it again"
+            ),
+        )
+        .execution_options(synchronize_session=False)
     )
-    job.completed_at = datetime.now(UTC)
     await session.commit()
+    await session.refresh(job)
+    return bool(cast(CursorResult[Any], closed).rowcount)
 
 
 # =============================================================================
@@ -224,6 +265,7 @@ async def create_export(
     body: ExportRequest,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_active_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Start a new export job (runs in background)."""
     require_admin(user)
@@ -248,19 +290,33 @@ async def create_export(
     # Dispatch Celery task
     from app.tasks.import_export import run_export_job
 
+    task_id: str | None = None
     try:
-        task = run_export_job.delay(str(job.id))
+        task_id = run_export_job.delay(str(job.id)).id
     except Exception as exc:
         # Broker unavailable / disconnected: the job row is committed but could
         # not be queued. Surface 503 so the client knows the export won't run
         # instead of leaking a kombu OperationalError as a generic 500.
-        await _close_unqueued(session, job, "exported")
-        raise HTTPException(
-            status_code=503, detail="Export service temporarily unavailable"
-        ) from exc
+        if await _close_unqueued(session, job, "exported"):
+            raise HTTPException(
+                status_code=503, detail="Export service temporarily unavailable"
+            ) from exc
 
     # Update with task ID
-    job.celery_task_id = task.id
+    job.celery_task_id = task_id
+    await _record_data_job(
+        session,
+        request,
+        user,
+        job,
+        "data_export.create",
+        {
+            "format": str(body.format),
+            "scope": str(body.scope),
+            "entity_types": body.entity_types or [],
+            "site_ids": [str(sid) for sid in body.site_ids or []],
+        },
+    )
     await session.commit()
 
     return ExportJobResponse.model_validate(job)
@@ -275,6 +331,7 @@ async def list_exports(
     """List export jobs scoped to the current user's organization."""
     from app.models.import_export import ExportJob
 
+    require_admin(user)
     org_id = _org_id(user)
     base = select(ExportJob).where(ExportJob.organization_id == org_id)
 
@@ -314,6 +371,7 @@ async def get_export(
     user: User = Depends(get_current_active_user),
 ) -> Any:
     """Get export job status."""
+    require_admin(user)
     job = await Svc.get_export_job(session, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Export job not found")
@@ -331,8 +389,10 @@ async def download_export(
     job_id: UUID,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_active_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Download the exported file."""
+    require_admin(user)
     job = await Svc.get_export_job(session, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Export job not found")
@@ -354,6 +414,20 @@ async def download_export(
     except OSError:
         raise HTTPException(status_code=404, detail="Export file not available") from None
 
+    extension = "yaml" if job.export_format == "yaml" else "json"
+    filename = f"export_{job.id}.{extension}"
+    # Committed before the file leaves. The session of the request ends after the answer:
+    # a download that is broken off would lose its record, and a slow one would hold the
+    # audit log's lock, which every other record waits for. The job is not read again: a
+    # rollback here forgets it.
+    try:
+        await _record_data_job(session, request, user, job, "data_export.download")
+        await session.commit()
+    except Exception as exc:
+        logger.warning("The download of an export was not recorded (%s)", type(exc).__name__)
+        with contextlib.suppress(Exception):
+            await session.rollback()
+
     def chunks() -> Iterator[bytes]:
         try:
             while block := handle.read(1024 * 1024):
@@ -361,12 +435,10 @@ async def download_export(
         finally:
             handle.close()
 
-    media_type = "application/x-yaml" if job.export_format == "yaml" else "application/json"
-    extension = "yaml" if job.export_format == "yaml" else "json"
     return StreamingResponse(
         chunks(),
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="export_{job.id}.{extension}"'},
+        media_type="application/x-yaml" if extension == "yaml" else "application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         background=BackgroundTask(handle.close),
     )
 
@@ -428,6 +500,7 @@ async def create_import(
     conflict_resolution: str = Form("skip"),
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_active_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Start a new import job. Uploads file and runs in background."""
     require_admin(user)
@@ -470,18 +543,27 @@ async def create_import(
     # Dispatch Celery task
     from app.tasks.import_export import run_import_job
 
+    task_id: str | None = None
     try:
-        task = run_import_job.delay(str(job.id))
+        task_id = run_import_job.delay(str(job.id)).id
     except Exception as exc:
         # Broker unavailable / disconnected: the job row is committed but could
         # not be queued. Surface 503 so the client knows the import won't run
         # instead of leaking a kombu OperationalError as a generic 500.
-        await _close_unqueued(session, job, "imported")
-        raise HTTPException(
-            status_code=503, detail="Import service temporarily unavailable"
-        ) from exc
+        if await _close_unqueued(session, job, "imported"):
+            raise HTTPException(
+                status_code=503, detail="Import service temporarily unavailable"
+            ) from exc
 
-    job.celery_task_id = task.id
+    job.celery_task_id = task_id
+    await _record_data_job(
+        session,
+        request,
+        user,
+        job,
+        "data_import.create",
+        {"format": source_format, "conflict_resolution": conflict_resolution},
+    )
     await session.commit()
 
     return ImportJobResponse.model_validate(job)
@@ -496,6 +578,7 @@ async def list_imports(
     """List import jobs scoped to the current user's organization."""
     from app.models.import_export import ImportJob
 
+    require_admin(user)
     org_id = _org_id(user)
     base = select(ImportJob).where(ImportJob.organization_id == org_id)
     count_q = select(func.count(ImportJob.id)).where(ImportJob.organization_id == org_id)
@@ -515,6 +598,7 @@ async def get_import(
     user: User = Depends(get_current_active_user),
 ) -> Any:
     """Get import job status."""
+    require_admin(user)
     job = await Svc.get_import_job(session, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Import job not found")
@@ -528,6 +612,7 @@ async def rollback_import(
     job_id: UUID,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_active_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Rollback a completed import by deleting created entities."""
     require_admin(user)
@@ -545,6 +630,7 @@ async def rollback_import(
         raise HTTPException(status_code=409, detail=result["conflict"])
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
+    await _record_data_job(session, request, user, job_check, "data_import.rollback")
     await session.commit()
 
     job = await Svc.get_import_job(session, job_id)

@@ -20,7 +20,7 @@ the daemon decides now, and the sync sends their down and restored alerts.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -234,6 +234,28 @@ async def test_what_the_user_disconnected_and_what_cannot_be_asked_stay(
     alerts.on_connection_down.assert_not_awaited()
 
 
+@pytest.mark.parametrize("status", ["not_configured", "disconnected"])
+async def test_a_netbird_node_that_somebody_connected_is_up(
+    db_session, daemons, alerts, status: str
+) -> None:
+    """E866: connected outside FreeSDN its record stayed as it was for good, and every health
+    check of the working mesh said "not up". Its Disconnect takes the node down, so one that
+    is up was connected since. A node that is down leaves the record alone."""
+    org = await _org(db_session)
+    rec = await _conn(db_session, org, "netbird", status)
+
+    daemons.netbird.get_status.return_value = {"connected": False, "management_state": "Idle"}
+    await PersistentVPNService.sync_live_connections(db_session)
+    assert rec.status == status
+
+    daemons.netbird.get_status.return_value = {"connected": True}
+    await PersistentVPNService.sync_live_connections(db_session)
+
+    assert (rec.status, rec.connected_at is not None) == ("connected", True)
+    alerts.on_connection_down.assert_not_awaited()
+    alerts.on_connection_restored.assert_not_awaited()
+
+
 async def test_a_record_of_no_organization_is_not_touched(db_session, daemons, alerts) -> None:
     rec = VPNConnectionRecord(name=f"stray {uuid4().hex[:6]}", vpn_type="netbird", status="error")
     db_session.add(rec)
@@ -247,7 +269,13 @@ async def test_a_record_of_no_organization_is_not_touched(db_session, daemons, a
 # ── the health check's ping ───────────────────────────────────────
 
 
-def _run_health_check(monkeypatch: pytest.MonkeyPatch, conn: Any, latency: float | None):
+_AS_IT_WAS: Any = object()
+
+
+def _run_health_check(
+    monkeypatch: pytest.MonkeyPatch, conn: Any, latency: float | None, later: Any = _AS_IT_WAS
+):
+    """``later``: the record as the check finds it after the ping, None when it is gone."""
     from app.core import redis_client
     from app.tasks import vpn as vpn_task
 
@@ -257,6 +285,7 @@ def _run_health_check(monkeypatch: pytest.MonkeyPatch, conn: Any, latency: float
 
     class _Session:
         execute = AsyncMock(return_value=_Result())
+        scalar = AsyncMock(return_value=conn if later is _AS_IT_WAS else later)
         commit = AsyncMock()
         rollback = AsyncMock()
 
@@ -282,7 +311,7 @@ def _run_health_check(monkeypatch: pytest.MonkeyPatch, conn: Any, latency: float
     monkeypatch.setattr(vpn_integration.TailscaleService, "ping", ts_ping)
     monkeypatch.setattr(vpn_integration, "icmp_ping", icmp)
     out = vpn_task.check_vpn_health.run()
-    assert out["checked"] == 1
+    assert out["checked"] == (1 if later is _AS_IT_WAS else 0)
     alerts.recorded, alerts.ts_ping, alerts.icmp_ping = recorded, ts_ping, icmp
     return alerts
 
@@ -325,13 +354,140 @@ def test_an_answered_ping_does_not_announce_a_restore(
 
 
 def test_the_ping_still_decides_for_other_types(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The control: a type whose reachability is its liveness still goes down and up."""
+    """The control: a type whose status no daemon tells still goes down and up with the
+    address inside its tunnel."""
     down = _record("ipsec", "connected")
+    down.remote_ip = "10.20.0.1"
     _run_health_check(monkeypatch, down, None).on_connection_down.assert_awaited_once()
     assert down.status == "error"
     up = _record("ipsec", "error")
-    _run_health_check(monkeypatch, up, 12.0).on_connection_restored.assert_awaited_once()
+    up.remote_ip = "10.20.0.1"
+    seen = _run_health_check(monkeypatch, up, 12.0)
+    seen.icmp_ping.assert_awaited_once_with("10.20.0.1")
+    seen.on_connection_restored.assert_awaited_once()
     assert up.status == "connected"
+    row = _recorded(seen)
+    assert (row["is_healthy"], row["status"], row["error_message"]) == (True, "connected", None)
+
+
+@pytest.mark.parametrize("status", ["connected", "error", "not_configured", "disconnected"])
+@pytest.mark.parametrize("vpn_type", ["ipsec", "zerotier", "generic"])
+def test_an_answering_endpoint_does_not_say_that_the_tunnel_is_up(
+    monkeypatch: pytest.MonkeyPatch, vpn_type: str, status: str
+) -> None:
+    """E866: a type FreeSDN cannot connect read "connected", healthy, as soon as the far
+    side's public address answered a ping. It is unchecked, an old "connected" too, and
+    nobody is told of a loss or a return that was not seen: only an endpoint that was told
+    to be gone is told to answer again."""
+    conn = _record(vpn_type, status)
+
+    alerts = _run_health_check(monkeypatch, conn, 900.0)
+
+    assert (conn.status, conn.latency_ms) == ("not_configured", 900.0)
+    row = _recorded(alerts)
+    assert (row["is_healthy"], row["status"], row["latency_ms"]) == (False, "not_configured", 900.0)
+    assert row["error_message"] == "192.0.2.11 answers; the tunnel itself was not checked"
+    alerts.on_connection_down.assert_not_awaited()
+    assert alerts.on_connection_restored.await_count == int(status == "error")
+    alerts.on_health_degraded.assert_not_awaited()  # not the tunnel's round trip
+
+
+@pytest.mark.parametrize("vpn_type", ["ipsec", "zerotier", "generic"])
+def test_an_endpoint_that_stops_answering_is_told_once(
+    monkeypatch: pytest.MonkeyPatch, vpn_type: str
+) -> None:
+    """E866: without its endpoint the tunnel cannot be up. The second miss in a row makes the
+    record "error" with one alert, and the next answer closes it. One lost ping sent an alert
+    each time, that a connection nobody knew was up had been lost."""
+    conn = _record(vpn_type, "not_configured")
+
+    def _check(latency: float | None) -> Any:
+        conn.extra_data.pop("last_health_check_at", None)  # due again
+        return _run_health_check(monkeypatch, conn, latency)
+
+    def _nothing(alerts: Any) -> None:
+        alerts.on_connection_down.assert_not_awaited()
+        alerts.on_connection_restored.assert_not_awaited()
+
+    # It never answered: many drop pings, and nothing was lost.
+    for _ in range(3):
+        _nothing(_check(None))
+        assert conn.status == "not_configured"
+
+    # One lost ping, twice, with an answer between.
+    for latency in (9.0, None, 9.0, None):
+        _nothing(_check(latency))
+        assert (conn.status, conn.latency_ms) == ("not_configured", latency)
+
+    gone = _check(None)
+    gone.on_connection_down.assert_awaited_once_with(
+        conn,
+        "192.0.2.11 did not answer two health checks in a row",
+        message="the endpoint does not answer",
+    )
+    row = _recorded(gone)
+    assert (row["status"], row["error_message"]) == ("error", "Ping to 192.0.2.11 failed")
+    assert conn.status == "error"
+
+    for _ in range(3):
+        _nothing(_check(None))
+        assert conn.status == "error"
+
+    back = _check(9.0)
+    back.on_connection_restored.assert_awaited_once_with(
+        conn,
+        latency_ms=9.0,
+        message="the endpoint answers again; the tunnel itself was not checked",
+    )
+    back.on_connection_down.assert_not_awaited()
+    assert conn.status == "not_configured"
+    _nothing(_check(9.0))
+
+
+def test_an_old_connected_that_rested_on_the_endpoint_ends_without_a_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E866: at the next check, whether that one is answered or not."""
+    conn = _record("ipsec", "connected")
+
+    alerts = _run_health_check(monkeypatch, conn, None)
+
+    assert conn.status == "not_configured"
+    alerts.on_connection_down.assert_not_awaited()
+
+
+async def test_the_words_for_an_endpoint_are_not_those_for_a_connection() -> None:
+    """E866: it said that the VPN connection was "lost", and later "restored"."""
+    service = vpn_alerts.VPNAlertService(AsyncMock())
+    seen = SimpleNamespace(event=AsyncMock(), publish=AsyncMock(), notify=AsyncMock())
+    service._record_event = seen.event  # type: ignore[method-assign]
+    service._publish = seen.publish  # type: ignore[method-assign]
+    service._try_notify = seen.notify  # type: ignore[method-assign]
+    conn: Any = SimpleNamespace(**vars(_record("ipsec", "error")), organization_id=uuid4())
+
+    await service.on_connection_down(conn, "no answer", message="the endpoint does not answer")
+    await service.on_connection_restored(conn, 9.0, message="the endpoint answers again")
+
+    assert [call.kwargs["title"] for call in seen.event.await_args_list] == [
+        'VPN connection "office": the endpoint does not answer',
+        'VPN connection "office": the endpoint answers again',
+    ]
+    assert [(call.args[0], call.args[1]["message"]) for call in seen.publish.await_args_list] == [
+        ("vpn.connection.down", "the endpoint does not answer"),
+        ("vpn.connection.restored", "the endpoint answers again"),
+    ]
+    seen.notify.assert_awaited_once_with(
+        conn.organization_id, "VPN office: the endpoint does not answer", "no answer"
+    )
+
+    # The control: a connection that was up.
+    await service.on_connection_down(conn, "no handshake")
+    await service.on_connection_restored(conn)
+    assert [call.kwargs["title"] for call in seen.event.await_args_list[2:]] == [
+        'VPN connection "office" lost',
+        'VPN connection "office" restored',
+    ]
+    assert all("message" not in call.args[1] for call in seen.publish.await_args_list[2:])
 
 
 async def test_a_wireguard_record_shows_its_handshake_and_bytes(
@@ -381,7 +537,7 @@ def test_each_type_is_pinged_the_way_it_answers(monkeypatch: pytest.MonkeyPatch)
     ipsec = _record("ipsec", "connected")
     seen = _run_health_check(monkeypatch, ipsec, 9.0)
     seen.icmp_ping.assert_awaited_once_with("192.0.2.11")
-    assert ipsec.status == "connected"
+    assert ipsec.status == "not_configured"  # its endpoint answers, no more than that
 
 
 def _recorded(alerts: Any) -> dict[str, Any]:
@@ -402,6 +558,75 @@ def test_a_tunnel_its_daemon_reports_up_is_recorded_healthy(
     row = _recorded(_run_health_check(monkeypatch, down, None))
     assert (row["is_healthy"], row["status"]) == (False, "error")
     assert row["error_message"] == "Ping to 192.0.2.11 failed"
+
+
+@pytest.mark.parametrize("status", ["error", "disconnected", "connecting"])
+@pytest.mark.parametrize(
+    "vpn_type", sorted(vpn_integration.DAEMON_STATUS_VPN_TYPES - {"tailscale"})
+)
+def test_a_tunnel_that_is_down_is_not_healthy_because_its_address_answers(
+    monkeypatch: pytest.MonkeyPatch, vpn_type: str, status: str
+) -> None:
+    """E866: the far side's address answers over the internet or another route too. The
+    history said "connected" with that way's round trip while the tunnel was down."""
+    conn = _record(vpn_type, status)
+    conn.latency_ms = 8.0
+
+    row = _recorded(_run_health_check(monkeypatch, conn, 12.0))
+
+    assert (row["is_healthy"], row["status"], row["latency_ms"]) == (False, "error", None)
+    assert row["error_message"] == (
+        f"The tunnel is not up ({status}); 192.0.2.11 answers another way"
+    )
+    assert (conn.status, conn.latency_ms) == (status, None)
+
+
+@pytest.mark.parametrize("latency", [None, 12.0])
+@pytest.mark.parametrize("meanwhile", ["another address", "removed, or being saved"])
+def test_a_ping_does_not_answer_for_an_address_saved_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, latency: float | None, meanwhile: str
+) -> None:
+    """E885: the old address did not answer, and the new record was "error" with an alert."""
+    conn = _record("ipsec", "connected")
+    conn.remote_ip = "10.8.0.1"
+    later = None
+    if meanwhile == "another address":
+        later = _record("ipsec", "connected")
+        later.remote_ip = "10.8.0.9"
+
+    alerts = _run_health_check(monkeypatch, conn, latency, later)
+
+    assert (conn.status, conn.latency_ms, conn.extra_data) == ("connected", None, {})
+    alerts.recorded.assert_not_awaited()
+    alerts.on_connection_down.assert_not_awaited()
+
+
+async def test_the_record_is_read_again_after_the_ping(db_session: Any) -> None:
+    from app.tasks.vpn import _still_pinged_there
+
+    org = await _org(db_session)
+    record = await _conn(db_session, org, "ipsec", "connected", remote_ip="10.8.0.1")
+    table = VPNConnectionRecord.__table__
+    here = table.c.id == record.id
+
+    assert await _still_pinged_there(db_session, record, "icmp:10.8.0.1")
+    await db_session.execute(table.update().where(here).values(remote_ip="10.8.0.9"))
+    assert not await _still_pinged_there(db_session, record, "icmp:10.8.0.1")
+    assert record.remote_ip == "10.8.0.9"
+    await db_session.execute(table.delete().where(here))
+    assert not await _still_pinged_there(db_session, record, "icmp:10.8.0.9")
+
+
+def test_a_tailnet_answer_is_a_tunnel_that_is_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E866: ``tailscale ping`` answers through the tailnet only. Until the next status sync
+    the history said "not up" of a node that had just come back."""
+    conn = _record("tailscale", "error")
+
+    row = _recorded(_run_health_check(monkeypatch, conn, 12.0))
+
+    assert (row["is_healthy"], row["status"], row["latency_ms"]) == (True, "connected", 12.0)
+    assert row["error_message"] is None
+    assert conn.status == "error"  # the sync's to change, with its alert
 
 
 def test_the_latency_alert_names_the_connections_own_threshold(
@@ -425,6 +650,27 @@ def test_the_latest_round_trip_is_kept_for_the_dashboard(
     conn.extra_data = {}  # due again
     _run_health_check(monkeypatch, conn, None)
     assert conn.latency_ms is None
+
+
+def test_a_check_is_due_when_the_run_starts_a_moment_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1153: the task runs every 300 s and each connection is due after 300 s, counted from
+    when the last run got to it: 299 s later it was not due, and waited for ten minutes."""
+
+    def last_checked(seconds_ago: int) -> SimpleNamespace:
+        conn = _record("ipsec", "connected")
+        conn.remote_ip = "10.20.0.1"
+        last = datetime.now(UTC) - timedelta(seconds=seconds_ago)
+        conn.extra_data = {"last_health_check_at": last.isoformat()}
+        return conn
+
+    seen = _run_health_check(monkeypatch, last_checked(299), 12.0)
+    seen.icmp_ping.assert_awaited_once_with("10.20.0.1")
+
+    recent = last_checked(100)
+    seen = _run_health_check(monkeypatch, recent, 12.0, later=recent)
+    seen.icmp_ping.assert_not_awaited()
 
 
 def test_a_metrics_bucket_of_failed_checks_is_zero_percent_healthy() -> None:

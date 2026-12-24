@@ -15,7 +15,7 @@ import { useToast as useToastContext } from '@/components/ui/toast';
 interface ToastOptions {
   title: string;
   description?: string;
-  variant?: 'default' | 'destructive';
+  variant?: 'default' | 'destructive' | 'warning';
   duration?: number;
   /** A button in the toast, e.g. a retry of what failed. */
   action?: { label: string; onClick: () => void };
@@ -25,7 +25,7 @@ export function useToast() {
   const { addToast } = useToastContext();
 
   const toast = useCallback((options: ToastOptions) => {
-    const type = options.variant === 'destructive' ? 'error' : 'success';
+    const type = options.variant === 'destructive' ? 'error' : options.variant === 'warning' ? 'warning' : 'success';
     addToast({
       title: options.title,
       description: options.description,

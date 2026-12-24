@@ -115,3 +115,26 @@ async def test_no_reset_link_is_issued_for_an_sso_account(
     assert "reset_url" not in sso_resp.json()
     assert "reset_url" not in local_resp.json()
     assert sso_resp.json()["message"] == local_resp.json()["message"]
+
+
+async def test_an_account_with_an_address_of_the_directory_gets_a_link(
+    async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1082: the form refused ``jo@corp.local`` as no address, though the account has it."""
+    minted: list[str] = []
+    real = auth_endpoints.create_access_token
+
+    def _recording(*args: object, **kwargs: object) -> str:
+        minted.append(str(kwargs.get("subject")))
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(auth_endpoints, "create_access_token", _recording)
+    user = await _user(db_session, sso=False)
+    user.email = f"{user.username}@corp.local"
+    await db_session.flush()
+    answers = [
+        await async_client.post("/api/v1/auth/password/reset-request", json={"email": email})
+        for email in (user.email, "corp.local")
+    ]
+    assert [a.status_code for a in answers] == [200, 422], answers[0].text
+    assert minted == [str(user.id)]

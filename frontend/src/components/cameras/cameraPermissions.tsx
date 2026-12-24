@@ -26,3 +26,11 @@ export function useCameraControlPermissions() {
   const liveBlocked = useUIStore((s) => s.readOnlyMode);
   return { canPtz, canManagePtz, liveBlocked };
 }
+
+/**
+ * Whether the account may hold footage as evidence, download it and release it: the server asks for the role site
+ * admin next to cameras.manage. The download is a plain link, so without the right it would open the refusal as a page.
+ */
+export function useMayKeepEvidence(): boolean {
+  return useAuthStore((s) => !s.user || ((s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin') && s.hasPermission('cameras.manage')));
+}

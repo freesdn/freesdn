@@ -8,10 +8,10 @@ Each scenario drives ``GatewayMikrotikFirewallService.build_applier`` (what
 
 ``filter``: two disabled filter rules created; one edited as the page sends an edit (only
 the changed fields, marked as such), while an unmarked edit and an edit that empties the
-chain are refused before the router is contacted; emptied matches unset on the router
-(ports before the protocol; any protocol while a port stays is refused, nothing
-written); the rule switched on and off; the two swapped by a reorder (an order that
-leaves a rule out is refused, nothing moved); a rule that is not on the router refused;
+chain are refused before the router is contacted; emptied matches cleared on the router
+(in the edit's one PATCH; any protocol while a port stays is refused, nothing written);
+the rule switched on and off; the two swapped by a reorder (an order that leaves a rule
+out is refused, nothing moved); a rule that is not on the router refused;
 both deleted. ``nat``: a disabled destination NAT rule created, edited, its ``to-ports``
 cleared (emptying ``to-addresses`` too is refused: a dst-nat needs a target) and
 deleted (the router's own masquerade rule is never touched). ``gateway_clears``: the
@@ -111,14 +111,14 @@ async def filter_scenario(client: Any, apply: Apply) -> None:
     # chain (RouterOS requires it) are refused before the router is contacted.
     assert await _refused(apply, "filter_rule", "update", {"action": "drop"}, target=a) == 409
     assert await _refused(apply, "filter_rule", "update", _edit(chain=""), target=a) == 400
-    # Emptied matches are unset on the router (a PATCH cannot empty one). A rule RouterOS
-    # would refuse (any protocol while a port stays) writes nothing.
+    # Emptied matches are cleared on the router. A rule RouterOS would refuse (any protocol
+    # while a port stays) writes nothing.
     await apply("filter_rule", "update", _edit(protocol="tcp", **{"dst-port": "9"}), target=a)
     row = await client.get_firewall_filter_rule(a)
     assert (row["protocol"], row["dst-port"]) == ("tcp", "9")
     assert await _refused(apply, "filter_rule", "update", _edit(protocol=""), target=a) == 400
     assert (await client.get_firewall_filter_rule(a))["protocol"] == "tcp"
-    # The port goes before the move to a protocol without ports.
+    # The port goes with the move to a protocol without ports, in one request (E753).
     await apply("filter_rule", "update", _edit(protocol="icmp", **{"dst-port": ""}), target=a)
     row = await client.get_firewall_filter_rule(a)
     assert (row["protocol"], "dst-port" in row) == ("icmp", False)

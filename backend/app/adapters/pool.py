@@ -312,7 +312,13 @@ class AdapterConnectionPool:
         # Passing kwargs here would TypeError on every adapter — verified
         # via integration test against real MikroTik CHR 7.21.3.
         if hasattr(adapter, "connect"):
-            connected = await adapter.connect()
+            try:
+                connected = await adapter.connect()
+            except BaseException:
+                # Nobody is handed this adapter, so nobody else can close it (E717).
+                with suppress(Exception):
+                    await adapter.disconnect()
+                raise
             if connected is False:
                 # A login that did not take is not pooled: it was handed out as a
                 # healthy session, and the next request logged in again on it.

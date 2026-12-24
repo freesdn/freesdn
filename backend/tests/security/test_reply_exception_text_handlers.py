@@ -10,6 +10,9 @@ the confirm dialog shows.
 
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -20,6 +23,7 @@ from app.adapters.exceptions import (
 )
 from app.core.middleware import setup_exception_handlers
 from app.core.url_secrets import REPLY_TEXT_HIDDEN
+from app.services.adapter_preflight_common import confirmation_required
 
 _LOGIN_URL = "https://root:hunter2@10.0.0.5:8006/api2/json"
 _CONFIRM = (
@@ -65,3 +69,25 @@ async def test_the_confirmation_text_is_kept() -> None:
 
     assert status == 409
     assert message == _CONFIRM
+
+
+async def _question(error: Exception) -> dict[str, Any]:
+    transport = ASGITransport(app=_app(error), raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        reply = (await client.get("/boom")).json()["error"]
+    assert (reply["code"], reply["type"]) == (409, "confirmation_required")
+    return reply
+
+
+@pytest.mark.parametrize("ask", [confirmation_required, AdapterConfirmationRequiredError])
+@pytest.mark.parametrize("name", ["confirmed", "confirm_cut_off", "confirm_public_host"])
+async def test_a_question_names_the_parameter_that_answers_it(ask: Any, name: str) -> None:
+    """E1001: a service's question and an adapter's are answered alike."""
+    assert (await _question(ask(_CONFIRM, confirm_with=name)))["confirm_with"] == name
+
+
+@pytest.mark.parametrize("ask", [confirmation_required, AdapterConfirmationRequiredError])
+async def test_a_question_without_a_parameter_names_none(ask: Any) -> None:
+    """E1001: where no single parameter answers (an agent task's own data does), the field
+    is left out: with a wrong name the page would send an answer nobody reads."""
+    assert "confirm_with" not in await _question(ask(_CONFIRM))

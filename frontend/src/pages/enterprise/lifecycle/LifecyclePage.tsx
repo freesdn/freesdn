@@ -9,6 +9,7 @@
 
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { humanizeValue } from '@/lib/statusText';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -54,7 +55,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { TypeBadge } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { cn } from '@/lib/utils';
@@ -156,7 +157,7 @@ export default function LifecyclePage() {
   // The server's own rule for a transition (enterprise.py).
   const mayWrite = useMayWrite('device:write');
 
-  const { data: deviceList, isLoading, isError, refetch } = useQuery({
+  const { data: deviceList, isLoading, error: failure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['devices', 'list', 'lifecycle', { siteId: selectedSiteId }],
     // The site in the header, and the largest page the API gives. An organization with
     // more devices is told so (``total``): the counts and the search cover the ones read.
@@ -341,15 +342,20 @@ export default function LifecyclePage() {
     },
     {
       id: 'details', header: t('LifecyclePage.historyColumns.details'),
-      cell: (r) => r.details ? <span className="text-xs text-muted-foreground">{JSON.stringify(r.details).slice(0, 60)}</span> : <span className="text-muted-foreground">-</span>,
+      cell: (r) => r.details ? (
+        // The reason of a failed adoption is in here: it was cut at 60 characters of JSON.
+        <span className="block max-w-md whitespace-normal break-words text-xs text-muted-foreground">
+          {Object.entries(r.details).map(([key, value]) => `${humanizeValue(key)}: ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`).join(' · ')}
+        </span>
+      ) : <span className="text-muted-foreground">-</span>,
     },
   ];
 
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader icon={Workflow} title={t('LifecyclePage.title')} description={t('LifecyclePage.description')} />
-        <ErrorState message={t('LifecyclePage.loadError')} onRetry={() => refetch()} />
+        <ErrorState error={failure} message={t('LifecyclePage.loadError')} onRetry={() => refetch()} />
       </div>
     );
   }
@@ -363,6 +369,7 @@ export default function LifecyclePage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayWrite} />
 
@@ -423,7 +430,7 @@ export default function LifecyclePage() {
           className="w-full sm:w-auto"
         />
         <Select value={filterState} onValueChange={setFilterState}>
-          <SelectTrigger aria-label={t('common:filterLabels.state')} className="w-full sm:w-[180px]"><SelectValue placeholder={t('LifecyclePage.allStates')} /></SelectTrigger>
+          <SelectTrigger aria-label={t('common:filterLabels.state')} className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[280px]"><SelectValue placeholder={t('LifecyclePage.allStates')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('LifecyclePage.allStates')}</SelectItem>
             {LIFECYCLE_STATES.map(s => <SelectItem key={s} value={s}>{STATE_LABEL[s]}</SelectItem>)}

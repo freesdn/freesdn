@@ -53,12 +53,26 @@ it.each(kinds)('reports %s failure and retries without private diagnostics', asy
   expect(await within(panel(kind)).findByText(marker(kind))).toBeInTheDocument();
   expect(state[kind]).toHaveBeenCalledTimes(2);
 });
-it.each(kinds)('hides stale %s data during refresh and after failure', async kind => {
+// The version is read once, so another read of it was asked for; the health card has a timer of its own.
+it('keeps the last health answer while a timed refresh runs, and takes it away when that fails', async () => {
+  const view = await show('health');
+  let reject!: (error: Error) => void;
+  state.health.mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }));
+  let pending!: Promise<void>;
+  await act(async () => { pending = view.queryClient.refetchQueries({ queryKey: ['gateways', ID, 'health'], exact: true }); });
+  await waitFor(() => expect(state.health).toHaveBeenCalledTimes(2));
+  expect(within(panel('health')).getByText(marker('health'))).toBeInTheDocument();
+  expect(within(panel('health')).queryByText(/Loading gateway status/)).not.toBeInTheDocument();
+  await act(async () => { reject(new Error('owned-private-health-error')); await pending; });
+  expect(await within(panel('health')).findByText(/Gateway status is unavailable/)).toBeInTheDocument();
+  expect(within(panel('health')).queryByText(marker('health'))).not.toBeInTheDocument();
+});
+it.each(kinds)('hides the last %s answer after a change until the new one is there, and after a failure', async kind => {
   const view = await show(kind);
   let reject!: (error: Error) => void;
   state[kind].mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }));
   let pending!: Promise<void>;
-  await act(async () => { pending = view.queryClient.refetchQueries({ queryKey: ['gateways', ID, kind], exact: true }); });
+  await act(async () => { pending = view.queryClient.invalidateQueries({ queryKey: ['gateways', ID, kind], exact: true }); });
   expect(await within(panel(kind)).findByText(/Loading gateway status/)).toBeInTheDocument();
   expect(within(panel(kind)).queryByText(marker(kind))).not.toBeInTheDocument();
   // The version card used to show "-" here although a version was stored. It

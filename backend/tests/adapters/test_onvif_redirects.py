@@ -12,6 +12,9 @@ answers, so requests' own follow logic runs.
 
 from __future__ import annotations
 
+import contextlib
+import socket
+import threading
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -21,6 +24,7 @@ import requests
 from app.adapters.onvif.adapter import (
     ONVIFAdapter,
     OnvifRedirectRefused,
+    _name_refusal,
     same_origin_soap_session,
 )
 
@@ -220,3 +224,56 @@ def test_the_sessions_own_login_is_kept(own: tuple[str, str]) -> None:
     session.post("http://login:x@192.0.2.31/onvif/Events", data=b"<soap/>")
 
     assert canned.logins == [requests.auth._basic_auth_str(*own)]
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_a_second_answer_of_the_name_server_is_checked_as_well(
+    scheme: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name is looked up for the check and once more by requests. A name server that
+    alternates its answers got the call, login included, to FreeSDN's own host (E909)."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(5)
+    port = listener.getsockname()[1]
+    received: list[bytes] = []
+
+    def answer() -> None:
+        with contextlib.suppress(OSError):
+            peer, _ = listener.accept()
+            peer.settimeout(5)
+            received.append(peer.recv(4096))
+            peer.close()
+
+    listening = threading.Thread(target=answer, daemon=True)
+    listening.start()
+    answers = iter(["192.0.2.30"])
+    looked_up: list[str] = []
+
+    def lookup(host: Any, asked_port: Any, *_a: Any, **_k: Any) -> list[Any]:
+        looked_up.append(next(answers, "127.0.0.1"))
+        address = (looked_up[-1], int(asked_port or 0))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", address)]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    session = same_origin_soap_session("camera.example")
+    try:
+        with pytest.raises(requests.ConnectionError) as refused:
+            session.post(f"{scheme}://camera.example:{port}/onvif", data="login", timeout=5)
+    finally:
+        listening.join(5)
+        listener.close()
+        session.close()
+    assert looked_up == ["192.0.2.30", "127.0.0.1"]
+    assert received == [b""]
+    assert _name_refusal(refused.value) == (
+        "The camera's name leads to an address FreeSDN does not connect to."
+    )
+
+
+def test_a_proxy_on_this_host_is_still_used() -> None:
+    session = same_origin_soap_session("192.0.2.30")
+    direct = session.get_adapter("http://192.0.2.30/")
+    proxied = direct.proxy_manager_for("http://127.0.0.1:3128")
+    own = direct.poolmanager.connection_from_url("http://192.0.2.30/").ConnectionCls
+    assert proxied.connection_from_url("http://192.0.2.30/").ConnectionCls is not own
+    session.close()

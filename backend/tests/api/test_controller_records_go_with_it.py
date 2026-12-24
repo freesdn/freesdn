@@ -105,6 +105,97 @@ async def test_a_device_nobody_said_a_word_about_is_not_up_to_date(db_session, w
     assert shown == {"node": None, "current": False, "behind": True}
 
 
+async def test_an_uptime_is_a_number_of_seconds(db_session, world) -> None:
+    """E867: TrueNAS and Omada also give theirs as a text, and the controller's page counts
+    days and hours out of it."""
+    w = world
+    for name, seconds, known in [
+        ("nas", None, {"uptime": "15 days, 9:39:29.418413", "uptime_seconds": 1330769.418}),
+        ("switch", 7200, {"uptime": "0days 2h 0m 0s"}),
+        ("node", None, {"uptime": 60}),
+        ("silent", None, {}),
+    ]:
+        db_session.add(
+            Device(
+                name=name,
+                site_id=w.site.id,
+                controller_id=w.kept.id,
+                device_type="switch",
+                uptime_seconds=seconds,
+                device_metadata=known,
+            )
+        )
+    w.kept.config = {"runtime_status": {"uptime": "1w2d3h4m5s", "cpu_util": 5}}
+    w.gone.config = {"runtime_status": {"uptime": 300}}
+    await db_session.commit()
+
+    meta = await controllers.get_controller_metadata(w.kept.id, w.user, db_session)
+    assert {d["name"]: d["uptime"] for d in meta["devices"]} == {
+        "nas": 1330769,
+        "switch": 7200,
+        "node": 60,
+        "silent": None,
+    }
+    assert meta["runtime_status"] == {"cpu_util": 5}
+    meta = await controllers.get_controller_metadata(w.gone.id, w.user, db_session)
+    assert meta["runtime_status"] == {"uptime": 300}
+
+
+async def _metadata(db_session, w, *metadata: dict) -> dict:
+    for n, known in enumerate(metadata):
+        db_session.add(
+            Device(
+                name=f"d{n}",
+                site_id=w.site.id,
+                controller_id=w.kept.id,
+                device_type="switch",
+                device_metadata=known,
+            )
+        )
+    await db_session.commit()
+    return await controllers.get_controller_metadata(w.kept.id, w.user, db_session)
+
+
+@pytest.mark.parametrize(
+    ("switches", "poe"),
+    [
+        ([{}], (None, None, None, 0)),
+        ([{"poe_budget_watts": 240}], (240.0, None, None, 1)),
+        ([{"poe_budget_watts": 240, "poe_consumed_watts": 0}], (240.0, 0.0, 240.0, 1)),
+        (
+            [{"poe_budget_watts": 240, "poe_consumed_watts": 40}, {"poe_budget_watts": 60}],
+            (300.0, None, None, 2),
+        ),
+    ],
+    ids=["no budget", "budget alone", "nothing draws", "one of two"],
+)
+async def test_poe_that_no_switch_told_is_not_zero_watts(db_session, world, switches, poe) -> None:
+    """E861: a budget of 0 W, and all of it left, for switches that said nothing of it."""
+    told = (await _metadata(db_session, world, *switches))["poe_budget"]
+
+    names = ("total_budget_watts", "total_consumed_watts", "total_remaining_watts")
+    assert (*(told[name] for name in names), told["switches_with_poe"]) == poe
+
+
+async def test_clients_that_nothing_counts_are_not_none(db_session, world) -> None:
+    """E861: a controller whose clients FreeSDN does not read had "0 clients"."""
+    w = world
+    assert (await _metadata(db_session, w, {}))["client_count"] is None
+    assert (await _metadata(db_session, w, {"client_count": 0}))["client_count"] == 0
+    assert (await _metadata(db_session, w, {"client_count": 3}))["client_count"] == 3
+
+
+async def test_clients_that_are_all_away_are_no_clients(db_session, world) -> None:
+    """E861, kept as it was: they were read, and none is connected."""
+    w = world
+    await _metadata(db_session, w, {})
+    device = (await db_session.execute(select(Device).where(Device.name == "d0"))).scalar_one()
+    db_session.add(
+        DeviceClient(device_id=device.id, mac_address="02:00:00:00:00:44", is_online=False)
+    )
+    assert (await _metadata(db_session, w))["client_count"] == 0
+
+
 async def _live(db_session, model) -> list:
     rows = await db_session.execute(select(model.controller_id).where(model.deleted_at.is_(None)))
     return list(rows.scalars())

@@ -28,10 +28,11 @@ import '@xyflow/react/dist/style.css';
 import { useQuery } from '@tanstack/react-query';
 import type { SiteToSiteTunnel, Site } from '@/lib/api/types';
 import { everySite, everyTunnel } from '@/lib/api/everyRow';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Network, AlertTriangle } from 'lucide-react';
+import { Network, } from 'lucide-react';
 import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
 import { humanizeValue } from '@/lib/statusText';
 import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
@@ -231,11 +232,7 @@ function VPNTopologyInner() {
   const { t } = useTranslation('vpn');
 
   // Fetch tunnels
-  const {
-    data: tunnelsData,
-    isLoading: tunnelsLoading,
-    isError: tunnelsError,
-  } = useQuery({
+  const tunnelsRead = useQuery({
     queryKey: ['vpn', 'tunnels', { limit: 200 }],
     queryFn: everyTunnel,
     refetchInterval: 30_000,
@@ -243,14 +240,12 @@ function VPNTopologyInner() {
   });
 
   // Fetch sites
-  const {
-    data: sitesData,
-    isLoading: sitesLoading,
-    isError: sitesError,
-  } = useQuery({
+  const sitesRead = useQuery({
     queryKey: ['sites', { page_size: 500 }],
     queryFn: everySite,
   });
+  const tunnelsData = tunnelsRead.data;
+  const sitesData = sitesRead.data;
 
   const tunnels = useMemo(() => tunnelsData?.tunnels ?? [], [tunnelsData]);
   const sites = useMemo(() => sitesData?.items ?? [], [sitesData]);
@@ -283,8 +278,10 @@ function VPNTopologyInner() {
     }
   }, [initialNodes, initialEdges, setNodes, setEdges]);
 
-  const isLoading = tunnelsLoading || sitesLoading;
-  const isError = tunnelsError || sitesError;
+  const isLoading = tunnelsRead.isLoading || sitesRead.isLoading;
+  const reads = [tunnelsRead, sitesRead];
+  // The read that leaves nothing to draw first; else one whose refresh failed.
+  const failed = reads.find((r) => r.isError && !r.data) ?? reads.find((r) => r.isError);
 
   // MiniMap color callback
   const minimapNodeColor = useCallback(
@@ -309,35 +306,25 @@ function VPNTopologyInner() {
 
   // ── Error state ──────────────────────────────────────────────────────────
 
-  if (isError) {
-    return (
-      <Card className="border-destructive">
-        <CardContent noOffset className="flex items-center gap-3 p-6">
-          <AlertTriangle className="h-5 w-5 text-destructive shrink-0" />
-          <div>
-            <p className="text-sm font-medium">{t('VPNTopologyTab.error.title')}</p>
-            <p className="text-xs text-muted-foreground mt-1">
-              {t('VPNTopologyTab.error.description')}
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-    );
-  }
+  const problem = failed && <ReadProblem read={failed} message={t('VPNTopologyTab.error.title')} />;
+  if (failed && !failed.data) return problem;
 
   // ── Empty state ──────────────────────────────────────────────────────────
 
   if (tunnels.length === 0) {
     return (
-      <Card className="p-12">
-        <div className="flex flex-col items-center justify-center text-center">
-          <Network className="h-12 w-12 text-muted-foreground/50 mb-4" />
-          <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNTopologyTab.empty.title')}</h3>
-          <p className="text-muted-foreground max-w-md">
-            {t('VPNTopologyTab.empty.description')}
-          </p>
-        </div>
-      </Card>
+      <div className="space-y-4">
+        {problem}
+        <Card className="p-12">
+          <div className="flex flex-col items-center justify-center text-center">
+            <Network className="h-12 w-12 text-muted-foreground/50 mb-4" />
+            <h3 className="text-lg font-medium text-foreground mb-2">{t('VPNTopologyTab.empty.title')}</h3>
+            <p className="text-muted-foreground max-w-md">
+              {t('VPNTopologyTab.empty.description')}
+            </p>
+          </div>
+        </Card>
+      </div>
     );
   }
 
@@ -352,6 +339,7 @@ function VPNTopologyInner() {
 
   return (
     <div className="space-y-4">
+      {problem}
       {/* Summary badges */}
       <div className="flex items-center gap-3 flex-wrap">
         <span className="text-sm font-medium text-muted-foreground">
@@ -401,7 +389,7 @@ function VPNTopologyInner() {
               nodeStrokeWidth={2}
               zoomable
               pannable
-              className="!bg-muted/50 !border-border"
+              className="!bg-muted/50 !border-border max-sm:hidden"
             />
           </ReactFlow>
         </div>

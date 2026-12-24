@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.models.core import Organization, Site
 from app.models.devices import Device
@@ -258,3 +258,62 @@ async def test_the_status_row_moves_with_its_device(db_session, no_module_sync):
     await svc.check_updates(db_session, site_id=new_site.id, organization_id=org.id)
 
     assert (await _status(db_session, device)).site_id == new_site.id
+
+
+async def test_each_device_is_on_one_page_after_a_check(db_session, no_module_sync) -> None:
+    """E1108: a check writes every row at one time, and that time was the only order: the
+    pages of the list showed a device twice and left another out."""
+    org, site = await _site(db_session)
+    names = [f"sw-{n}" for n in range(9)]
+    for name in reversed(names):
+        db_session.add(_device(site, name, "TP-Link", "SG3428", "1.0"))
+        await db_session.flush()
+    await svc.check_updates(db_session, site_id=site.id, organization_id=org.id)
+    await db_session.execute(
+        update(DeviceFirmwareStatus)
+        .where(DeviceFirmwareStatus.site_id == site.id)
+        .values(updated_at=datetime.now(UTC))
+    )
+
+    pages = [
+        await svc.list_device_status(
+            db_session, site_id=site.id, organization_id=org.id, page=page, page_size=4
+        )
+        for page in (1, 2, 3)
+    ]
+
+    assert [row.device_name for page in pages for row in page["items"]] == names
+
+
+async def test_the_minimum_version_is_compared_as_a_version(db_session) -> None:
+    """E1111: as texts, 7.9 was newer than 7.16 and got no warning, and 7.16 was older than
+    7.9 and got one."""
+    org, site = await _site(db_session)
+    devices = {
+        version: _device(site, version or "none", "MikroTik", "CHR", version)
+        for version in ("7.9", "7.16", "7.16.1 (stable)", "7.20", "", "unknown")
+    }
+    images = {
+        minimum: FirmwareImage(
+            vendor="MikroTik",
+            model="CHR",
+            version=f"8.{n}",
+            min_version=minimum,
+            organization_id=org.id,
+        )
+        for n, minimum in enumerate(("7.16", "7.9", None))
+    }
+    db_session.add_all([*devices.values(), *images.values()])
+    await db_session.flush()
+
+    async def warned(minimum: str | None) -> set[str]:
+        ids = {str(device.id): version for version, device in devices.items()}
+        answer = await svc.check_compatibility(
+            db_session, images[minimum].id, [device.id for device in devices.values()], org.id
+        )
+        assert set(answer["compatible"]) == set(ids)
+        return {ids[warning["device_id"]] for warning in answer["warnings"]}
+
+    assert await warned("7.16") == {"7.9"}
+    assert await warned("7.9") == set()
+    assert await warned(None) == set()

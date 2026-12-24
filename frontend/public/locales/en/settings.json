@@ -336,11 +336,10 @@
       "openProviderDocs": "Open the {{name}} key page in a new tab"
     },
     "errors": {
+      "loadProviders": "Failed to load the AI provider settings",
       "saveFailed": "Failed to save configuration",
       "governanceUpdateFailed": "Failed to update governance settings",
-      "governanceLoadFailed": "Failed to load governance data",
-      "loadProvidersPrefix": "Failed to load AI provider settings. You may need the",
-      "loadProvidersSuffix": "permission."
+      "governanceLoadFailed": "Failed to load governance data"
     },
     "policy": {
       "disabled": {
@@ -357,6 +356,7 @@
       }
     },
     "governance": {
+      "noBudget": "The budget is 0, so no AI call is made.",
       "title": "LLM governance",
       "description": "Control which LLM providers are allowed and set token budgets",
       "noProviderHint": "Configure at least one AI provider above before setting governance policy.",
@@ -366,6 +366,7 @@
       "usageSummary": "{{percent}}% used · {{remaining}} tokens remaining"
     },
     "callLog": {
+      "loadError": "The call log could not be loaded.",
       "title": "Recent LLM calls",
       "description": "Privacy-preserving audit log · field names only, no content",
       "columns": {
@@ -852,6 +853,8 @@
       "dependencies_other": "{{count}} deps"
     },
     "row": {
+      "reinstall": "Install v{{version}} again",
+      "enableToUpdate": "Enable the plugin first, then update it.",
       "selectAria": "Select {{name}}",
       "by": "By",
       "homepage": "Homepage",
@@ -859,9 +862,10 @@
       "updateTo": "Update {{from}} to {{to}}"
     },
     "status": {
-      "installed": "installed",
-      "disabled": "disabled",
-      "error": "error"
+      "upgrading": "Updating",
+      "installed": "Installed",
+      "disabled": "Disabled",
+      "error": "Error"
     },
     "stats": {
       "total": {
@@ -907,6 +911,9 @@
       "updateFailed": "Could not update the plugin"
     },
     "schedules": {
+      "pausedCoordination": "Paused: Valkey does not answer, so FreeSDN cannot make sure that only one process runs it.",
+      "pausedSettings": "Paused: FreeSDN could not read whether this schedule is switched on.",
+      "paused": "Paused: {{reason}}",
       "title": "Schedules",
       "everyHours": "every {{count}}h",
       "everyMinutes": "every {{count}} min",
@@ -920,6 +927,7 @@
       "toggleAria": "Enable or disable the {{name}} schedule"
     },
     "supervision": {
+      "lastError": "Last error:",
       "title": "Supervision",
       "reset": "Lift quarantine",
       "calls_one": "{{count}} call",
@@ -1040,14 +1048,16 @@
       "userFilterInvalid": "The filter needs {username}, with single braces, where the sign-in name goes."
     },
     "provisioning": {
+      "siteAdminHint": "Manages devices and controllers of the sites granted to them, or of every site if none is granted.",
       "legend": "User provisioning",
       "autoCreate": "Auto-create users on first SSO login (JIT provisioning)",
       "defaultRole": "Default role"
     },
     "roles": {
+      "org_admin": "Org admin",
+      "site_admin": "Site admin",
       "viewer": "Viewer",
-      "operator": "Operator",
-      "admin": "Admin"
+      "operator": "Operator"
     },
     "test": {
       "ok": "OK",

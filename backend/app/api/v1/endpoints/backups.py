@@ -78,6 +78,7 @@ from app.services.backup import (
     BackupRecoveryError,
     BackupService,
     StorageLocationInUse,
+    StorageLoginWouldMove,
     backup_failure_detail,
     require_storage_location,
 )
@@ -238,6 +239,8 @@ async def update_storage_location(
         loc = await BackupService(session).update_storage_location(
             location_id, **data.model_dump(exclude_unset=True)
         )
+    except (StorageLocationInUse, StorageLoginWouldMove) as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=reply_text(exc)) from None
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(exc)) from None
     if not loc:

@@ -37,6 +37,10 @@ _ERROR = "Fresh identity confirmation failed; start a new confirmation"
 _HEX = re.compile(r"[a-f0-9]{64}\Z")
 _START_TLS = "1.3.6.1.4.1.1466.20037"
 _RESPONSE_BYTES = 16_384
+# Active Directory writes every length in four bytes, leading zeros and all: 30 84 00 00
+# 00 10 for a bind answer of 16 bytes. Two were taken at most, so nobody whose directory
+# it is could confirm (E953). The size itself stays bounded by the line above.
+_LENGTH_BYTES = 4
 _OPERATION_SECONDS = 20
 _CLOSE_SECONDS = 2
 _ADMISSION = anyio.CapacityLimiter(2)
@@ -154,7 +158,7 @@ def _header(data: bytes, offset: int) -> tuple[int, int, int]:
     offset += 2
     if size & 0x80:
         count = size & 0x7F
-        if not 1 <= count <= 2 or offset + count > len(data):
+        if not 1 <= count <= _LENGTH_BYTES or offset + count > len(data):
             raise _refuse()
         size = int.from_bytes(data[offset : offset + count])
         offset += count
@@ -169,7 +173,7 @@ async def _response(reader: asyncio.StreamReader, message_id: int, operation: st
         raise _refuse()
     if prefix[1] & 0x80:
         count = prefix[1] & 0x7F
-        if not 1 <= count <= 2:
+        if not 1 <= count <= _LENGTH_BYTES:
             raise _refuse()
         prefix += await reader.readexactly(count)
     _, _, size = _header(prefix, 0)

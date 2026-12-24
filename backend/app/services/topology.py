@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.core import Site
@@ -26,6 +26,10 @@ from app.models.topology import TopologyLayout
 from app.modules.network.models import TopologyLink
 
 logger = logging.getLogger("freesdn.enterprise.topology")
+
+
+# The devices that links run between: a map that has to leave some out keeps these.
+_NETWORK_TYPES = ("gateway", "router", "firewall", "switch", "access_point")
 
 
 class TopologyService:
@@ -71,10 +75,16 @@ class TopologyService:
         # site-limited callers see only granted-site devices.
         if accessible_site_ids is not None:
             devices_stmt = devices_stmt.where(Device.site_id.in_(accessible_site_ids))
-        devices_stmt = devices_stmt.limit(self.MAX_TOPOLOGY_NODES)
+        # What the network is made of first, then always the same ones: without an order any
+        # 500 came back, phones without their switch, and others at the next refresh (E893).
+        devices_stmt = devices_stmt.order_by(
+            case((Device.device_type.in_(_NETWORK_TYPES), 0), else_=1), Device.id
+        ).limit(self.MAX_TOPOLOGY_NODES + 1)
 
         devices_result = await self.db.execute(devices_stmt)
         devices = list(devices_result.scalars().all())
+        truncated = len(devices) > self.MAX_TOPOLOGY_NODES
+        devices = devices[: self.MAX_TOPOLOGY_NODES]
         device_ids = {d.id for d in devices}
 
         # Resolve site names for the loaded devices in a single query (no N+1).
@@ -196,8 +206,6 @@ class TopologyService:
         # 8. Auto-layout nodes that don't have saved positions
         if not positions:
             await self._auto_layout(nodes, edges)
-
-        truncated = len(devices) >= self.MAX_TOPOLOGY_NODES
 
         return {
             "nodes": nodes,

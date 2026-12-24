@@ -5,7 +5,7 @@
  * channels, a provider nobody has verified yet is not failing, and "Add provider" is there once and works.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router-dom';
 
@@ -16,7 +16,7 @@ import { renderWithProviders } from '@/test-utils';
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
-  return { ...actual, notificationApi: { ...actual.notificationApi, getProviders: vi.fn(), getProviderTypes: vi.fn() } };
+  return { ...actual, notificationApi: { ...actual.notificationApi, getProviders: vi.fn(), getProviderTypes: vi.fn(), updateProvider: vi.fn() } };
 });
 
 const provider = (over: Record<string, unknown>) => ({
@@ -65,6 +65,35 @@ describe('a provider list that could not be read', () => {
   });
 });
 
+describe('the WhatsApp channel', () => {
+  // The server has the channel (Twilio) and no alert rule can name it. The page printed "Whatsapp", the id with a
+  // capital letter, and let the provider be set up without a word that alerts never use it.
+  beforeEach(() => {
+    vi.mocked(notificationApi.getProviders).mockResolvedValue({ data: [provider({ name: 'On call', provider_type: 'twilio_whatsapp', channel: 'whatsapp' })] } as never);
+    vi.mocked(notificationApi.getProviderTypes).mockResolvedValue({
+      data: [{ type: 'smtp', name: 'SMTP server', channel: 'email', config_schema: {} }, { type: 'twilio_whatsapp', name: 'Twilio WhatsApp', channel: 'whatsapp', config_schema: {} }],
+    } as never);
+  });
+
+  it('is written as the service writes it', async () => {
+    renderTab('providers');
+    expect((await screen.findAllByText('WhatsApp')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Whatsapp')).not.toBeInTheDocument();
+  });
+
+  it.each([[/Twilio WhatsApp/, true], [/SMTP/, false]])('the form of %s says that alert rules cannot use it: %s', async (type, said) => {
+    const user = renderTab('providers');
+    await screen.findByText('On call');
+    await user.click(screen.getByRole('button', { name: 'Add provider' }));
+    const form = await screen.findByRole('dialog');
+    await user.click(await within(form).findByRole('button', { name: type }));
+    const next = within(form).queryByRole('button', { name: /^(Next|Continue)$/ });
+    if (next) await user.click(next);
+    await within(form).findByText('Provider type');
+    expect(!!within(form).queryByText(/Alert rules cannot send to WhatsApp yet/)).toBe(said);
+  });
+});
+
 describe('channel readiness', () => {
   it('is "Unverified" for a channel nobody has checked yet', async () => {
     renderTab('health');
@@ -96,6 +125,55 @@ describe('"Add provider"', () => {
   it('leads to the providers from the other tabs', async () => {
     renderTab('health');
     expect(await screen.findByRole('link', { name: 'Add provider' })).toHaveAttribute('href', '/notification-providers/providers');
+  });
+});
+
+describe('the fields of a provider type', { timeout: 20_000 }, () => {
+  it('are named by the page, and by the server when the page does not know the name', async () => {
+    vi.mocked(notificationApi.getProviderTypes).mockResolvedValue({
+      data: [{
+        type: 'smtp', name: 'SMTP server', channel: 'email',
+        config_schema: { from_email: { type: 'string', label: 'From Email (verified)', required: true }, account_sid: { type: 'string', label: 'Account SID', required: false } },
+      }],
+    } as never);
+    const user = renderTab('providers');
+    await screen.findByText('Ops mail');
+    await user.click(screen.getByRole('button', { name: 'Add provider' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /SMTP/ }));
+    expect(await within(dialog).findByLabelText(/^From email \(verified\)/)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Account SID')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /Add|Create|Save/ }));
+    expect(await within(dialog).findByText(/^From email \(verified\) is required/)).toBeInTheDocument();
+  });
+});
+
+describe('the send limits', { timeout: 20_000 }, () => {
+  it('says "No limit" for 0, which the server does not limit, and leaves out the one that is not set', async () => {
+    vi.mocked(notificationApi.getProviders).mockResolvedValue({
+      data: [provider({ rate_limit_per_hour: 0, rate_limit_per_day: 0 }), provider({ id: 'p-2', name: 'Text messages', rate_limit_per_hour: 20, rate_limit_per_day: 0 })],
+    } as never);
+    renderTab('providers');
+    expect((await screen.findByText('Ops mail')).closest('tr')).toHaveTextContent('No limit');
+    expect(screen.getByText('Text messages').closest('tr')).toHaveTextContent('20/h');
+    expect(screen.queryByText(/(^|\s)0\/[hd]/)).not.toBeInTheDocument();
+  });
+
+  it('keeps a limit when its field is emptied, instead of storing 0', async () => {
+    vi.mocked(notificationApi.updateProvider).mockResolvedValue({ data: provider({}) } as never);
+    const user = renderTab('providers');
+    const row = (await screen.findByText('Ops mail')).closest('tr') as HTMLElement;
+    const buttons = within(row).getAllByRole('button');
+    await user.click(buttons[buttons.length - 1]);
+    await user.click(await screen.findByRole('menuitem', { name: /Edit/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/0 means no limit/)).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText('Rate / hour'));
+    const name = within(dialog).getByDisplayValue('Ops mail');
+    await user.type(name, ' 2');
+    await user.click(within(dialog).getByRole('button', { name: /Save|Update/ }));
+    await waitFor(() => expect(notificationApi.updateProvider).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(notificationApi.updateProvider).mock.calls[0][1]).toMatchObject({ name: 'Ops mail 2', rate_limit_per_hour: 100, rate_limit_per_day: 1000 });
   });
 });
 

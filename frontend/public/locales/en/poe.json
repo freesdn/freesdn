@@ -12,6 +12,7 @@
       "partialLoad": "Some data failed to load. Results may be incomplete."
     },
     "capability": {
+      "notRead": "Could not check whether this device supports PoE control, so the controls stay off.",
       "title": "PoE control not available",
       "defaultReason": "This device does not support PoE control."
     },
@@ -73,6 +74,11 @@
       "allDevicesPlaceholder": "All devices",
       "allDevices": "All devices",
       "bulk": {
+        "confirmOff": {
+          "title": "Turn off PoE?",
+          "body": "The devices on these ports lose their power at once.",
+          "action": "Turn off"
+        },
         "enable": "Enable ({{count}})",
         "disable": "Disable ({{count}})",
         "cancel": "Cancel",
@@ -89,10 +95,10 @@
         "actions": "Actions"
       },
       "statuses": {
-        "delivering": "delivering",
-        "searching": "searching",
-        "fault": "fault",
-        "disabled": "disabled"
+        "delivering": "Delivering",
+        "searching": "Searching",
+        "fault": "Fault",
+        "disabled": "Disabled"
       },
       "tooltip": {
         "class": "Class: {{value}}",

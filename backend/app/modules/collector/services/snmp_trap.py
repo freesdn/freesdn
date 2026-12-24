@@ -47,6 +47,7 @@ _TAG_NULL = 0x05
 _TAG_OID = 0x06
 _TAG_SEQUENCE = 0x30
 _TAG_PDU_V1_TRAP = 0xA4
+_TAG_PDU_INFORM = 0xA6  # a v2c trap that asks for an answer: the same fields
 _TAG_PDU_V2_TRAP = 0xA7
 # SNMP application types (RFC 2578). Before 27.01 they fell through to hex, so a
 # real trap's sysUpTime read "009730" and its agent address "0afa000e" (lab CHR,
@@ -259,7 +260,7 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
                 trap_name = _GENERIC_TRAPS[generic]
             elif generic == 6:
                 trap_name = f"enterprise-specific {specific}"
-        elif pdu_tag == _TAG_PDU_V2_TRAP:
+        elif pdu_tag in (_TAG_PDU_V2_TRAP, _TAG_PDU_INFORM):
             # v2c PDU prefix: request-id INTEGER, error-status INTEGER,
             # error-index INTEGER (all to be skipped before the varbind
             # list).
@@ -287,7 +288,7 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
                 val, offset = _decode_value(data, offset)
                 varbinds[oid] = val
 
-        if pdu_tag == _TAG_PDU_V2_TRAP:
+        if pdu_tag in (_TAG_PDU_V2_TRAP, _TAG_PDU_INFORM):
             trap_oid = varbinds.get(_SNMP_TRAP_OID)
             if isinstance(trap_oid, str) and trap_oid:
                 trap_type = trap_oid
@@ -388,6 +389,10 @@ class SNMPTrapReceiver:
         # NOTE(C2): count rows dropped because source IP couldn't be
         # mapped to a known device → org.
         self._dropped_unknown_source: int = 0
+        # Rows dropped because devices of several sites have the source IP.
+        self._dropped_ambiguous_source: int = 0
+        # Rows dropped because the database did not say whose the source IP is.
+        self._dropped_lookup_failed: int = 0
 
     def admit(self, source_ip: str) -> bool:
         """Whether this datagram is worth spending a task on.
@@ -489,7 +494,12 @@ class SNMPTrapReceiver:
         if self._resolver is not None:
             resolved = await self._resolver.resolve(source_ip)
             if resolved is None:
-                self._dropped_unknown_source += 1
+                if source_ip in getattr(self._resolver, "ambiguous", ()):
+                    self._dropped_ambiguous_source += 1
+                elif source_ip in getattr(self._resolver, "unanswered", ()):
+                    self._dropped_lookup_failed += 1
+                else:
+                    self._dropped_unknown_source += 1
                 logger.info(
                     "collector.snmp_trap.dropped source_ip=%s reason=unknown_source",
                     source_ip,

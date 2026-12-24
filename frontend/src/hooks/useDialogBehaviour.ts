@@ -3,6 +3,7 @@
 import { useCallback, type DOMAttributes } from 'react';
 import { useKeepTypedInput } from './useKeepTypedInput';
 import { useReturnFocus } from './useReturnFocus';
+import { dropClicksWhileClosing } from '@/lib/closingClicks';
 
 type Prevented = { preventDefault: () => void; target?: EventTarget | null; defaultPrevented?: boolean };
 
@@ -38,7 +39,8 @@ interface Own<O extends Prevented, F extends Prevented> {
  * The shared behaviour of the app's dialog, sheet and alert dialog content: typed work survives a stray click
  * outside (`useKeepTypedInput`; not for alert dialogs, which never close on one), and focus returns to the row
  * menu's button when the dialog came from one (`useReturnFocus`). The content components outlive each opening, so
- * both take their state as the dialog opens. The caller's own handlers still run.
+ * both take their state as the dialog opens. The caller's own handlers still run. A click while it fades out does
+ * nothing (`dropClicksWhileClosing`).
  *
  * `focusField` (centred dialogs): opening puts focus in the first text field it shows. Radix focused the first
  * focusable element, which in 7 of 64 Add/New dialogs was Cancel, "Discover Device" beside the empty IP field, a
@@ -70,5 +72,6 @@ export function useDialogBehaviour<O extends Prevented, F extends Prevented>(
     ...(keepTyped ? keep.handlers : { onInputCapture, onInteractOutside }),
     onOpenAutoFocus: handleOpen,
     onCloseAutoFocus: focus.onCloseAutoFocus,
+    onClickCapture: dropClicksWhileClosing,
   };
 }

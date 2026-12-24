@@ -48,6 +48,7 @@ import {
 import { cn } from '@/lib/utils';
 import { typeAccent } from '@/components/ui/type-badge';
 import { useSiteStore } from '@/stores/siteStore';
+import { forgetGatewayLists } from '@/lib/api/deviceLists';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { GatewayAuthModePicker } from './GatewayAuthModePicker';
 import { InsecureTlsWarning } from './InsecureTlsWarning';
@@ -60,6 +61,8 @@ import {
 } from './gatewayCredentials';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { useSyncFloor } from '@/hooks/useSyncFloor';
+import { useTestResult } from '@/hooks/useTestResult';
+import { useLoginToHost } from '@/hooks/useLoginToHost';
 import { GATEWAY_SYNC_FLOOR, shortestIntervalText } from '@/lib/syncFloor';
 
 // ─── Types ─────────────────────────────────────────────────────────────
@@ -142,30 +145,33 @@ export default function AddGatewayPage() {
   const syncFloor = useSyncFloor('gateway');
 
   // Test result
-  const [testResult, setTestResult] = useState<GatewayTestResponse | null>(null);
+  const test = useTestResult<GatewayTestResponse>();
 
   // ─── Mutations ──────────────────────────────────────────────────────
 
+  // One yes to a public address counts for the test and for adding it.
+  const login = useLoginToHost();
   const testMutation = useMutation({
-    mutationFn: (data: GatewayTestRequest) => gatewayApi.testConnection(data),
-    onSuccess: (res) => {
-      setTestResult(res.data);
+    mutationFn: (data: GatewayTestRequest) => login.send(data.host, (confirmed) => gatewayApi.testConnection(data, confirmed)),
+    onSuccess: (res, data) => {
+      if (!res) return;
+      test.set(data, res.data);
       if (res.data.success) {
-        toast({ title: t('AddGatewayPage.toast.connectionSuccess.title'), description: t('AddGatewayPage.toast.connectionSuccess.description', { host: res.data.hostname || host }) });
+        toast({ title: t('AddGatewayPage.toast.connectionSuccess.title'), description: t('AddGatewayPage.toast.connectionSuccess.description', { host: res.data.hostname || data.host }) });
       }
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    onError: (err: any) => {
-      setTestResult({ success: false, message: getApiErrorMessage(err, t('AddGatewayPage.test.failedFallback')) });
+    onError: (err: any, data) => {
+      test.set(data, { success: false, message: getApiErrorMessage(err, t('AddGatewayPage.test.failedFallback')) });
     },
   });
 
   const createMutation = useMutation({
-    mutationFn: (data: GatewayConnectionCreate) => gatewayApi.create(data),
+    mutationFn: (data: GatewayConnectionCreate) => login.send(data.host, (confirmed) => gatewayApi.create(data, confirmed)),
     onSuccess: (res) => {
+      if (!res) return;
       queryClient.invalidateQueries({ queryKey: ['gateways'] });
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways-summary'] });
+      forgetGatewayLists(queryClient);
       toast({ title: t('AddGatewayPage.toast.gatewayAdded.title'), description: t('AddGatewayPage.toast.gatewayAdded.description', { name }) });
       navigate(`/firewall/gateways/${res.data.id}`);
     },
@@ -178,6 +184,14 @@ export default function AddGatewayPage() {
   // ─── Helpers ────────────────────────────────────────────────────────
 
   const credentialFields = { apiKey, apiSecret, username, password };
+  const connection: GatewayTestRequest | null = selectedVendor && {
+    vendor: selectedVendor.id,
+    host,
+    port,
+    verify_ssl: verifySsl,
+    ...gatewayCredentialPayload(authMode, credentialFields),
+  };
+  const testResult = test.of(connection);
   // Shown in the empty name box, and saved when it stays empty.
   const defaultName = `${selectedVendor?.name ?? ''} - ${testResult?.hostname || host}`;
   const stepIndex = STEPS.indexOf(step);
@@ -187,7 +201,7 @@ export default function AddGatewayPage() {
   }
   function goBack() {
     if (stepIndex > 0) {
-      setTestResult(null);
+      test.clear();
       setStep(STEPS[stepIndex - 1]);
     }
   }
@@ -200,16 +214,9 @@ export default function AddGatewayPage() {
   }
 
   function handleTest() {
-    if (!selectedVendor) return;
-    setTestResult(null);
-    const data: GatewayTestRequest = {
-      vendor: selectedVendor.id,
-      host,
-      port,
-      verify_ssl: verifySsl,
-      ...gatewayCredentialPayload(authMode, credentialFields),
-    };
-    testMutation.mutate(data);
+    if (!connection) return;
+    test.clear();
+    testMutation.mutate(connection);
   }
 
   function handleCreate() {

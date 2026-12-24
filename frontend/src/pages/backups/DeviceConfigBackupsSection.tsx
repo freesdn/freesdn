@@ -17,7 +17,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { CalendarClock, History, Loader2, Network, RefreshCw } from 'lucide-react';
-import { useSiteAllows } from '@/components/auth/writeAccess';
+import { siteAllows } from '@/lib/siteAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -33,7 +33,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DisabledReason } from '@/components/ui/disabled-reason';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, ReadProblem } from '@/components/ui/empty-state';
 import { getApiErrorMessage, parseApiError } from '@/lib/api';
 import {
   configBackupApi,
@@ -218,6 +218,7 @@ function HistoryDialog({ target, onClose }: { target: ConfigBackupTarget; onClos
           <DialogTitle>{t('DeviceConfigBackups.history.title', { name: target.display_name })}</DialogTitle>
           <DialogDescription>{t('DeviceConfigBackups.history.redactedNote')}</DialogDescription>
         </DialogHeader>
+        <ReadProblem read={versions} message={t('DeviceConfigBackups.history.loadError')} />
         <div className="grid gap-4 md:grid-cols-[12rem_1fr]">
           <ul className="space-y-1" aria-label={t('DeviceConfigBackups.history.versions')}>
             {(versions.data ?? []).map((version) => (
@@ -261,8 +262,9 @@ export function DeviceConfigBackupsSection() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const canManageRole = useAuthStore((s) => s.hasPermission('firewall.manage_rules'));
-  const canManage = useSiteAllows('write') && canManageRole;
-  const manageReason = canManage ? undefined : t('DeviceConfigBackups.permission.manage');
+  const siteAccess = useAuthStore((s) => s.user?.site_access);
+  // By the site of the row: a person may change the devices of one site and only see those of another.
+  const mayManage = (target: ConfigBackupTarget) => canManageRole && siteAllows(siteAccess, 'write', target.site_id);
   const [historyFor, setHistoryFor] = useState<ConfigBackupTarget | null>(null);
   const [scheduleFor, setScheduleFor] = useState<ConfigBackupTarget | null>(null);
   const targets = useQuery<ConfigBackupTarget[]>({
@@ -314,11 +316,14 @@ export function DeviceConfigBackupsSection() {
                   <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.versions')}</th>
                   <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.schedule')}</th>
                   <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.nextRun')}</th>
-                  <th className="py-2 font-medium" />
+                  <th className="py-2 font-medium" aria-label={t('common:actions')} />
                 </tr>
               </thead>
               <tbody>
-                {targets.data.map((target) => (
+                {targets.data.map((target) => {
+                  const canManage = mayManage(target);
+                  const manageReason = canManage ? undefined : t('DeviceConfigBackups.permission.manage');
+                  return (
                   <tr key={target.id} className="border-b border-border last:border-0">
                     <td className="py-2 pr-3 text-foreground">
                       {target.display_name}
@@ -393,7 +398,8 @@ export function DeviceConfigBackupsSection() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </TableScroller>

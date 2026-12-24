@@ -54,3 +54,11 @@ it('wraps the channel meta row instead of clipping its badges', async () => {
   expect(name?.className).toMatch(/\btruncate\b/);
   expect(name?.className).toMatch(/\bmin-w-0\b/);
 });
+
+it('keeps a channel in the table a row: it holds a checkbox and a menu', async () => {
+  renderWithProviders(<NVRDetailPage />, { initialPath: `/cameras/nvrs/${NVR_ID}/channels`, routePath: '/cameras/nvrs/:id/:tab' });
+  const row = (await screen.findByRole('checkbox', { name: /Loading dock north entrance/ })).closest('tr')!;
+  expect(row).not.toHaveAttribute('role');
+  expect(row).not.toHaveAttribute('aria-label');
+  expect(row).toHaveAttribute('tabindex', '0');
+});

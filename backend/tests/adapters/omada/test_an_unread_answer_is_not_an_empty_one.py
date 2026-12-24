@@ -30,6 +30,7 @@ from tests.adapters.omada.test_lan_writes_on_6_3 import _adapter
 from tests.adapters.omada.test_real_controller_semantics import (
     NETWORK_ROWS,
     SITE,
+    WIRED_ROW,
     WIRELESS_ROW,
     FakeOmadaController,
     _err,
@@ -173,25 +174,29 @@ async def test_an_access_points_client_has_its_band_and_its_signal(reads) -> Non
 #: what it still answers on a firmware that does not serve it.
 _DEVICE_READS = {
     "get_switch_acl_rules": [],
-    "get_switch_igmp_config": {},
-    "get_switch_mirror_config": {},
-    "get_switch_lag_groups": [],
     "get_ap_detail": {},
     "get_ap_lan_port": {},
     "get_ap_radios": [],
+    "get_ap_rf_scan": {},  # E1187
     "get_ap_ssid_overrides": [],
 }
+#: And those that say that this firmware does not serve them (E863). The sync removes a LAG
+#: that is not in the list (E1181).
+_SITE_READS = ("get_switch_stp_config", "get_static_routes")
+_SWITCH_READS = ("get_switch_igmp_config", "get_switch_mirror_config", "get_switch_lag_groups")
 
 
 async def test_a_failed_read_of_a_device_is_not_an_empty_answer(reads, monkeypatch) -> None:
     """E461: a switch whose rules could not be read had "no ACL rules", an access point
-    none of its clients, and a CPU and memory use of 0."""
+    none of its clients, and a CPU and memory use of 0. E856, E863: a switch had no clients,
+    no MAC table and its site no static routes."""
     adapter = await _adapter()
     monkeypatch.setattr(reads, "route", lambda _path, _params: _err(-1, "General error."))
 
     answered = []
-    for name in (*_DEVICE_READS, "get_ap_clients", "get_switch_stp_config"):
-        site_wide = name == "get_switch_stp_config"
+    more = ("get_ap_clients", "get_switch_clients", "get_switch_mac_table")
+    for name in (*_DEVICE_READS, *more, *_SWITCH_READS, *_SITE_READS):
+        site_wide = name in _SITE_READS
         try:
             await getattr(adapter, name)(*([] if site_wide else ["02:00:00:00:02:00"]))
         except OmadaApiError:
@@ -226,7 +231,207 @@ async def test_what_a_firmware_does_not_serve_is_still_empty(reads) -> None:
 
     for name, empty in _DEVICE_READS.items():
         assert await getattr(adapter, name)("02:00:00:00:02:00") == empty, name
-    assert await adapter.get_switch_stp_config() == {}
+
+
+@pytest.mark.parametrize("name", [*_SITE_READS, *_SWITCH_READS])
+async def test_a_setting_a_firmware_does_not_serve_is_not_an_empty_one(reads, name: str) -> None:
+    """E863: the page showed a card without a single value, or "no routes"."""
+    adapter = await _adapter()
+
+    with pytest.raises(NotImplementedError):
+        await getattr(adapter, name)(*([] if name in _SITE_READS else ["02:00:00:00:02:00"]))
+
+
+async def test_lags_without_a_list_are_not_no_lags(reads, monkeypatch) -> None:
+    """E1181: an answer without the list was read as "none", and the sync goes by that."""
+    adapter, switch = await _adapter(), "02:00:00:00:02:00"
+    monkeypatch.setattr(reads, "route", lambda _path, _params: _ok({"errorCode": 0}))
+    with pytest.raises(OmadaApiError, match="without the switch's list of LAGs"):
+        await adapter.get_switch_lag_groups(switch)
+
+    adapter = await _adapter()  # without what the first one keeps
+    monkeypatch.setattr(reads, "route", lambda _path, _params: _ok([]))
+    assert await adapter.get_switch_lag_groups(switch) == []
+
+
+async def test_a_part_of_a_switchs_lags_is_not_all_of_them(reads, monkeypatch) -> None:
+    """Review of E1181: the sync removes a LAG that is not in the list, and a list that
+    says it is longer was taken for the whole of it."""
+    answer: dict[str, Any] = {"totalRows": 2, "data": [{"lagId": 1}]}
+    monkeypatch.setattr(reads, "route", lambda _path, _params: _ok(answer))
+    with pytest.raises(OmadaApiError, match="could not be read whole"):
+        await (await _adapter()).get_switch_lag_groups("02:00:00:00:02:00")
+
+    answer["data"] = [{"lagId": 1}, {"lagId": 2}]
+    lags = await (await _adapter()).get_switch_lag_groups("02:00:00:00:02:00")
+    assert [lag["lagId"] for lag in lags] == [1, 2]
+
+
+def _profile_lists(reads: Any, monkeypatch: Any, paged: httpx.Response, short: Any = None) -> None:
+    """A controller with these answers for its profiles and for the short list of them."""
+    route = reads.route
+
+    def _route(path: str, params: httpx.QueryParams) -> httpx.Response:
+        if path.endswith("/setting/lan/profiles"):
+            return paged
+        if path.endswith("/setting/lan/profileSummary") and short is not None:
+            return _ok(short)
+        return route(path, params)
+
+    monkeypatch.setattr(reads, "route", _route)
+
+
+@pytest.mark.parametrize("code", [-1600, -1001])
+async def test_a_part_of_the_short_list_is_not_every_port_profile(
+    reads, monkeypatch, code: int
+) -> None:
+    """Review of E1182: the same for the short list, which a controller without the paged
+    one is read by."""
+    short: dict[str, Any] = {"totalRows": 2, "data": [{"id": "p1", "name": "All"}]}
+    _profile_lists(reads, monkeypatch, _err(code, "Not served."), short)
+    with pytest.raises(OmadaApiError, match="could not be read whole"):
+        await (await _adapter()).get_port_profiles()
+
+    short["data"] = [{"id": "p1", "name": "All"}, {"id": "p2", "name": "cams"}]
+    profiles = await (await _adapter()).get_port_profiles()
+    assert [profile["name"] for profile in profiles] == ["All", "cams"]
+
+
+async def test_port_profiles_that_come_without_a_count_are_all_of_them(reads, monkeypatch) -> None:
+    """Review of E1182: a controller that gives the list in one piece names no page and no
+    count. That was refused, and its profiles failed at every sync."""
+    _profile_lists(reads, monkeypatch, _ok({"data": [{"id": "p1", "name": "All"}]}))
+
+    profiles = await (await _adapter()).get_port_profiles()
+
+    assert [profile["name"] for profile in profiles] == ["All"]
+
+
+@pytest.mark.parametrize("rows", [None, []], ids=["no list", "no profile"])
+async def test_port_profiles_without_a_list_are_not_no_profiles(
+    reads, monkeypatch, rows: list[Any] | None
+) -> None:
+    """E1182: the same for the port profiles, and each site has the controller's own. The
+    short list was read in place of one that failed, and it has no VLANs."""
+    adapter = await _adapter()
+    asked: list[str] = []
+    route = reads.route
+
+    def _route(path: str, params: httpx.QueryParams) -> httpx.Response:
+        asked.append(path.rsplit("/", 1)[-1])
+        if path.endswith("/setting/lan/profiles"):
+            return _ok({"currentPage": 1} if rows is None else _page(rows, params))
+        if path.endswith("/setting/lan/profileSummary"):
+            return _ok({"data": [{"id": "p1", "name": "All", "type": 0}]})
+        return route(path, params)
+
+    monkeypatch.setattr(reads, "route", _route)
+    with pytest.raises(OmadaApiError):
+        await adapter.get_port_profiles()
+    assert "profiles" in asked and "profileSummary" not in asked
+
+
+async def test_a_mac_table_is_made_of_the_clients_where_there_is_none(reads, monkeypatch) -> None:
+    """E863: a firmware without the table is answered from the client list; when nobody is on
+    this switch it is empty. One whose table could not be read is not."""
+    adapter = await _adapter()
+    switch, table = "02:00:00:00:02:00", {"answer": _err(-1600, "Unsupported request path.")}
+    clients = [{**WIRED_ROW, "switchMac": "02-00-00-00-02-00", "port": 7}]
+    route = reads.route
+
+    def _route(path: str, params: httpx.QueryParams) -> httpx.Response:
+        if "macTable" in path or "mac-table" in path:
+            return table["answer"]
+        if path == f"/sites/{SITE}/clients":
+            return _ok(_page(clients, params))
+        return route(path, params)
+
+    monkeypatch.setattr(reads, "route", _route)
+    assert [row["port"] for row in await adapter.get_switch_mac_table(switch)] == [7]
+
+    async def _of_an_empty_switch() -> list[dict[str, Any]]:
+        clients.clear()
+        reader = await _adapter()  # without what the first one keeps for 15 s
+        return await reader.get_switch_mac_table(switch)
+
+    assert await _of_an_empty_switch() == []
+    table["answer"] = _err(-1, "General error.")
+    with pytest.raises(OmadaApiError, match="General error"):
+        await _of_an_empty_switch()
+
+
+_NOT_SERVED = _err(-1600, "Unsupported request path.")
+
+
+def _page_of_the_controller() -> httpx.Response:
+    return httpx.Response(
+        200, text="<!DOCTYPE html><html>Omada</html>", headers={"content-type": "text/html"}
+    )
+
+
+def _a_wired_client_without_its_switch(
+    reads: FakeOmadaController, monkeypatch: pytest.MonkeyPatch, table: Any
+) -> None:
+    """The client list is read, but says of nobody on which switch they are; ``table`` makes
+    the answer for the MAC table."""
+    row = {key: value for key, value in WIRED_ROW.items() if key != "switchMac"}
+    route = reads.route
+
+    def _route(path: str, params: httpx.QueryParams) -> httpx.Response:
+        if "macTable" in path or "mac-table" in path:
+            return table()
+        if path == f"/sites/{SITE}/clients":
+            return _ok(_page([row], params))
+        return route(path, params)
+
+    monkeypatch.setattr(reads, "route", _route)
+
+
+async def test_a_mac_table_that_was_not_read_does_not_say_that_nobody_is_connected(
+    reads, monkeypatch
+) -> None:
+    """Review of E856: Omada often lists a wired client without its switch, which is then in
+    the MAC table alone. That this one could not be read was noted in the log only."""
+    adapter = await _adapter()
+    _a_wired_client_without_its_switch(reads, monkeypatch, lambda: _err(-1, "General error."))
+
+    with pytest.raises(OmadaApiError, match="General error"):
+        await adapter.get_switch_clients("02:00:00:00:02:00")
+
+
+@pytest.mark.parametrize("read", ["get_switch_clients", "get_switch_mac_table"])
+@pytest.mark.parametrize(
+    "table", [lambda: _NOT_SERVED, _page_of_the_controller], ids=["-1600", "its page"]
+)
+async def test_a_firmware_without_a_mac_table_still_lists_nobody(
+    reads, monkeypatch, table: Any, read: str
+) -> None:
+    """Review of E863: some versions answer a path they do not have with their web page. Where
+    the controller says that the session is logged in, that is no failed read."""
+    adapter = await _adapter()
+    _a_wired_client_without_its_switch(reads, monkeypatch, table)
+
+    assert await getattr(adapter, read)("02:00:00:00:02:00") == []
+
+
+@pytest.mark.parametrize("why", ["session not known", "no page"])
+async def test_any_other_answer_that_is_no_json_is_a_failed_read(
+    reads, monkeypatch, why: str
+) -> None:
+    """Review of E863: a login page looks the same, and an answer that was cut short says
+    nothing of the path."""
+    adapter = await _adapter()
+    page = _page_of_the_controller if why != "no page" else lambda: httpx.Response(200, text="{")
+    _a_wired_client_without_its_switch(reads, monkeypatch, page)
+    if why == "session not known":
+
+        async def _cannot_say() -> None:
+            return None
+
+        monkeypatch.setattr(adapter._client, "_local_session_alive", _cannot_say)
+
+    with pytest.raises(OmadaApiError, match="non-JSON"):
+        await adapter.get_switch_mac_table("02:00:00:00:02:00")
 
 
 async def test_the_vlan_list_is_whole_or_not_at_all(reads, monkeypatch) -> None:

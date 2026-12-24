@@ -153,10 +153,12 @@ async def test_control_a_live_session_gets_as_far_as_the_camera(real_db: AsyncSe
     credentials.assert_awaited()
 
 
+@pytest.mark.parametrize(("interval", "told"), [(0.05, False), (300, True)])
 async def test_a_running_feed_ends_when_the_session_is_revoked(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, interval: float, told: bool
 ) -> None:
-    """The relay re-checks on the realtime socket's interval and tears down."""
+    """The relay re-checks on the realtime socket's interval and tears down; at once when
+    its process is told that the viewer's account or sign-in changed (E1086)."""
     from app.api.v1.endpoints import websocket as realtime
     from app.modules.cameras import api as cameras_api
 
@@ -168,6 +170,10 @@ async def test_a_running_feed_ends_when_the_session_is_revoked(
 
     class _Upstream:
         async def recv(self) -> bytes:
+            if told:
+                await realtime.handle_ws_control(
+                    {"kind": "user_access_changed", "user_id": auth["user_id"]}
+                )
             await asyncio.Event().wait()
             return b""
 
@@ -182,7 +188,7 @@ async def test_a_running_feed_ends_when_the_session_is_revoked(
         await asyncio.Event().wait()
         return {}
 
-    monkeypatch.setattr(realtime, "_WS_REVALIDATION_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(realtime, "_WS_REVALIDATION_INTERVAL_SECONDS", interval)
     monkeypatch.setattr(realtime, "_revalidate_ws_session", _revalidate)
     monkeypatch.setattr("websockets.connect", _connect)
     monkeypatch.setattr(cameras_api._nvr_limiter, "acquire", AsyncMock(return_value=True))

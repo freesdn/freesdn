@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # FreeSDN Development Reset Script
-# Resets database to fresh state with demo data
+# Resets the development stack (.env.dev, made by ./install.sh --dev) to a fresh state:
+# its containers and ALL its volumes are removed. No other stack is touched.
 #
 # Usage (from freesdn/ root):
 #   ./scripts/reset-dev.sh
@@ -21,8 +22,21 @@ PYTHON="$(command -v python3 || command -v python)" || {
     echo "ERROR: Python not found. Install Python 3.10+ and try again."
     exit 1
 }
-FILES="$("$PYTHON" scripts/install_config.py --compose-files)"
-COMPOSE_ARGS=()
+if [ ! -f .env.dev ]; then
+    echo "ERROR: There is no .env.dev. ./install.sh --dev makes the development stack."
+    exit 1
+fi
+# The shell's value would win over the file's, and name another stack.
+unset COMPOSE_PROJECT_NAME
+# Without a name Compose takes the folder's, which can be another stack: its volumes, with
+# its database backups, would go.
+if [ -z "$("$PYTHON" scripts/env_value.py .env.dev COMPOSE_PROJECT_NAME)" ]; then
+    echo "ERROR: .env.dev has no COMPOSE_PROJECT_NAME. Nothing was removed."
+    echo "       Set the one of the development stack (COMPOSE_PROJECT_NAME=freesdn-dev)."
+    exit 1
+fi
+FILES="$("$PYTHON" scripts/install_config.py --dev --compose-files)"
+COMPOSE_ARGS=(--env-file .env.dev)
 while IFS= read -r file; do
     COMPOSE_ARGS+=(-f "${file%$'\r'}")
 done <<< "$FILES"
@@ -31,27 +45,28 @@ echo "============================================"
 echo "FreeSDN Development Environment Reset"
 echo "============================================"
 
-# Stop any running services
-echo -e "\n[1/5] Stopping services..."
-docker compose "${COMPOSE_ARGS[@]}" down 2>/dev/null || true
-
-# Remove volumes for fresh start
-echo -e "\n[2/5] Removing database volumes..."
-docker volume rm freesdn_postgres_data 2>/dev/null || true
-docker volume rm freesdn_redis_data 2>/dev/null || true
+# Stop any running services, and remove their volumes for a fresh start
+echo -e "\n[1/4] Stopping services and removing their volumes..."
+docker compose "${COMPOSE_ARGS[@]}" down --volumes
 
 # Pull latest images
-echo -e "\n[3/5] Pulling latest images..."
+echo -e "\n[2/4] Pulling latest images..."
 docker pull postgres:18.6-trixie
 docker pull valkey/valkey:8.1.3-bookworm
 
 # Start fresh containers
-echo -e "\n[4/5] Starting fresh containers..."
+echo -e "\n[3/4] Starting fresh containers..."
 docker compose "${COMPOSE_ARGS[@]}" up -d
 
 # Wait for postgres to be ready
-echo -e "\n[5/5] Waiting for PostgreSQL to be ready..."
-until docker exec freesdn-postgres pg_isready -U freesdn > /dev/null 2>&1; do
+echo -e "\n[4/4] Waiting for PostgreSQL to be ready..."
+attempts=0
+until docker compose "${COMPOSE_ARGS[@]}" exec -T postgres pg_isready -U freesdn > /dev/null 2>&1; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -ge 30 ]; then
+        echo "  PostgreSQL did not start in time. Check docker compose logs."
+        exit 1
+    fi
     echo "  Waiting for PostgreSQL..."
     sleep 2
 done

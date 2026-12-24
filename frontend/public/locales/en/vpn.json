@@ -227,6 +227,7 @@
       "checking": "Checking…"
     },
     "reconnect": {
+      "lastError": "Last error:",
       "resetToast": "Reconnect reset",
       "resetFailed": "Failed to reset reconnect",
       "retrying": "Reconnecting… attempt {{attempt}}/{{max}} (next retry in {{seconds}}s)",
@@ -234,6 +235,7 @@
       "reset": "Reset"
     },
     "health": {
+      "notChecked": "Not checked",
       "title": "Health history",
       "uptime": "Uptime:",
       "avg": "Avg: {{value}}ms",
@@ -243,9 +245,10 @@
       "healthy": "Healthy",
       "unhealthy": "Unhealthy",
       "latency": "Latency:",
-      "cut": "Only the newest {{shown}} checks are shown, back to {{date}}. The uptime above covers those."
+      "sampled": "{{shown}} checks, spread evenly over the chosen time. More were made; the uptime above is worked out from these."
     },
     "connectionCard": {
+      "notChecked": "FreeSDN does not see whether this tunnel is up. Enter its remote IP, an address inside the tunnel, to have it pinged.",
       "endpoint": "Endpoint:",
       "localIp": "Local IP:",
       "latency": "Latency:",
@@ -302,6 +305,8 @@
       "setupKeyKeepHelp": "A stored key is never shown. Leave this empty to keep it."
     },
     "deleteDialog": {
+      "takesDown": "FreeSDN takes this VPN down first. Devices it reaches only through it go offline, and so do you if you came in this way.",
+      "staysConnected": "The server stays connected to Tailscale. To leave the tailnet, disconnect first.",
       "deletedToast": "Connection deleted",
       "deletedDesc": "{{name}} has been removed.",
       "deleteFailed": "Failed to delete connection",
@@ -346,7 +351,7 @@
       "remoteSubnets": "Remote subnets",
       "remoteSubnetsHelp": "Comma-separated list of subnets accessible through this VPN connection.",
       "healthCheckIp": "Health check IP",
-      "healthCheckIpHelp": "IP address to ping for VPN health monitoring.",
+      "healthCheckIpHelp": "IP address that the connection test of this site pings.",
       "saveConfiguration": "Save configuration",
       "wireguardInterfacePlaceholder": "e.g. wg0",
       "networkGroupPlaceholder": "e.g. office-network",
@@ -354,6 +359,7 @@
       "healthCheckIpPlaceholder": "e.g. 192.168.1.1"
     },
     "templateDialog": {
+      "typeNotPushed": "FreeSDN can only set up WireGuard tunnels on gateways by itself. A tunnel of this type is refused when it is enabled, unless its full gateway configuration came with it through the API (OpenVPN on OPNsense).",
       "createdToast": "Template created",
       "createdDesc": "{{name}} has been created.",
       "createFailed": "Failed to create template",
@@ -367,7 +373,7 @@
       "topologyHubSpoke": "Hub & spoke",
       "topologyFullMesh": "Full mesh",
       "defaultSubnets": "Default subnets",
-      "defaultSubnetsHelp": "Comma-separated CIDRs to include by default.",
+      "defaultSubnetsHelp": "Comma-separated CIDRs, kept with the template as a note. A tunnel carries the subnets of its two sites.",
       "creating": "Creating…",
       "createTemplate": "Create template"
     },
@@ -387,6 +393,8 @@
       "certScanFailed": "Certificate scan failed"
     },
     "wsEvents": {
+      "healthDegradedNamed": "{{name}} answers slowly: {{latency}} ms. The limit is {{limit}} ms.",
+      "tunnelStatusChangedTo": "New status of a VPN tunnel: {{status}}.",
       "connectionDown": "VPN connection down",
       "connectionDownNamed": "{{name}} has disconnected.",
       "connectionDownGeneric": "A VPN connection went down.",
@@ -398,7 +406,6 @@
       "tunnelStatusChanged": "Tunnel status changed",
       "tunnelStatusChangedNamed": "{{name}} is now {{status}}.",
       "tunnelStatusChangedGeneric": "A VPN tunnel status has changed.",
-      "updated": "updated",
       "reconnectStarted": "Reconnection started",
       "reconnectStartedNamed": "Attempting to reconnect {{name}}…",
       "reconnectStartedGeneric": "VPN reconnection attempt started.",
@@ -497,6 +504,7 @@
       "certificates": "Certificates"
     },
     "overlayDiscovery": {
+      "unread": "No answer from {{names}}. Devices found only there are missing from this list.",
       "heading": "Discovered on your mesh",
       "subtitle": "Devices found on your connected overlay (Tailscale / NetBird). Adopt one to manage it, or ignore it.",
       "refresh": "Refresh",
@@ -529,8 +537,9 @@
       "emptyDescription": "Create sites first, then configure VPN access for each site's network."
     },
     "eventsTab": {
+      "siteLimited": "Your account sees events of its own sites only. Events that belong to no site are not shown.",
       "heading": "VPN events",
-      "subtitle": "VPN connection and tunnel events of the last 24 hours, newest first, up to 100.",
+      "subtitle": "VPN connection and tunnel events of the last 24 hours, newest first, up to 200.",
       "severityLabel": "Severity:",
       "loadError": "Failed to load VPN events.",
       "searchPlaceholder": "Search events…",
@@ -540,11 +549,11 @@
       "siteOnly": "Events that belong to no site are not shown while a site is selected."
     },
     "severity": {
-      "all": "all",
-      "info": "info",
-      "warning": "warning",
-      "error": "error",
-      "critical": "critical"
+      "all": "All",
+      "info": "Info",
+      "warning": "Warning",
+      "error": "Error",
+      "critical": "Critical"
     },
     "metricsTab": {
       "heading": "VPN metrics",
@@ -620,7 +629,7 @@
       "scanning": "Scanning…",
       "scanCertificates": "Scan certificates",
       "emptyTitle": "No known certificate expires in the next 90 days",
-      "emptyDescription": "Run a certificate scan to look for VPN certificates FreeSDN does not know yet.",
+      "emptyDescription": "Run a certificate scan to look for certificates in the VPN settings of your sites. OpenVPN connections are not scanned.",
       "colSite": "Site",
       "colVpnType": "VPN type",
       "colSubject": "Subject",
@@ -630,6 +639,7 @@
       "itemName": "certificates"
     },
     "statusLabel": {
+      "not_checked": "Not checked",
       "connected": "Connected",
       "active": "Active",
       "online": "Online",
@@ -657,8 +667,7 @@
       "other": "{{count}} tunnels"
     },
     "error": {
-      "title": "Failed to load topology data",
-      "description": "Check that the VPN and Sites APIs are reachable, then try refreshing."
+      "title": "Failed to load topology data"
     },
     "empty": {
       "title": "No S2S tunnels configured",

@@ -15,6 +15,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
+import { typedNumber, typedNumberOrNone } from '@/lib/typedNumber';
 import { Cpu, Network, HardDrive, Info } from 'lucide-react';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -24,7 +25,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { ErrorState } from '@/components/ui/empty-state';
 import { Textarea } from '@/components/ui/textarea';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -33,7 +34,7 @@ import { useToast } from '@/hooks/use-toast';
 import { hypervisorApi } from '@/lib/api';
 import { newHypervisorRequestId, reviewedGuestDigest } from '@/lib/api/hypervisor';
 import type { HypervisorVM, GuestAgentInfo } from '@/lib/api';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { formatDecimal } from '@/lib/number';
 import { guestTagsOk, splitGuestTags } from '../helpers';
 
@@ -63,15 +64,20 @@ function parseNetworks(config: Record<string, unknown>): { key: string; value: s
     .sort((a, b) => byConfigKey(a.key, b.key));
 }
 
-const schema = z.object({
-  cores: z.coerce.number().int().min(1).max(512),
-  memory: z.coerce.number().int().min(16),
-  balloon: z.coerce.number().int().min(0),
-  description: z.string(),
-  tags: z.string().refine(guestTagsOk, 'Each tag uses letters, digits, "_", "-", "+" or "."'),
-  onboot: z.boolean(),
-});
-type EditConfigFormValues = z.infer<typeof schema>;
+// Proxmox leaves a setting out of its answer while it is not set. `cores` of a container and `balloon` have no number
+// then, so the field is empty; one that is set cannot be emptied, because the server has no way to unset it.
+const buildSchema = (config: Record<string, unknown>, isContainer: boolean) => {
+  const whole = (value: unknown) => (value == null ? typedNumberOrNone : typedNumber);
+  return z.object({
+    cores: whole(isContainer ? config.cores : 1)((n) => n.int().min(1).max(512)),
+    memory: typedNumber((n) => n.int().min(16)),
+    balloon: whole(config.balloon)((n) => n.int().min(0)),
+    description: z.string(),
+    tags: z.string().refine(guestTagsOk, 'Each tag uses letters, digits, "_", "-", "+" or "."'),
+    onboot: z.boolean(),
+  });
+};
+type EditConfigFormValues = z.infer<ReturnType<typeof buildSchema>>;
 
 export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }: EditConfigDialogProps) {
   const { t } = useTranslation('hypervisor');
@@ -97,27 +103,29 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
     [configResp],
   );
 
-  // Guest agent info (only for running QEMU VMs)
-  const agentQuery = useQuery({
+  // Guest agent info (only for running QEMU VMs). A VM without the agent is normal: the server says so by the error's
+  // type, and the tab tells how to get one. Any other failure is shown as one.
+  const { data: agentResp, isLoading: agentLoading, error: agentError, refetch: refetchAgent } = useQuery({
     queryKey: ['hypervisor', 'agent', controllerId, vm?.node, vm?.vmid],
     queryFn: () => hypervisorApi.getGuestAgentInfo(controllerId, vm!.node, vm!.vmid),
     enabled: open && !!vm && vm.vm_type === 'qemu' && vm.status === 'running',
   });
-  const { data: agentResp, isLoading: agentLoading } = agentQuery;
-  // Proxmox answers with an error of its own ("QEMU guest agent is not running") when the VM has no agent.
-  const agentUnread = agentQuery.isError && !agentResp && !/guest agent/i.test(getApiErrorMessage(agentQuery.error));
   const agentInfo = agentResp?.data as GuestAgentInfo | undefined;
+  const agentRefusal = agentError ? parseApiError(agentError).type : null;
 
   // Defaults derived from the freshly-fetched config (re-keyed below to force
   // FormDialog to reset whenever the config payload arrives).
   const defaultValues = useMemo<EditConfigFormValues>(() => ({
-    cores: Number(config.cores) || vm?.cpu_cores || 1,
+    // Not set, a VM has Proxmox's 1 core per socket and a container all cores of its node.
+    cores: Number(config.cores) || (vm?.vm_type === 'lxc' ? null : 1),
     memory: Number(config.memory) || vm?.memory_mb || 512,
-    balloon: Number(config.balloon) || 0,
+    balloon: config.balloon == null ? null : Number(config.balloon),
     description: String(config.description || ''),
     tags: String(config.tags || ''),
     onboot: config.onboot === 1 || config.onboot === true,
   }), [config, vm]);
+
+  const schema = useMemo(() => buildSchema(config, vm?.vm_type === 'lxc'), [config, vm?.vm_type]);
 
   const updateMutation = useMutation({
     retry: false,
@@ -125,9 +133,10 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
       const digest = reviewedGuestDigest(config);
       if (!vm || !digest) throw new Error(t('HypervisorPage.toast.reviewUnavailable'));
       const payload: Record<string, unknown> = {};
-      if (values.cores !== Number(config.cores)) payload.cores = values.cores;
-      if (values.memory !== Number(config.memory)) payload.memory = values.memory;
-      if (vm.vm_type === 'qemu' && values.balloon !== Number(config.balloon || 0)) payload.balloon = values.balloon;
+      // Against what the form opened with: a value Proxmox has not set is not a change of the person's.
+      if (values.cores !== null && values.cores !== defaultValues.cores) payload.cores = values.cores;
+      if (values.memory !== defaultValues.memory) payload.memory = values.memory;
+      if (vm.vm_type === 'qemu' && values.balloon !== null && values.balloon !== defaultValues.balloon) payload.balloon = values.balloon;
       if (values.description !== String(config.description || '')) payload.description = values.description;
       // Sent as Proxmox lists them (";"-separated); spacing or a "," alone is not a change.
       const tags = splitGuestTags(values.tags).join(';');
@@ -205,8 +214,9 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
                       <FormItem>
                         <FormLabel>{t('EditConfigDialog.fields.cpuCores')}</FormLabel>
                         <FormControl>
-                          <Input type="number" min={1} max={512} {...field} />
+                          <Input type="number" min={1} max={512} {...field} value={field.value ?? ''} />
                         </FormControl>
+                        {defaultValues.cores === null && <FormDescription>{t('EditConfigDialog.fields.coresNotSet')}</FormDescription>}
                         <FormMessage />
                       </FormItem>
                     )}
@@ -234,7 +244,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
                       <FormItem>
                         <FormLabel>{t('EditConfigDialog.fields.balloon')}</FormLabel>
                         <FormControl>
-                          <Input type="number" min={0} {...field} />
+                          <Input type="number" min={0} {...field} value={field.value ?? ''} />
                         </FormControl>
                         <FormDescription>{t('EditConfigDialog.fields.balloonHelp')}</FormDescription>
                         <FormMessage />
@@ -340,8 +350,10 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
                 <TabsContent value="agent" className="mt-0">
                   {agentLoading ? (
                     <Skeleton className="h-32" />
-                  ) : agentUnread ? (
-                    <FailedRead read={agentQuery} />
+                  ) : agentRefusal === 'guest_agent_not_enabled' ? (
+                    <p className="text-sm text-muted-foreground py-4">{t('EditConfigDialog.agent.notEnabled')}</p>
+                  ) : agentError && agentRefusal !== 'guest_agent_not_running' ? (
+                    <ErrorState variant="compact" error={agentError} onRetry={() => void refetchAgent()} />
                   ) : !agentInfo || (agentInfo.interfaces?.length === 0 && !agentInfo.hostname) ? (
                     <p className="text-sm text-muted-foreground py-4">
                       {t('EditConfigDialog.agent.unavailable')}

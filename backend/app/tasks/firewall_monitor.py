@@ -383,7 +383,7 @@ async def _poll_firewall_health() -> dict[str, Any]:
     from app.core.device_slot import device_slots, gateway_slot_key
     from app.modules.firewall.gateway_service import GatewayService
     from app.modules.poll_gate import module_not_disabled, site_not_deleted
-    from app.services.opnsense_waiting_loads import firewalls_with_an_alert
+    from app.services.opnsense_waiting_loads import firewalls_with_an_alert, loads_not_seen
 
     # 1. load, then close the session before any device I/O
     targets: list[tuple[Any, Any, dict[str, Any]]] = []
@@ -404,6 +404,8 @@ async def _poll_firewall_health() -> dict[str, Any]:
             .scalars()
             .all()
         )
+        # Also for a firewall that FreeSDN does not reach any more.
+        await loads_not_seen(session)
         cut_off = await firewalls_with_an_alert(session)
         for gw in gateways:
             ident = SimpleNamespace(

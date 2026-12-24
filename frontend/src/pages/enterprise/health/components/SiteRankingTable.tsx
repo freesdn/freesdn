@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { enterpriseApi, type SiteRanking } from '@/lib/api';
@@ -65,11 +66,12 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
   // wasn't. We now omit the param entirely and also drop ``siteId``
   // from the queryKey so we don't burn extra refetches when the site
   // selector changes (the rankings don't change).
-  const { data: rankings, isLoading, isError } = useQuery<SiteRanking[]>({
+  const read = useQuery<SiteRanking[]>({
     queryKey: ['health', 'site-ranking'],
     queryFn: () => enterpriseApi.getSiteRanking().then((r) => r.data),
     refetchInterval: 60000,
   });
+  const { data: rankings, isLoading, isError } = read;
   // Highlight the currently-selected site if there is one.
   const highlightedId = siteId;
 
@@ -84,11 +86,7 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
         <CardTitle className="text-base">{t('SiteRankingTable.title')}</CardTitle>
       </CardHeader>
       <CardContent>
-        {isError && (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('SiteRankingTable.error')}
-          </div>
-        )}
+        <ReadProblem read={read} message={t('SiteRankingTable.error')} className="mb-3" />
 
         {isLoading && (
           <div className="space-y-2">

@@ -25,6 +25,7 @@ from app.models.core import Controller, Organization, Site, User
 from app.models.devices import Device, DeviceClient, DevicePort
 from app.modules.network import api as module_api
 from app.modules.network.models import Network, WifiNetwork
+from app.modules.network.service import NetworkClientService
 
 
 class _Controller:
@@ -344,6 +345,54 @@ async def test_a_removed_controller_is_not_written_to(db_session: Any, world: An
     assert world.box.calls == []
     assert (wifi.enabled, wifi.controller_synced) == (True, False)
     assert "removed" in str(wifi.controller_warning)
+
+
+async def _listed(db: Any, world: Any, **asked: Any) -> list[str]:
+    nothing = dict.fromkeys(("site_id", "connection_type", "status", "blocked", "search"))
+    page = await network.list_clients(
+        session=db, _user=world.user, **{**nothing, "skip": 0, "limit": 100, **asked}
+    )
+    assert page.total == len(page.items)
+    return [client.id for client in page.items]
+
+
+async def test_a_blocked_client_of_a_deleted_device_can_be_unblocked(
+    db_session: Any, world: Any
+) -> None:
+    """E1104: the controller goes on blocking the client when its access point is deleted in
+    FreeSDN, and never reports it as active again. Left out with the clients of deleted
+    devices, it was in no list and could not be unblocked any more."""
+    args = {"session": db_session, "_user": world.user}
+    client_id, org_id = str(world.client.id), world.user.organization_id
+    await network.block_client(client_id, **args)
+    world.device.deleted_at = datetime.now(UTC)
+    world.client.is_online = False  # as the next sync says
+    await db_session.commit()
+    service = NetworkClientService(db_session)
+
+    for asked in ({}, {"blocked": True}, {"status": "offline"}, {"site_id": str(world.site.id)}):
+        assert await _listed(db_session, world, **asked) == [client_id], asked
+    assert await _listed(db_session, world, blocked=False) == []
+    assert (await network.get_client(client_id, **args)).blocked is True
+    assert (await service.list(org_id, blocked=True))[1] == 1
+    stats = await service.get_stats(org_id)
+    assert (stats["total_clients"], stats["online_clients"]) == (1, 0)
+
+    assert await network.unblock_client(client_id, **args) == {"success": True}
+
+    assert world.box.calls == ["block_client", "unblock_client"]
+    # Now it is a client of a deleted device like any other.
+    assert await _listed(db_session, world) == []
+    assert (await service.get_stats(org_id))["total_clients"] == 0
+
+
+async def test_a_block_is_not_listed_without_its_controller(db_session: Any, world: Any) -> None:
+    """E1104: there is nothing left to unblock it on."""
+    await network.block_client(str(world.client.id), session=db_session, _user=world.user)
+    world.device.deleted_at = world.ctrl.deleted_at = datetime.now(UTC)
+    await db_session.commit()
+
+    assert await _listed(db_session, world, blocked=True) == []
 
 
 async def test_a_change_without_its_controller_is_not_synced(db_session: Any, world: Any) -> None:

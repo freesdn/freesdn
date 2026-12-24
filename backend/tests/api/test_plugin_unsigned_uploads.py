@@ -69,6 +69,7 @@ def installed(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         install_plugin=AsyncMock(return_value=_record()),
         upgrade_plugin=AsyncMock(return_value=_record()),
         restart_required=lambda _plugin_id: False,
+        start_until=lambda _plugin_id: None,
         lifecycle_lock=lambda _plugin_id: lock,
         detach_everywhere=MagicMock(return_value=[]),
     )

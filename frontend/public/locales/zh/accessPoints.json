@@ -84,6 +84,7 @@
       "uptime": "运行时间"
     },
     "detail": {
+      "onRecord": "控制器刚才没有提供此接入点的数据。这里显示的是 FreeSDN 已保存的内容。",
       "back": "返回",
       "refresh": "刷新",
       "readFailed": "无法读取该接入点的详细信息：{{reason}}"
@@ -98,7 +99,7 @@
       "forget": "移除",
       "forgetDevice": "移除设备",
       "viewDetails": "查看详情",
-      "reAdopt": "重新纳管",
+      "adopt": "纳管",
       "ledOn": "LED 开",
       "ledOff": "LED 关"
     },
@@ -147,6 +148,7 @@
       "noDataForAp": "此接入点无可用射频数据。"
     },
     "ssids": {
+      "notRead": "未从控制器读取 SSID 覆盖。",
       "overridesTitle": "SSID 覆盖",
       "overridesCardDescription": "每个 AP 的 SSID 配置覆盖",
       "overridesTabDescription": "每个 AP 的 SSID 覆盖允许为此特定接入点自定义网络名称和设置",
@@ -242,6 +244,7 @@
       }
     },
     "radioSettings": {
+      "shownSite": "该控制器有多个站点。这里显示的是“{{name}}”的设置。",
       "noController": "没有可用于射频设置的控制器。",
       "loadError": "加载射频设置失败。控制器可能无法访问，或此功能可能不受支持。",
       "noneTitle": "无射频设置",

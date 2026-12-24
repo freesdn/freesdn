@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { statusText, humanizeValue } from '@/lib/statusText';
 import { Database, HardDrive, Cog, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
+import { ReadProblem } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 import { Skeleton } from '@/components/ui/skeleton';
@@ -51,11 +52,12 @@ function statusBadgeClass(status: string): string {
 
 export function InfrastructureHealthPanel() {
   const { t } = useTranslation('enterprise');
-  const { data, isLoading, isError } = useQuery({
+  const read = useQuery({
     queryKey: ['health', 'infrastructure'],
     queryFn: () => enterpriseApi.getInfrastructureHealth().then((r) => r.data),
     refetchInterval: 30_000,
   });
+  const { data, isLoading, isError } = read;
 
   const overallStatus = data?.status ?? 'unknown';
 
@@ -68,6 +70,7 @@ export function InfrastructureHealthPanel() {
         </CardTitle>
       </CardHeader>
       <CardContent>
+        <ReadProblem read={read} message={t('InfrastructureHealthPanel.loadError')} className="mb-3" />
         {isLoading ? (
           <div className="space-y-3">
             <Skeleton className="h-8" />
@@ -77,11 +80,7 @@ export function InfrastructureHealthPanel() {
               ))}
             </div>
           </div>
-        ) : isError ? (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            {t('InfrastructureHealthPanel.loadError')}
-          </div>
-        ) : (
+        ) : isError && !data ? null : (
           <div className="space-y-4">
             {/* Overall status banner */}
             <div className={cn('rounded-lg p-3 flex items-center gap-2', statusBadgeClass(overallStatus))}>

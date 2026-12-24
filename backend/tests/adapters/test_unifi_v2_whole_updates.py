@@ -127,3 +127,22 @@ async def test_the_change_cannot_move_the_object_to_another_id() -> None:
     adapter, sent = _adapter("get_static_dns", [stored], "update_static_dns")
     await adapter.update_static_dns("default", _ID, {"_id": _OTHER, "value": "x"}, force=True)
     assert sent.await_args.args == (_ID, {"_id": _ID, "key": "h.lab.invalid", "value": "x"})
+
+
+@pytest.mark.parametrize("kind", ["qos_rule", "traffic_rule", "traffic_route"])
+async def test_a_rule_change_is_sent_as_the_whole_rule(kind: str) -> None:
+    """E1069: turning a rule off sent ``enabled`` alone, which Network 11 refuses for the
+    other v2 objects, and which would leave a rule without its targets."""
+    stored = {
+        "_id": _ID,
+        "description": "video",
+        "enabled": True,
+        "matching_target": "DOMAIN",
+        "domains": [{"domain": "video.lab.invalid"}],
+        "target_devices": [{"type": "ALL_CLIENTS"}],
+    }
+    adapter, sent = _adapter(f"get_{kind}s", [{**stored, "_id": _OTHER}, stored], f"update_{kind}")
+
+    await getattr(adapter, f"update_{kind}")("default", _ID, {"enabled": False}, force=True)
+
+    sent.assert_awaited_once_with(_ID, {**stored, "enabled": False})

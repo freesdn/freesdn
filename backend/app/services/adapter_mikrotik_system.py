@@ -34,6 +34,7 @@ is intentional, the gate is method-driven not semantic.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 from datetime import UTC, datetime
@@ -1071,7 +1072,8 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
                 # service if not constrained. The validator also pins
                 # a hostname url to the validated IP so
                 # RouterOS cannot re-resolve it — use the returned payload.
-                payload = _validate_tool_fetch_payload(payload)
+                # In a thread, for it looks the name up (E871).
+                payload = await asyncio.to_thread(_validate_tool_fetch_payload, payload)
                 return await method(payload, force=True)
 
             # ── firmware / package / backup / neighbor ──

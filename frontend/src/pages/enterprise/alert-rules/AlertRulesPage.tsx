@@ -20,6 +20,7 @@ import { humanizeValue, statusText } from '@/lib/statusText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { motion } from 'framer-motion';
@@ -36,6 +37,8 @@ import {
 } from '@/lib/api';
 import { changedDescription } from '@/lib/changedDescription';
 import { pausedByItsConditions, pausedReasonText } from './pausedReason';
+import { StillToSettleNote } from '@/components/alerts/StillToSettleNote';
+import { canResolveAlert, mayResolveAlert } from '@/components/alerts/settling';
 import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { PageHeader, PageToolbar } from '@/components/layout';
@@ -99,6 +102,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { forgetAlertLists } from '@/lib/api/alertLists';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { relativeTime } from '@/lib/relativeTime';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -168,7 +172,7 @@ const buildChannelLabels = (t: (key: string) => string): Record<string, string> 
 export default function AlertRulesPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
-  const { t } = useTranslation('enterprise');
+  const { t } = useTranslation(['enterprise', 'alerts']);
   const channelLabels = useMemo(() => buildChannelLabels(t), [t]);
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -289,6 +293,11 @@ export default function AlertRulesPage() {
     onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.deleteFailed')), variant: "destructive" }); },
   });
 
+  const bulkRun = useBulkRun();
+  const rulesChanged = () => {
+    queryClient.invalidateQueries({ queryKey: ['alert-rules'] });
+    queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+  };
   const toggleRuleMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) =>
       alertRulesApi.updateRule(id, { status }),
@@ -299,17 +308,16 @@ export default function AlertRulesPage() {
   const acknowledgeAlertMutation = useMutation({
     mutationFn: (id: string) => alertRulesApi.acknowledgeAlert(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alert-instances'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+      forgetAlertLists(queryClient);
     },
     onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.acknowledgeFailed')), variant: "destructive" }); },
   });
 
   const resolveAlertMutation = useMutation({
     mutationFn: (id: string) => alertRulesApi.resolveAlert(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alert-instances'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+    onSuccess: (res) => {
+      forgetAlertLists(queryClient);
+      if (res.data?.still_to_settle) toast({ title: t('alerts:AlertsPage.status.still_to_settle'), description: t('alerts:AlertsPage.detail.stillToSettle') });
     },
     onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.resolveFailed')), variant: "destructive" }); },
   });
@@ -325,8 +333,7 @@ export default function AlertRulesPage() {
           t('AlertRulesPage.toast.alertsFired', { count: done.alerts_fired ?? 0 }),
         ].join(' · '),
       });
-      queryClient.invalidateQueries({ queryKey: ['alert-instances'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+      forgetAlertLists(queryClient);
     },
     onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.evaluationFailed')), variant: "destructive" }); },
   });
@@ -587,6 +594,7 @@ export default function AlertRulesPage() {
       accessorKey: 'status',
       sortable: true,
       cell: (row) => {
+        if (row.still_to_settle) return <StatusBadge variant="warning">{t('alerts:AlertsPage.status.still_to_settle')}</StatusBadge>;
         const s = row.suppressed ? 'suppressed' : row.status;
         return (
           <StatusBadge variant={ALERT_STATUS_VARIANT[s] || 'neutral'}>
@@ -632,8 +640,8 @@ export default function AlertRulesPage() {
               <Check className="h-4 w-4" />
             </Button>
           )}
-          {row.status !== 'resolved' && (
-            <Button disabled={!mayWriteAt('alert:update', row.site_id) || resolveAlertMutation.isPending} aria-label={t('common:resolve')} variant="ghost" size="sm" onClick={() => resolveAlertMutation.mutate(row.id)}>
+          {canResolveAlert(row) && (
+            <Button disabled={!mayResolveAlert(row, mayWriteAt) || resolveAlertMutation.isPending} aria-label={t('common:resolve')} variant="ghost" size="sm" onClick={() => resolveAlertMutation.mutate(row.id)}>
               <CheckCircle className="h-4 w-4" />
             </Button>
           )}
@@ -735,7 +743,7 @@ export default function AlertRulesPage() {
           {/* Active and disabled are states of a rule: the other tabs have no such filter. */}
           {tab === 'rules' && (
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('AlertRulesPage.toolbar.allStatuses')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]"><SelectValue placeholder={t('AlertRulesPage.toolbar.allStatuses')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('AlertRulesPage.toolbar.allStatuses')}</SelectItem>
                 <SelectItem value="active">{t('AlertRulesPage.toolbar.active')}</SelectItem>
@@ -778,7 +786,7 @@ export default function AlertRulesPage() {
               getRowId={(r) => r.id}
               emptyState={
                 rulesQuery.isError ? (
-                  <ErrorState onRetry={() => void rulesQuery.refetch()} />
+                  <ErrorState error={rulesQuery.error} onRetry={() => void rulesQuery.refetch()} />
                 ) : (
                 <EmptyState
                   icon={Bell}
@@ -799,7 +807,7 @@ export default function AlertRulesPage() {
                   icon: Bell,
                   disabled: !selectedRules.every((rule) => mayChangeRule('alert:update', rule)),
                   onClick: () => {
-                    selectedRules.forEach((r) => toggleRuleMutation.mutate({ id: r.id, status: 'active' }));
+                    void bulkRun(selectedRules, (r) => r.name, (r) => alertRulesApi.updateRule(r.id, { status: 'active' }), rulesChanged);
                     setSelectedRules([]);
                   },
                 },
@@ -808,7 +816,7 @@ export default function AlertRulesPage() {
                   icon: BellOff,
                   disabled: !selectedRules.every((rule) => mayChangeRule('alert:update', rule)),
                   onClick: () => {
-                    selectedRules.forEach((r) => toggleRuleMutation.mutate({ id: r.id, status: 'disabled' }));
+                    void bulkRun(selectedRules, (r) => r.name, (r) => alertRulesApi.updateRule(r.id, { status: 'disabled' }), rulesChanged);
                     setSelectedRules([]);
                   },
                 },
@@ -827,7 +835,7 @@ export default function AlertRulesPage() {
                       destructive: true,
                     });
                     if (ok) {
-                      selectedRules.forEach((r) => deleteRuleMutation.mutate(r.id));
+                      void bulkRun(selectedRules, (r) => r.name, (r) => alertRulesApi.deleteRule(r.id), rulesChanged);
                       setSelectedRules([]);
                     }
                   },
@@ -851,7 +859,7 @@ export default function AlertRulesPage() {
               emptyState={
                 // "All clear" is a claim that nothing is firing: only an answer can make it.
                 alertsQuery.isError ? (
-                  <ErrorState onRetry={() => void alertsQuery.refetch()} />
+                  <ErrorState error={alertsQuery.error} onRetry={() => void alertsQuery.refetch()} />
                 ) : (
                 <div className="text-center py-16">
                   <CheckCircle className="h-12 w-12 text-success mx-auto mb-4" />
@@ -868,6 +876,7 @@ export default function AlertRulesPage() {
             {providersQuery.isError && !providersQuery.data ? (
               <ErrorState
                 variant="card"
+                error={providersQuery.error}
                 message={t('AlertRulesPage.channelsTab.failed')}
                 onRetry={() => void providersQuery.refetch()}
               />
@@ -890,7 +899,7 @@ export default function AlertRulesPage() {
       {/* Alert Detail Dialog */}
       <AlertDetailDialog
         alert={selectedAlert}
-        mayUpdate={mayWriteAt('alert:update', selectedAlert?.site_id)}
+        mayUpdate={!!selectedAlert && mayResolveAlert(selectedAlert, mayWriteAt)}
         onClose={() => setSelectedAlert(null)}
         onAcknowledge={(id) => {
           acknowledgeAlertMutation.mutate(id);
@@ -2031,7 +2040,7 @@ function AlertDetailDialog({
 }) {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
-  const { t } = useTranslation('enterprise');
+  const { t } = useTranslation(['enterprise', 'alerts']);
   if (!alert) return null;
 
   return (
@@ -2052,7 +2061,7 @@ function AlertDetailDialog({
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
               <Label className="text-muted-foreground">{t('AlertRulesPage.detail.status')}</Label>
-              <p className="mt-1">{statusText(t, alert.suppressed ? 'suppressed' : alert.status)}</p>
+              <p className="mt-1">{alert.still_to_settle ? t('alerts:AlertsPage.status.still_to_settle') : statusText(t, alert.suppressed ? 'suppressed' : alert.status)}</p>
             </div>
             <div>
               <Label className="text-muted-foreground">{t('AlertRulesPage.detail.occurrences')}</Label>
@@ -2081,6 +2090,8 @@ function AlertDetailDialog({
               </div>
             )}
           </div>
+
+          <StillToSettleNote alert={alert} />
 
           {alert.message && (
             <div>
@@ -2115,7 +2126,7 @@ function AlertDetailDialog({
               {t('AlertRulesPage.actions.acknowledge')}
             </Button>
           )}
-          {alert.status !== 'resolved' && (
+          {canResolveAlert(alert) && (
             <Button size="sm" disabled={!mayUpdate} onClick={() => onResolve(alert.id)}>
               <CheckCircle className="h-4 w-4 mr-2" />
               {t('AlertRulesPage.actions.resolve')}

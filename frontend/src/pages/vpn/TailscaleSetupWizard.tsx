@@ -30,6 +30,7 @@ import {
   Info,
 } from 'lucide-react';
 import { useMayWrite } from '@/components/auth/writeAccess';
+import { StaleReadBanner } from '@/components/ui/empty-state';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -763,6 +764,7 @@ export default function TailscaleSetupWizard() {
     isError: statusError,
     error: statusErrorValue,
     refetch: refetchStatus,
+    dataUpdatedAt: statusUpdatedAt,
   } = useQuery({
     queryKey: ['tailscaleSetupStatus'],
     queryFn: async () => (await vpnApi.tailscale.setup.getStatus()).data,
@@ -892,8 +894,8 @@ export default function TailscaleSetupWizard() {
     );
   }
 
-  if (statusError || !setupStatus) {
-    const forbidden = parseApiError(statusErrorValue).status === 403;
+  const forbidden = parseApiError(statusErrorValue).status === 403;
+  if (!setupStatus || forbidden) {
     return (
       <Card className="p-12">
         <div className="flex flex-col items-center justify-center text-center">
@@ -912,11 +914,13 @@ export default function TailscaleSetupWizard() {
   }
 
   const state = setupStatus.state;
+  const stale = <StaleReadBanner show={statusError} updatedAt={statusUpdatedAt} onRetry={() => void refetchStatus()} />;
 
   // ── Not Installed State ──
   if (state === 'not_installed') {
     return (
       <div className="space-y-4">
+        {stale}
         <SetupStatusBanner status={setupStatus} />
         <Card className="p-8">
           <div className="flex flex-col items-center justify-center text-center">
@@ -938,6 +942,7 @@ export default function TailscaleSetupWizard() {
   if (state === 'daemon_stopped') {
     return (
       <div className="space-y-4">
+        {stale}
         <SetupStatusBanner status={setupStatus} />
         <Card className="p-8">
           <div className="flex flex-col items-center justify-center text-center">
@@ -977,6 +982,7 @@ export default function TailscaleSetupWizard() {
   if (state === 'disconnected') {
     return (
       <div className="space-y-4">
+        {stale}
         <SetupStatusBanner status={setupStatus} />
         <Card className="p-8">
           <div className="flex flex-col items-center justify-center text-center">
@@ -1009,6 +1015,7 @@ export default function TailscaleSetupWizard() {
   if (state === 'needs_login' || state === 'awaiting_auth') {
     return (
       <div className="space-y-4">
+        {stale}
         <SetupStatusBanner status={setupStatus} />
 
         <Card>
@@ -1074,6 +1081,7 @@ export default function TailscaleSetupWizard() {
   if (state === 'connected') {
     return (
       <div className="space-y-4">
+        {stale}
         <SetupStatusBanner status={setupStatus} />
         <ConnectedInfoPanel status={setupStatus} />
 
@@ -1159,6 +1167,7 @@ export default function TailscaleSetupWizard() {
   // ── Error / Fallback ──
   return (
     <div className="space-y-4">
+      {stale}
       <SetupStatusBanner status={setupStatus} />
       <Card className="p-8">
         <div className="flex flex-col items-center justify-center text-center">

@@ -87,6 +87,13 @@ class ReplayRequest(BaseModel):
     event_types: list[str] | None = Field(None, max_length=64)
     delay_ms: int = Field(default=100, ge=0, le=10000)
 
+    @field_validator("start_time", "end_time")
+    @classmethod
+    def _utc_without_a_zone(cls, v: datetime | None) -> datetime | None:
+        """A time without a zone is UTC, as the events' own are: it cannot be compared
+        with one that has a zone, and the replay answered 500 (E975)."""
+        return v.replace(tzinfo=UTC) if v is not None and v.tzinfo is None else v
+
     @field_validator("event_types")
     @classmethod
     def _cap_types(cls, v: list[str] | None) -> list[str] | None:

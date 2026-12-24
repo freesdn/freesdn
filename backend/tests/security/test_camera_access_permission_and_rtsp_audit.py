@@ -79,8 +79,9 @@ async def test_operator_is_refused_every_access_grant_route() -> None:
     # Asking about one's own access to a camera stays open to every viewer.
     own = checks.pop(("/access/check/{camera_id}", frozenset({"GET"})))
     assert await own(current_user=operator) is operator
-    # List, create, update and delete grants, and checking another user's access.
-    assert len(checks) == 5, sorted(checks)
+    # List, create, update and delete grants, whom to give one, and checking another
+    # user's access.
+    assert len(checks) == 6, sorted(checks)
     for key, check in checks.items():
         with pytest.raises(PermissionDeniedError):
             await check(current_user=operator)

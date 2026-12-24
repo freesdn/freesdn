@@ -444,6 +444,12 @@ def _overlay_name(host: str) -> bool:
     return host.lower().rstrip(".").endswith(".ts.net")
 
 
+def overlay_resolves(host: str) -> bool:
+    """Whether a name without an address here still reaches a device: the overlay's proxy
+    looks a MagicDNS name up itself (:class:`_CheckedProxyTransport`)."""
+    return overlay_socks_proxy() is not None and _overlay_name(host)
+
+
 class _CheckedProxyTransport(httpx.AsyncBaseTransport):
     """Sends requests through a proxy after checking where they are going.
 

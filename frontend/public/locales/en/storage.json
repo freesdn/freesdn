@@ -77,6 +77,7 @@
     "notRead": "FreeSDN does not read services over the older REST API."
   },
   "disks": {
+    "inUse": "in use",
     "device": "Device",
     "type": "Type",
     "model": "Model",
@@ -109,6 +110,9 @@
     "used": "Used"
   },
   "pool": {
+    "noRedundancy": "No redundancy: one failed disk can lose the pool",
+    "redundancyUnknown": "Redundancy not reported",
+    "mirror": "Mirror",
     "usedFree": "<strong>{{used}}</strong> used · {{free}} free",
     "ofTotal": "of {{total}} total",
     "width": "{{width}}-wide",

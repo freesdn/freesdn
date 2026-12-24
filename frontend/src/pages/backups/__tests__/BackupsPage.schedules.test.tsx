@@ -114,3 +114,25 @@ it('offers an operator no schedule change the server refuses', async () => {
   for (const item of await screen.findAllByRole('menuitem')) expect(item).toHaveAttribute('aria-disabled', 'true');
   expect(screen.getByRole('button', { name: 'Create schedule', hidden: true })).toBeDisabled();
 });
+
+it('a schedule keeps a time zone outside the short list, and every region has one to choose', async () => {
+  // Nine zones were offered: the field of any other schedule was empty.
+  schedules = [schedule({ timezone: 'Asia/Kathmandu' })];
+  mount();
+  const dialog = await edit();
+  expect(within(dialog).getByRole('combobox', { name: 'Timezone' })).toHaveTextContent('Asia/Kathmandu');
+  await choose(dialog, 'Timezone', 'Asia/Jerusalem');
+  fireEvent.click(within(dialog).getByRole('button', { name: /save|update/i }));
+  await waitFor(() => expect(writes()[0]).toMatchObject({ timezone: 'Asia/Jerusalem' }));
+});
+
+it('keeps backups for up to ten years and up to 1000 of them, as the server allows', async () => {
+  schedules = [schedule({ retention_days: 730, max_backups: 400 })];
+  mount();
+  const dialog = await edit();
+  const days = within(dialog).getByRole('spinbutton', { name: /retention days|keep for|days/i });
+  fireEvent.change(days, { target: { value: '3650' } });
+  fireEvent.change(within(dialog).getByRole('spinbutton', { name: /backups/i }), { target: { value: '1000' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: /save|update/i }));
+  await waitFor(() => expect(writes()[0]).toMatchObject({ retention_days: 3650, max_backups: 1000 }));
+});

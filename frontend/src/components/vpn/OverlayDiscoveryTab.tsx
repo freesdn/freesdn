@@ -13,7 +13,7 @@
 import { useMemo, useState } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
-import { RefreshCw, Radar } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Radar } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import i18next from 'i18next';
 import { typeLabel } from '@/components/ui/type-badge';
@@ -24,8 +24,7 @@ import DiscoveredDeviceCard, {
 } from '@/components/discovery/DiscoveredDeviceCard';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ReadProblem } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
 import { vpnApi, type OverlayDiscoveredDevice } from '@/lib/api';
@@ -62,15 +61,17 @@ export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps
   const [adoptDevice, setAdoptDevice] = useState<DiscoveredDevice | null>(null);
   const [adoptOpen, setAdoptOpen] = useState(false);
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  const read = useQuery({
     queryKey: ['vpnOverlayDiscovery'],
     queryFn: async () => (await vpnApi.getDiscovery()).data,
     refetchInterval: 30000,
     refetchIntervalInBackground: false,
     enabled: active,
   });
+  const { data, isLoading, isError, refetch, isFetching } = read;
 
   const mode = data?.mode ?? 'off';
+  const unread = data?.unread ?? [];
   const devices = useMemo(
     () => (data?.devices ?? []).filter((d) => !ignored.has(d.address)),
     [data, ignored],
@@ -116,19 +117,22 @@ export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps
         </Button>
       </div>
 
-      {isError ? (
-        <Card className="border-destructive">
-          <CardContent className="p-4 text-sm text-destructive">
-            {t('VPNPage.overlayDiscovery.loadError')}
-          </CardContent>
-        </Card>
-      ) : isLoading ? (
+      <ReadProblem read={read} message={t('VPNPage.overlayDiscovery.loadError')} />
+
+      {unread.length > 0 && (
+        <p role="status" className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+          {t('VPNPage.overlayDiscovery.unread', { names: unread.map((p) => typeLabel(p)).join(', ') })}
+        </p>
+      )}
+
+      {isError && !data ? null : isLoading ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-40 w-full" />
           ))}
         </div>
-      ) : devices.length === 0 ? (
+      ) : devices.length === 0 && unread.length > 0 ? null : devices.length === 0 ? (
         <EmptyState
           icon={Radar}
           title={t('VPNPage.overlayDiscovery.emptyTitle')}

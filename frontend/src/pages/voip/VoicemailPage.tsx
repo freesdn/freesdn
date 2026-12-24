@@ -110,6 +110,7 @@ export default function VoicemailPage() {
     {
       id: 'status',
       header: '',
+      menuLabel: t('PBXDetailPage.columns.status'),
       cell: (row) => row.is_read
         ? <MailOpen className="h-4 w-4 text-muted-foreground" />
         : <Mail className="h-4 w-4 text-info" />,
@@ -154,6 +155,7 @@ export default function VoicemailPage() {
     {
       id: 'urgent',
       header: '',
+      menuLabel: t('VoicemailPage.urgent'),
       cell: (row) => row.is_urgent
         ? <Badge className="bg-destructive/10 text-destructive border-destructive/30 text-xs">{t('VoicemailPage.urgent')}</Badge>
         : null,

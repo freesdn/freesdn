@@ -7,7 +7,7 @@
  */
 
 import { AlertTriangle, LucideIcon, Package, Search, Plus, RefreshCw, X } from 'lucide-react';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, loadFailureText } from '@/lib/api/errors';
 import { useTranslation } from 'react-i18next';
 import { Button } from './button';
 import { cn } from '@/lib/utils';
@@ -211,7 +211,7 @@ export function ErrorState({
   variant,
   className,
 }: {
-  /** Text to show. Defaults to the message read from `error`. */
+  /** Text to show. With `error` too, the server's own words come first when it refused or is busy. */
   message?: string;
   /** The thrown value (a query error); its server message is shown. */
   error?: unknown;
@@ -221,7 +221,9 @@ export function ErrorState({
 }) {
   const { t } = useTranslation('common');
   const description =
-    message ?? (error ? getApiErrorMessage(error, t('EmptyState.error.description')) : t('EmptyState.error.description'));
+    message !== undefined
+      ? loadFailureText(error, message)
+      : error ? getApiErrorMessage(error, t('EmptyState.error.description')) : t('EmptyState.error.description');
   return (
     <EmptyState
       icon={AlertTriangle}
@@ -318,5 +320,30 @@ export function StaleReadBanner({
     <InlineErrorBanner onRetry={onRetry} className={className}>
       {t('EmptyState.staleRead', { when: relativeTime(updatedAt) ?? '-' })}
     </InlineErrorBanner>
+  );
+}
+
+/**
+ * For a view that reads again by itself: why the first read failed, or, over what the view still shows, that the
+ * refresh did. One failed poll must not take away a list the operator is working with.
+ */
+export function ReadProblem({
+  read,
+  message,
+  className,
+}: {
+  read: ReadState & { dataUpdatedAt: number };
+  /** What could not be loaded; the server's own words come first when it refused or is busy. */
+  message: string;
+  className?: string;
+}) {
+  if (!read.isError) return null;
+  const retry = () => void read.refetch();
+  return read.data === undefined ? (
+    <InlineErrorBanner onRetry={retry} className={className}>
+      {loadFailureText(read.error, message)}
+    </InlineErrorBanner>
+  ) : (
+    <StaleReadBanner show updatedAt={read.dataUpdatedAt} onRetry={retry} className={className} />
   );
 }

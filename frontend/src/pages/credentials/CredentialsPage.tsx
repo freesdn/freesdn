@@ -40,7 +40,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { FormControl, FormField, FormItem, FormLabel, FormMessage, FormDescription } from '@/components/ui/form';
 import {
@@ -277,6 +277,9 @@ export default function CredentialsPage() {
     data: credentialsData,
     isLoading,
     error,
+    isLoadingError,
+    isRefetchError,
+    dataUpdatedAt,
     refetch,
   } = useQuery({
     queryKey: ['credentials'],
@@ -359,6 +362,8 @@ export default function CredentialsPage() {
       });
       setTestDialogOpen(false);
     },
+    // A test counts as a use: the list shows when that was.
+    onSettled: () => { queryClient.invalidateQueries({ queryKey: ['credentials'] }); },
   });
 
   const handleEdit = (credential: Credential) => {
@@ -572,7 +577,7 @@ export default function CredentialsPage() {
     },
   ];
 
-  if (error) {
+  if (isLoadingError) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -607,6 +612,7 @@ export default function CredentialsPage() {
           disabled: !canWrite,
         }}
       />
+      <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       {!canWrite && (
         <p className="text-sm text-muted-foreground">{t('CredentialsPage.readOnlyNote')}</p>
@@ -658,7 +664,7 @@ export default function CredentialsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[200px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]">
             <SelectValue placeholder={t('CredentialsPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -756,7 +762,7 @@ export default function CredentialsPage() {
       </AlertDialog>
 
       {/* Bulk delete confirmation */}
-      <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
+      <AlertDialog open={bulkDeleteOpen} pending={bulkDeleting} onOpenChange={setBulkDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('CredentialsPage.dialogs.delete.title')}</AlertDialogTitle>

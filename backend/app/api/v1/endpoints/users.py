@@ -13,7 +13,8 @@ from typing import Annotated, Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +31,7 @@ from app.core.dependencies import (
     validate_role_assignment,
 )
 from app.core.organization_access import NO_SIGN_IN_LOCK
-from app.core.security import get_password_hash, verify_password
+from app.core.security import get_password_hash
 from app.core.tenancy import tenant_filter
 from app.core.user_lifecycle import lock_user_lifecycle
 from app.db import get_session
@@ -42,6 +43,7 @@ from app.schemas import (
     UserResponse,
     UserUpdate,
 )
+from app.schemas.core import UserBase
 from app.services.backup_contributors.account_security_codec import NO_PASSWORD_HASH
 
 # Roles that hold admin authority over an org (i.e. losing the last
@@ -340,6 +342,10 @@ async def create_user(
             detail="Sign in to create a user; an API key cannot create one",
         )
 
+    from app.api.v1.endpoints.auth import refuse_another_address_as_username
+
+    refuse_another_address_as_username(user_data.username, user_data.email)
+
     # Check email + username uniqueness among LIVE users only — the unique index
     # is partial (deleted_at IS NULL), so an identifier freed by a soft-deleted
     # user is reusable.
@@ -492,6 +498,51 @@ async def get_user(
     return user
 
 
+async def _assert_may_join(
+    session: AsyncSession, current_user: CurrentUser, user: User, organization_id: Any, role: str
+) -> None:
+    """Refuse to give ``user`` the organization unless it has none and there is a seat.
+
+    With several organizations a registered account has none, and only a super
+    administrator sees it; nothing could give it one, so it stayed of no use (E960).
+    Moving an account from one organization to another is not this, nor is confining a
+    super administrator to one: what they may do for the whole installation needs an
+    account without an organization, and it could not be taken away again.
+    """
+    if not is_unscoped_superuser(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a super administrator can give an account its organization",
+        )
+    if "super_admin" in (_role_str(user.role), role):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A super administrator works for every organization and joins none",
+        )
+    if user.organization_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This account already belongs to an organization, which cannot be changed",
+        )
+    found = await session.scalar(
+        select(Organization.id).where(
+            Organization.id == organization_id,
+            Organization.deleted_at.is_(None),
+            Organization.is_active.is_(True),
+        )
+    )
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found or not active",
+        )
+    from app.services.organization import OrganizationService
+
+    await OrganizationService(session)._check_quota(
+        organization_id, "admins" if role == "org_admin" else "users"
+    )
+
+
 async def _locked_mutation_target(
     session: AsyncSession,
     request: Request,
@@ -503,6 +554,10 @@ async def _locked_mutation_target(
     Do not re-run committing API-key authentication or add an actor/key row lock
     after the target lock: both would change the critical section's lock order.
     This is a fresh authority check, not serialization of every later revocation.
+
+    The lock is not against rows that only refer to the account. The change's record waits
+    for the audit chain, and a sign-in of this account has that while its security event
+    waits here: one of the two failed.
     """
     original = (
         current_user.user.token_version,
@@ -517,7 +572,7 @@ async def _locked_mutation_target(
         await session.execute(
             select(User)
             .where(User.id == user_id, User.deleted_at.is_(None))
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
@@ -597,6 +652,24 @@ async def _locked_mutation_target(
     return target
 
 
+def _check_what_is_typed(user: User, update_data: dict[str, Any]) -> None:
+    """422, as from the request's own check, for a new email or username that no account
+    could be made with. The stored one may be sent along, whatever it is (E1082)."""
+    refused: list[Any] = []
+    for name in ("email", "username"):
+        if update_data.get(name) in (None, getattr(user, name)):
+            continue
+        typed = UserBase.model_construct()
+        try:
+            UserBase.__pydantic_validator__.validate_assignment(typed, name, update_data[name])
+        except ValidationError as exc:
+            refused += [{**error, "loc": ("body", *error["loc"])} for error in exc.errors()]
+        else:
+            update_data[name] = getattr(typed, name)
+    if refused:
+        raise RequestValidationError(refused)
+
+
 @router.patch("/{user_id}", response_model=UserResponse)
 async def update_user(
     request: Request,
@@ -640,6 +713,18 @@ async def update_user(
         _within_the_key(current_user, new_target_role)
 
     update_data = user_data.model_dump(exclude_unset=True)
+    _check_what_is_typed(user, update_data)
+    joins = (
+        "organization_id" in update_data and update_data["organization_id"] != user.organization_id
+    )
+    if joins:
+        await _assert_may_join(
+            session,
+            current_user,
+            user,
+            update_data["organization_id"],
+            _role_str(user_data.role) if role_changed else current_target_role,
+        )
     active_changed = "is_active" in update_data and update_data["is_active"] != user.is_active
     if update_data.get("email") is not None and update_data["email"] != user.email:
         # New addresses are stored in lower case; one already on record stays as it is.
@@ -722,6 +807,20 @@ async def update_user(
     # loses is the email's owner, who cannot see or fix the record causing it.
     # The DB's separate per-column unique indexes cannot express this, which is
     # why the same-field-only version passed every constraint.
+    new_username = update_data.get("username")
+    new_email = update_data.get("email") or user.email
+    if new_username is not None and new_username != user.username:
+        from app.api.v1.endpoints.auth import refuse_another_address_as_username
+
+        refuse_another_address_as_username(new_username, new_email)
+    elif user.username.lower() == user.email.lower() != new_email.lower():
+        # The old address would stay taken, for whoever gets it next (E1015). Said rather
+        # than moved along: the username is what this person signs in with.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The username of this account is its old email address. Change the "
+            "username together with the email.",
+        )
     for unique_field in ("email", "username"):
         new_value = update_data.get(unique_field)
         if new_value is not None and new_value != getattr(user, unique_field):
@@ -756,6 +855,8 @@ async def update_user(
         if field not in _ALLOWED_UPDATE_FIELDS:
             continue  # Silently ignore non-allowed fields
         setattr(user, field, value)
+    if joins:
+        user.organization_id = update_data["organization_id"]
 
     # SECURITY: bump token_version on security-sensitive mutations so
     # the target user's existing JWTs are rejected by the central auth
@@ -765,7 +866,8 @@ async def update_user(
     # the old one carries the old version, so it no longer resets anything.
     # Only a value that changed counts: the edit dialog sends role and state with every
     # save, and correcting a name signed the user out everywhere.
-    if active_changed or role_changed or email_changed:
+    # An organization given is one too: the account's tokens name the one it had.
+    if active_changed or role_changed or email_changed or joins:
         user.token_version = (getattr(user, "token_version", 0) or 0) + 1
         # The session list too, as the MFA reset does: by the version alone the old
         # sessions stopped working and were still listed as active.
@@ -785,17 +887,20 @@ async def update_user(
         ) from exc
     await session.refresh(user)
 
+    changes = {
+        k: (v.value if hasattr(v, "value") else v)
+        for k, v in update_data.items()
+        if k in _ALLOWED_UPDATE_FIELDS
+    }
+    if joins:
+        changes["organization_id"] = str(user.organization_id)
     await _audit_user_change(
         session=session,
         request=request,
         action="user.update",
         actor=current_user,
         target=user,
-        changes={
-            k: (v.value if hasattr(v, "value") else v)
-            for k, v in update_data.items()
-            if k in _ALLOWED_UPDATE_FIELDS
-        },
+        changes=changes,
     )
     return user
 
@@ -870,9 +975,18 @@ _MFA_RESET_ROLES = frozenset({"super_admin", "admin", "org_admin"})
 
 
 class UserMfaResetRequest(BaseModel):
-    """The administrator's own password, to confirm an MFA reset."""
+    """What confirms an MFA reset: the administrator's own password, or in ``code`` a
+    current TOTP or an unused recovery code of an administrator who has no password (it
+    signs in through SSO)."""
 
-    password: str = Field(..., min_length=1, max_length=1024)
+    password: str | None = Field(None, min_length=1, max_length=1024)
+    code: str | None = Field(None, min_length=6, max_length=10)
+
+    @model_validator(mode="after")
+    def _one_of_them(self) -> "UserMfaResetRequest":
+        if self.password is None and self.code is None:
+            raise ValueError("password is required, or code for an account without one")
+        return self
 
 
 async def _record_mfa_reset_event(
@@ -883,9 +997,11 @@ async def _record_mfa_reset_event(
     target_id: UUID,
     target_email: str | None,
     organization_id: UUID | None,
+    proof: str,
     success: bool,
 ) -> None:
-    """A security event for the reset or a refused attempt.
+    """A security event for the reset or an attempt refused because of its ``proof``, the
+    administrator's password or a code.
 
     The reset's own event is written with the reset: if it cannot be, the reset rolls
     back. A refused attempt's event is best-effort, in its own savepoint.
@@ -909,7 +1025,8 @@ async def _record_mfa_reset_event(
                 risk_score=60 if success else 40,
                 details={
                     "reset_by_administrator": str(actor_id),
-                    "reason": None if success else "the administrator's password was wrong",
+                    "confirmed_with": proof if success else None,
+                    "reason": None if success else f"the administrator's {proof} was wrong",
                 },
                 source="users",
                 organization_id=organization_id,
@@ -932,10 +1049,17 @@ async def reset_user_mfa(
 
     An organization administrator may reset its own users with a lower role, a super
     admin anyone, nobody themself. It needs a signed-in session (not an API key) and
-    the administrator's own password, ends the user's sessions, and is audited and
-    recorded as a security event. The user can turn MFA on again after signing in.
+    the administrator's own password (or a code of their own MFA, for one who signs in
+    through SSO), ends the user's sessions, and is audited and recorded as a security
+    event. The user can turn MFA on again after signing in.
     """
-    from app.api.v1.endpoints.auth import check_auth_rate_limit
+    from app.api.v1.endpoints.auth import (
+        _confirm_mfa_change,
+        _get_security_mutation_user,
+        _has_local_password,
+        check_auth_rate_limit,
+        oauth2_scheme,
+    )
 
     require_user_write(current_user, "user:update")
     caller_role = _role_str(current_user.role)
@@ -960,32 +1084,68 @@ async def reset_user_mfa(
         fail_closed=True,
     )
 
-    user = await _locked_mutation_target(session, request, current_user, user_id)
-    if not is_unscoped_superuser(current_user):
-        # An administrator with no organization administers nobody's account.
-        if (
-            current_user.organization_id is None
-            or user.organization_id != current_user.organization_id
-        ):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-        validate_role_assignment(caller_role, _role_str(user.role))
+    def refuse_unless_theirs(target: User | None) -> User:
+        if target is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        if not is_unscoped_superuser(current_user):
+            # An administrator with no organization administers nobody's account.
+            if (
+                current_user.organization_id is None
+                or target.organization_id != current_user.organization_id
+            ):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+            validate_role_assignment(caller_role, _role_str(target.role))
+        return target
 
-    # Plain values: the rollback below expires the ORM objects behind them.
-    actor_id = current_user.id
-    target_id, target_email, target_org = user.id, user.email, user.organization_id
-    if not verify_password(body.password, current_user.user.hashed_password):
-        await session.rollback()
+    # Before anything is confirmed: whom a wrong password or code is recorded for.
+    target = refuse_unless_theirs(
+        await session.scalar(select(User).where(User.id == user_id, User.deleted_at.is_(None)))
+    )
+
+    async def record_event(proof: str, *, success: bool) -> None:
         await _record_mfa_reset_event(
             session,
             request,
-            actor_id=actor_id,
-            target_id=target_id,
-            target_email=target_email,
-            organization_id=target_org,
-            success=False,
+            actor_id=current_user.id,
+            target_id=target.id,
+            target_email=target.email,
+            organization_id=target.organization_id,
+            proof=proof,
+            success=success,
         )
+
+    async def refused(method: str) -> None:
+        await record_event("password" if method == "password" else "code", success=False)
         await session.commit()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect password")
+
+    # Confirmed and saved first, also when the reset is refused below. A code is used up on
+    # the administrator's own row, and too many wrong ones end the sessions of it; it must
+    # not be locked after the user's (``_locked_mutation_target``, which then checks the
+    # session once more).
+    administrator = await _get_security_mutation_user(
+        request, current_user.user, session, await oauth2_scheme(request)
+    )
+    by_password = _has_local_password(administrator)
+    if not by_password and not administrator.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your account has no password here. Turn on MFA for it first, then "
+            "confirm this with a code from your authenticator app.",
+        )
+    await _confirm_mfa_change(
+        administrator,
+        request=request,
+        session=session,
+        password=body.password,
+        code=body.code,
+        wrong_password=HTTPException(status.HTTP_400_BAD_REQUEST, "Incorrect password"),
+        record=refused,
+    )
+    await session.commit()
+
+    user = refuse_unless_theirs(
+        await _locked_mutation_target(session, request, current_user, user_id)
+    )
     if not user.mfa_enabled and not user.mfa_pending_secret:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="MFA is not set up for this user"
@@ -1007,24 +1167,21 @@ async def reset_user_mfa(
     user.updated_by = current_user.id
     sessions = await _end_listed_sessions(session, user.id)
 
+    proof = "password" if by_password else "code"
     await _audit_user_change(
         session=session,
         request=request,
         action="user.mfa_reset",
         actor=current_user,
         target=user,
-        changes={"mfa_enabled": False, "sessions_ended": len(sessions)},
+        changes={
+            "mfa_enabled": False,
+            "sessions_ended": len(sessions),
+            "confirmed_with": proof,
+        },
         strict=True,
     )
-    await _record_mfa_reset_event(
-        session,
-        request,
-        actor_id=actor_id,
-        target_id=target_id,
-        target_email=target_email,
-        organization_id=target_org,
-        success=True,
-    )
+    await record_event(proof, success=True)
     await session.commit()
     await session.refresh(user)
     return user

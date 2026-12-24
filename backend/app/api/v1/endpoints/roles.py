@@ -22,7 +22,7 @@ import hashlib
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,7 @@ from app.core.dependencies import (
 )
 from app.db import get_session
 from app.models.custom_roles import CustomRole
+from app.services.audit import ResourceType, log_request_change
 from app.services.custom_roles import CustomRoleService
 
 router = APIRouter()
@@ -289,6 +290,28 @@ async def get_role(
     )
 
 
+async def _record_role_change(
+    session: AsyncSession,
+    request: Request | None,
+    actor: CurrentUser,
+    role: CustomRole,
+    action: str,
+    changes: dict[str, Any] | None = None,
+) -> None:
+    """Record who made, changed or deleted a custom role: nothing did (E955). After the
+    service, which commits the change itself."""
+    await log_request_change(
+        session,
+        request,
+        actor=actor,
+        action=f"role.{action}",
+        resource_type=ResourceType.ROLE,
+        resource=role,
+        organization_id=role.organization_id,
+        changes=changes,
+    )
+
+
 @router.post("", response_model=RoleResponse, status_code=status.HTTP_201_CREATED)
 async def create_role(
     payload: RoleCreate,
@@ -296,6 +319,7 @@ async def create_role(
         CurrentUser, Depends(require_any_permission("role:create", "role:read"))
     ],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Create an org-scoped custom role (org_admin / super_admin).
 
@@ -317,6 +341,9 @@ async def create_role(
         is_default=payload.is_default,
         created_by=current_user.id,
     )
+    await _record_role_change(
+        session, request, current_user, role, "create", {"permissions": role.permissions}
+    )
     return _custom_to_response(role)
 
 
@@ -328,6 +355,7 @@ async def update_role(
         CurrentUser, Depends(require_any_permission("role:update", "role:read"))
     ],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Update an org-scoped custom role. System roles cannot be modified."""
     _require_role_admin(current_user, "role:update")
@@ -350,7 +378,10 @@ async def update_role(
             detail=f"Role '{role_id}' not found",
         )
 
-    updated = await CustomRoleService(session).update(
+    service = CustomRoleService(session)
+    stored = await service.get_for_org(role_uuid, org_id)
+    before = {field: getattr(stored, field, None) for field in RoleUpdate.model_fields}
+    updated = await service.update(
         role_id=role_uuid,
         organization_id=org_id,
         updated_by=current_user.id,
@@ -361,6 +392,11 @@ async def update_role(
         level=payload.level,
         is_default=payload.is_default,
     )
+    changed = sorted(field for field, old in before.items() if getattr(updated, field) != old)
+    changes: dict[str, Any] = {"changed": changed}
+    if "permissions" in changed:
+        changes["permissions"] = {"old": before["permissions"], "new": updated.permissions}
+    await _record_role_change(session, request, current_user, updated, "update", changes)
     return _custom_to_response(updated)
 
 
@@ -371,6 +407,7 @@ async def delete_role(
         CurrentUser, Depends(require_any_permission("role:delete", "role:read"))
     ],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> None:
     """Delete an org-scoped custom role. System roles cannot be deleted."""
     _require_role_admin(current_user, "role:delete")
@@ -392,4 +429,8 @@ async def delete_role(
             detail=f"Role '{role_id}' not found",
         )
 
-    await CustomRoleService(session).delete(role_id=role_uuid, organization_id=org_id)
+    service = CustomRoleService(session)
+    role_to_delete = await service.get_for_org(role_uuid, org_id)
+    await service.delete(role_id=role_uuid, organization_id=org_id)
+    if role_to_delete is not None:
+        await _record_role_change(session, request, current_user, role_to_delete, "delete")

@@ -564,7 +564,7 @@ function PlaybackControls({
 
           {/* Time range selector */}
           <Select value={rangePreset} onValueChange={(v) => onRangeChange(v as TimeRangePreset)}>
-            <SelectTrigger aria-label={t('common:filterLabels.timeRange')} className="h-8 w-[120px] text-xs">
+            <SelectTrigger aria-label={t('common:filterLabels.timeRange')} className="h-8 w-auto min-w-[120px] max-w-[280px] text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

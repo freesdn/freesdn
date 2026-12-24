@@ -311,7 +311,7 @@ function OverviewTab({ dashboard }: { dashboard: OrgDashboard }) {
 function SitesTab({ dashboard }: { dashboard: OrgDashboard }) {
   const { t } = useTranslation('organizations');
   const { data, isLoading, isError, error, refetch } = useQuery<{ items: SiteWithStats[]; total?: number }>({
-    queryKey: ['org-sites', dashboard.id],
+    queryKey: ['sites', 'of-organization', dashboard.id],
     queryFn: async () => {
       const r = await api.get('/sites/', {
         params: { organization_id: dashboard.id, per_page: 100 },
@@ -430,6 +430,7 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['org-dashboard', dashboard.id] });
+      queryClient.invalidateQueries({ queryKey: ['organizations'] });
       toast({ title: tc('success'), description: dashboard.name });
     },
     onError: (err: unknown) => {
@@ -522,6 +523,7 @@ export default function OrganizationDetailPage() {
     data: dashboard,
     isLoading,
     isError,
+    error: failure,
     refetch,
   } = useQuery<OrgDashboard>({
     queryKey: ['org-dashboard', orgId],
@@ -543,6 +545,7 @@ export default function OrganizationDetailPage() {
           <ArrowLeft className="mr-2 h-4 w-4" /> {t('OrganizationDetailPage.backToOrganizations')}
         </Link></Button>
         <ErrorState
+          error={failure}
           message={t('OrganizationDetailPage.error.loadFailed')}
           onRetry={() => {
             void refetch();

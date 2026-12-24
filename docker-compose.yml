@@ -711,7 +711,10 @@ services:
       interval: 15s
       timeout: 10s
       retries: 5
-      start_period: 45s
+      # The entrypoint migrates the databases before the API answers. With 45s an upgrade
+      # that took over two minutes there was called unhealthy, and `up` gave up with the
+      # workers and the edge down. An API that answers sooner is healthy sooner.
+      start_period: 30m
     deploy:
       resources:
         limits:
@@ -1296,6 +1299,9 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       logdb: {condition: service_healthy}
+      # It dumps as soon as it starts: beside an upgrade's migrations, each waits for the
+      # other's locks. To start this service alone, add --no-deps.
+      api: {condition: service_healthy}
     entrypoint: >-
       /bin/bash -c '
       set -eo pipefail;

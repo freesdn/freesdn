@@ -106,7 +106,7 @@ describe('Edit gateway: Test connection', () => {
     await waitFor(() => expect(testConnection).toHaveBeenCalledWith({
       vendor: 'opnsense', host: '192.0.2.44', port: 443, verify_ssl: true,
       api_key: 'synthetic-key', api_secret: 'synthetic-secret',
-    }));
+    }, false));
     expect(testExisting).not.toHaveBeenCalled();
     expect(await dialog.findByText('Answered at the new address')).toBeInTheDocument();
   });
@@ -121,7 +121,7 @@ describe('Edit gateway: Test connection', () => {
     await waitFor(() => expect(testConnection).toHaveBeenCalledWith({
       vendor: 'mikrotik', host: 'edge.example.test', port: 443, verify_ssl: true,
       username: 'fixture-operator', password: 'fixture-password',
-    }));
+    }, false));
     expect(testExisting).not.toHaveBeenCalled();
   });
 
@@ -182,5 +182,14 @@ describe('Edit gateway: connection fields', () => {
     await user.click(add.getByRole('combobox', { name: 'Firewall software' }));
     await user.click(await screen.findByRole('option', { name: /MikroTik/ }));
     expect(add.getByLabelText('Port')).toHaveAttribute('placeholder', '443');
+  });
+
+  it("shows what the server adds to a test that passed, also from the gateway's menu", async () => {
+    const user = userEvent.setup();
+    const lacks = 'Connection successful, but this API key lacks the OPNsense right "Diagnostics: Configuration History".';
+    testExisting.mockResolvedValue({ data: { success: true, message: lacks } } as never);
+    show(gateway('opnsense'));
+    await rowAction(user, 'Edge opnsense', 'Test connection');
+    expect(await screen.findByText(new RegExp('lacks the OPNsense right'))).toBeInTheDocument();
   });
 });

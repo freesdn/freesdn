@@ -3,11 +3,12 @@
 /**
  * FreeSDN - Setup Wizard: Complete Step
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type SetupCompleteResponse } from '@/lib/setup-api';
 import { getApiErrorMessage } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -44,6 +45,13 @@ export function CompleteStep() {
     reset: resetStore,
   } = useSetupStore();
   
+  // The wizard has signed the new administrator in, so /login goes on to the dashboard (E1003).
+  const signedIn = useAuthStore((s) => s.isAuthenticated);
+  // The wizard is emptied once this page is gone. Before, its first step came back for a moment and asked the server
+  // for a setup that is over (E1004).
+  const leaving = useRef(false);
+  useEffect(() => () => { if (leaving.current) resetStore(); }, [resetStore]);
+
   const [completing, setCompleting] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [progressMessage, setProgressMessage] = useState('');
@@ -91,7 +99,7 @@ export function CompleteStep() {
   };
 
   const handleGoToDashboard = () => {
-    resetStore();
+    leaving.current = true;
     navigate('/login');
   };
 
@@ -160,7 +168,7 @@ export function CompleteStep() {
         </Card>
 
         <Button size="lg" className="w-full" onClick={handleGoToDashboard}>
-          {t('CompleteStep.actions.goToLogin')}
+          {t(signedIn ? 'CompleteStep.actions.goToDashboard' : 'CompleteStep.actions.goToLogin')}
           <ArrowRight className="ml-2 h-4 w-4" />
         </Button>
       </div>

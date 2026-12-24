@@ -47,14 +47,14 @@ def _message(version: int, pdu: bytes) -> bytes:
     return _tlv(0x30, _int(version) + _tlv(0x04, b"lab-community") + pdu)
 
 
-def _v2c(trap_oid: str, *extra: bytes) -> bytes:
+def _v2c(trap_oid: str, *extra: bytes, pdu: int = 0xA7) -> bytes:
     varbinds = (
         _vb("1.3.6.1.2.1.1.3.0", _tlv(0x43, b"\x00\x97\x20"))  # sysUpTime, TimeTicks
         + _vb("1.3.6.1.6.3.1.1.4.1.0", _oid(trap_oid))  # snmpTrapOID.0
         + _vb("1.3.6.1.6.3.18.1.3", _tlv(0x40, bytes([10, 250, 0, 14])))  # IpAddress
         + b"".join(extra)
     )
-    return _message(1, _tlv(0xA7, _int(1) + _int(0) + _int(0) + _tlv(0x30, varbinds)))
+    return _message(1, _tlv(pdu, _int(1) + _int(0) + _int(0) + _tlv(0x30, varbinds)))
 
 
 def test_a_v2c_link_trap_is_named_and_its_values_decoded():
@@ -75,6 +75,19 @@ def test_a_v2c_link_trap_is_named_and_its_values_decoded():
         "1.3.6.1.2.1.2.2.1.10.4": 4294967295,
     }
     assert "lab-community" not in str(parsed)
+
+
+def test_an_inform_is_read_like_a_trap():
+    """E1161: a device set to "inform" sends the same fields and asks for an answer. They were
+    read as another kind of message: no name, no OID and no values."""
+    link = _vb("1.3.6.1.2.1.2.2.1.1.4", _int(4))
+    trap = _parse_snmp_trap(_v2c("1.3.6.1.6.3.1.1.5.3", link), "10.250.0.14")
+    inform = _parse_snmp_trap(_v2c("1.3.6.1.6.3.1.1.5.3", link, pdu=0xA6), "10.250.0.14")
+
+    assert trap is not None and inform is not None
+    assert inform["trap_type"] == "1.3.6.1.6.3.1.1.5.3"
+    assert "linkDown" in inform["message"]
+    assert inform["varbinds"] == trap["varbinds"]
 
 
 def test_a_vendor_v2c_trap_keeps_its_oid_and_enterprise():

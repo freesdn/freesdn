@@ -23,8 +23,10 @@ import {
 } from 'lucide-react';
 
 import { api } from '@/lib/api';
+import { ErrorState, ReadProblem } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -46,11 +48,13 @@ import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/layout';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
+import { useTestResult } from '@/hooks/useTestResult';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { formatSpan, formatUnit } from '@/lib/duration';
 import { formatDecimal } from '@/lib/number';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useStepBack } from '@/hooks/useStepBack';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -172,7 +176,10 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
   const baseUrl = edits.baseUrl ?? config.base_url ?? '';
   const defaultModel = edits.defaultModel ?? config.default_model ?? '';
   const [isEnabled, setIsEnabled] = useState(config.is_enabled);
-  const [testResult, setTestResult] = useState<TestResult | null>(null);
+  // The server tests what is saved, so a result goes with the save before it.
+  const [saves, setSaves] = useState(0);
+  const test = useTestResult<TestResult>();
+  const testResult = test.of(saves);
   const [testLoading, setTestLoading] = useState(false);
 
   // Follow the server (e.g. after mutation invalidation)
@@ -233,6 +240,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
       onSuccess: () => {
         setEdits({});
         setApiKey('');
+        setSaves((n) => n + 1);
       },
     });
   };
@@ -244,12 +252,12 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
 
   const handleTest = async () => {
     setTestLoading(true);
-    setTestResult(null);
+    test.clear();
     try {
       const res = await api.post(`/ai/providers/${config.provider}/test`);
-      setTestResult(res.data);
-    } catch {
-      setTestResult({ success: false, error: t('AISettingsPage.test.requestFailed') });
+      test.set(saves, res.data);
+    } catch (err: unknown) {
+      test.set(saves, { success: false, error: getApiErrorMessage(err, t('AISettingsPage.test.requestFailed')) });
     } finally {
       setTestLoading(false);
     }
@@ -467,7 +475,7 @@ function GovernancePanel() {
     queryFn: () => api.get('/ai/providers').then((r) => r.data),
   });
 
-  const { data: usage, isLoading, isError } = useQuery<GovernanceUsage>({
+  const { data: usage, isLoading, isLoadingError, error, refetch } = useQuery<GovernanceUsage>({
     queryKey: ['ai-governance-usage'],
     queryFn: () => api.get('/ai/governance/usage').then((r) => r.data),
   });
@@ -475,11 +483,14 @@ function GovernancePanel() {
   const [logPage, setLogPage] = useRememberedState<number>('logPage', 0);
   const logsPageSize = 20;
 
-  const { data: logsData } = useQuery<{ logs: LLMCallLogEntry[]; total: number }>({
+  const logsRead = useQuery<{ logs: LLMCallLogEntry[]; total: number }>({
     queryKey: ['ai-governance-logs', logPage],
     queryFn: () =>
       api.get(`/ai/governance/logs?size=${logsPageSize}&page=${logPage + 1}`).then((r) => r.data),
   });
+  const logsData = logsRead.data;
+
+  useStepBack(logPage + 1, logsData && Math.ceil((logsData.total ?? 0) / logsPageSize), (last) => setLogPage(last - 1));
 
   // Use the first available provider for governance updates (policy is org-wide)
   const targetProvider = providers?.[0]?.provider;
@@ -502,34 +513,24 @@ function GovernancePanel() {
     },
   });
 
-  const [budget, setBudget] = useState<string>('100000');
+  const [budget, setBudget] = useState(100000);
 
   // Sync budget state when server data arrives
   useEffect(() => {
     if (usage?.monthly_token_budget !== undefined) {
-      setBudget(String(usage.monthly_token_budget));
+      setBudget(usage.monthly_token_budget);
     }
   }, [usage?.monthly_token_budget]);
 
-  const handleBudgetUpdate = () => {
-    const parsed = parseInt(budget);
-    const safeBudget = Number.isFinite(parsed) && parsed > 0 ? parsed : 100000;
-    setBudget(String(safeBudget));
-    policyMutation.mutate({ monthly_token_budget: safeBudget });
-  };
-
-  const percentage = usage?.percentage_used ?? 0;
+  // A budget of 0 allows no call at all; the server sends 0 % for it.
+  const noBudget = usage?.monthly_token_budget === 0;
+  const percentage = noBudget ? 100 : usage?.percentage_used ?? 0;
   const barColor =
     percentage >= 80 ? 'bg-destructive' : percentage >= 50 ? 'bg-warning' : 'bg-success';
 
   if (isLoading) return null;
-  if (isError) {
-    return (
-      <Alert>
-        <AlertCircle className="h-4 w-4" />
-        <AlertDescription>{t('AISettingsPage.errors.governanceLoadFailed')}</AlertDescription>
-      </Alert>
-    );
+  if (isLoadingError) {
+    return <ErrorState error={error} message={t('AISettingsPage.errors.governanceLoadFailed')} onRetry={() => void refetch()} variant="compact" />;
   }
 
   return (
@@ -582,18 +583,20 @@ function GovernancePanel() {
           <div className="space-y-1.5">
             <Label>{t('AISettingsPage.governance.monthlyBudget')}</Label>
             <div className="flex gap-2">
-              <Input aria-label={t('AISettingsPage.governance.monthlyBudget')}
-                type="number"
-                value={budget}
-                onChange={(e) => setBudget(e.target.value)}
-                className="w-40"
-                min={1}
-              />
+              <div>
+                <IntegerInput aria-label={t('AISettingsPage.governance.monthlyBudget')}
+                  value={budget}
+                  onValueChange={setBudget}
+                  className="w-40"
+                  min={0}
+                  max={1_000_000_000}
+                />
+              </div>
               <Button
                 size="sm"
                 variant="outline"
-                onClick={handleBudgetUpdate}
-                disabled={!targetProvider || policyMutation.isPending}
+                onClick={() => policyMutation.mutate({ monthly_token_budget: budget })}
+                disabled={!targetProvider || policyMutation.isPending || budget === usage?.monthly_token_budget}
               >
                 {t('AISettingsPage.actions.update')}
               </Button>
@@ -616,7 +619,7 @@ function GovernancePanel() {
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                {t('AISettingsPage.governance.usageSummary', {
+                {noBudget ? t('AISettingsPage.governance.noBudget') : t('AISettingsPage.governance.usageSummary', {
                   percent: formatDecimal(percentage, 1),
                   remaining: (usage.budget_remaining ?? 0).toLocaleString(formatLocale()),
                 })}
@@ -627,6 +630,7 @@ function GovernancePanel() {
       </Card>
 
       {/* Call log */}
+      <ReadProblem read={logsRead} message={t('AISettingsPage.callLog.loadError')} />
       {logsData && (logsData.logs?.length ?? 0) > 0 && (
         <Card>
           <CardHeader>
@@ -718,7 +722,7 @@ function GovernancePanel() {
 
 export default function AISettingsPage({ embedded }: { embedded?: boolean } = {}) {
   const { t } = useTranslation('settings');
-  const { data: providers, isLoading, isError } = useQuery<ProviderConfig[]>({
+  const { data: providers, isLoading, isError, error, refetch } = useQuery<ProviderConfig[]>({
     queryKey: ['ai-providers'],
     queryFn: () => api.get('/ai/providers').then((r) => r.data),
   });
@@ -747,15 +751,9 @@ export default function AISettingsPage({ embedded }: { embedded?: boolean } = {}
         </div>
       )}
 
-      {isError && (
-        <Alert variant="destructive">
-          <AlertCircle className="h-4 w-4" />
-          <AlertDescription>
-            {t('AISettingsPage.errors.loadProvidersPrefix')}{' '}
-            <code className="font-mono">ai.admin</code>{' '}
-            {t('AISettingsPage.errors.loadProvidersSuffix')}
-          </AlertDescription>
-        </Alert>
+      {/* The server says why: a missing permission, or a module that is switched off. The page named a permission. */}
+      {isError && !providers && (
+        <ErrorState error={error} message={t('AISettingsPage.errors.loadProviders')} onRetry={() => void refetch()} variant="compact" />
       )}
 
       {providers && (
@@ -767,9 +765,12 @@ export default function AISettingsPage({ embedded }: { embedded?: boolean } = {}
       )}
 
       {/* Governance panel */}
-      <div className="max-w-2xl">
-        <GovernancePanel />
-      </div>
+      {/* Refused for the providers, it is refused for the same reason here. */}
+      {!(isError && !providers && parseApiError(error).status === 403) && (
+        <div className="max-w-2xl">
+          <GovernancePanel />
+        </div>
+      )}
 
       {/* Info box */}
       <div className="max-w-2xl rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">

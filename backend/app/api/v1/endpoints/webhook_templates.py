@@ -15,12 +15,13 @@ import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_min_role
 from app.core.url_secrets import reply_text
 from app.db import get_session
+from app.schemas.webhooks import _validate_webhook_secret
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -176,9 +177,15 @@ TEMPLATE_MAP = {t["id"]: t for t in WEBHOOK_TEMPLATES}
 
 
 class WebhookTemplateApply(BaseModel):
-    url: str
-    name: str | None = None
-    secret: str | None = None
+    # The limits of ``WebhookCreate``: past them the save answered 500 (E975).
+    url: str = Field(..., min_length=1, max_length=2048)
+    name: str | None = Field(None, max_length=200)
+    secret: str | None = Field(None, max_length=512)
+
+    @field_validator("secret")
+    @classmethod
+    def _secret_fits(cls, v: str | None) -> str | None:
+        return _validate_webhook_secret(v)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

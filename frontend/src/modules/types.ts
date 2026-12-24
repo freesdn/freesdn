@@ -26,6 +26,8 @@ export interface ModuleRouteDefinition {
   component: LazyExoticComponent<ComponentType<any>>;
   /** Route title (used in breadcrumbs, page <title>) */
   title?: string;
+  /** The permission without which the server refuses what the page is about */
+  permission?: string;
   /** Nested child routes (if applicable) */
   children?: ModuleRouteDefinition[];
 }

@@ -12,21 +12,28 @@ a write says what it could not find out.
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 
-from app.adapters.exceptions import AdapterError
+from app.adapters.exceptions import AdapterAuthenticationError, AdapterError
 from app.adapters.openwrt.adapter import OpenWRTAdapter
 from app.adapters.openwrt.client import OpenWRTAPIError, OpenWRTClient, _permission_denied
 from app.modules.firewall.gateway_service import GatewayService
 from tests.adapters.test_openwrt_section_identity import FakeUci
 
 WG0 = {".type": "interface", ".name": "wg0", "proto": "wireguard", "listen_port": "51820"}
+
+
+def _refusal(config: str) -> AdapterAuthenticationError:
+    """As the client raises rpcd's "permission denied" for a settings file (E1062)."""
+    return AdapterAuthenticationError(_permission_denied("uci", "get", {"config": config}))
 
 
 class Refuses(FakeUci):
@@ -49,7 +56,7 @@ class Refuses(FakeUci):
 
     async def uci_get_all(self, config: str) -> dict[str, Any]:
         if config in self.denied:
-            raise OpenWRTAPIError(_permission_denied("uci", "get", {"config": config}), 6)
+            raise _refusal(config)
         if config not in self.packages:
             raise OpenWRTAPIError("not found", 4)
         return await super().uci_get_all(config)
@@ -129,6 +136,47 @@ async def test_a_part_the_router_says_nothing_about_is_not_an_empty_table(
         await _page(Refuses({"network": []}, denied=(part,)), read)
     assert f"cannot tell whether {part} is installed" in str(failure.value)
     assert "ACL" in str(failure.value)
+
+
+def _client_answering(replies: dict[tuple[str, str], list[Any]]) -> OpenWRTClient:
+    """The real client on a router that answers each ubus call with ``replies``."""
+
+    def router(request: httpx.Request) -> httpx.Response:
+        asked = json.loads(request.content)
+        reply = replies[tuple(asked["params"][1:3])]
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": asked["id"], "result": reply})
+
+    client = OpenWRTClient("192.0.2.55", "u", "p")
+    client._client = httpx.AsyncClient(
+        base_url="http://192.0.2.55", transport=httpx.MockTransport(router)
+    )
+    return client
+
+
+SESSION = [0, {"ubus_rpc_session": "a" * 32}]
+
+
+async def test_the_real_client_s_refusal_of_both_says_what_is_not_known() -> None:
+    """E1062: the client raises rpcd's refusal as AdapterAuthenticationError, which was not
+    caught, so the page never said that the package may not be there."""
+    client = _client_answering(
+        {("session", "login"): SESSION, ("rpc-sys", "packagelist"): [6], ("uci", "get"): [6]}
+    )
+    for config, result in (
+        ("openvpn", await _fresh(client).get_openvpn_status()),
+        ("sqm", await _fresh(client).get_shaper_pipes()),
+    ):
+        assert not result.success
+        assert f"cannot tell whether {config} is installed" in (result.error or "")
+        assert "ACL" in (result.error or "")
+
+
+async def test_a_wrong_login_is_not_told_as_an_unknown_package() -> None:
+    """E1062: a failed login has the class of a refused file. Its own words stay."""
+    client = _client_answering({("session", "login"): [0, {}]})
+    result = await _fresh(client).get_openvpn_status()
+    assert not result.success and "login failed" in (result.error or "")
+    assert "whether openvpn is installed" not in (result.error or "")
 
 
 async def test_a_part_that_is_not_there_is_an_empty_table() -> None:

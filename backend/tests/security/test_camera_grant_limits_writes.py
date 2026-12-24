@@ -858,8 +858,8 @@ async def test_nor_the_cameras_of_a_group_it_is_for(
 @pytest.mark.parametrize("deleted", [None, "on a channel", "of its own"])
 async def test_such_a_group_can_be_renamed(fleet: Any, deleted: str | None) -> None:
     """The page saves the cameras with the name: those it shows, so not a deleted one, which
-    refused the rename. That one stays a member, for the next camera on its channel; one
-    without a recorder does not (fails on the old route), it never comes back."""
+    refused the rename. That one stays a member: for the next camera on its channel, and
+    without a recorder too, for what the grant says of its recordings (E837)."""
     caller = await fleet.user()
     group = await _group(fleet, fleet.camera, *([fleet.other] if deleted else []))
     await fleet.grant(caller, ("live",), **group)
@@ -874,7 +874,7 @@ async def test_such_a_group_can_be_renamed(fleet: Any, deleted: str | None) -> N
     (listed,) = (await api.list_groups(caller, fleet.db))["items"]
     assert (listed["name"], listed["camera_count"]) == ("yard", 1)
     members = await fleet.db.scalars(select(CameraGroupMember.camera_id))
-    assert (fleet.other.id in members.all()) is (deleted == "on a channel")
+    assert (fleet.other.id in members.all()) is (deleted is not None)
 
 
 @pytest.mark.parametrize(

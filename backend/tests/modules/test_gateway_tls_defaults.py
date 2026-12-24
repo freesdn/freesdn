@@ -136,7 +136,7 @@ async def test_saved_gateway_test_preserves_stored_policy_or_explicit_override(d
     request = AsyncMock(return_value={"success": False, "message": "Synthetic transport response", "vendor": vendor})
     monkeypatch.setattr(service, "test_connection", request)
     kwargs = {} if override == "omitted" else {"verify_ssl": override}
-    await service.test_existing_gateway(saved.id, owner.id, **kwargs)
+    await service.test_existing_gateway(saved.id, owner.id, may_skip_check=True, **kwargs)
     expected = saved_policy if override == "omitted" else override
     assert request.await_args.kwargs["verify_ssl"] is expected
     await db_session.refresh(saved)

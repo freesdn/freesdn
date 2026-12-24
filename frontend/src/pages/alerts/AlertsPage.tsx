@@ -47,6 +47,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { isValid } from 'date-fns';
+import { StillToSettleNote } from '@/components/alerts/StillToSettleNote';
+import { canResolveAlert, mayResolveAlert } from '@/components/alerts/settling';
 import { useMayWrite, useMayWriteAt, useSiteLimited } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { DataTable, type DataTableColumn, type SelectionInfo } from '@/components/ui/data-table';
@@ -93,7 +95,9 @@ import { useAuthStore } from '@/stores/authStore';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { AssigneeName } from '@/pages/enterprise/components/AssigneeName';
 import { severityRank } from '@/pages/enterprise/components/severityRank';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
+import { forgetAlertLists, forgetIncidentLists } from '@/lib/api/alertLists';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { relativeTime } from '@/lib/relativeTime';
 import { securityEventText, humanizeValue } from '@/lib/statusText';
@@ -165,6 +169,7 @@ const STATUS_VARIANT: Record<string, StatusVariant> = {
   closed: 'neutral',
   failed: 'error',
   success: 'success',
+  still_to_settle: 'warning',
 };
 
 // Statuses come from three vocabularies (rule alerts, incidents, security
@@ -188,7 +193,7 @@ function normalizeAlertInstance(a: AlertInstance): UnifiedAlert {
     severity: a.severity,
     title: a.title,
     description: a.message,
-    status: a.suppressed ? 'suppressed' : a.status,
+    status: a.still_to_settle ? 'still_to_settle' : a.suppressed ? 'suppressed' : a.status,
     timestamp: a.fired_at,
     raw: a,
   };
@@ -234,7 +239,7 @@ function normalizeSecurityEvent(e: SecurityEvent, t: TFunction): UnifiedAlert {
 // ─── Helpers ────────────────────────────────────────────────────────────
 
 function isActiveStatus(status: string) {
-  return ['firing', 'open', 'investigating', 'mitigating', 'failed'].includes(status);
+  return ['firing', 'open', 'investigating', 'mitigating', 'failed', 'still_to_settle'].includes(status);
 }
 
 const ALERT_TABS = ['all', 'rules', 'incidents', 'security'] as const;
@@ -295,7 +300,9 @@ export default function AlertsPage() {
   // Each one takes "write" at its own site as well.
   const mayWriteAt = useMayWriteAt();
   const mayChange = (a: UnifiedAlert) =>
-    mayWriteAt(a.source === 'incident' ? 'event:write' : 'alert:update', 'site_id' in a.raw ? a.raw.site_id : null);
+    (a.source === 'rule'
+      ? mayResolveAlert(a.raw as AlertInstance, mayWriteAt)
+      : mayWriteAt(a.source === 'incident' ? 'event:write' : 'alert:update', 'site_id' in a.raw ? a.raw.site_id : null));
   const refusedSelection = selectedAlerts.some((a) => a.source !== 'security' && !mayChange(a));
 
   // ── Data Queries ──
@@ -353,15 +360,18 @@ export default function AlertsPage() {
     queryKey: ['incident-events', selectedUnified?.source === 'incident' ? (selectedUnified.raw as Incident).id : null],
     queryFn: async () => (await correlationApi.getIncidentEvents((selectedUnified!.raw as Incident).id)).data,
     enabled: selectedUnified?.source === 'incident',
+    // Its list polls: the alerts of the open incident were kept for 5 minutes beside a count that went up.
+    staleTime: 0,
+    refetchInterval: 30_000,
   });
 
   // ── Mutations ──
 
+  const bulkRun = useBulkRun();
   const acknowledgeAlertMutation = useMutation({
     mutationFn: (id: string) => alertRulesApi.acknowledgeAlert(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alert-instances-all'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+      forgetAlertLists(queryClient);
     },
     onError: (err: any) => {
       toast({ title: t('AlertsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertsPage.toast.operationFailed')), variant: "destructive" });
@@ -370,9 +380,9 @@ export default function AlertsPage() {
 
   const resolveAlertMutation = useMutation({
     mutationFn: (id: string) => alertRulesApi.resolveAlert(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alert-instances-all'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+    onSuccess: (res) => {
+      forgetAlertLists(queryClient);
+      if (res.data?.still_to_settle) toast({ title: statusLabel(t, 'still_to_settle'), description: t('AlertsPage.detail.stillToSettle') });
     },
     onError: (err: any) => {
       toast({ title: t('AlertsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertsPage.toast.operationFailed')), variant: "destructive" });
@@ -383,8 +393,7 @@ export default function AlertsPage() {
     mutationFn: ({ id, minutes, reason }: { id: string; minutes: number; reason?: string }) =>
       alertRulesApi.suppressAlert(id, { suppress_minutes: minutes, reason }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alert-instances-all'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+      forgetAlertLists(queryClient);
     },
     onError: (err: any) => {
       toast({ title: t('AlertsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertsPage.toast.operationFailed')), variant: "destructive" });
@@ -402,8 +411,7 @@ export default function AlertsPage() {
           t('AlertsPage.toast.alertsFired', { count: done.alerts_fired ?? 0 }),
         ].join(' · '),
       });
-      queryClient.invalidateQueries({ queryKey: ['alert-instances-all'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
+      forgetAlertLists(queryClient);
     },
     onError: (err: any) => {
       toast({ title: t('AlertsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertsPage.toast.operationFailed')), variant: "destructive" });
@@ -414,8 +422,7 @@ export default function AlertsPage() {
     mutationFn: ({ id, data }: { id: string; data: Partial<Incident> }) =>
       correlationApi.updateIncident(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['incidents-all'] });
-      queryClient.invalidateQueries({ queryKey: ['correlation-stats'] });
+      forgetIncidentLists(queryClient);
     },
     onError: (err: any) => {
       toast({ title: t('AlertsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertsPage.toast.operationFailed')), variant: "destructive" });
@@ -433,8 +440,7 @@ export default function AlertsPage() {
           t('AlertsPage.toast.incidentsUpdated', { count: done.incidents_updated ?? 0 }),
         ].join(' · '),
       });
-      queryClient.invalidateQueries({ queryKey: ['incidents-all'] });
-      queryClient.invalidateQueries({ queryKey: ['correlation-stats'] });
+      forgetIncidentLists(queryClient);
     },
     onError: (err: any) => {
       toast({ title: t('AlertsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertsPage.toast.operationFailed')), variant: "destructive" });
@@ -444,13 +450,9 @@ export default function AlertsPage() {
   const markAllReadMutation = useMutation({
     mutationFn: () => notificationApi.markAllAsRead(),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alerts-count-rules'] });
-      queryClient.invalidateQueries({ queryKey: ['alerts-count-correlation'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
-      queryClient.invalidateQueries({ queryKey: ['correlation-stats'] });
+      forgetAlertLists(queryClient);
+      forgetIncidentLists(queryClient);
       queryClient.invalidateQueries({ queryKey: ['security-events'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-instances-all'] });
-      queryClient.invalidateQueries({ queryKey: ['incidents-all'] });
     },
     onError: (err: any) => {
       toast({ title: t('AlertsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertsPage.toast.operationFailed')), variant: "destructive" });
@@ -493,6 +495,8 @@ export default function AlertsPage() {
         } else if (sev !== severityFilter) return false;
       }
       if (statusFilter === 'active' && !isActiveStatus(a.status)) return false;
+      // Neither active nor resolved: only "All statuses" showed them.
+      if (statusFilter === 'acknowledged' && a.status !== 'acknowledged') return false;
       if (statusFilter === 'resolved' && !['resolved', 'closed', 'suppressed', 'success'].includes(a.status)) return false;
       if (search) {
         const q = search.toLowerCase();
@@ -629,37 +633,38 @@ export default function AlertsPage() {
 
   // ── Bulk Actions ──
 
-  function handleBulkAcknowledge() {
-    for (const alert of selectedAlerts) {
-      if (alert.source === 'rule' && (alert.raw as AlertInstance).status === 'firing') {
-        acknowledgeAlertMutation.mutate((alert.raw as AlertInstance).id);
-      } else if (alert.source === 'incident' && (alert.raw as Incident).status === 'open') {
-        updateIncidentMutation.mutate({ id: (alert.raw as Incident).id, data: { status: 'investigating' } });
-      }
-      // security-source events are skipped in bulk: no review endpoint yet.
-    }
+  /** One change for every chosen row that can take it: alerts and incidents can be chosen together. */
+  function runOnSelected(change: (alert: UnifiedAlert) => (() => Promise<unknown>) | undefined) {
+    const jobs = selectedAlerts.flatMap((alert) => {
+      const run = change(alert);
+      return run ? [{ title: alert.title, run }] : [];
+    });
+    void bulkRun(jobs, (job) => job.title, (job) => job.run(), () => {
+      forgetAlertLists(queryClient);
+      forgetIncidentLists(queryClient);
+    });
     setSelectedAlerts([]);
   }
 
-  function handleBulkResolve() {
-    for (const alert of selectedAlerts) {
-      if (alert.source === 'rule' && ['firing', 'acknowledged'].includes((alert.raw as AlertInstance).status)) {
-        resolveAlertMutation.mutate((alert.raw as AlertInstance).id);
-      } else if (alert.source === 'incident' && ['open', 'investigating', 'mitigating'].includes((alert.raw as Incident).status)) {
-        updateIncidentMutation.mutate({ id: (alert.raw as Incident).id, data: { status: 'resolved' } });
-      }
-    }
-    setSelectedAlerts([]);
-  }
+  // Security events are skipped: there is no review endpoint yet.
+  const handleBulkAcknowledge = () => runOnSelected(({ source, raw }) => {
+    const { id, status } = raw as AlertInstance | Incident;
+    if (source === 'rule' && status === 'firing') return () => alertRulesApi.acknowledgeAlert(id);
+    if (source === 'incident' && status === 'open') return () => correlationApi.updateIncident(id, { status: 'investigating' });
+    return undefined;
+  });
 
-  function handleBulkSuppress() {
-    for (const alert of selectedAlerts) {
-      if (alert.source === 'rule' && !(alert.raw as AlertInstance).suppressed) {
-        suppressAlertMutation.mutate({ id: (alert.raw as AlertInstance).id, minutes: 60 });
-      }
-    }
-    setSelectedAlerts([]);
-  }
+  const handleBulkResolve = () => runOnSelected(({ source, raw }) => {
+    const { id, status } = raw as AlertInstance | Incident;
+    if (source === 'rule' && canResolveAlert(raw as AlertInstance)) return () => alertRulesApi.resolveAlert(id);
+    if (source === 'incident' && ['open', 'investigating', 'mitigating'].includes(status)) return () => correlationApi.updateIncident(id, { status: 'resolved' });
+    return undefined;
+  });
+
+  const handleBulkSuppress = () => runOnSelected(({ source, raw }) =>
+    (source === 'rule' && !(raw as AlertInstance).suppressed
+      ? () => alertRulesApi.suppressAlert(raw.id, { suppress_minutes: 60 })
+      : undefined));
 
   // ── Single Actions ──
 
@@ -783,7 +788,7 @@ export default function AlertsPage() {
           </div>
           <div className="flex flex-wrap gap-3">
             <Select value={severityFilter} onValueChange={setSeverityFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('AlertsPage.filters.severityPlaceholder')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]"><SelectValue placeholder={t('AlertsPage.filters.severityPlaceholder')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('AlertsPage.filters.allSeverities')}</SelectItem>
                 <SelectItem value="critical">{t('AlertsPage.filters.critical')}</SelectItem>
@@ -794,10 +799,11 @@ export default function AlertsPage() {
               </SelectContent>
             </Select>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('AlertsPage.filters.statusPlaceholder')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[200px] sm:max-w-[280px]"><SelectValue placeholder={t('AlertsPage.filters.statusPlaceholder')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('AlertsPage.filters.allStatus')}</SelectItem>
                 <SelectItem value="active">{t('AlertsPage.filters.active')}</SelectItem>
+                <SelectItem value="acknowledged">{t('AlertsPage.filters.acknowledged')}</SelectItem>
                 <SelectItem value="resolved">{t('AlertsPage.filters.resolved')}</SelectItem>
               </SelectContent>
             </Select>
@@ -922,7 +928,7 @@ export default function AlertsPage() {
         }}
         incidentEvents={incidentEventsQuery.data || []}
         incidentEventsLoading={incidentEventsQuery.isLoading}
-        incidentEventsFailed={incidentEventsQuery.isError && !incidentEventsQuery.data}
+        incidentEventsFailed={!incidentEventsQuery.data && incidentEventsQuery.error}
         onRetryIncidentEvents={() => void incidentEventsQuery.refetch()}
       />
     </div>
@@ -944,7 +950,7 @@ function UnifiedAlertDetail({
   onSuppress: (a: UnifiedAlert, minutes: number, reason?: string) => void;
   incidentEvents: IncidentEvent[];
   incidentEventsLoading: boolean;
-  incidentEventsFailed: boolean;
+  incidentEventsFailed: unknown;
   onRetryIncidentEvents: () => void;
 }) {
   // Relative times ("5m ago") move on with the clock.
@@ -967,7 +973,7 @@ function UnifiedAlertDetail({
     (alert.source === 'incident' && (raw as Incident).status === 'open');
 
   const canResolve =
-    (alert.source === 'rule' && ['firing', 'acknowledged'].includes((raw as AlertInstance).status)) ||
+    (alert.source === 'rule' && canResolveAlert(raw as AlertInstance)) ||
     (alert.source === 'incident' && ['open', 'investigating', 'mitigating'].includes((raw as Incident).status));
 
   const canSuppress = alert.source === 'rule' && !(raw as AlertInstance).suppressed;
@@ -1015,6 +1021,7 @@ function UnifiedAlertDetail({
             </div>
           )}
 
+          {alert.source === 'rule' && <StillToSettleNote alert={raw as AlertInstance} />}
           {alert.source === 'rule' && <AlertRuleDetail instance={raw as AlertInstance} />}
           {alert.source === 'incident' && (
             <IncidentDetail
@@ -1106,6 +1113,12 @@ function AlertRuleDetail({ instance }: { instance: AlertInstance }) {
             <p className="mt-1">{formatDateTime(new Date(instance.suppressed_until), 'dateTime')}</p>
           </div>
         )}
+        {instance.suppressed && instance.suppression_reason && (
+          <div>
+            <Label className="text-muted-foreground">{t('AlertsPage.ruleDetail.suppressionReason')}</Label>
+            <p className="mt-1 break-words">{instance.suppression_reason}</p>
+          </div>
+        )}
       </div>
       {instance.tags && instance.tags.length > 0 && (
         <div>
@@ -1129,7 +1142,7 @@ function IncidentDetail({ incident, events, eventsLoading, eventsFailed, onRetry
   incident: Incident;
   events: IncidentEvent[];
   eventsLoading: boolean;
-  eventsFailed: boolean;
+  eventsFailed: unknown;
   onRetryEvents: () => void;
 }) {
   const { t } = useTranslation('alerts');
@@ -1182,7 +1195,7 @@ function IncidentDetail({ incident, events, eventsLoading, eventsFailed, onRetry
         {eventsLoading ? (
           <Skeleton className="h-20" />
         ) : eventsFailed ? (
-          <ErrorState variant="compact" message={t('AlertsPage.incidentDetail.linkedEventsFailed')} onRetry={onRetryEvents} />
+          <ErrorState variant="compact" error={eventsFailed} message={t('AlertsPage.incidentDetail.linkedEventsFailed')} onRetry={onRetryEvents} />
         ) : events.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t('AlertsPage.incidentDetail.noLinkedEvents')}</p>
         ) : (

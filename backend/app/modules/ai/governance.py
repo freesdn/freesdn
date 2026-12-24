@@ -155,6 +155,18 @@ LLM_REFUSALS = (
 # =============================================================================
 
 
+def tokens_this_month(policy_row: Any) -> int:
+    """The tokens an organization used in the current month (UTC). A count started in an
+    earlier month is that month's, until the first call or the monthly task starts the new
+    one: the settings page still showed it (E865)."""
+    counted_from = getattr(policy_row, "budget_reset_at", None)
+    now = datetime.now(UTC)
+    if counted_from and (counted_from.year, counted_from.month) < (now.year, now.month):
+        return 0
+    used: int = getattr(policy_row, "tokens_used_this_month", 0) or 0
+    return used
+
+
 class LLMGovernanceService:
     """
     Enforces the 3-layer LLM security model and manages token budgets.
@@ -274,11 +286,7 @@ class LLMGovernanceService:
 
         raw_budget = getattr(policy_row, "monthly_token_budget", None)
         budget = raw_budget if raw_budget is not None else 100_000
-        used = getattr(policy_row, "tokens_used_this_month", 0) or 0
-        counted_from = getattr(policy_row, "budget_reset_at", None)
-        now = datetime.now(UTC)
-        if counted_from and (counted_from.year, counted_from.month) != (now.year, now.month):
-            used = 0  # last month's: the nightly task has not started the new count yet
+        used = tokens_this_month(policy_row)
         if budget <= 0:
             # 0 is accepted and shown, and means no tokens: 100,000 applied (E428).
             raise LLMBudgetExceededError(
@@ -367,15 +375,32 @@ class LLMGovernanceService:
         the org, this is a no-op — the budget check above will create one
         when an admin first sets the policy.
         """
-        from sqlalchemy import update
+        from sqlalchemy import case, or_, update
 
         from app.modules.ai.models import OrgLLMPolicy as OrgPolicyRow
+
+        # The month's first call starts its count. Added to last month's, it went with that
+        # when the monthly task came, or was never shown when the task did not run (E865).
+        # A policy that does not say since when it counts keeps what it has, and says so from
+        # this call on: without a date no month was ever a new one.
+        now = datetime.now(UTC)
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        new_month = OrgPolicyRow.budget_reset_at < month_start
 
         # Atomic SQL UPDATE to avoid lost-update race condition.
         stmt = (
             update(OrgPolicyRow)
             .where(OrgPolicyRow.organization_id == org_id)
-            .values(tokens_used_this_month=OrgPolicyRow.tokens_used_this_month + tokens_used)
+            .values(
+                tokens_used_this_month=case(
+                    (new_month, tokens_used),
+                    else_=OrgPolicyRow.tokens_used_this_month + tokens_used,
+                ),
+                budget_reset_at=case(
+                    (or_(new_month, OrgPolicyRow.budget_reset_at.is_(None)), now),
+                    else_=OrgPolicyRow.budget_reset_at,
+                ),
+            )
             .returning(
                 OrgPolicyRow.tokens_used_this_month,
                 OrgPolicyRow.monthly_token_budget,

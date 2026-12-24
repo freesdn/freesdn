@@ -79,7 +79,7 @@ export function BatchProgressDialog({
           {/* Summary stats */}
           <div className="flex items-center gap-3">
             <div className="flex-1">
-              <Progress value={progress} className="h-3" />
+              <Progress value={progress} className="h-3" aria-label={title} />
             </div>
             <span className="text-sm font-medium tabular-nums whitespace-nowrap">
               {completed + failed} / {total}

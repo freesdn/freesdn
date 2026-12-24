@@ -300,16 +300,6 @@
         "description": "Se ejecuta dos veces al día"
       }
     },
-    "timezones": {
-      "easternUs": "Hora del Este (EE. UU.)",
-      "centralUs": "Hora Central (EE. UU.)",
-      "mountainUs": "Hora de la Montaña (EE. UU.)",
-      "pacificUs": "Hora del Pacífico (EE. UU.)",
-      "londonUk": "Londres (Reino Unido)",
-      "parisEu": "París (UE)",
-      "tokyoJapan": "Tokio (Japón)",
-      "sydneyAustralia": "Sídney (Australia)"
-    },
     "deleteScheduleDialog": {
       "title": "Eliminar programación",
       "description": "¿Eliminar la programación \"{{name}}\"? Las copias de seguridad que ya creó se conservan."
@@ -531,6 +521,74 @@
     }
   },
   "StorageLocationsPage": {
+    "types": {
+      "local": {
+        "name": "Carpeta local",
+        "description": "Una carpeta en el servidor donde se ejecuta FreeSDN."
+      },
+      "s3": {
+        "name": "Amazon S3 o compatible",
+        "description": "Un bucket en Amazon S3 o en un almacenamiento con la misma API, como MinIO."
+      },
+      "sftp": {
+        "name": "SFTP",
+        "description": "Un servidor al que se accede por SFTP."
+      },
+      "ftp": {
+        "name": "FTPS (TLS obligatorio)",
+        "description": "Un servidor al que se accede por FTP con TLS. No se permite FTP sin TLS."
+      },
+      "google_drive": {
+        "name": "Google Drive",
+        "description": "Una carpeta en Google Drive."
+      },
+      "dropbox": {
+        "name": "Dropbox",
+        "description": "Una carpeta en Dropbox."
+      },
+      "truenas": {
+        "name": "TrueNAS gestionado por FreeSDN",
+        "description": "Usa la clave de API que FreeSDN ya tiene para el TrueNAS. Requiere TrueNAS SCALE 25.04 o posterior. Cada copia de seguridad recibe su propio dataset en la ruta que elijas."
+      },
+      "webdav": {
+        "name": "WebDAV",
+        "description": "Un servidor WebDAV, como Nextcloud u ownCloud."
+      }
+    },
+    "fieldLabels": {
+      "path": "Ruta",
+      "local-path": "Carpeta",
+      "bucket": "Nombre del bucket",
+      "region": "Región",
+      "endpoint_url": "URL del endpoint (para almacenamiento compatible con S3)",
+      "access_key": "Clave de acceso",
+      "secret_key": "Clave secreta",
+      "path_prefix": "Prefijo de ruta",
+      "host_key_sha256": "Huella del servidor (del administrador del servidor)",
+      "host": "Host",
+      "port": "Puerto",
+      "username": "Nombre de usuario",
+      "password": "Contraseña",
+      "private_key_path": "Ruta de la clave privada",
+      "remote_path": "Carpeta en el servidor",
+      "use_tls": "TLS obligatorio (certificado de servidor de confianza)",
+      "credentials_json": "JSON de la cuenta de servicio",
+      "folder_id": "ID de la carpeta",
+      "client_id": "ID de cliente OAuth",
+      "client_secret": "Secreto de cliente OAuth",
+      "access_token": "Token de acceso",
+      "refresh_token": "Token de actualización",
+      "app_key": "Clave de la app",
+      "app_secret": "Secreto de la app",
+      "folder_path": "Carpeta",
+      "controller_id": "TrueNAS",
+      "dataset_path": "Ruta del dataset",
+      "url": "URL de WebDAV"
+    },
+    "fieldPlaceholders": {
+      "credentials_json": "Pega el contenido del archivo de clave descargado (JSON)",
+      "controller_id": "Elige un TrueNAS gestionado por FreeSDN"
+    },
     "transport": {
       "reviewRequired": "Se requiere una revisión de seguridad: actualiza este destino antes de ejecutar copias de seguridad. Una prueba de conexión anterior no cumple la nueva política.",
       "ftp": "FTP sin cifrar está deshabilitado. FTPS requiere TLS para control y datos y un certificado de confianza que coincida con el nombre del servidor. Si es necesario, instala la CA privada en el almacén de confianza del trabajador; no se puede desactivar la verificación del certificado.",
@@ -558,6 +616,7 @@
       "default": "Predeterminada"
     },
     "status": {
+      "failedReason": "La última prueba falló: {{reason}}",
       "active": "Activa",
       "inactive": "Inactiva",
       "connected": "Conectada",
@@ -580,7 +639,7 @@
     "deleteDialog": {
       "title": "Eliminar ubicación de almacenamiento",
       "confirmPrefix": "¿Seguro que quieres eliminar",
-      "confirmSuffix": "? Las copias de seguridad existentes guardadas en esta ubicación no se eliminarán, pero no podrás acceder a ellas a través de FreeSDN.",
+      "confirmSuffix": "? FreeSDN lo rechaza mientras todavía haya copias guardadas allí. Elimínalas primero en la página de copias de seguridad.",
       "usedByChecking": "Comprobando si alguna programación usa esta ubicación…",
       "usedByUnknown": "FreeSDN no pudo comprobar si alguna programación usa esta ubicación. Revisa las programaciones antes de eliminarla.",
       "usedBy_one": "{{count}} programación usa esta ubicación: {{names}}.",
@@ -621,6 +680,7 @@
       "connectionSettings": "Ajustes de conexión",
       "updateConnectionSettings": "Actualizar ajustes de conexión",
       "leaveEmptyHint": "Deja los campos vacíos para conservar los valores existentes",
+      "loginAgain": "Una dirección o un puerto nuevos necesitan de nuevo la contraseña o las claves de acceso. FreeSDN nunca envía una contraseña guardada a una dirección nueva.",
       "showSecrets": "Mostrar secretos",
       "hideSecrets": "Ocultar secretos",
       "setAsDefault": "Establecer como predeterminada",
@@ -760,6 +820,7 @@
       "refused": "Exportación no iniciada"
     },
     "history": {
+      "loadError": "No se pudieron cargar las versiones guardadas.",
       "title": "{{name}}: historial de configuración",
       "redactedNote": "Cambios respecto a la versión anterior. Los valores secretos se sustituyen por huellas: una huella distinta significa que el secreto cambió.",
       "versions": "Versiones",

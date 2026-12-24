@@ -57,7 +57,8 @@ def ask_to_confirm(exc: DistributionUnconfirmedError) -> HTTPException:
     return confirmation_required(
         JudgedText(
             f"{reply_text(exc)}. Nothing was written; send it again with confirmed=true to proceed"
-        )
+        ),
+        confirm_with="confirmed",
     )
 
 

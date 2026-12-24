@@ -18,9 +18,11 @@ const PBX_ID = '5b6c7d8e-1111-4222-8333-444455556666';
 const CHANNEL = 'PJSIP/101-00000001';
 const oldAdapter = api.defaults.adapter;
 const hangups: unknown[] = [];
+let states = ['Up'];
 
 beforeEach(() => {
   hangups.length = 0;
+  states = ['Up'];
   useAuthStore.setState({
     user: { id: 'u1', username: 'u', email: 'u@example.invalid', organization_id: 'o1', role: 'admin', is_active: true, permissions: ['*'], roles: ['admin'] } as unknown as User,
     isAuthenticated: true,
@@ -31,7 +33,7 @@ beforeEach(() => {
     if (config.method === 'post' && url.endsWith('/call/hangup')) {
       hangups.push(JSON.parse(String(config.data)));
     } else if (url.endsWith('/active-calls')) {
-      data = { items: [{ channel: CHANNEL, caller_id_name: 'Reception', caller_id_num: '101', connected_line_num: '102', state: 'Up', duration: 42 }] };
+      data = { items: states.map((state, i) => ({ channel: i ? `PJSIP/101-0000000${i + 1}` : CHANNEL, caller_id_name: 'Reception', caller_id_num: '101', connected_line_num: '102', state, duration: 42 })) };
     } else if (url === `/voip/pbx/${PBX_ID}`) {
       data = { id: PBX_ID, name: 'Main PBX', pbx_type: 'freepbx', ip_address: '198.51.100.30', api_port: 443, sip_port: 5060, is_active: true };
     }
@@ -73,5 +75,15 @@ it('in read-only mode offers neither hang-up nor a new call, and says why (owner
     expect(screen.getByRole('button', { name: /Originate|Place call|New call/i })).toBeDisabled();
   } finally {
     useUIStore.setState({ readOnlyMode: false });
+  }
+});
+
+// freepbx/constants.py CHANNEL_STATE_MAP: a call that is still being set up showed the code ("ring", "offhook").
+it('names every state of a call', async () => {
+  states = ['up', 'ringing', 'ring', 'dialing', 'offhook', 'reserved', 'busy', 'unknown'];
+  renderWithProviders(<PBXDetailPage />, { initialPath: `/voip/pbx/${PBX_ID}/active-calls`, routePath: '/voip/pbx/:id/:tab' });
+  const table = (await screen.findByText(CHANNEL)).closest('table')!;
+  for (const word of ['In call', 'Ringing', 'Calling', 'Dialing', 'Off hook', 'Setting up', 'Busy', 'Unknown']) {
+    expect(within(table).getByText(word)).toBeInTheDocument();
   }
 });

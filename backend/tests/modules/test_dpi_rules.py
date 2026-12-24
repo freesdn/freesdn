@@ -28,12 +28,18 @@ from app.modules.collector.services.netflow import NetFlowReceiver
 TCP, UDP = 6, 17
 
 
-def _netflow_v5(dest_ip: str, dest_port: int, protocol: int) -> bytes:
+def _netflow_v5(
+    dest_ip: str,
+    dest_port: int,
+    protocol: int,
+    source_ip: str = "198.51.100.7",
+    source_port: int = 51234,
+) -> bytes:
     """One flow as an exporter sends it."""
     source, dest, hop = (
-        int.from_bytes(socket.inet_aton(ip), "big") for ip in ("198.51.100.7", dest_ip, "0.0.0.0")
+        int.from_bytes(socket.inet_aton(ip), "big") for ip in (source_ip, dest_ip, "0.0.0.0")
     )
-    flow = (source, dest, hop, 1, 2, 10, 2000, 1, 2, 51234, dest_port, 0, 0, protocol)
+    flow = (source, dest, hop, 1, 2, 10, 2000, 1, 2, source_port, dest_port, 0, 0, protocol)
     return struct.pack("!HHIIIIBBH", 5, 1, 1, 1_700_000_000, 0, 1, 0, 0, 0) + struct.pack(
         "!IIIHHIIIIHHBBBBHHBBH", *flow, 0, 0, 0, 24, 24, 0
     )
@@ -90,6 +96,34 @@ async def test_a_rule_for_one_destination_names_only_its_traffic(world: Any) -> 
     assert await app("192.0.2.99", port=9999, protocol=UDP) == "Backup host"
     owner = world.other
     assert await app("192.0.2.5") == "HTTPS"
+
+
+async def test_the_answer_of_a_server_counts_for_its_application(world: Any) -> None:
+    """E1159: the server's port and address are the source there, and only the destination was
+    looked at: a download, the larger half of nearly every connection, had no application."""
+    await world.rule(name="ERP", protocol=TCP, port=443, dest_ip_pattern="192.0.2.0/28")
+    receiver = NetFlowReceiver(allowlist=[ip_network("192.0.2.254/32")])
+    receiver._classifier = await world.loaded()
+    org = world.org
+
+    class _Exporter:
+        async def resolve(self, _source_ip: str) -> tuple[UUID, UUID]:
+            return org, uuid4()
+
+    receiver._resolver = _Exporter()  # type: ignore[assignment]
+
+    async def app(source: tuple[str, int], dest: tuple[str, int]) -> Any:
+        receiver._pending.clear()
+        await receiver._handle(_netflow_v5(*dest, TCP, *source), "192.0.2.254")
+        [flow] = receiver._pending
+        return flow.get("app_name")
+
+    client = ("198.51.100.7", 51234)
+    assert await app(("203.0.113.5", 443), client) == "HTTPS"
+    assert await app(("192.0.2.5", 443), client) == "ERP"
+    assert await app(client, ("192.0.2.5", 443)) == "ERP"
+    assert await app(("203.0.113.5", 443), ("198.51.100.7", 22)) == "SSH/SFTP"  # as before
+    assert await app(client, ("198.51.100.8", 51235)) is None
 
 
 async def test_a_rule_without_a_protocol_is_for_tcp_and_udp(world: Any) -> None:

@@ -46,6 +46,8 @@ export interface DashboardWidgetMeta {
   category: WidgetCategory;
   colSpan: WidgetColSpan;
   defaultEnabled: boolean;
+  /** The module its data belongs to: without that module the widget is neither shown nor offered. */
+  module?: 'cameras';
 }
 
 export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
@@ -210,6 +212,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
     category: 'System',
     colSpan: 2,
     defaultEnabled: true,
+    module: 'cameras',
   },
   {
     id: 'activity',

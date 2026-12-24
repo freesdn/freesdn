@@ -493,7 +493,7 @@ async def test_scenarios_record_and_replay_against_a_fake_pbx(
     monkeypatch.setenv("FREESDN_RECORD_PASSWORD", "lab-secret")
     # The PBX is on loopback here: allow it at setup (loopback_devices_allowed covers
     # connect time).
-    monkeypatch.setattr("app.adapters.base.validate_host", lambda host: host)
+    monkeypatch.setattr("app.adapters.base.validate_host", lambda host, **_kw: host)
 
     # Without the explicit write target, recording refuses (skips) before any call.
     monkeypatch.delenv("FREESDN_RECORD_WRITES", raising=False)

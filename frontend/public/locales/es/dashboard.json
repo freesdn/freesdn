@@ -1,5 +1,5 @@
 {
-  "title": "Panel de control",
+  "title": "Panel",
   "welcome": "Bienvenido de nuevo, {{name}}",
   "lastUpdated": "Última actualización {{time}}",
   "refresh": "Actualizar",
@@ -39,7 +39,7 @@
     "critical": "Se detectaron problemas críticos"
   },
   "DashboardPage": {
-    "title": "Panel de control",
+    "title": "Panel",
     "subtitle": {
       "global": "Vista global de todos los sitios",
       "site": "{{site}} · {{count}} dispositivos en línea",
@@ -231,9 +231,11 @@
       "empty": "Aún no hay telemetría de memoria"
     },
     "manufacturer": {
+      "other": "Otros",
       "empty": "No hay datos de fabricantes"
     },
     "wifiBands": {
+      "unknown": "Banda desconocida",
       "empty": "No hay clientes inalámbricos"
     },
     "ssids": {
@@ -260,6 +262,7 @@
       "totalEvents": "eventos totales"
     },
     "incidents": {
+      "mitigating": "En mitigación",
       "allClear": "Todo en orden",
       "none": "Sin incidentes",
       "open": "Abiertos",

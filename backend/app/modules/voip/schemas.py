@@ -46,7 +46,7 @@ def _validate_mac_address(v: str | None) -> str | None:
     return ":".join(clean[i : i + 2] for i in range(0, 12, 2))
 
 
-def _validate_firmware_url_ssrf(url: str | None) -> str | None:
+def _validate_firmware_url_ssrf(url: str | None, *, resolve: bool = True) -> str | None:
     """SSRF guard on FirmwareTrackCreate.download_url.
 
     Phones (Grandstream GXP and similar) fetch firmware from this URL
@@ -57,7 +57,8 @@ def _validate_firmware_url_ssrf(url: str | None) -> str | None:
     - Use ``gopher://`` / SMB / TFTP schemes for protocol smuggling
     Allow https:// or http:// (some vendor firmware servers don't
     have HTTPS); block any other scheme; route hostname through the
-    central validate_target_host() guard.
+    central validate_target_host() guard. ``resolve=False`` leaves out the lookup
+    of a name, for a request body, which is checked in the event loop.
     """
     if url is None or url.strip() == "":
         return url
@@ -78,7 +79,7 @@ def _validate_firmware_url_ssrf(url: str | None) -> str | None:
     from app.core.security_utils import validate_target_host
 
     try:
-        validate_target_host(host)
+        validate_target_host(host, addresses=None if resolve else ())
     except ValueError as exc:
         raise ValueError(f"download_url SSRF check failed: {exc}") from exc
     return s
@@ -1042,7 +1043,7 @@ class FirmwareTrackCreate(BaseModel):
     @field_validator("download_url")
     @classmethod
     def _v_download_url(cls, v: str | None) -> str | None:
-        return _validate_firmware_url_ssrf(v)
+        return _validate_firmware_url_ssrf(v, resolve=False)  # the route looks the name up
 
 
 class FirmwareTrackResponse(BaseModel):

@@ -4,8 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import GatewayDetailPage from '../GatewayDetailPage';
 import { renderWithProviders } from '@/test-utils';
+import { signInAs } from '@/pages/voip/__tests__/viewOnly';
 
-const state = vi.hoisted(() => ({ inventory: vi.fn(), create: vi.fn(), revert: vi.fn(), remove: vi.fn(), download: vi.fn(), toast: vi.fn() }));
+const state = vi.hoisted(() => ({ inventory: vi.fn(), create: vi.fn(), revert: vi.fn(), remove: vi.fn(), download: vi.fn(), diff: vi.fn(), toast: vi.fn() }));
 const ID = '12345678-1234-4123-8123-123456789abc';
 const row = { filename: 'config-owned.xml', timestamp: '2026-09-25T10:00:00Z', size_bytes: 2048, description: 'Owned fixture' };
 const complete = { gateway_id: ID, vendor: 'opnsense', backups: [row], count: 1 };
@@ -21,14 +22,17 @@ vi.mock('@/lib/api', async () => {
   } }));
   const empty = vi.fn().mockResolvedValue({ data: {} });
   return { ...actual, gatewayApi: new Proxy({ getById, getBackups: state.inventory,
-    createBackup: state.create, revertBackup: state.revert, deleteBackup: state.remove, downloadConfig: state.download,
+    createBackup: state.create, revertBackup: state.revert, deleteBackup: state.remove, downloadConfig: state.download, getConfigDiff: state.diff,
   }, { get: (target, name) => name in target ? target[name as keyof typeof target] : empty }),
   sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) } };
 });
 
 beforeEach(() => {
+  // The export and the comparison are for super admins.
+  signInAs('super_admin', ['*']);
   for (const fn of Object.values(state)) fn.mockReset();
   state.inventory.mockResolvedValue({ data: complete });
+  state.diff.mockResolvedValue({ data: {} });
   state.revert.mockResolvedValue({ data: { success: true } });
   state.remove.mockResolvedValue({ data: { success: true } });
 });
@@ -174,5 +178,18 @@ describe('gateway backup inventory availability', () => {
     await waitFor(() => expect(action === 'revert' ? state.revert : state.remove).toHaveBeenCalledWith(ID, row.filename));
     expect(action === 'revert' ? state.remove : state.revert).not.toHaveBeenCalled();
     expect(state.create).not.toHaveBeenCalled();
+  });
+});
+
+// The comparison holds the gateway's secrets, so the server gives it to super admins. Everybody else was told to
+// "retry" a comparison that the gateway had not failed.
+describe('comparison with the last configuration', () => {
+  it.each([['org_admin', false], ['site_admin', false], ['super_admin', true]])('is asked and shown to a %s: %s', async (role, may) => {
+    signInAs(role, ['*']);
+    await show();
+    expect(await screen.findByText(row.filename)).toBeInTheDocument();
+    if (may) await waitFor(() => expect(state.diff).toHaveBeenCalledWith(ID));
+    else expect(state.diff).not.toHaveBeenCalled();
+    expect(screen.queryAllByText(/Configuration diff/i)).toHaveLength(may ? 1 : 0);
   });
 });

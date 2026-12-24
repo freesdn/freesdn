@@ -342,7 +342,9 @@ async def review_state(adapter: Any, request: BackupJobReviewRequest) -> dict[st
 async def apply_backup_job(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise confirmation_required("Backup job changes require explicit confirmation")
+        raise confirmation_required(
+            "Backup job changes require explicit confirmation", confirm_with="confirmed"
+        )
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -444,7 +446,9 @@ class HypervisorBackupJobService:
                 403, detail="Backup job changes require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise confirmation_required("Backup job changes require explicit confirmation")
+            raise confirmation_required(
+                "Backup job changes require explicit confirmation", confirm_with="confirmed"
+            )
         change = await self.ops._record(
             controller_id,
             body.request_id,

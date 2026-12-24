@@ -16,7 +16,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { statusText } from '@/lib/statusText';
+import { scanTypeText, statusText } from '@/lib/statusText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -42,6 +42,7 @@ import { Label } from '@/components/ui/label';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -76,6 +77,7 @@ import { AgentSettingsPanel } from '@/components/agent/AgentSettingsPanel';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
+import { AgentTroubles } from './AgentTroubles';
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
 
@@ -187,6 +189,7 @@ export function AgentDetailPage() {
     queryKey: ['agent-schedules-detail', agentId],
     queryFn: async () => (await agentDetailApi.schedules(agentId!)).data,
     enabled: !!agentId,
+    refetchInterval: 30_000,
   });
   const schedules = schedulesQuery.data ?? [];
 
@@ -202,6 +205,7 @@ export function AgentDetailPage() {
     queryKey: ['agent-discoveries', agentId],
     queryFn: async () => (await agentDetailApi.discoveries(agentId!, DISCOVERIES_LIMIT)).data,
     enabled: !!agentId,
+    refetchInterval: 30_000,
   });
   const discoveries = discoveriesQuery.data ?? [];
 
@@ -209,6 +213,7 @@ export function AgentDetailPage() {
     queryKey: ['agent-topology', agentId],
     queryFn: async () => (await agentDetailApi.topology(agentId!, TOPOLOGY_LIMIT)).data,
     enabled: !!agentId,
+    refetchInterval: 30_000,
   });
   const topology = topologyQuery.data ?? [];
 
@@ -339,6 +344,8 @@ export function AgentDetailPage() {
         ]}
       />
 
+      <AgentTroubles capabilities={agent.capabilities} />
+
       <Tabs value={activeTab} onValueChange={(v) => navigate(v === 'overview' ? `/agents/${agentId}` : `/agents/${agentId}/${v}`, { replace: true })}>
         <TabsList>
           <TabsTrigger value="overview">{t('AgentDetailPage.tabs.overview')}</TabsTrigger>
@@ -428,12 +435,10 @@ export function AgentDetailPage() {
                           name: agent?.name,
                         })}
                       </DialogTitle>
+                      <DialogDescription>{t('AgentDetailPage.alertsDialog.description')}</DialogDescription>
                     </DialogHeader>
                     <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); alertMutation.mutate(); }}>
                     <div className="space-y-3 pt-2">
-                      <div className="text-xs text-muted-foreground">
-                        {t('AgentDetailPage.alertsDialog.description')}
-                      </div>
                       <div>
                         <Label>{t('AgentDetailPage.alertsDialog.emailLabel')}</Label>
                         <Input inputMode="email" aria-label={t('AgentDetailPage.alertsDialog.emailLabel')}
@@ -457,6 +462,7 @@ export function AgentDetailPage() {
                         <IntegerInput
                           aria-label={t('AgentDetailPage.alertsDialog.thresholdLabel')}
                           min={60}
+                          max={86_400}
                           value={alertThreshold}
                           onValueChange={(n) =>
                             setAlertThreshold(n)
@@ -535,7 +541,7 @@ export function AgentDetailPage() {
                     {schedules.map((s: AgentScheduleRowDetail) => (
                       <TableRow key={s.id}>
                         <TableCell className="font-medium">{s.name}</TableCell>
-                        <TableCell>{s.scan_type}</TableCell>
+                        <TableCell>{scanTypeText(t, s.scan_type)}</TableCell>
                         <TableCell className="font-mono text-xs">{s.cron}</TableCell>
                         <TableCell className="text-xs">
                           {s.targets.join(', ') || '-'}

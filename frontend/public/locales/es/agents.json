@@ -1,5 +1,11 @@
 {
   "AgentDetailPage": {
+    "troubles": {
+      "clockAhead": "El reloj de este agente está {{time}} adelantado respecto al del servidor. Los dispositivos que encuentra pueden quedar fuera de línea. Ajusta la hora en ambos equipos, preferiblemente con NTP.",
+      "clockBehind": "El reloj de este agente está {{time}} atrasado respecto al del servidor. Los dispositivos que encuentra pueden quedar fuera de línea. Ajusta la hora en ambos equipos, preferiblemente con NTP.",
+      "listenerDown": "El receptor {{name}} no está en ejecución.",
+      "since": "desde {{time}}"
+    },
     "loading": "Cargando…",
     "backToAgents": "Volver a agentes",
     "defaultDescription": "Agente de sitio remoto",
@@ -58,7 +64,7 @@
     "alertsDialog": {
       "trigger": "Configurar alertas de desconexión",
       "title": "Alertas de desconexión para {{name}}",
-      "description": "El backend genera una alerta cuando el último latido de este agente es anterior al umbral indicado abajo. Una alerta por cada transición a desconectado (no satura en cada ciclo).",
+      "description": "FreeSDN envía una alerta cuando no sabe nada de este agente durante más tiempo del indicado abajo. Recibes una alerta cada vez que el agente se desconecta.",
       "emailLabel": "Destinatarios de correo (separados por comas)",
       "slackLabel": "Canal de Slack",
       "thresholdLabel": "Umbral de desconexión (segundos, mín. 60, predeterminado 180)",
@@ -104,7 +110,7 @@
       "new": "nuevo"
     },
     "topology": {
-      "empty": "Este agente aún no ha capturado enlaces LLDP/CDP. El detector del agente necesita privilegios de socket sin procesar y un conmutador que difunda LLDP en el mismo dominio de difusión.",
+      "empty": "Este agente aún no ha capturado enlaces LLDP/CDP. El detector del agente necesita privilegios de socket sin procesar y un switch que difunda LLDP en el mismo dominio de difusión.",
       "columns": {
         "protocol": "Protocolo",
         "localInterface": "Interfaz local",
@@ -118,7 +124,7 @@
   },
   "AgentReleasesPage": {
     "header": {
-      "title": "Versiones del agente",
+      "title": "Versiones de agentes",
       "description": "Sube, promueve y retira binarios del agente. Los daemons conectados consultan esta lista en cada intervalo de actualización automática y se actualizan solos con protección de reversión."
     },
     "card": {
@@ -403,7 +409,7 @@
       "installInstructions": "Instrucciones de instalación"
     },
     "header": {
-      "title": "Descargas del agente",
+      "title": "Descargas de agentes",
       "description": "Descarga el agente de FreeSDN para el descubrimiento y la gestión de redes en sitios remotos"
     },
     "errorBanner": "No se pudieron cargar los metadatos de descarga del agente · se muestran las instrucciones de instalación de reserva.",
@@ -665,7 +671,7 @@
     }
   },
   "AgentReleasesWorkspace": {
-    "title": "Versiones del agente",
+    "title": "Versiones de agentes",
     "description": "Consulta el estado actual de las versiones y después prepara, recupera o promociona una versión de forma explícita.",
     "retention": "Contraer una sección conserva su flujo local. Salir de esta página o cambiar de cuenta borra la vista local; no cancela las operaciones del servidor. Conserva todas las intenciones originales necesarias para la recuperación.",
     "publication": "Preparar, publicar o recuperar una versión",
@@ -675,7 +681,7 @@
   "RegisterCommands": {
     "macForegroundNote": "Se ejecuta hasta que se cierra la terminal. Todavía no hay un servicio para macOS.",
     "intro": "Instala el agente en su equipo y luego ejecuta allí el comando que corresponda a ese equipo.",
-    "downloadLink": "Descargas del agente",
+    "downloadLink": "Descargas de agentes",
     "copy": "Copiar el comando de {{platform}}",
     "after": "El comando pide un inicio de sesión de FreeSDN. Después el agente aparece en FreeSDN: apruébalo e inícialo en su equipo como indican las instrucciones de instalación.",
     "httpNote": "Esta página está abierta por http://. Un agente se niega a registrarse sin https://, porque el inicio de sesión viajaría sin cifrar. En un laboratorio o una red de confianza, añade --allow-http al comando.",

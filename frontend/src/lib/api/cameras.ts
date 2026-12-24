@@ -170,7 +170,8 @@ export const camerasApi = {
   createGroup: (data: { name: string; description?: string; color?: string; icon?: string; camera_ids?: string[] }) =>
     api.post('/cameras/groups/', data),
   getGroup: (id: string) => api.get(`/cameras/groups/${e(id)}`),
-  updateGroup: (id: string, data: { name?: string; description?: string; color?: string; icon?: string; camera_ids?: string[] }) =>
+  /** `camera_ids` replaces the list (of what the caller sees); the other two change single cameras. Never both. */
+  updateGroup: (id: string, data: { name?: string; description?: string; color?: string; icon?: string; camera_ids?: string[]; add_camera_ids?: string[]; remove_camera_ids?: string[] }) =>
     api.patch(`/cameras/groups/${e(id)}`, data),
   deleteGroup: (id: string) => api.delete(`/cameras/groups/${e(id)}`),
 
@@ -309,7 +310,18 @@ export interface CameraAccessCheck {
   grant_source: string | null;
 }
 
+/** Somebody a camera grant can be given to. `name` is null when the account has none. */
+export interface CameraAccessPerson {
+  id: string;
+  name: string | null;
+  role: string;
+}
+
 export const cameraAccessApi = {
+  /** Whom the caller can give a grant: a site administrator may ask this, and not `GET /users/`. */
+  listPeople: (params: { page: number; per_page: number }) =>
+    api.get<{ items: CameraAccessPerson[]; total: number }>('/cameras/access/people', { params }),
+
   listGrants: (params?: { camera_id?: string; user_id?: string }) =>
     api.get<{ items: CameraAccessGrant[]; total: number }>('/cameras/access/grants', { params }),
 

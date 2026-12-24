@@ -7,6 +7,8 @@ FreeSDN - FastAPI Main Application
 Application factory with lifespan management, middleware, and router setup.
 """
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -179,6 +181,40 @@ async def _after(first: Any, then: Any) -> None:
     if first is not None:
         await asyncio.wait({first})
     await then()
+
+
+async def _start_plugin_for(plugin_id: str, org_ids: list[Any], db: Any) -> bool:
+    """Start a loaded plugin for these organizations; False when a start failed. All starts
+    share the session: what an on_start wrote is committed after it, and rolled back when it
+    failed, or a database error in it fails every start that follows. One that cannot be
+    committed is taken back.
+
+    Together they have the time that a start after an install has in any case: a plugin that
+    hung held the start of the whole API. The first reconcile pass starts it where it was cut
+    off or not reached."""
+    every_one = True
+    until = plugin_loader.start_until(plugin_id)
+    for org_id in org_ids:
+        if asyncio.get_running_loop().time() >= until:
+            logger.warning(
+                "Plugin %s: its time to start is over; a reconcile pass starts it for the "
+                "other organizations",
+                plugin_id,
+            )
+            return False
+        made: list[tuple[Any, Any]] = []
+        try:
+            await plugin_loader.start_for_org(plugin_id, org_id, db, created=made, until=until)
+            await db.commit()
+        except Exception as exc:
+            every_one = False
+            with contextlib.suppress(Exception):  # the runtime goes in any case
+                await db.rollback()
+            await plugin_loader.take_back(plugin_id, made)
+            logger.warning(
+                "Plugin %s failed to start for org %s: %s", plugin_id, org_id, exc, exc_info=True
+            )
+    return every_one
 
 
 @asynccontextmanager
@@ -435,20 +471,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                         )
                     )
                     disabled_org_ids = {row[0] for row in disabled_result.all()}
-                    for org_id in org_ids:
-                        if org_id in disabled_org_ids:
-                            continue
-                        try:
-                            await plugin_loader.start_for_org(plugin.manifest.id, org_id, db)
-                        except Exception as exc:
-                            plugin_start_failures = True
-                            logger.warning(
-                                "Plugin %s failed to start for org %s: %s",
-                                plugin.manifest.id,
-                                org_id,
-                                exc,
-                                exc_info=True,
-                            )
+                    wanted = [org_id for org_id in org_ids if org_id not in disabled_org_ids]
+                    if not await _start_plugin_for(plugin.manifest.id, wanted, db):
+                        plugin_start_failures = True
             if loaded_plugins:
                 logger.info("Loaded %d third-party plugins", len(loaded_plugins))
             if plugin_loader.missing_on_disk:
@@ -680,20 +705,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             await reconcile_task
 
     try:
-        from app.db import async_session_factory
-
-        active_plugins = plugin_loader.get_active()
-        async with async_session_factory() as session:
-            for plugin_id, organization_id in list(active_plugins):
-                try:
-                    await plugin_loader.stop_for_org(plugin_id, organization_id, session)
-                except Exception:
-                    logger.debug(
-                        "Error stopping plugin %s for org %s",
-                        plugin_id,
-                        organization_id,
-                        exc_info=True,
-                    )
+        await plugin_loader.stop_all_plugins()
     except Exception:
         logger.debug("Error stopping plugins", exc_info=True)
 
