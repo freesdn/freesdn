@@ -9,6 +9,27 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.6] - 2026-12-25 - The device list works again with an OPNsense in it
+
+The sixth public beta of FreeSDN 27.01 is beta.5 with one repair. **Update if you run
+27.01.0-beta.4 or beta.5 and have an OPNsense,** or if your device list does not load. It
+is a beta: **back up your data before upgrading**, and report what you find.
+
+### Upgrade notes
+
+- **No database migrations since 27.01.0-beta.1,** and no new settings. Coming from an
+  older version, the upgrade notes of the betas below apply as well.
+- **Nothing to do after the upgrade.** Your devices were never gone, only the list failed.
+
+### Fixed
+
+- **The device list failed for everybody in the organization** as soon as one device in it
+  was an OPNsense that FreeSDN had read as a controller. The server answered with an error
+  500, since 27.01.0-beta.4. This happened when an OPNsense was added on the Controllers
+  page. It could also happen after an upgrade from 26.12.0 or older, when a change of an
+  OPNsense gateway had been staged there. An OPNsense added as a gateway since
+  27.01.0-beta.1 was not affected.
+
 ## [27.01.0-beta.5] - 2026-12-24 - Clear rights for WiFi, firmware and sites, and evidence that waits its turn
 
 The fifth public beta of FreeSDN 27.01. Three rights are now the same on every page, a

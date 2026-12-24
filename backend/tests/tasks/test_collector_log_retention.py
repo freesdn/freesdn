@@ -136,6 +136,12 @@ def test_rows_of_no_organization_go_with_the_longest_retention(records: _Records
     assert asyncio.run(records.left("year")) == ([100], [100])
 
 
+async def _refresh_statistics() -> None:
+    async with CelerySessionLocal() as db:
+        await db.execute(text("ANALYZE collector.collector_logs"))
+        await db.commit()
+
+
 def test_no_statement_reads_more_than_a_day_for_nothing(records: _Records) -> None:
     """E1154: with one organization that keeps its logs for a year, the search for those of
     organizations without settings read 335 days of them to find none, ran into its time
@@ -143,6 +149,7 @@ def test_no_statement_reads_more_than_a_day_for_nothing(records: _Records) -> No
     per_day = 4
     asyncio.run(records.add("year", sorted([*range(31, 71)] * per_day), keeps=(365, 365)))
     asyncio.run(records.add("unset", []))
+    asyncio.run(_refresh_statistics())
     read: list[int] = []
 
     class _Counting(AsyncSession):
@@ -174,7 +181,9 @@ def test_no_statement_reads_more_than_a_day_for_nothing(records: _Records) -> No
 
     assert (result["success"], result["logs_deleted"]) == (True, 0)
     assert sum(read) >= 40 * per_day  # it did look
-    assert max(read) <= per_day
+    # Two more at most: with fresh statistics the count holds two rows the statement does
+    # not ask for, whatever the day. PostgreSQL refreshes them on its own about once a minute.
+    assert max(read) <= per_day + 2
 
 
 def test_a_cleanup_that_runs_out_of_time_has_done_the_newest_day(

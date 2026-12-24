@@ -69,15 +69,17 @@ _JUST_SENT = timedelta(minutes=5)
 #: within the hour. When somebody retries it much later, the device may have been adopted anew
 #: on its controller since, and be in use (E834, E843).
 _SENT_COUNTS_FOR = timedelta(days=1)
+# The three below are no sets: OPNsense's answer has an object under "status", and a look for
+# that in a set failed the whole device list.
 #: Omada's own status of a device that upgrades, or works on what it was sent (is
 #: provisioned, configured, upgraded, restarted): it still reports the old version.
-_OMADA_BUSY = frozenset({5, 10, 11, 12, 13})
+_OMADA_BUSY = (5, 10, 11, 12, 13)
 #: Omada's own status of a device that it is adopting now, 23 over wireless. The category
 #: is that of a device that waits.
-_OMADA_ADOPTS = frozenset({22, 23})
+_OMADA_ADOPTS = (22, 23)
 #: And of one that another controller manages, 27 over wireless. That is "waits", too: a
 #: person can take it over.
-_OMADA_ELSEWHERE = frozenset({26, 27})
+_OMADA_ELSEWHERE = (26, 27)
 #: What in a controller's answer says whether it has adopted the device: UniFi's word, and
 #: Omada's two.
 _ADOPTION_KEYS = ("adopted", "status", "statusCategory")
