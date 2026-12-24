@@ -165,6 +165,28 @@ it('counts and checks only the ticked devices the search leaves showing', async 
   check.mockRestore();
 }, 20_000);
 
+it.each([
+  // The catalog of files goes by the role, an upgrade by the permission (E660).
+  ['who may upgrade and is no organization admin', false, ['firmware:read', 'firmware:upgrade'], true, false],
+  ['an organization admin without the right to upgrade', true, ['firmware:read'], false, true],
+])('asks each right by itself: %s', async (_name, is_org_admin, permissions, upgrades, uploads) => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  answer = (path, res) => (isDevices(path) ? devices(res, [{ ...res.data.items[0], device_name: 'OLD-SW-01', update_available: true }]) : res);
+  useAuthStore.setState({ user: makeUser({ role: 'custom', is_org_admin, permissions }) });
+  try {
+    render();
+    const row = (await screen.findByText('OLD-SW-01')).closest('tr') as HTMLElement;
+    expect(screen.queryByText(/Your access lets you view this page/)).toBeNull();
+    const upload = screen.getByRole('button', { name: 'Upload firmware' });
+    if (uploads) expect(upload).toBeEnabled(); else expect(upload).toBeDisabled();
+    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    expect((await screen.findByRole('menuitem', { name: 'Upgrade now' })).hasAttribute('data-disabled')).toBe(!upgrades);
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+}, 15_000);
+
 it('offers no change to an account that is no organization admin', async () => {
   const before = useAuthStore.getState().user;
   const user = userEvent.setup();

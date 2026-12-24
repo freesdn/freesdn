@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Third-Party Licenses — FreeSDN Frontend
 
-Inventory of installed production npm dependencies from the 2026-11-11 lock.
+Inventory of installed production npm dependencies from the 2026-12-24 lock.
 Includes packages available to the browser build, which may be tree-shaken.
 Development tools and platform-only optional packages are excluded. Full license
 texts are supplied by the package distributions. Caddy's license is included
@@ -97,7 +97,7 @@ separately in the edge image; this table covers JavaScript and fonts only.
 | agent-base | 6.0.2 | MIT | git://github.com/TooTallNate/node-agent-base.git |
 | aria-hidden | 1.2.6 | MIT | git+https://github.com/theKashey/aria-hidden.git |
 | asynckit | 0.4.0 | MIT | git+https://github.com/alexindigo/asynckit.git |
-| axios | 1.21.0 | MIT | https://github.com/axios/axios.git |
+| axios | 1.22.0 | MIT | https://github.com/axios/axios.git |
 | call-bind-apply-helpers | 1.0.2 | MIT | git+https://github.com/ljharb/call-bind-apply-helpers.git |
 | class-variance-authority | 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva.git |
 | classcat | 5.0.5 | MIT | jorgebucaran/classcat |
@@ -160,7 +160,6 @@ separately in the edge image; this table covers JavaScript and fonts only.
 | motion-dom | 14.10.1 | MIT | https://github.com/motiondivision/motion |
 | motion-utils | 14.7.0 | MIT | https://github.com/motiondivision/motion |
 | ms | 2.1.3 | MIT | vercel/ms |
-| proxy-from-env | 2.1.0 | MIT | git+https://github.com/Rob--W/proxy-from-env.git |
 | react | 19.3.1 | MIT | https://github.com/react/react.git |
 | react-dom | 19.3.1 | MIT | https://github.com/react/react.git |
 | react-hook-form | 7.91.0 | MIT | https://github.com/react-hook-form/react-hook-form |

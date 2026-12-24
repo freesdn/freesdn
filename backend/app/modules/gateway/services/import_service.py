@@ -58,7 +58,7 @@ class ImportSessionNotFoundError(ImportWizardError):
 # The reconcile choices the wizard page offers. "import" and "adopt_brain" make the
 # brain's VLAN a FreeSDN VLAN and distribute it to the limbs; the others leave the
 # devices as they are. The API used to allow adopt/skip/merge/ignore only, so the
-# page's own choices were refused and the wizard could not finish (fsdn-lab,
+# page's own choices were refused and the wizard could not finish (lab,
 # 2026-12-10), while the apply step acted on "import" alone.
 WIZARD_DECISIONS = frozenset({"import", "adopt_brain", "adopt_limb", "keep_both", "ignore"})
 IMPORT_DECISIONS = frozenset({"import", "adopt_brain"})

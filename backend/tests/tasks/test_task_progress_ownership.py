@@ -6,7 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 from celery import Celery
@@ -355,7 +355,10 @@ def test_application_outcome_remains_distinct_from_celery_completion(store, task
 async def test_a_cancel_says_whether_the_task_ends(store, monkeypatch, status, terminate, ended):
     """E1216: cancelling a running task without ``terminate`` answered ``revoked: true`` and
     showed it as revoked, while the worker went on and it read "success" later. One that was
-    over already was shown as revoked too."""
+    over already was shown as revoked too.
+
+    E1268: since then nothing was sent for a running one, so when that run failed, its retry
+    ran, although the task had been cancelled."""
     sent = MagicMock()
     monkeypatch.setattr(base.celery_app.control, "revoke", sent)
     store.set_progress("run-a", row(status=status))
@@ -367,6 +370,23 @@ async def test_a_cancel_says_whether_the_task_ends(store, monkeypatch, status, t
     )
 
     assert answer == {"task_id": "run-a", "revoked": ended, "terminated": terminate}
-    assert sent.called is ended
+    over = status in (base.TaskStatus.SUCCESS, base.TaskStatus.FAILURE)
+    assert sent.call_args_list == ([] if over else [call("run-a", terminate=terminate)])
     shown = store.get_progress("run-a").status
     assert shown == (base.TaskStatus.REVOKED if ended else status)
+
+
+@pytest.mark.parametrize(("cancelled", "shown"), [(True, "revoked"), (False, "retry")])
+async def test_a_task_cancelled_while_it_ran_is_not_shown_as_retrying(
+    store, task, monkeypatch, cancelled, shown
+):
+    """E1268: the workers drop its retry without a word, so it would read "retry" for good."""
+    monkeypatch.setattr(base.celery_app.control, "revoke", MagicMock())
+    with request(task, "run-a"):
+        task.before_start("run-a", [], {})
+        if cancelled:
+            assert base.revoke_task("run-a") is False, "this run goes on"
+        assert store.get_progress("run-a").status == base.TaskStatus.STARTED
+        task.on_retry(RuntimeError("no answer"), "run-a", [], {}, None)
+
+    assert store.get_progress("run-a").status == shown

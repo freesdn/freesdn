@@ -155,6 +155,16 @@ _SECRET_BEARING_TEMPLATE_FIELDS = frozenset(
 )
 
 
+async def _refuse_provision_in_read_only() -> None:
+    """An operator's Provision ends in the phone taking its new settings: it writes them
+    where the phone fetches them and lets it in for some minutes. In read-only mode only
+    the restart after it was refused, and a phone that fetches by itself was changed all
+    the same (E1243). The preview stays."""
+    from app.adapters.apply_context import refuse_live_action_now
+
+    await refuse_live_action_now("phone provisioning", adapter_id="grandstream")
+
+
 class ProvisioningService:
     """
     GDMS-style phone provisioning service.
@@ -476,6 +486,9 @@ class ProvisioningService:
         """
         from app.modules.voip.models import ConfigTemplate, Phone, ProvisionStatus
 
+        if open_window:
+            await _refuse_provision_in_read_only()
+
         # Load phone with template.
         #
         # scope the phone lookup through ``_sites_for_org()`` which
@@ -654,6 +667,10 @@ class ProvisioningService:
         managed phones at that site.
         """
         from app.modules.voip.models import Phone, PhoneLifecycleState
+
+        if open_window:
+            # Once for all of them, before a PBX is asked for their passwords.
+            await _refuse_provision_in_read_only()
 
         # scope the candidate set by org + per-user site grant via
         # _sites_for_org() (folds site_ids_for_request). Without it, a

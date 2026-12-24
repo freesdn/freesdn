@@ -31,6 +31,7 @@
     "status": {
       "online": "En línea",
       "offline": "Desconectado",
+      "unknown": "Desconocido",
       "enabled": "Habilitado",
       "disabled": "Deshabilitado"
     },

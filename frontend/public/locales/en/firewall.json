@@ -31,6 +31,7 @@
     "status": {
       "online": "Online",
       "offline": "Offline",
+      "unknown": "Unknown",
       "enabled": "Enabled",
       "disabled": "Disabled"
     },

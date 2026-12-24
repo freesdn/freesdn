@@ -24,6 +24,7 @@ import contextlib
 import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -40,6 +41,7 @@ from app.core.private_files import open_private, unlink_private, write_private
 from app.core.site_access import assert_can_access_site
 from app.db import get_session
 from app.models import User
+from app.models.import_export import ConflictResolution, ImportSource
 from app.schemas.import_export import (
     DataJobSummary,
     ExportJobListResponse,
@@ -285,14 +287,16 @@ async def create_export(
         site_ids=body.site_ids,
         created_by=user.id,
     )
+    # Stored before the queue has the job: a worker that takes it at once holds the row
+    # until the job ends, and writing the id after that made the answer wait (E1194).
+    job.celery_task_id = str(uuid4())
     await session.commit()
 
     # Dispatch Celery task
     from app.tasks.import_export import run_export_job
 
-    task_id: str | None = None
     try:
-        task_id = run_export_job.delay(str(job.id)).id
+        run_export_job.apply_async(args=[str(job.id)], task_id=job.celery_task_id)
     except Exception as exc:
         # Broker unavailable / disconnected: the job row is committed but could
         # not be queued. Surface 503 so the client knows the export won't run
@@ -302,8 +306,6 @@ async def create_export(
                 status_code=503, detail="Export service temporarily unavailable"
             ) from exc
 
-    # Update with task ID
-    job.celery_task_id = task_id
     await _record_data_job(
         session,
         request,
@@ -493,6 +495,14 @@ async def validate_import_file(
 # =============================================================================
 
 
+def _known(what: str, value: str, choices: type[StrEnum]) -> str:
+    """``value``, or a 422 that names the choices. Any text was stored: one the import does
+    not know did nothing to what exists already and was not counted (E1192)."""
+    if value not in set(choices):
+        raise HTTPException(422, detail=f"Unknown {what}. Use one of: {', '.join(choices)}")
+    return value
+
+
 @router.post("/imports", response_model=ImportJobResponse, status_code=201)
 async def create_import(
     file: UploadFile = File(...),
@@ -505,6 +515,8 @@ async def create_import(
     """Start a new import job. Uploads file and runs in background."""
     require_admin(user)
     org_id = _org_id(user)
+    source_format = _known("source format", source_format, ImportSource)
+    conflict_resolution = _known("conflict handling", conflict_resolution, ConflictResolution)
 
     # Save uploaded file
     upload_dir = DATA_DIR / "uploads"
@@ -528,24 +540,30 @@ async def create_import(
     content = b"".join(chunks)
     write_private(dest_path, content)
 
-    job = await Svc.create_import_job(
-        session,
-        source_format=source_format,
-        conflict_resolution=conflict_resolution,
-        organization_id=org_id,
-        original_filename=file.filename,
-        file_path=str(dest_path),
-        file_size_bytes=len(content),
-        created_by=user.id,
-    )
-    await session.commit()
+    try:
+        job = await Svc.create_import_job(
+            session,
+            source_format=source_format,
+            conflict_resolution=conflict_resolution,
+            organization_id=org_id,
+            original_filename=file.filename[:255] if file.filename else None,
+            file_path=str(dest_path),
+            file_size_bytes=len(content),
+            created_by=user.id,
+        )
+        # Before the queue has the job, as for an export (E1194).
+        job.celery_task_id = str(uuid4())
+        await session.commit()
+    except Exception:
+        # No job names the file, so nothing would ever read it (E1192).
+        unlink_private(dest_path)
+        raise
 
     # Dispatch Celery task
     from app.tasks.import_export import run_import_job
 
-    task_id: str | None = None
     try:
-        task_id = run_import_job.delay(str(job.id)).id
+        run_import_job.apply_async(args=[str(job.id)], task_id=job.celery_task_id)
     except Exception as exc:
         # Broker unavailable / disconnected: the job row is committed but could
         # not be queued. Surface 503 so the client knows the import won't run
@@ -555,7 +573,6 @@ async def create_import(
                 status_code=503, detail="Import service temporarily unavailable"
             ) from exc
 
-    job.celery_task_id = task_id
     await _record_data_job(
         session,
         request,

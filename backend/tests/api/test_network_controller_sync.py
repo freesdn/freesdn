@@ -537,6 +537,29 @@ async def test_a_band_freesdn_cannot_read_is_not_written_back(monkeypatch, numbe
     assert out.band == "unknown"
 
 
+async def test_an_old_page_does_not_write_the_band_it_could_not_read(monkeypatch):
+    """E1273: a page of beta.3 still open after the upgrade shows such a band as "both" and
+    sends every field, so a rename put the SSID on 2.4 and 5 GHz."""
+    wifi = _stored_wifi(security="wpa2_personal", band="unknown")
+    adapter = _RecordingAdapter()
+
+    form = {**_form(wifi, ssid="renamed"), "band": "both"}
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **form)
+
+    assert adapter.updates == [{"name": "renamed"}]
+    assert out.band == "unknown" and out.controller_synced is True
+
+
+async def test_both_bands_can_be_chosen_for_a_band_freesdn_cannot_read(monkeypatch):
+    """The other side of E1273: a request that names the band alone asks for it."""
+    wifi = _stored_wifi(security="wpa2_personal", band="unknown")
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, band="both")
+
+    assert len(adapter.updates) == 1 and out.band == "both"
+
+
 async def test_a_band_without_a_known_number_is_refused_before_saving(monkeypatch):
     """E1101: 6 GHz alone was sent as 7, all three bands, and answered as synced."""
     wifi = _stored_wifi(security="wpa2_personal")
@@ -635,6 +658,36 @@ async def test_the_vlans_in_force_stay_named_until_the_controller_takes_another(
     out, _session = await _patch_wifi(monkeypatch, wifi, adapter)
     assert _vlan_sent(adapter) == {"vlanEnable": True, "vlanId": 40}
     assert (out.vlan_id, out.vlan_in_force) == (40, None)
+
+
+@pytest.mark.parametrize(
+    ("before", "asked", "reads"),
+    [(30, 40, (40, "30")), (30, None, (None, "30")), (None, 40, (40, ""))],
+    ids=["another-vlan", "no-vlan", "a-first-vlan"],
+)
+async def test_a_refused_change_of_a_single_vlan_does_not_read_as_done(
+    monkeypatch, before, asked, reads
+):
+    """E1272: the controller refused VLAN 40 for a network on VLAN 30. FreeSDN then answered
+    40 with nothing beside it, as for a change that was made, until the next sync."""
+    from app.adapters.base import AdapterResult
+
+    wifi = _stored_wifi(security="wpa2_personal", vlan_id=before)
+    adapter = _RecordingAdapter()
+    with monkeypatch.context() as patched:
+        refuse = AsyncMock(return_value=AdapterResult.fail("refused"))
+        patched.setattr(adapter, "update_ssid", refuse)
+        out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=asked)
+        assert out.controller_synced is False
+        assert (out.vlan_id, out.vlan_in_force) == reads
+
+        # Refused again with another number: the first one is still in force.
+        out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=50)
+        assert (out.vlan_id, out.vlan_in_force) == (50, str(before or ""))
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=asked)
+    assert out.controller_synced is True
+    assert (out.vlan_id, out.vlan_in_force) == (asked, None) and wifi.wifi_metadata == {}
 
 
 async def test_an_edit_after_a_create_that_worked_sends_only_itself(monkeypatch):

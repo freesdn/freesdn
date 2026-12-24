@@ -57,6 +57,13 @@ def test_a_phone_with_one_is_not_saved() -> None:
         PhoneCreate(name="desk", settings={"p_values": {"Emergency Number": "1"}})
 
 
+@pytest.fixture(autouse=True)
+def _read_only_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read-only mode refuses Provision (E1243), and the code default is on: these tests
+    are about what happens once it is off."""
+    monkeypatch.setattr("app.core.runtime_flags.is_adapter_read_only", lambda: False)
+
+
 def test_other_settings_are_saved() -> None:
     """Only a setting's name counts: a key may well be labelled "Emergency exit"."""
     key = {"index": 1, "mode": "blf", "value": "7921", "label": "Emergency exit"}

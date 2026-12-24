@@ -303,7 +303,7 @@ class CanonicalVLAN(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
         Index("ix_gw_vlans_site", "site_id"),
         # One live VLAN per tag and site. A deleted one (a delete is soft) held its
         # tag for ever: the tag could not be made again, by the VLAN form or a
-        # template, and the insert was a 500 (fsdn-lab, 2026-12-09). Migration 044.
+        # template, and the insert was a 500 (lab, 2026-12-09). Migration 044.
         Index(
             "uq_gw_vlan_per_site",
             "site_id",

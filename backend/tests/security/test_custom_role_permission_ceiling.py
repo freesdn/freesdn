@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """A custom role holds only permissions its author holds (the API-key scope ceiling).
 
-An org admin could save a role with ``*`` or with permissions it lacks (fsdn-lab,
+An org admin could save a role with ``*`` or with permissions it lacks (lab,
 2026-12-11). Nobody can hold a custom role yet, so it granted nothing; it would be
 an escalation the day roles become assignable.
 """

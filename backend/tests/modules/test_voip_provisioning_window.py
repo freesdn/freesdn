@@ -18,6 +18,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.exceptions import AdapterReadOnlyError
 from app.core.crypto import encrypt_credential
 from app.core.dependencies import CurrentUser
 from app.models.core import Organization, Site, User
@@ -29,10 +30,21 @@ from app.modules.voip.provisioning_auth import (
     generate_provisioning_signature,
     resolve_provisioning_request,
 )
-from app.modules.voip.schemas import ConfigTemplateResponse
+from app.modules.voip.schemas import (
+    BulkProvisionRequest,
+    ConfigTemplateResponse,
+    PhoneProvisionRequest,
+)
 from app.modules.voip.service import VoIPService
 
 MAC = "00:0b:82:aa:bb:cc"
+
+
+@pytest.fixture(autouse=True)
+def _read_only_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read-only mode refuses Provision (E1243), and the code default is on: these tests
+    are about what happens once it is off."""
+    monkeypatch.setattr("app.core.runtime_flags.is_adapter_read_only", lambda: False)
 
 
 def _request(host: str, sig: str | None = None) -> SimpleNamespace:
@@ -95,6 +107,36 @@ async def test_provision_opens_the_window_for_a_subnet_fetch(db_session, tmp_pat
     assert ctx is not None and ctx.auth_method == "subnet"
     # Still refused from outside the subnet, window or not.
     assert await resolve_provisioning_request(_request("10.9.9.9"), db_session, MAC) is None
+
+
+@pytest.mark.parametrize("button", ["Provision", "bulk Provision"])
+async def test_read_only_mode_refuses_provision_and_keeps_the_preview(
+    db_session, tmp_path, monkeypatch, button
+):
+    """E1243: with read-only mode on, Provision wrote the phone's settings file and let the
+    phone fetch it for 15 minutes; only the restart after it was refused, and a phone that
+    asks for its settings by itself took them."""
+    monkeypatch.setattr("app.core.runtime_flags.is_adapter_read_only", lambda: True)
+    monkeypatch.setattr("app.modules.voip.provisioning._PROVISION_DIR", tmp_path)
+    phone = await _phone(db_session)
+    site = await db_session.get(Site, phone.site_id)
+    user = SimpleNamespace(organization_id=site.organization_id)
+
+    with pytest.raises(AdapterReadOnlyError, match="Read-only mode is on"):
+        if button == "Provision":
+            await voip_api.provision_phone(phone.id, PhoneProvisionRequest(), user, db_session)
+        else:
+            await voip_api.bulk_provision_phones(
+                BulkProvisionRequest(phone_ids=[phone.id]), user, db_session
+            )
+
+    assert not [path for path in tmp_path.rglob("*") if path.is_file()]
+    await db_session.refresh(phone)
+    assert phone.provisioning_open_until is None and phone.last_provisioned_at is None
+    assert await resolve_provisioning_request(_request("192.168.50.77"), db_session, MAC) is None
+
+    preview = await voip_api.preview_phone_config(phone.id, user, db_session)
+    assert preview.status_code == 200 and b"gs_provision" in preview.body
 
 
 async def test_the_window_closes(db_session):

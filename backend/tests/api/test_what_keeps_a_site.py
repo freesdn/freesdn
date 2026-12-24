@@ -32,6 +32,7 @@ from app.modules.hypervisor.module import HypervisorModule
 from app.modules.models import OrganizationModule
 from app.modules.voip.api import pbx_router, phones_router
 from app.modules.voip.models import PBX, Phone
+from app.services.site_contents import what_keeps_a_site
 from tests.account_helpers import account, organization, signed_in, use_session
 
 NOW = datetime.now(UTC)
@@ -250,20 +251,22 @@ async def test_a_site_limited_account_is_not_told_the_names_of_other_sites(lab) 
     limited = await account(lab.db, lab.org, "site_admin")
     await lab.add(UserSiteAccess(user_id=limited.id, site_id=lab.site.id, access_level="admin"))
 
+    async def told() -> str | None:
+        return await what_keeps_a_site(lab.db, lab.site, site_limited=True)
+
     mapping = "an administrator of the organization can remove this site from its mapping."
     loose = (
         "A gateway without a site is listed here: an administrator of the organization can "
         "remove it or give it a site."
     )
-    assert await lab.delete(limited) == (
-        409,
-        f"A controller of another site maps a site to it: {mapping} {loose}",
-    )
+    assert await told() == f"A controller of another site maps a site to it: {mapping} {loose}"
     await lab.add(_device(lab.site, "AP hall", controller_id=finder.id))
-    assert await lab.delete(limited) == (
-        409,
-        f"1 device (AP hall) found by a controller of another site: {mapping} {loose}",
+    assert await told() == (
+        f"1 device (AP hall) found by a controller of another site: {mapping} {loose}"
     )
+    # Such an account deletes no site (E661), and its refusal names nothing.
+    status, refusal = await lab.delete(limited)
+    assert status == 403 and "Omada" not in refusal
     assert "Omada of site Main" in (await lab.delete())[1]
 
 

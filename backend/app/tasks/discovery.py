@@ -45,10 +45,15 @@ from app.models.devices import (
     normalize_device_type,
 )
 from app.models.enterprise import LifecycleState
-from app.services.adapter_factory import build_adapter_for_controller, upstream_sites
+from app.services.adapter_factory import (
+    DEVICE_ID_KIND,
+    build_adapter_for_controller,
+    upstream_sites,
+)
 from app.services.controller_sync import deep_sync_controller
 from app.services.device_sync import apply_source_name
 from app.services.managed_devices import waits_for_adoption
+from app.services.organization import OrganizationService
 from app.services.ztp import (
     SITE_ASSIGNED,
     ZTPEngine,
@@ -863,6 +868,10 @@ async def _discover_devices_for_controller_impl(
             )
             if current_site_id != source_site_id:
                 raise _DiscoveryDeviceScopeConflict
+            # The quota locks the organization for this run alone, so before it is held shared
+            # below: two runs that both held it so would each wait for the other (E1248).
+            quotas = OrganizationService(session)
+            room = await quotas.check_quota(organization_id, "devices")
             in_organization = Site.organization_id == organization_id
             permitted_sites = set(
                 (
@@ -921,6 +930,7 @@ async def _discover_devices_for_controller_impl(
             # Track counts
             created_count = 0
             updated_count = 0
+            over_quota = 0
 
             # Pre-load all live devices by MAC to avoid N+1 queries.
             # Compared in one spelling: a phone the VoIP module had stored in lower case
@@ -978,10 +988,25 @@ async def _discover_devices_for_controller_impl(
                 )
                 .with_for_update(skip_locked=True)
             )
-            for dev in macless_existing.scalars().all():
+            macless_rows = macless_existing.scalars().all()
+            for dev in macless_rows:
                 fkey = _macless_key(dev.serial_number, dev.ip_address, dev.name)
                 if fkey and fkey not in macless_map:
                     macless_map[fkey] = dev
+            # A controller that is itself the one device it lists (a firewall, a router, a
+            # TrueNAS) stays that device under another address or name: known by those alone,
+            # it got a second device, and the first went offline (E1233). Of copies made that
+            # way it is the one seen last. A row a person made is never taken for it.
+            its_own_device: Device | None = None
+            if (
+                len(discovered_devices) == 1
+                and DEVICE_ID_KIND.get(str(controller.type).lower()) == "ignored"
+            ):
+                its_own_device = max(
+                    (dev for dev in macless_rows if "source_name" in (dev.discovery_data or {})),
+                    key=lambda dev: dev.last_seen or dev.created_at,
+                    default=None,
+                )
 
             # What is announced of the devices, after the batch's commit (G05-1): a status
             # change announced before a commit that failed was stored, and a pattern rule
@@ -1021,8 +1046,8 @@ async def _discover_devices_for_controller_impl(
 
                 # Tenant-scoped dedup: a matching MAC never transfers foreign inventory.
                 # MAC-less devices fall back to a per-controller stable key
-                # (serial → ip → name) so a controller's "self" device updates in
-                # place instead of duplicating on every sync.
+                # (serial → ip → name), and then to the controller's own device, so a
+                # "self" device updates in place instead of duplicating on every sync.
                 macless_key = ""
                 if mac_upper:
                     existing_device = existing_devices_map.get(mac_upper)
@@ -1031,6 +1056,7 @@ async def _discover_devices_for_controller_impl(
                         device_data.serial_number, device_data.ip_address, device_data.name
                     )
                     existing_device = macless_map.get(macless_key) if macless_key else None
+                    existing_device = existing_device or its_own_device
 
                 if (
                     existing_device is None
@@ -1161,6 +1187,10 @@ async def _discover_devices_for_controller_impl(
                             (EventType.DEVICE_STATUS_CHANGED, {**about, "data": changed})
                         )
                 else:
+                    room = room and await quotas.check_quota(organization_id, "devices")
+                    if not room:
+                        over_quota += 1  # those that are known are still kept up to date
+                        continue
                     # Create new device from DiscoveredDevice
                     new_device = Device(
                         controller_id=controller.id,
@@ -1293,6 +1323,13 @@ async def _discover_devices_for_controller_impl(
                     except Exception:
                         logger.debug("ZTP evaluation failed for %s", new_device.name, exc_info=True)
 
+            if over_quota:
+                logger.warning(
+                    "Discovery of controller %s did not add %d new device(s): the organization "
+                    "has as many as its quota allows",
+                    controller_id,
+                    over_quota,
+                )
             await _note_unlisted(session, controller, listed, not_read)
 
             if known_waiting or known_in_use:
@@ -1391,6 +1428,7 @@ async def _discover_devices_for_controller_impl(
                 "devices_discovered": len(discovered_devices),
                 "devices_created": created_count,
                 "devices_updated": updated_count,
+                "devices_over_quota": over_quota,
                 "sync_duration_seconds": sync_duration,
                 "deep_sync": deep_sync_summary,
             }

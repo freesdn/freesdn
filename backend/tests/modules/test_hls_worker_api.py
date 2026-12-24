@@ -94,6 +94,9 @@ async def _worker(directory):
     api._live_source_codec = live_codec
     api._resolve_credentials = credentials
 
+    async def commit():
+        return None
+
     def emit(value):
         print(_FRAME.decode() + json.dumps(value), flush=True)
 
@@ -109,7 +112,7 @@ async def _worker(directory):
                 continue
             state.authority = cmd.get("authority", "allowed")
             user = SimpleNamespace(organization_id=UUID(cmd["org"]), role="viewer")
-            kwargs = {"current_user": user, "session": object()}
+            kwargs = {"current_user": user, "session": SimpleNamespace(commit=commit)}
             try:
                 if op == "start":
                     result = await api.start_hls_stream(

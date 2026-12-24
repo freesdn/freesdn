@@ -18,6 +18,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.endpoints.staging_guards import assert_may_stage_firmware
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.url_secrets import exception_text, reply_text
 from app.db.session import get_session
@@ -69,16 +70,12 @@ async def stage_unifi_devices_change(
             detail=("UniFi Devices endpoint only accepts unifi.devices.* features"),
         )
     # Stage-time authz must MIRROR apply-time. unifi.devices.upgrade FLASHES firmware
-    # and applies at the admin-only ``firmware:upgrade`` tier (adapter_omada_vpn.
+    # and applies at the ``firmware:upgrade`` tier (adapter_omada_vpn.
     # _required_apply_permission). Gating STAGE at only ``network:write`` let a
     # site_admin (has network:* but explicitly NOT firmware:upgrade) plant a firmware
     # operation in the queue they could not create if stage matched apply — so require
     # firmware:upgrade to stage it too.
-    if feature == "unifi.devices.upgrade" and not user.has_permission("firmware:upgrade"):
-        raise HTTPException(
-            403,
-            detail="unifi.devices.upgrade requires the firmware:upgrade permission to stage.",
-        )
+    assert_may_stage_firmware(user, feature)
     # Defense-in-depth — same MAC validation as the clients endpoint.
     if body.target_id is not None:
         from app.adapters.unifi.validators import validate_mac

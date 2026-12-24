@@ -227,6 +227,15 @@ function bandLabel(band: string, t: TFunction) {
 /** The VLAN of a network as text: one number, or the controller's own text for several. Undefined: none. */
 const vlanText = (n: Pick<WifiNetwork, 'vlan_id' | 'vlan_in_force'>) => (n.vlan_id ? String(n.vlan_id) : n.vlan_in_force || undefined);
 
+/**
+ * Said beside a VLAN that the controller refused or was never given: the record has the new number, `vlan_in_force` the
+ * VLANs still in use (empty when FreeSDN knows of none). Undefined: the VLAN shown is in force.
+ */
+const notTaken = (n: Pick<WifiNetwork, 'vlan_id' | 'vlan_in_force'>, t: TFunction) => {
+  if (!n.vlan_id || n.vlan_in_force == null) return undefined;
+  return n.vlan_in_force ? t('WifiNetworksPage.detail.vlanNotTaken', { vlans: n.vlan_in_force }) : t('WifiNetworksPage.detail.vlanNotTakenUnknown');
+};
+
 /** Whether a network sends on the band of the filter. "5 GHz" used to leave out every network on 2.4 and 5 GHz. */
 function sendsOn(band: string, filter: string) {
   const bands = band === 'all' ? ['2.4ghz', '5ghz', '6ghz'] : band === 'both' ? ['2.4ghz', '5ghz'] : [band];
@@ -931,6 +940,7 @@ function WifiDetailPanel({
                   : t('WifiNetworksPage.detail.defaultVlan')}
               </span>
             </div>
+            {notTaken(network, t) && <p className="mt-1 text-xs text-warning">{notTaken(network, t)}</p>}
           </CardContent>
         </Card>
         <Card>
@@ -1327,6 +1337,7 @@ export default function WifiNetworksPage() {
               ) : (
                 <span>{t('WifiNetworksPage.form.placeholders.defaultVlan')}</span>
               )}
+              {notTaken(n, t) && <span className="text-warning">{notTaken(n, t)}</span>}
               {n.wlan_group_name && (
                 <>
                   <span className="text-muted-foreground/40" aria-hidden="true">·</span>
@@ -1489,7 +1500,7 @@ export default function WifiNetworksPage() {
           n.enabled,
           n.security,
           n.band,
-          vlanText(n) ?? '',
+          [vlanText(n), notTaken(n, t)].filter(Boolean).join(': '),
           n.hidden,
           n.guest_network,
           n.client_isolation,
@@ -1504,7 +1515,7 @@ export default function WifiNetworksPage() {
       ),
     ].join('\n');
     downloadCsv(`wifi-networks-${localDate()}.csv`, csv);
-  }, [filteredNetworks]);
+  }, [filteredNetworks, t]);
 
   // ── Render ──────────────────────────────────────
   const renderContent = () => {

@@ -14,8 +14,8 @@ const iso = (minutesAgo = 0) => new Date(Date.now() - minutesAgo * 60_000).toISO
 /** 64 hex chars, stable per key (made up; not a real artifact's digest). */
 const sha256 = (key: string) => (demoCameraId(key) + demoCameraId(`${key}#2`)).replace(/-/g, '');
 
-export const AGENT_LATEST = '1.0.4';
-const PREVIOUS = '1.0.3';
+export const AGENT_LATEST = '1.0.6';
+const PREVIOUS = '1.0.4';
 
 type Release = {
   id: string; version: string; platform: string; agent_type: string; download_url: string;
@@ -42,8 +42,8 @@ const release = (version: string, platform: string, agentType: string, minutesAg
     checksum_sha256: sha256(file),
     file_size: size,
     release_notes: version === AGENT_LATEST
-      ? 'Security and reliability: dependency CVEs cleared, signed releases bind the version, SNMP identification reads the device.'
-      : 'Previous release. Cannot update itself to 1.0.4; reinstall.',
+      ? 'Stays online behind a busy syslog, starts a listener that failed again, and tries a new version before it replaces the old one.'
+      : 'Previous release. Its update to 1.0.6 may need one restart of the agent by hand.',
     min_backend_version: '26.11.0',
     is_latest: version === AGENT_LATEST,
     is_prerelease: false,
@@ -52,16 +52,16 @@ const release = (version: string, platform: string, agentType: string, minutesAg
   };
 };
 
-// 1.0.4 shipped 2026-11-11 (agent/CHANGELOG.md), 1.0.3 on 2026-08-23.
+// agent/CHANGELOG.md: 1.0.6 has the date 2026-12-24, 1.0.4 shipped on 2026-11-11. 1.0.5 is not published on its own.
 const DAY = 1440;
 const ageDays = (iso8601: string) => Math.max(1, Math.round((Date.now() - Date.parse(iso8601)) / 86_400_000));
 export const agentReleases: Release[] = [
-  release(AGENT_LATEST, 'windows', 'daemon', ageDays('2026-11-11') * DAY, 41_200_000, 61),
-  release(AGENT_LATEST, 'windows', 'desktop', ageDays('2026-11-11') * DAY, 88_700_000, 23),
-  release(AGENT_LATEST, 'linux', 'daemon', ageDays('2026-11-11') * DAY, 36_900_000, 118),
-  release(AGENT_LATEST, 'macos', 'daemon', ageDays('2026-11-11') * DAY, 39_400_000, 9),
-  release(PREVIOUS, 'windows', 'daemon', ageDays('2026-08-23') * DAY, 39_800_000, 204),
-  release(PREVIOUS, 'linux', 'daemon', ageDays('2026-08-23') * DAY, 35_100_000, 311),
+  release(AGENT_LATEST, 'windows', 'daemon', ageDays('2026-12-24') * DAY, 41_200_000, 61),
+  release(AGENT_LATEST, 'windows', 'desktop', ageDays('2026-12-24') * DAY, 88_700_000, 23),
+  release(AGENT_LATEST, 'linux', 'daemon', ageDays('2026-12-24') * DAY, 36_900_000, 118),
+  release(AGENT_LATEST, 'macos', 'daemon', ageDays('2026-12-24') * DAY, 39_400_000, 9),
+  release(PREVIOUS, 'windows', 'daemon', ageDays('2026-11-11') * DAY, 39_800_000, 204),
+  release(PREVIOUS, 'linux', 'daemon', ageDays('2026-11-11') * DAY, 35_100_000, 311),
 ];
 
 // Verbatim from PLATFORM_META in backend/app/api/v1/endpoints/agent_downloads.py.

@@ -1908,9 +1908,10 @@ async def firmware_update(
 ):
     """Trigger firmware update on the gateway.
 
-    FSDN-DW-GW-SYSTEM: gated on the super_admin-only ``firmware:upgrade`` (matches
-    device/controller/AP firmware paths — org/site admins are deliberately
-    excluded; a bad flash can brick the gateway) AND requires explicit confirm.
+    FSDN-DW-GW-SYSTEM: gated on ``firmware:upgrade`` (matches the
+    device/controller/AP firmware paths: an organization administrator holds it, a
+    site administrator does not; a bad flash can brick the gateway) AND requires
+    explicit confirm.
     """
     if not confirm:
         raise HTTPException(

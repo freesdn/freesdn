@@ -7,7 +7,7 @@ ends. A wrong current password was audited before that: the audit writes through
 own connection, takes the audit chain's advisory lock, and its security event's foreign
 key to the user waits for the row lock the request still held. The request waited on
 itself, and every audited request on the instance, logins included, queued behind the
-advisory lock until the API was restarted (fsdn-lab, 2026-12-10).
+advisory lock until the API was restarted (lab, 2026-12-10).
 
 The same holds for every change that keeps this lock and is recorded: E955 added a
 reset link, MFA on and off and ending all sessions, and E958 a wrong code at sign-in.

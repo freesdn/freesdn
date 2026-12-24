@@ -40,7 +40,7 @@ _PREFIX = re.compile(r"(?:[a-z][a-z0-9_]*\.)+")
 # Applying needs only the higher one: no role holds it without the ordinary right.
 _INCLUDES = {
     "controller:write": {"network:write"},
-    "firmware:upgrade": {"network:write"},
+    "firmware:upgrade": {"network:write", "controller:write", "firewall:write"},
 }
 
 

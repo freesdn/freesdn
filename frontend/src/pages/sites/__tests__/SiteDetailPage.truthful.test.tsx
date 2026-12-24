@@ -226,6 +226,29 @@ describe('the devices table', () => {
   });
 });
 
+it('lets a site admin change the site and not delete it (E661)', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  const as = (permissions: string[]) => useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions }) });
+  const deleteOffered = async () => {
+    const page = renderWithProviders(<SiteDetailPage />, { initialPath: `/sites/${SITE}/settings`, routePath: '/sites/:siteId/:tab' });
+    await screen.findByRole('textbox', { name: 'Name' });
+    for (const button of screen.getAllByRole('button', { name: 'Edit' })) expect(button).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    const offered = !(await screen.findByRole('menuitem', { name: 'Delete site' })).hasAttribute('data-disabled');
+    page.unmount();
+    return offered;
+  };
+  try {
+    as(['site:read', 'site:update']);
+    expect(await deleteOffered()).toBe(false);
+    as(['site:*']);
+    expect(await deleteOffered()).toBe(true);
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+});
+
 it('offers no change to an account that may only look', async () => {
   const before = useAuthStore.getState().user;
   useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['site:read', 'vpn:read', 'agent:read', 'device:read', 'controller:read'] }) });

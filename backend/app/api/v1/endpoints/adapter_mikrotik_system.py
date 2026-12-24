@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.endpoints.staging_guards import assert_may_stage_firmware
 from app.core.dependencies import CurrentUser, require_min_role, require_permissions
 from app.db.session import get_session
 from app.schemas.gateway_mikrotik import (
@@ -672,6 +673,7 @@ async def stage_mikrotik_system_change(
             403,
             detail=(f"feature {feature!r} requires controller:write permission to stage"),
         )
+    assert_may_stage_firmware(user, feature)
     # catastrophic subfeatures also require site_admin
     # minimum role at stage time. Same role gate the apply endpoint
     # enforces — duplicating it here closes the queue-poison window.

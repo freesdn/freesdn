@@ -255,7 +255,7 @@
       },
       "online": {
         "title": "在线",
-        "description": "已连接且正常"
+        "description": "当前已连接"
       },
       "offline": {
         "title": "离线",
@@ -377,6 +377,8 @@
     "partialFailure": "部分数据加载失败，结果可能不完整。",
     "itemNameSingular": "代理",
     "status": {
+      "needsAttention": "需要注意",
+      "needsAttentionHint": "其时钟不准，或有监听器未运行。打开该代理查看详情。",
       "online": "在线",
       "offline": "离线",
       "connecting": "连接中",

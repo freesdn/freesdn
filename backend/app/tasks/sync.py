@@ -548,11 +548,17 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
     (``app/services/scan_sightings.py``): offline when they looked and did not find it,
     unknown when nobody looked for long. Unknown is not announced: nothing happened to
     the device, and nobody is to be alarmed.
+
+    The devices of a controller that is switched off, or whose Auto sync is, are not read
+    by the status sync either: half an hour after its last sync they were called offline,
+    and announced, while they worked (E1240). They are unknown too, until the next sync.
     """
     MODULE_MANAGED_TYPES = {"voip_phone", "camera", "firewall"}
     now = datetime.now(UTC)
     stale_threshold = now - timedelta(minutes=30)
     standalone = and_(Device.controller_id.is_(None), Device.external_id.is_(None))
+    # Whose devices ``_sync_all_device_statuses`` leaves out by the operator's choice.
+    not_polled = or_(Controller.sync_enabled.is_(False), Controller.is_active.is_(False))
 
     async with AsyncSessionLocal() as session:
         # Find stale devices that are not already offline
@@ -565,7 +571,10 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
                 Device.controller_id,
                 Device.site_id,
                 standalone.label("standalone"),
-            ).where(
+                not_polled.label("not_polled"),
+            )
+            .outerjoin(Controller, Device.controller_id == Controller.id)
+            .where(
                 Device.last_seen < stale_threshold,
                 Device.status != DeviceStatus.OFFLINE,
                 or_(Device.device_type.notin_(MODULE_MANAGED_TYPES), standalone),
@@ -578,7 +587,10 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
         judged = await judged_by_scans(session, alone, now) if alone else {}
         by_status: dict[Any, list[Any]] = {}
         for row in candidates:
-            new = judged.get(row.id, row.status) if row.standalone else DeviceStatus.OFFLINE
+            if row.standalone:
+                new = judged.get(row.id, row.status)
+            else:
+                new = DeviceStatus.UNKNOWN if row.not_polled else DeviceStatus.OFFLINE
             if new != row.status:
                 by_status.setdefault((row.status, new), []).append(row)
         if not by_status:

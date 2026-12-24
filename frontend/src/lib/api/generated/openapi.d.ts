@@ -7413,13 +7413,13 @@ export interface paths {
          * Batch Firmware Upgrade
          * @description Upgrade firmware on multiple devices.
          *
-         *     Gated on the dedicated ``firmware:upgrade`` permission (super_admin-only in
-         *     DEFAULT_ROLE_PERMISSIONS — org/site_admin are deliberately excluded because a
-         *     bad fleet flash can brick devices). This matches the modern firmware paths
+         *     Gated on the dedicated ``firmware:upgrade`` permission, which an organization
+         *     administrator holds and a site administrator does not, because a bad fleet flash
+         *     can brick devices. This matches the modern firmware paths
          *     (adapter_omada_firmware / enterprise bulk-op). ``require_permissions`` is
          *     scope-aware, so a deliberately-narrowed API key without ``firmware:upgrade``
          *     in its scopes is also refused — closing the legacy ``controller:update`` gap
-         *     where any site_admin/org_admin (who hold ``controller:*``) could batch-flash.
+         *     where any site_admin (who holds ``controller:*``) could batch-flash.
          */
         post: operations["batch_firmware_upgrade_api_v1_controllers__controller_id__batch_firmware_upgrade_post"];
         delete?: never;
@@ -8491,10 +8491,10 @@ export interface paths {
          * Batch Upgrade Firmware
          * @description Batch firmware upgrade for multiple devices.
          *
-         *     Gated on the super_admin-only ``firmware:upgrade`` permission (org/site_admin
-         *     deliberately excluded — a bad fleet flash can brick devices), matching
-         *     controllers.batch_firmware_upgrade and the modern firmware paths. ``device:admin``
-         *     is held by site/org admins, so the prior gate let them batch-flash a fleet.
+         *     Gated on the ``firmware:upgrade`` permission, which an organization administrator
+         *     holds and a site administrator does not (a bad fleet flash can brick devices),
+         *     matching controllers.batch_firmware_upgrade and the modern firmware paths.
+         *     ``device:admin`` is held by site admins, so the prior gate let them batch-flash.
          */
         post: operations["batch_upgrade_firmware_api_v1_devices_batch_upgrade_post"];
         delete?: never;
@@ -8733,7 +8733,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade Device Firmware
-         * @description Trigger firmware upgrade for a device (super_admin-only firmware:upgrade).
+         * @description Trigger firmware upgrade for a device (needs ``firmware:upgrade``).
          */
         post: operations["upgrade_device_firmware_api_v1_devices__device_id__upgrade_post"];
         delete?: never;
@@ -12253,9 +12253,10 @@ export interface paths {
          * Firmware Update
          * @description Trigger firmware update on the gateway.
          *
-         *     FSDN-DW-GW-SYSTEM: gated on the super_admin-only ``firmware:upgrade`` (matches
-         *     device/controller/AP firmware paths — org/site admins are deliberately
-         *     excluded; a bad flash can brick the gateway) AND requires explicit confirm.
+         *     FSDN-DW-GW-SYSTEM: gated on ``firmware:upgrade`` (matches the
+         *     device/controller/AP firmware paths: an organization administrator holds it, a
+         *     site administrator does not; a bad flash can brick the gateway) AND requires
+         *     explicit confirm.
          */
         post: operations["firmware_update_api_v1_firewall_gateways__gateway_id__firmware_update_post"];
         delete?: never;
@@ -14545,7 +14546,8 @@ export interface paths {
         post?: never;
         /**
          * Delete Vlan
-         * @description Delete a canonical VLAN and cascade remove related resources.
+         * @description Delete a canonical VLAN in FreeSDN. It is removed from no device: that is what the
+         *     rollback of its distribution does.
          */
         delete: operations["delete_vlan_api_v1_firewall_vlans__vlan_id__delete"];
         options?: never;
@@ -28821,7 +28823,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Site
-         * @description Soft-delete a site (admin required).
+         * @description Soft-delete a site (``site:delete``, which a site administrator does not hold).
          *
          *     Refused while something still belongs to it. Controllers and devices stayed behind,
          *     still polled with their logins and on no page (E488). Deleting them along would take
@@ -28834,7 +28836,8 @@ export interface paths {
         head?: never;
         /**
          * Update Site
-         * @description Partial update a site (admin required).
+         * @description Partial update a site (``site:update``, and an admin grant where the account is
+         *     limited to sites).
          */
         patch: operations["update_site_api_v1_sites__site_id__patch"];
         trace?: never;
@@ -33127,7 +33130,7 @@ export interface paths {
          *     A tailnet device is asked through Tailscale (direct or relayed). Anything else
          *     gets a plain ping, which goes through every tunnel FreeSDN has: only Tailscale
          *     was asked, so the far side of FreeSDN's own WireGuard connection read
-         *     unreachable while it answered pings (fsdn-lab, 2026-12-09). The ping reaches any
+         *     unreachable while it answered pings (lab, 2026-12-09). The ping reaches any
          *     address the caller names, so it takes ``vpn:write`` (S3-5): a viewer or operator,
          *     who reads VPN state only, sent the appliance's pings wherever it chose.
          */
@@ -35993,6 +35996,12 @@ export interface components {
             last_ip: string | null;
             /** Name */
             name: string;
+            /**
+             * Needs Attention
+             * @description The agent last said that its clock is off or that a listener does not run; its own page says which.
+             * @default false
+             */
+            needs_attention: boolean;
             /** Site Id */
             site_id: string | null;
             /** Site Name */
@@ -64153,7 +64162,7 @@ export interface components {
             vlan_id?: number | null;
             /**
              * Vlan In Force
-             * @description The VLANs of a network that vlan_id cannot say as one number, in the controller's own text: several ("10,20"), a range ("10-12") or those of a network chosen on the controller. Null when vlan_id has the VLAN, when there is none, and when the controller gives no such text. Beside a vlan_id, the controller has not taken that one, and these are still in force. Read-only.
+             * @description The VLANs of a network that vlan_id cannot say as one number, in the controller's own text: several ("10,20"), a range ("10-12") or those of a network chosen on the controller. Null when vlan_id has the VLAN, when there is none, and when the controller gives no such text. Beside a vlan_id, the controller has not taken that one, and these are still in force; an empty text there means that FreeSDN knew of no VLAN before it. Read-only.
              */
             vlan_in_force?: string | null;
             /** Wlan Group Id */
@@ -94706,7 +94715,10 @@ export interface operations {
     };
     delete_vlan_api_v1_firewall_vlans__vlan_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the VLAN was distributed, and is deleted in FreeSDN alone. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 vlan_id: string;

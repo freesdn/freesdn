@@ -5,6 +5,8 @@
  * implemented", a bulk delete never asked, and the permission list named rights that no server code checks. A custom
  * role keeps the ids that are no longer listed: they are its stored data, not something the form may drop.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -56,6 +58,17 @@ afterEach(() => {
 
 const open = (path = '/roles', routePath = '/roles') =>
   renderWithProviders(<RolesPage />, { initialPath: path, routePath });
+
+it('says that a user without an assigned site reaches every site, as the server has it', async () => {
+  open();
+  expect(await screen.findByText(/A user with no site assigned can use every site of the organization/)).toHaveTextContent(/Organization admins are never limited to sites/);
+  // The rule itself: no grant means no limit, and an administrator of the organization has none.
+  const deps = readFileSync(resolve(process.cwd(), '../backend/app/core/dependencies.py'), 'utf8').replace(/\r\n/g, '\n');
+  const rule = deps.slice(deps.indexOf('    def is_site_limited(self)'));
+  expect(rule.slice(0, rule.indexOf('\n    def ', 10))).toMatch(
+    /if self\.is_superuser or self\.is_org_admin:\n\s+return False\n\s+return bool\(self\._accessible_site_ids\)/,
+  );
+});
 
 it('opens the row menu, and Edit opens the form', async () => {
   const user = userEvent.setup();

@@ -15,9 +15,10 @@ import logging
 import uuid
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Depends, HTTPException, Request, status
+from fastapi.requests import HTTPConnection
 from fastapi.security import APIKeyHeader, OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -32,17 +33,41 @@ from app.models import User
 
 logger = logging.getLogger(__name__)
 
+
 # ===========================================
 # Security Schemes
 # ===========================================
 
-oauth2_scheme = OAuth2PasswordBearer(
+
+class _BearerOfAnyConnection(OAuth2PasswordBearer):
+    """The bearer token of a request or a WebSocket.
+
+    A module's router carries its on/off check, which asks who is calling, and FastAPI
+    runs it for the router's WebSockets too. FastAPI's own scheme asks for a Request,
+    which it does not give a WebSocket: a camera's live socket failed before its handler
+    (E1207). The name in the API schema stays FastAPI's.
+    """
+
+    async def __call__(self, request: HTTPConnection) -> str | None:
+        return await super().__call__(cast(Request, request))
+
+
+class _APIKeyOfAnyConnection(APIKeyHeader):
+    """As :class:`_BearerOfAnyConnection`, for an API key."""
+
+    async def __call__(self, request: HTTPConnection) -> str | None:
+        return await super().__call__(cast(Request, request))
+
+
+oauth2_scheme = _BearerOfAnyConnection(
     tokenUrl=f"{settings.API_V1_PREFIX}/auth/token",
+    scheme_name="OAuth2PasswordBearer",
     auto_error=False,
 )
 
-api_key_header = APIKeyHeader(
+api_key_header = _APIKeyOfAnyConnection(
     name="X-API-Key",
+    scheme_name="APIKeyHeader",
     auto_error=False,
 )
 
@@ -243,7 +268,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "network:*",  # network module: switches/APs/VLANs/WiFi/PoE/clients + vendor passthrough
         "firewall:*",  # firewall dashboard/orchestration (colon-style route guards)
         "hypervisor:*",  # compute/hypervisor module
-        "firmware:read",  # firmware lifecycle read (firmware:upgrade stays admin-only)
+        "firmware:read",
         "device:*",
         "device:reboot",  # explicit for bulk ops
         "user:*",
@@ -309,11 +334,13 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "network:*",  # network module: switches/APs/VLANs/WiFi/PoE/clients + vendor passthrough
         "firewall:*",  # firewall dashboard/orchestration (colon-style route guards)
         "hypervisor:*",  # compute/hypervisor module
-        "firmware:read",  # firmware lifecycle read (firmware:upgrade stays admin-only)
+        "firmware:read",
         "device:*",
         "device:reboot",
         "config:push",
-        # Note: no firmware:upgrade — too risky for org_admin (can brick fleet)
+        # Starts, schedules, retries and rolls back firmware upgrades, on every
+        # route that does (E660). No role below this one holds it.
+        "firmware:upgrade",
         "user:read",
         "user:create",
         "user:update",
@@ -375,15 +402,19 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     "site_admin": [
         # Core resources
         "site:read",
+        # A site's own settings, where the grant is an admin one. Making and deleting a
+        # site is for an organization administrator (E661).
+        "site:update",
         "controller:*",
         "network:*",  # network module: switches/APs/VLANs/WiFi/PoE/clients + vendor passthrough
         "firewall:*",  # firewall dashboard/orchestration (colon-style route guards)
         "hypervisor:*",  # compute/hypervisor module
-        "firmware:read",  # firmware lifecycle read (firmware:upgrade stays admin-only)
+        "firmware:read",
         "device:*",
         "device:reboot",
         "config:push",
-        # Note: no firmware:upgrade — too risky for site_admin
+        # No firmware:upgrade: a bad flash can brick a device, so an upgrade is for
+        # an organization administrator (E660).
         "user:read",
         "audit:read",
         "settings:read",
@@ -938,7 +969,7 @@ async def _get_user_by_id(
 
 
 async def get_current_user_optional(
-    request: Request,
+    request: HTTPConnection,
     token: str | None = Depends(oauth2_scheme),
     api_key: str | None = Depends(api_key_header),
     session: AsyncSession = Depends(get_session),
@@ -946,7 +977,8 @@ async def get_current_user_optional(
     """
     Get current user if authenticated, None otherwise.
 
-    Supports JWT tokens (Bearer header or httpOnly cookie) and API keys.
+    Supports JWT tokens (Bearer header or httpOnly cookie) and API keys, on a request
+    and on a WebSocket (the check of a module's router runs for both).
     """
     # Try JWT token: Bearer header first, then httpOnly cookie fallback
     if not token:

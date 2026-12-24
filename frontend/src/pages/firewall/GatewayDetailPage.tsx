@@ -53,6 +53,7 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useAskedRequest } from '@/hooks/useAskedRequest';
 import { useGatewayConfigDownload } from '@/hooks/use-gateway-config-download';
+import { gatewayOnline } from '@/lib/gatewayOnline';
 import {
   gatewayApi,
   throwIfSyncFailed,
@@ -248,6 +249,7 @@ export default function GatewayDetailPage() {
   });
 
   const gw: GatewayConnection | undefined = gwData?.data;
+  const online = gw ? gatewayOnline(gw) : null;
   usePageSite(gw?.site_id);
 
   // ─── Sites (for site name display) ────────────────────────────────
@@ -991,16 +993,16 @@ export default function GatewayDetailPage() {
             {
               title: t('GatewayDetailPage.stats.status'),
               value:
-                gw.is_online === true
+                online === true
                   ? t('GatewayDetailPage.stats.online')
-                  : gw.is_online === false
+                  : online === false
                     ? t('GatewayDetailPage.stats.offline')
                     : t('GatewayDetailPage.stats.unknown'),
-              icon: gw.is_online ? Wifi : WifiOff,
+              icon: online ? Wifi : WifiOff,
               variant:
-                gw.is_online === true
+                online === true
                   ? 'success'
-                  : gw.is_online === false
+                  : online === false
                     ? 'destructive'
                     : 'default',
             },
@@ -1255,16 +1257,16 @@ export default function GatewayDetailPage() {
             {
               title: t('GatewayDetailPage.stats.status'),
               value:
-                gw.is_online === true
+                online === true
                   ? t('GatewayDetailPage.stats.online')
-                  : gw.is_online === false
+                  : online === false
                     ? t('GatewayDetailPage.stats.offline')
                     : t('GatewayDetailPage.stats.unknown'),
-              icon: gw.is_online ? Wifi : WifiOff,
+              icon: online ? Wifi : WifiOff,
               variant:
-                gw.is_online === true
+                online === true
                   ? 'success'
-                  : gw.is_online === false
+                  : online === false
                     ? 'destructive'
                     : 'default',
             },
@@ -1405,9 +1407,9 @@ export default function GatewayDetailPage() {
         stats={[
           {
             title: t('GatewayDetailPage.stats.status'),
-            value: gw.is_online === true ? t('GatewayDetailPage.stats.online') : gw.is_online === false ? t('GatewayDetailPage.stats.offline') : t('GatewayDetailPage.stats.unknown'),
-            icon: gw.is_online ? Wifi : WifiOff,
-            variant: gw.is_online === true ? 'success' : gw.is_online === false ? 'destructive' : 'default',
+            value: online === true ? t('GatewayDetailPage.stats.online') : online === false ? t('GatewayDetailPage.stats.offline') : t('GatewayDetailPage.stats.unknown'),
+            icon: online ? Wifi : WifiOff,
+            variant: online === true ? 'success' : online === false ? 'destructive' : 'default',
           },
           {
             title: t('GatewayDetailPage.stats.version'),

@@ -100,7 +100,13 @@ async def test_a_clip_of_a_camera_with_any_name_is_exported(
 ) -> None:
     """Fails on the old headers: HTTP headers are Latin-1, so building the reply raised
     after the clip was ready."""
-    adapter = SimpleNamespace(disconnect=AsyncMock(), ensure_recorded=AsyncMock())
+
+    async def clip(**_window: Any) -> Any:
+        yield b"mp4"
+
+    adapter = SimpleNamespace(
+        disconnect=AsyncMock(), ensure_recorded=AsyncMock(), stream_clip_watermarked=clip
+    )
     camera = SimpleNamespace(id=uuid4(), channel_id=1, name=name)
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1)))

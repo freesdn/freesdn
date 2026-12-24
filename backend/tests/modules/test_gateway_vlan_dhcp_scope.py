@@ -14,6 +14,7 @@
   an edit the page does not have.
 * E634, E635, E636: an edit took any text as an address and left the VLAN's scope and address
   group on the old values, and a template's DHCP options never reached its VLAN.
+* E1241: a VLAN that was distributed was deleted without a word that it stays on the devices.
 """
 
 from __future__ import annotations
@@ -568,6 +569,71 @@ async def _records(db: Any, vlan: CanonicalVLAN) -> tuple[CanonicalDHCPScope, An
     scopes = select(CanonicalDHCPScope).where(CanonicalDHCPScope.vlan_id == vlan.id)
     groups = select(CanonicalAddressGroup).where(CanonicalAddressGroup.source_vlan_id == vlan.id)
     return (await db.scalars(scopes)).one(), (await db.scalars(groups)).one()
+
+
+def _step(gw: Any, action: str = "create_vlan", **result: Any) -> dict[str, Any]:
+    return {"device_id": str(gw.id), "action": action, "status": "success", **result}
+
+
+@pytest.mark.parametrize(
+    ("status", "result", "asks"),
+    [
+        ("completed", {"created": True}, True),
+        ("completed", {}, True),
+        ("failed", {"status": "failed", "error": "outcome unknown: no answer"}, True),
+        ("executing", None, True),
+        ("rolled_back", {"created": True}, False),
+        ("completed", {"created": False}, False),
+        ("failed", {"status": "failed", "error": "refused"}, False),
+    ],
+    ids=[
+        "made",
+        "made before 27.01",
+        "not known",
+        "still running",
+        "rolled back",
+        "was there before",
+        "refused",
+    ],
+)
+async def test_a_distributed_vlan_is_not_deleted_without_a_word(
+    db_session: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    result: dict[str, Any] | None,
+    asks: bool,
+) -> None:
+    """E1241: the VLAN, its address and its DHCP scope stayed on every device it had been
+    distributed to, and the answer was the one of a VLAN that was on none."""
+    service, vlan = await _made(db_session)
+    [gw] = (await db_session.scalars(select(GatewayConnection))).all()
+    gw.name = "brain-1"
+    db_session.add(
+        DistributionRecord(
+            organization_id=vlan.organization_id,
+            site_id=vlan.site_id,
+            resource_type="vlan",
+            resource_id=vlan.id,
+            action="create",
+            plan={"steps": [_step(gw, "verify_reachable"), _step(gw)]},
+            step_results=[] if result is None else [_step(gw, **result)],
+            status=status,
+        )
+    )
+    await db_session.commit()
+    monkeypatch.setattr(canonical_api, "_assert_can_access_site", lambda *_a: None)
+    user = SimpleNamespace(organization_id=vlan.organization_id)
+
+    if asks:
+        with pytest.raises(HTTPException) as asked:
+            await canonical_api.delete_vlan(vlan.id, user, service)
+        assert (asked.value.status_code, asked.value.confirm_with) == (409, "confirmed")
+        assert "distributed to brain-1" in asked.value.detail
+        assert "roll back its distribution" in asked.value.detail
+        assert vlan.deleted_at is None
+
+    await canonical_api.delete_vlan(vlan.id, user, service, **({"confirmed": True} if asks else {}))
+    assert vlan.deleted_at is not None
 
 
 _MOVE = {

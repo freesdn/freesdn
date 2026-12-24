@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""What the Firmware page says about a device (fsdn-lab, 2026-12-10).
+"""What the Firmware page says about a device (lab, 2026-12-10).
 
 With no image for a model in the firmware library, the check marked every device
 "up to date" (the lab's ten, with "-" as the latest version); deleted devices

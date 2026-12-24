@@ -30,7 +30,7 @@ from fastapi import HTTPException
 
 from app.core.url_secrets import reply_text
 from app.services.audit import AuditAction, AuditService, ResourceType
-from app.services.device_writes import write_through_staging
+from app.services.device_writes import ledger_session, write_through_staging
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +148,12 @@ async def _audit(
     error: str | None = None,
     rolled_back: bool | None = None,
 ) -> None:
-    """Write the before/after config-change audit record (never raises)."""
+    """Write the before/after config-change audit record (never raises).
+
+    In a transaction of its own, saved at once, like the ledger row: in the request's the
+    record of a refused or failed change was rolled back with the request (E1208), and
+    after a change that was made every other audited action waited for the read-back
+    (E1237)."""
     extra: dict[str, Any] = {
         "config": feature,
         "outcome": outcome,
@@ -160,14 +165,16 @@ async def _audit(
     if rolled_back is not None:
         extra["rolled_back"] = rolled_back
     try:
-        await AuditService(db=db).log(
-            action=AuditAction.UPDATE,
-            resource_type=ResourceType.CAMERA,
-            resource_id=getattr(camera, "id", None),
-            resource_name=getattr(camera, "name", None),
-            organization_id=organization_id,
-            actor_id=actor_id,
-            extra_metadata=extra,
-        )
+        async with ledger_session(db) as records:
+            await AuditService(db=records).log(
+                action=AuditAction.UPDATE,
+                resource_type=ResourceType.CAMERA,
+                resource_id=getattr(camera, "id", None),
+                resource_name=getattr(camera, "name", None),
+                organization_id=organization_id,
+                actor_id=actor_id,
+                extra_metadata=extra,
+            )
+            await records.commit()
     except Exception:  # noqa: BLE001 — audit must never break the write path
         logger.exception("camera config %s: audit log failed", feature)

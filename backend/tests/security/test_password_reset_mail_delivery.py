@@ -5,7 +5,7 @@
 The password reset request found the organization's enabled email provider, then
 sent through a NotificationService that held no providers: ``send()`` answered
 "No provider configured for channel: email", nothing was mailed, and the route
-logged "Password reset email sent" all the same (fsdn-lab, 2026-12-10, an SMTP sink
+logged "Password reset email sent" all the same (lab, 2026-12-10, an SMTP sink
 that never saw a message). The automation email, Slack and webhook actions built
 the service the same way and failed on every run.
 """
@@ -258,7 +258,7 @@ async def test_the_channel_test_goes_through_the_organizations_provider(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The Notifications channel test used a service with no providers loaded, so it
-    failed for every configured provider (fsdn-lab, 2026-12-11)."""
+    failed for every configured provider (lab, 2026-12-11)."""
     from app.api.v1.endpoints import notifications as notifications_ep
 
     user = await _user_with_org_smtp(db_session)

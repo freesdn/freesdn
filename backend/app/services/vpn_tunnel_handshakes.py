@@ -228,7 +228,7 @@ async def _read_box(box: str, slot_key: str, adapter: Any) -> list[dict[str, Any
         breaker_key=controller_key(box),
         holder=_HOLDER,
         # Every 5 minutes at :00, the tick the firewall health poll (every minute) takes
-        # the same box: without a wait the 06:35 run on fsdn-lab found it busy and
+        # the same box: without a wait the 06:35 run on the lab found it busy and
         # skipped (2026-12-10). That poll holds a box for seconds.
         wait=_SLOT_WAIT,
     ) as turn:

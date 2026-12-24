@@ -57,8 +57,7 @@ import {
 } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { PageHeader } from '@/components/layout';
-import { useMayRead, useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
-import { useAuthStore } from '@/stores/authStore';
+import { useMayRead, useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -311,15 +310,8 @@ const AGENT_STATUS_COLORS: Record<string, string> = {
 const VALID_TABS = new Set(['overview', 'network', 'vpn', 'agent', 'devices', 'settings']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Whether the server lets this account change a site: it asks the role, organization admin or site admin, and an
- * "admin" level at the site (sites.py).
- */
-function useMayChangeSite(siteId?: string): boolean {
-  const siteAllows = useSiteAllows('admin', siteId);
-  const role = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin');
-  return role && siteAllows;
-}
+/** Whether the server lets this account change a site (sites.py): the permission, and an "admin" level at the site. */
+const useMayChangeSite = (siteId?: string) => useMayWrite('site:update', siteId, 'admin');
 
 export default function SiteDetailPage() {
   const { siteId, tab } = useParams<{ siteId: string; tab?: string }>();
@@ -332,6 +324,8 @@ export default function SiteDetailPage() {
   // A viewer may not read agents (agents.py): then the page asks for none and has no part about them.
   const mayReadAgents = useMayRead('agent:read');
   const activeTab = tab && VALID_TABS.has(tab) && (tab !== 'agent' || mayReadAgents) ? tab : 'overview';
+  // A site admin changes the site and does not delete it.
+  const mayDeleteSite = useMayWrite('site:delete', siteId, 'admin');
   const mayChangeSite = useMayChangeSite(siteId);
   // The other tabs change more than the site: its VPN (vpn.py) and its agents (agents.py).
   const mayWriteVpn = useMayWrite('vpn:write', siteId);
@@ -605,7 +599,7 @@ export default function SiteDetailPage() {
                     <Eye className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.viewAllDevices')}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem className="text-destructive focus:text-destructive" disabled={!mayChangeSite} onClick={() => setDeleteOpen(true)}>
+                  <DropdownMenuItem className="text-destructive focus:text-destructive" disabled={!mayDeleteSite} onClick={() => setDeleteOpen(true)}>
                     <Trash2 className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.deleteSite')}
                   </DropdownMenuItem>
                 </DropdownMenuContent>

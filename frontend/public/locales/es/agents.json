@@ -255,7 +255,7 @@
       },
       "online": {
         "title": "En línea",
-        "description": "Conectados y en buen estado"
+        "description": "Conectados ahora"
       },
       "offline": {
         "title": "Fuera de línea",
@@ -377,6 +377,8 @@
     "partialFailure": "Algunos datos no se pudieron cargar. Los resultados pueden estar incompletos.",
     "itemNameSingular": "agente",
     "status": {
+      "needsAttention": "Requiere atención",
+      "needsAttentionHint": "Su reloj está desajustado o un receptor no está en ejecución. Abre el agente para ver cuál.",
       "online": "En línea",
       "offline": "Sin conexión",
       "connecting": "Conectando",

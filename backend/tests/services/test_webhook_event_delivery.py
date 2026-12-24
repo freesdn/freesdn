@@ -419,3 +419,27 @@ async def test_a_database_blip_at_startup_does_not_leave_webhooks_unsubscribed(m
     # The first event retries the load instead of waiting for a restart.
     await forwarder._ensure_fresh()
     assert calls["n"] == 2
+
+
+async def test_a_first_load_that_failed_is_tried_again_right_after_a_boot(monkeypatch) -> None:
+    """The database can be slower than the API after a power cut. The first event reads the
+    subscriptions again, also while the machine has run for less than the cache time (E1295)."""
+    from types import SimpleNamespace
+
+    from app.services import webhook_events
+
+    clock = SimpleNamespace(monotonic=lambda: 3.0)
+    monkeypatch.setattr(webhook_events, "time", clock)
+    bus = SimpleNamespace(subscribe=lambda *_: "subscription")
+    forwarder = webhook_events.WebhookEventForwarder(bus=bus)
+    loads: list[int] = []
+
+    async def refresh() -> None:
+        loads.append(1)
+        if len(loads) == 1:
+            raise ConnectionError("the database is starting")
+
+    monkeypatch.setattr(forwarder, "refresh", refresh)
+    await forwarder.start()
+    await forwarder._ensure_fresh()
+    assert len(loads) == 2

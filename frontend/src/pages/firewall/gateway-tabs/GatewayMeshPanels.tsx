@@ -120,6 +120,8 @@ export function TailnetDetails({ tailnet }: { tailnet: Tailnet | null | undefine
     return <p className="text-sm text-muted-foreground">{t('GatewayVpnTab.tailnet.unread')}</p>;
   }
   const self = tailnet.self;
+  // A stopped client names its state only: that is no tailnet without other devices.
+  const listed = tailnet.peers !== undefined;
   const peers = tailnet.peers ?? [];
   const total = tailnet.peer_count ?? peers.length;
   const path = (n: TailnetNode) => (n.direct ? t('GatewayVpnTab.mesh.direct') : n.relay ? t('GatewayVpnTab.mesh.relayedVia', { relay: n.relay }) : t('GatewayVpnTab.mesh.relayed'));
@@ -131,10 +133,10 @@ export function TailnetDetails({ tailnet }: { tailnet: Tailnet | null | undefine
           [t('GatewayVpnTab.tailnet.thisNode'), self ? self.dns_name || self.hostname : ''],
           [t('GatewayVpnTab.tailnet.addresses'), self ? self.tailscale_ips.join(', ') : ''],
           [t('GatewayVpnTab.tailnet.magicDns'), tailnet.magic_dns_suffix ?? ''],
-          [t('GatewayVpnTab.tailnet.peersOnline'), t('GatewayVpnTab.mesh.ofTotal', { n: whole(tailnet.online_peers ?? 0), total: whole(total) })],
+          [t('GatewayVpnTab.tailnet.peersOnline'), listed ? t('GatewayVpnTab.mesh.ofTotal', { n: whole(tailnet.online_peers ?? 0), total: whole(total) }) : ''],
         ]}
       />
-      {peers.length === 0 ? (
+      {!listed ? null : peers.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('GatewayVpnTab.tailnet.noPeers')}</p>
       ) : (
         <>

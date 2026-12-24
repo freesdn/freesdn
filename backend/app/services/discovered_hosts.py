@@ -1422,6 +1422,7 @@ async def _maybe_auto_adopt_for_site(
       ``auto_adopt_min_confidence`` (:func:`_auto_adopt_limit`)
     - No existing ``devices.devices`` row with the same MAC at this site
     - Nobody forgot or deleted a device with this MAC (:func:`unwanted_since`)
+    - The organization's quota has room for one more device (E1248)
 
     Devices land in ``status=ADOPTING`` (the same state the bulk-adopt
     endpoint uses), which the controller-sync task will resolve to
@@ -1431,6 +1432,7 @@ async def _maybe_auto_adopt_for_site(
     """
     from app.models.core import Site
     from app.models.devices import Device, DeviceStatus, DiscoveredHost
+    from app.services.organization import OrganizationService
     from app.services.site_contents import hold_live_site
 
     site_row = (
@@ -1501,6 +1503,13 @@ async def _maybe_auto_adopt_for_site(
             continue
         if await unwanted_since(session, organization_id, mac_norm) is not None:
             continue  # a user deleted it: only a user adopts it again
+        if not await OrganizationService(session).check_quota(organization_id, "devices"):
+            logger.warning(
+                "Auto-adopt: %s and what follows it stay in the queue, the organization has as "
+                "many devices as its quota allows",
+                ip,
+            )
+            break
 
         await hold_live_site(session, site_id)
         now = datetime.now(UTC)

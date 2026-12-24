@@ -49,6 +49,7 @@ _TAG_SEQUENCE = 0x30
 _TAG_PDU_V1_TRAP = 0xA4
 _TAG_PDU_INFORM = 0xA6  # a v2c trap that asks for an answer: the same fields
 _TAG_PDU_V2_TRAP = 0xA7
+_TAG_PDU_RESPONSE = 0xA2
 # SNMP application types (RFC 2578). Before 27.01 they fell through to hex, so a
 # real trap's sysUpTime read "009730" and its agent address "0afa000e" (lab CHR,
 # 2026-12-10).
@@ -317,12 +318,27 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
         return None
 
 
+def _inform_answer(data: bytes) -> bytes | None:
+    """What the sender of an inform waits for: its own message with the PDU's type changed
+    to Response (RFC 3416, 4.2.7). None for a trap, which nobody answers."""
+    try:
+        _, offset = _decode_length(data, 1)
+        offset = _skip_ber_field(data, offset)  # version
+        offset = _skip_ber_field(data, offset)  # community
+        if data[offset] != _TAG_PDU_INFORM:
+            return None
+    except IndexError:
+        return None
+    return data[:offset] + bytes([_TAG_PDU_RESPONSE]) + data[offset + 1 :]
+
+
 class _SNMPProtocol(asyncio.DatagramProtocol):
     def __init__(self, receiver: SNMPTrapReceiver) -> None:
         self._receiver = receiver
+        self._transport: asyncio.DatagramTransport | None = None
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        pass
+        self._transport = transport  # type: ignore[assignment]
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         source_ip = addr[0]
@@ -333,9 +349,18 @@ class _SNMPProtocol(asyncio.DatagramProtocol):
         # consumes CPU on BER decoding". It did, one Task's worth, per packet.
         if not self._receiver.admit(source_ip):
             return
-        task = asyncio.create_task(self._receiver._handle(data, source_ip))
+        task = asyncio.create_task(self._handle(data, addr))
         task.add_done_callback(_task_error_handler)
         task.add_done_callback(self._receiver.release)
+
+    async def _handle(self, data: bytes, addr: tuple[str, int]) -> None:
+        """Answer an inform once it is stored; without an answer its sender repeats it, and
+        each repeat was stored as one more trap (E1195)."""
+        if not await self._receiver._handle(data, addr[0]):
+            return
+        answer = _inform_answer(data)
+        if answer and self._transport and not self._transport.is_closing():
+            self._transport.sendto(answer, addr)
 
     def error_received(self, exc: Exception) -> None:
         logger.warning("SNMP UDP error: %s", exc)
@@ -451,7 +476,8 @@ class SNMPTrapReceiver:
             self._transport.close()
             self._transport = None
 
-    async def _handle(self, data: bytes, source_ip: str) -> None:
+    async def _handle(self, data: bytes, source_ip: str) -> bool:
+        """Store one trap or inform. False when it was refused, dropped or not stored."""
         # NOTE(C3): allowlist check happens BEFORE parsing — never let
         # an unauthorised source consume CPU on BER decoding.
         from app.modules.collector.services.manager import ip_allowed
@@ -462,7 +488,7 @@ class SNMPTrapReceiver:
                 "collector.snmp_trap.rejected source_ip=%s reason=allowlist",
                 source_ip,
             )
-            return
+            return False
 
         # Community check before the full BER walk, for the same reason the
         # allowlist runs first: rejecting is the attacker-controlled path and
@@ -477,11 +503,11 @@ class SNMPTrapReceiver:
                     "collector.snmp_trap.rejected source_ip=%s reason=community",
                     source_ip,
                 )
-                return
+                return False
 
         parsed = _parse_snmp_trap(data, source_ip)
         if not parsed:
-            return
+            return False
         # An OCTET STRING may hold a zero byte (a C string, a DateAndTime), and PostgreSQL
         # refuses the whole trap for it.
         from app.services.discovered_hosts import plain_from_agent
@@ -504,12 +530,13 @@ class SNMPTrapReceiver:
                     "collector.snmp_trap.dropped source_ip=%s reason=unknown_source",
                     source_ip,
                 )
-                return
+                return False
             parsed["organization_id"], parsed["device_id"] = resolved
 
         # NOTE(C1): persistence is gated on session_factory being set
         # — historically this guard was always-False because the
         # singleton was constructed with session_factory=None.
+        stored = True
         if self._session_factory is not None:
             try:
                 from app.modules.collector.models import CollectorLog
@@ -519,8 +546,10 @@ class SNMPTrapReceiver:
                     await db.commit()
             except Exception as exc:
                 logger.warning("Failed to persist SNMP trap: %s", exc)
+                stored = False
 
         # Onto the event bus after the commit, same contract as syslog: the
         # stored trap is the product, publishing is best-effort on top of it.
         if self._publisher is not None:
             await self._publisher.publish("snmp_trap", parsed)
+        return stored

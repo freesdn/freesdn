@@ -394,7 +394,7 @@ async def create_user(
     # the account sees nothing (tenant_filter answers false() for a no-org
     # principal) and the seat quota below is skipped. An unscoped super admin
     # who left the Users page's organization empty created exactly that
-    # (fsdn-lab, 2026-12-10). Only a platform super_admin may have none.
+    # (lab, 2026-12-10). Only a platform super_admin may have none.
     if user_data.organization_id is None and target_role != "super_admin":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

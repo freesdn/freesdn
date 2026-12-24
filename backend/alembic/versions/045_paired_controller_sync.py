@@ -7,7 +7,7 @@ under the gateway's id; every gateway service, the device sync and the site-to-s
 tunnel push read that row. It was a copy taken once, with the gateway's password in
 plain text (a controller made the usual way holds it sealed), and editing the gateway
 never reached it: a gateway moved to another site left its controller and the devices
-synced from it at the old one (fsdn-lab, 2026-12-09), and a changed address or login
+synced from it at the old one (lab, 2026-12-09), and a changed address or login
 kept being read from the old values. The code now keeps the row in step
 (``app.modules.firewall.paired_controller``); this revision brings the rows paired
 before it in step: site, name, type, address, TLS flags and login from the gateway,

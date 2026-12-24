@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """The gateway import wizard, end to end on fake boxes (device-free).
 
-Walked on fsdn-lab (2026-12-10, steps 1-3 on Lab Core and Main Site, then cancelled):
+Walked on the lab (2026-12-10, steps 1-3 on Lab Core and Main Site, then cancelled):
 - the page's reconcile choices (import, adopt_brain, ...) were refused by the API, so the
   wizard could not finish once the brain had a VLAN;
 - the roles were kept on the session only, and the apply step needs the site's role

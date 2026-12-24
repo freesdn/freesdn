@@ -81,7 +81,7 @@ async def test_queued_imports_same_filename_keep_immutable_distinct_sources(
         return job
 
     monkeypatch.setattr(data.Svc, "create_import_job", create)
-    monkeypatch.setattr(run_import_job, "delay", Mock(return_value=SimpleNamespace(id="task-id")))
+    monkeypatch.setattr(run_import_job, "apply_async", Mock())
     for content in (b"first", b"second"):
         await data.create_import(
             UploadFile(filename="backup.json", file=io.BytesIO(content)),

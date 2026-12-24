@@ -136,6 +136,8 @@
         "type": "Tipo"
       },
       "vlanValue": "VLAN {{id}}",
+      "vlanNotTaken": "El controlador no la ha aceptado. La VLAN {{vlans}} sigue en uso.",
+      "vlanNotTakenUnknown": "El controlador no la ha aceptado.",
       "defaultVlan": "Predeterminada",
       "typeGuest": "Invitados",
       "typePrivate": "Privada",

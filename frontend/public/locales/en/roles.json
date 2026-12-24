@@ -1,5 +1,6 @@
 {
   "RolesPage": {
+    "sitesNote": "The role says what a user may do, and the assigned sites say where. A user with no site assigned can use every site of the organization, also sites added later. To limit a user, open Users, then \"Manage site access\", and choose one or more sites. Organization admins are never limited to sites.",
     "header": {
       "title": "Roles & Permissions",
       "description": "Manage roles and fine-grained permission grants for your organization."

@@ -91,6 +91,25 @@ def _safe_meta(raw: Any) -> dict[str, Any]:
     return _validate_metadata(raw) or {}
 
 
+def _tagged_in_force(port: dict[str, Any]) -> set[str] | str | None:
+    """The networks a port carries tagged, or "all"; None when that is not known. A port
+    without any can have an empty list or none, and Omada takes the native one out."""
+    mode: str | None = port.get("tagged_mode")
+    if mode not in ("list", "none"):
+        return mode
+    return set(port.get("tagged_network_ids") or []) - {port.get("native_network_id")}
+
+
+def _changed_there(before: dict[str, Any], now: dict[str, Any]) -> bool:
+    """Whether a port has other VLANs, spanning tree or controller profile than FreeSDN's
+    record of it. The record holds what FreeSDN wrote, so that was changed on the controller
+    (E1258). What one of the two does not say is no difference."""
+    names = ("native_network_id", "stp_enabled", "profile_id")
+    pairs = [(before.get(name), now.get(name)) for name in names]
+    pairs.append((_tagged_in_force(before), _tagged_in_force(now)))
+    return any(None not in pair and pair[0] != pair[1] for pair in pairs)
+
+
 def _unwrap(result: Any, fallback: Any = None) -> Any:
     """Unwrap an AdapterResult to its .data, or return raw non-AdapterResult values."""
     if isinstance(result, AdapterResult):
@@ -790,9 +809,12 @@ async def _sync_switch_ports(
             _mac = p.get("neighbor_mac") or p.get("lldpNeighborMac")
             dp.connected_mac = str(_mac) if _mac else None
             # The profile FreeSDN wrote to the port is no part of the controller's answer.
-            applied = (dp.port_metadata or {}).get(APPLIED_PROFILE)
+            before = dp.port_metadata or {}
+            applied = before.get(APPLIED_PROFILE)
             meta = _safe_meta(p)  # size/depth-validated
-            dp.port_metadata = {**meta, APPLIED_PROFILE: applied} if applied else meta
+            if applied and not _changed_there(before, meta):
+                meta = {**meta, APPLIED_PROFILE: applied}
+            dp.port_metadata = meta
 
             total_synced += 1
         devices_synced += 1

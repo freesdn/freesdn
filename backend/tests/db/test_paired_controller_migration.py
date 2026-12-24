@@ -3,7 +3,7 @@
 """Migration 045: a controller row paired with a gateway follows it, password sealed.
 
 The rows paired before 045 were copies taken once, with the gateway's password in
-plain text; a gateway moved to another site left its row at the old one (fsdn-lab,
+plain text; a gateway moved to another site left its row at the old one (lab,
 2026-12-09). Runs the real Alembic CLI from 044 with real rows.
 """
 

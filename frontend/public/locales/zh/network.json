@@ -136,6 +136,8 @@
         "type": "类型"
       },
       "vlanValue": "VLAN {{id}}",
+      "vlanNotTaken": "控制器尚未采用该 VLAN，仍在使用 VLAN {{vlans}}。",
+      "vlanNotTakenUnknown": "控制器尚未采用该 VLAN。",
       "defaultVlan": "默认",
       "typeGuest": "访客",
       "typePrivate": "专用",

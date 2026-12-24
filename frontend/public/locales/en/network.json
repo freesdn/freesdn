@@ -136,6 +136,8 @@
         "type": "Type"
       },
       "vlanValue": "VLAN {{id}}",
+      "vlanNotTaken": "The controller has not taken it. VLAN {{vlans}} is still in use.",
+      "vlanNotTakenUnknown": "The controller has not taken it.",
       "defaultVlan": "Default",
       "typeGuest": "Guest",
       "typePrivate": "Private",

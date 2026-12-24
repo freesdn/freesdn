@@ -435,11 +435,17 @@ def test_dispatcher_distinguishes_site_time_from_site_clone() -> None:
         ("pbx.queue.update", "voip.manage_phones"),
         ("pbx.ivr.update", "voip.manage_phones"),
         ("pbx.inbound_route.delete", "voip.manage_phones"),
-        # Firmware upgrade is admin-only: apply demands the same
-        # ``firmware:upgrade`` tier the stage gate enforces, so the
-        # default ``network:write`` fallback can't defeat the
-        # deliberately admin-only firmware boundary.
+        # Installing firmware is an organization administrator's: apply
+        # demands the same ``firmware:upgrade`` tier the stage gate
+        # enforces, so the vendor's ordinary right can't defeat it.
         ("firmware.upgrade", "firmware:upgrade"),
+        ("opnsense.system.firmware_update", "firmware:upgrade"),
+        ("mikrotik.system.firmware.install", "firmware:upgrade"),
+        ("mikrotik.system.firmware.download", "firmware:upgrade"),
+        # Looking for one, or stopping its download, installs nothing.
+        ("opnsense.system.firmware_check", "firewall:write"),
+        ("mikrotik.system.firmware.check", "network:write"),
+        ("mikrotik.system.firmware.cancel", "network:write"),
         # Everything else (network operator scope).
         ("wifi.wlan_group.advanced", "network:write"),
         ("hotspot.operator", "network:write"),
@@ -458,11 +464,11 @@ def test_dispatcher_distinguishes_site_time_from_site_clone() -> None:
         ("unifi.hotspot.create_voucher", "network:write"),
         ("unifi.hotspot.delete_operator", "network:write"),
         # UniFi device destructive tiers must NOT fall through to network:write.
-        # ``upgrade`` FLASHES firmware (can brick) → the admin-only firmware:upgrade
+        # ``upgrade`` FLASHES firmware (can brick) → the ``firmware:upgrade``
         # tier, parity with Omada ``firmware.upgrade``. restart/disable + client
         # forget stay controller:write. (Regression: an external security review
         # found upgrade defaulting to network:write — a network operator could
-        # flash firmware, which the platform reserves to the admin-only tier.)
+        # flash firmware, which the platform reserves to that tier.)
         ("unifi.devices.upgrade", "firmware:upgrade"),
         ("unifi.devices.restart", "controller:write"),
         ("unifi.devices.disable", "controller:write"),

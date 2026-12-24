@@ -226,7 +226,8 @@ class WifiNetworkOut(BaseModel):
             'controller\'s own text: several ("10,20"), a range ("10-12") or those of a '
             "network chosen on the controller. Null when vlan_id has the VLAN, when there is "
             "none, and when the controller gives no such text. Beside a vlan_id, the "
-            "controller has not taken that one, and these are still in force. Read-only."
+            "controller has not taken that one, and these are still in force; an empty text "
+            "there means that FreeSDN knew of no VLAN before it. Read-only."
         ),
     )
     site_id: str | None = None
@@ -2287,6 +2288,11 @@ async def update_wifi(
     # what the page showed: the request does not say which record it was made from.
     changed = {field for field, value in update_data.items() if getattr(wifi, field) != value}
     is_the_form = data.model_fields_set >= _WIFI_FIELDS_SENT.union(_WIFI_FIELDS_NOT_SENT)
+    if is_the_form and wifi.band == "unknown" and update_data.get("band") == "both":
+        # Up to 27.01.0-beta.3 a band FreeSDN has no name for was shown as "both", so that
+        # form does not ask for it: a rename put the SSID on 2.4 and 5 GHz (E1273).
+        del update_data["band"]
+        changed.discard("band")
     about = changed if is_the_form else set(update_data)
     new_ssid = update_data.get("ssid")
     if "ssid" in changed and new_ssid and wifi.site_id is not None:
@@ -2325,15 +2331,21 @@ async def update_wifi(
             # The controller turns an SSID on or off per access point, not in the SSID's
             # settings (6.3): saved here, it showed off while the SSID kept broadcasting.
             raise HTTPException(422, detail=_SSID_ON_OFF_REASON)
+    vlan_before = wifi.vlan_id
     for field, value in update_data.items():
         setattr(wifi, field, value)
     # A field goes out with an edit that is about it, and again after one that did not
     # reach the controller. FreeSDN's record can be older than the controller's settings:
     # sent whole with every edit, a rename gave an SSID its old security, band or VLAN back.
     # What an edit is about is noted as unsent until the controller has taken it.
-    asked = (about | set((wifi.wifi_metadata or {}).get(_WIFI_UNSENT, ()))) & _WIFI_FIELDS_SENT
+    waiting = set((wifi.wifi_metadata or {}).get(_WIFI_UNSENT, ()))
+    asked = (about | waiting) & _WIFI_FIELDS_SENT
     if goes_to_a_controller:
         _note_unsent_wifi(wifi, asked)
+        if vlan_before and "vlan_id" in asked - waiting:
+            # In force until the controller takes the new one. After a refusal the record
+            # has the new number, and nothing else said what the network still uses (E1272).
+            wifi.wifi_metadata = {**wifi.wifi_metadata, "vlan_in_force": str(vlan_before)}
 
     await session.commit()
     await session.refresh(wifi)
@@ -2355,7 +2367,7 @@ async def update_wifi(
             setattr(wifi, field, value)
         still = (wifi.wifi_metadata or {}).get(_WIFI_UNSENT, ())
         _note_unsent_wifi(wifi, set(still) - asked)
-        if "vlan_id" in asked:  # the text of the VLANs before
+        if "vlan_id" in asked:  # the VLANs before are no longer in force
             wifi.wifi_metadata = {
                 k: v for k, v in wifi.wifi_metadata.items() if k != "vlan_in_force"
             }
@@ -2516,16 +2528,16 @@ async def toggle_wifi(
 
 def _wifi_to_out(w: WifiNetwork) -> WifiNetworkOut:
     meta = w.wifi_metadata or {}
+    vlan_in_force = meta.get("vlan_in_force")
+    if w.vlan_id:
+        refused = "vlan_id" in meta.get(_WIFI_UNSENT, ())
+        vlan_in_force = (vlan_in_force or "") if refused else None
     return WifiNetworkOut(
         id=str(w.id),
         ssid=w.ssid,
         security=w.security,
         vlan_id=w.vlan_id,
-        vlan_in_force=(
-            None
-            if w.vlan_id and "vlan_id" not in meta.get(_WIFI_UNSENT, ())
-            else meta.get("vlan_in_force")
-        ),
+        vlan_in_force=vlan_in_force,
         site_id=str(w.site_id) if w.site_id else None,
         hidden=w.hidden,
         enabled=w.enabled,

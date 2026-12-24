@@ -22,7 +22,7 @@ from app.models.core import UserSiteAccess
 from app.models.security_audit import AuditLogRecord
 from app.modules.cameras.models import CameraGroup, CameraGroupMember
 from tests.account_helpers import account, organization
-from tests.api.test_camera_group_members import _principal, yard
+from tests.api.test_camera_group_members import RIGHTS, _principal, yard
 
 __all__ = ["yard"]
 
@@ -208,6 +208,54 @@ async def test_access_is_told_of_the_callers_own_sites(
     assert answer.status_code == status, answer.text
     if status == 200:
         assert answer.json()["has_access"] is True
+
+
+async def _may(yard, camera: str, caller: Any, who: Any = None) -> str:  # noqa: F811
+    """What the check says they may do: of ``who``, else of the caller."""
+    path = f"/access/check/{yard.cameras[camera].id}" + (f"/user/{who.id}" if who else "")
+    answer = await yard.ask("GET", path, caller)
+    assert answer.status_code == 200, answer.text
+    said = answer.json()
+    may = [right for right in RIGHTS if said[f"can_{right}"]]
+    assert said["has_access"] is bool(may), said
+    return " ".join(may)
+
+
+async def test_a_person_without_the_cameras_site_has_no_access(
+    yard,  # noqa: F811
+    people,
+) -> None:
+    """E1278. Fails on the old check: it said "has access" of a person whose site grants do
+    not include the camera's site, whose every request for that camera is answered 404."""
+    await yard.grant(people["of a"], ("live",), camera_id=yard.cameras["b1"].id)
+    del people["stranger"]
+    said = {who: await _may(yard, "b1", yard.admin, person) for who, person in people.items()}
+
+    assert said == {
+        "of a": "",  # also with a grant on the camera itself
+        "of b": "live playback ptz",
+        "of both": "live",
+        "of none, so of all": "live playback ptz",
+        "gone": "",
+        "boss": "live playback ptz export configure",
+    }
+    # And of the caller, as the page asks before it shows a control.
+    assert await _may(yard, "a1", yard.limited) == "live playback ptz export configure"
+    assert await _may(yard, "b1", yard.limited) == ""
+
+
+async def test_a_person_who_only_reads_a_site_moves_no_camera_there(
+    yard,  # noqa: F811
+    people,
+) -> None:
+    """E1278. As their requests are refused: watching goes on, moving and settings do not."""
+    reads = await account(yard.db, yard.org, "site_admin")
+    yard.db.add(UserSiteAccess(user_id=reads.id, site_id=yard.here.id, access_level="read"))
+    await yard.db.commit()
+
+    assert await _may(yard, "a1", yard.admin, reads) == "live playback export"
+    assert await _may(yard, "a1", yard.reader) == "live playback export"
+    assert await _may(yard, "b1", yard.reader) == "live playback ptz export configure"
 
 
 @pytest.mark.parametrize(

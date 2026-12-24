@@ -37,7 +37,7 @@ class VPNRouteConflictService:
         # position (None: not known). A site's VPN config that names a saved WireGuard
         # connection's interface IS that connection, and its remote subnets cover the
         # connection's allowed IPs: the report counted the tunnel against itself
-        # ("subset", a warning that never goes away; fsdn-lab 2026-12-10).
+        # ("subset", a warning that never goes away; lab 2026-12-10).
         self._tunnel_keys: list[str | None] = []
         # The networks of the sites that site-to-site tunnels join, and each one's site.
         # Compared with each other only: they are routed on the sites' gateways, and a

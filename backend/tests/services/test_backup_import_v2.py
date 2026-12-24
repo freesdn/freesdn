@@ -1794,6 +1794,38 @@ async def test_import_leaves_out_settings_that_are_none(import_database, whole: 
     assert ControllerResponse.model_validate(row).config["site"] == "second"
 
 
+async def test_a_wrong_mapping_does_not_take_the_one_here_away(import_database) -> None:
+    """E1274: an overwriting import with one good and one wrong mapping kept only the good
+    one of the file. The controller lost a site, and its devices were not read any more."""
+    from app.models import Controller
+
+    session, organization_id = import_database
+    ids = [uuid.uuid4() for _ in range(3)]
+    main = str(ids[0])
+    payload = _records(*ids)
+    controller = {**payload["controllers"][0], "status": "connected", "port": 8043}
+    here = {"up-main": main, "up-branch": main, "up-old": main}
+    controller["config"] = {"site_mappings": here}
+    payload = {"sites": payload["sites"], "controllers": [controller]}
+
+    async def _import() -> dict[str, str]:
+        result = await BackupService(session).import_config(
+            _fsdn(payload),
+            dry_run=False,
+            overwrite_existing=True,
+            organization_id=organization_id,
+        )
+        assert result["success"] is True, result
+        row = await session.get(Controller, ids[1], populate_existing=True)
+        return row.site_mappings
+
+    assert await _import() == here
+
+    controller["config"] = {"site_mappings": {"up-main": main, "up-branch": 7, "up-new": [main]}}
+    # What the file does not name is gone, as in every overwriting import.
+    assert await _import() == {"up-main": main, "up-branch": main}
+
+
 @pytest.mark.parametrize(
     "config", [{"connection_mode": 5}, {"site_mappings": ["x"]}, None], ids=str
 )

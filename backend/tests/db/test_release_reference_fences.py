@@ -7,7 +7,7 @@ to a database stamped past 027 without them (SORT E57).
 027's three functions and four triggers are deliberately not attached to the models,
 so a fresh install never had them: the runtime refused every agent release delivery,
 binary check and cleanup, and the API logged "Release reference startup unavailable"
-at each start (fsdn-lab, 2026-12-19). Real PostgreSQL, real startup and Alembic CLI.
+at each start (lab, 2026-12-19). Real PostgreSQL, real startup and Alembic CLI.
 """
 
 from __future__ import annotations

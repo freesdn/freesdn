@@ -6,7 +6,7 @@ A staged apply is audited as ``apply:<feature>:<operation>``, and a feature may 
 characters long. The column held 50, so Postgres refused the row of every apply whose
 feature is longer than 37 characters: every step of a VLAN distribution
 (``apply:direct.gateway.distribution.create_vlan_interface:create`` is 62). The apply
-itself went through, so 77 device writes on the lab left no audit row (fsdn-lab,
+itself went through, so 77 device writes on the lab left no audit row (lab,
 2026-12-09). Widening a ``varchar`` does not rewrite the table or touch a signed row.
 
 Downgrade leaves the column wide: narrowing it would cut or refuse signed audit rows,

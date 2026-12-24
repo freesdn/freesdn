@@ -957,7 +957,7 @@ async def check_connectivity(
     A tailnet device is asked through Tailscale (direct or relayed). Anything else
     gets a plain ping, which goes through every tunnel FreeSDN has: only Tailscale
     was asked, so the far side of FreeSDN's own WireGuard connection read
-    unreachable while it answered pings (fsdn-lab, 2026-12-09). The ping reaches any
+    unreachable while it answered pings (lab, 2026-12-09). The ping reaches any
     address the caller names, so it takes ``vpn:write`` (S3-5): a viewer or operator,
     who reads VPN state only, sent the appliance's pings wherever it chose."""
     # A target of the caller's choosing (S3, b3).
@@ -1764,7 +1764,7 @@ async def provision_agent_wireguard(
         # agent pool, and the agent address's own tunnel network). Not the site's
         # subnets: they are the agent's own LAN, and wg-quick on the agent would
         # route that LAN into the tunnel, or refuse to come up because the route
-        # already exists (checked on fsdn-lab, 2026-12-10).
+        # already exists (checked on the lab, 2026-12-10).
         tunnel = _ip.ip_interface(payload.agent_address).network
         pool = _ip.IPv4Network("10.100.0.0/16")
         agent_routes = [str(pool)]

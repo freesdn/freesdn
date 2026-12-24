@@ -425,7 +425,7 @@ class DriftService:
                 # a list of rows with "vlan_id". Read as OPNsense's alone, a
                 # MikroTik or OpenWrt brain raised "'list' object has no attribute
                 # 'get'", which was logged and answered with no events at all
-                # (fsdn-lab, 2026-12-09): a VLAN removed by hand went unseen.
+                # (lab, 2026-12-09): a VLAN removed by hand went unseen.
                 device_tags: set[int] = set()
                 for v in table_rows(vlan_result.data, "vlans"):
                     tag = vlan_tag(v.get("tag")) or vlan_tag(v.get("vlan_id"))

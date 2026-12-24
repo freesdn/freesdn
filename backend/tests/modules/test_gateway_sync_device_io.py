@@ -243,7 +243,7 @@ class _IdentifiedAdapter(_Adapter):
 
 async def test_the_sync_keeps_the_box_name_model_and_version(db_session, monkeypatch):
     """Only the Test and Sync buttons stored them: three of the four lab gateways
-    showed "-" as their version, and their device rows no firmware (fsdn-lab,
+    showed "-" as their version, and their device rows no firmware (lab,
     2026-12-10)."""
     gw = await _gateway(db_session)
     found = [SimpleNamespace(name="core-fw", model="OPNsense 26.7", firmware_version="26.7")]

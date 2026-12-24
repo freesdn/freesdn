@@ -124,7 +124,7 @@ class WebhookEventForwarder:
         self._bus = bus
         self._subscription_id: str | None = None
         self._subscriptions: dict[str, list[list[str]]] = {}
-        self._loaded_at = 0.0
+        self._loaded_at = float("-inf")
         self._refresh_lock: asyncio.Lock | None = None
         self._lock_loop: asyncio.AbstractEventLoop | None = None
         self._redis: Any = None
@@ -154,7 +154,7 @@ class WebhookEventForwarder:
         try:
             await self.refresh()
         except Exception:
-            self._loaded_at = 0.0
+            self._loaded_at = float("-inf")
             logger.warning(
                 "Webhook subscriptions not loaded at startup; retrying on the first event",
                 exc_info=True,
@@ -196,7 +196,7 @@ class WebhookEventForwarder:
 
     def invalidate(self) -> None:
         """Forget the map so the next event re-reads it (after a webhook edit)."""
-        self._loaded_at = 0.0
+        self._loaded_at = float("-inf")
 
     def _lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()

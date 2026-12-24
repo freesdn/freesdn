@@ -99,7 +99,9 @@ export function validatedAggregate<T extends { data: unknown }>(response: T, gat
         if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) reject();
       } else if (!scalar(value)) reject();
     }
-    meshStatus(body.tailnet, ['peer_count', 'online_peers']);
+    // A stopped client reports its state and nothing else.
+    const stateOnly = record(body.tailnet) && Object.keys(body.tailnet).join() === 'backend_state';
+    if (!stateOnly) meshStatus(body.tailnet, ['peer_count', 'online_peers']);
     if (record(body.tailnet) && typeof body.tailnet.backend_state !== 'string') reject();
   } else if (kind === 'netbird') {
     booleans(body, 'running');

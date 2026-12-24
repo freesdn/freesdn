@@ -196,7 +196,7 @@ async def test_opnsense_nat_rows_are_imported(db_session, monkeypatch):
 async def test_opnsense_source_nat_row_lands_as_source_nat(db_session, monkeypatch):
     # OPNsense 26.7's source NAT rows are flat and carry the target as text
     # ("wanip"): stored as given, the row failed the reply and the imported NAT
-    # list answered 500 (fsdn-lab, 2026-12-19); it was also labelled DNAT.
+    # list answered 500 (lab, 2026-12-19); it was also labelled DNAT.
     gw = await _gateway(db_session, "opnsense")
     adapter = _Adapter(
         nat={

@@ -3572,13 +3572,13 @@ async def batch_firmware_upgrade(
 ) -> dict[str, Any]:
     """Upgrade firmware on multiple devices.
 
-    Gated on the dedicated ``firmware:upgrade`` permission (super_admin-only in
-    DEFAULT_ROLE_PERMISSIONS — org/site_admin are deliberately excluded because a
-    bad fleet flash can brick devices). This matches the modern firmware paths
+    Gated on the dedicated ``firmware:upgrade`` permission, which an organization
+    administrator holds and a site administrator does not, because a bad fleet flash
+    can brick devices. This matches the modern firmware paths
     (adapter_omada_firmware / enterprise bulk-op). ``require_permissions`` is
     scope-aware, so a deliberately-narrowed API key without ``firmware:upgrade``
     in its scopes is also refused — closing the legacy ``controller:update`` gap
-    where any site_admin/org_admin (who hold ``controller:*``) could batch-flash.
+    where any site_admin (who holds ``controller:*``) could batch-flash.
     """
     # an irreversible fleet flash must require an explicit
     # confirmation, matching the controllers batch/reboot sibling gate.

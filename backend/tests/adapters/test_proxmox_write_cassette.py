@@ -31,7 +31,7 @@ Every Proxmox task is waited for through ``get_task_status`` until
 it stops with ``OK``. Replay checks each request body against the one the cluster accepted
 (tests/fixtures_harness), so a payload change fails here.
 
-RECORD ONLY AGAINST THE DISPOSABLE LAB CLUSTER (fsdnlab-pve, pool fsdnlab on h4; never the
+RECORD ONLY AGAINST THE DISPOSABLE LAB CLUSTER (lab-pve, pool lab on h4; never the
 office cluster). Besides FREESDN_RECORD_FIXTURES=1 and FREESDN_CASSETTE_DIR (off-repo) it
 needs FREESDN_RECORD_HOST (a lab node), FREESDN_RECORD_USERNAME / _PASSWORD (an API token
 as ``user@realm!name`` and its secret) and FREESDN_RECORD_WRITES set to the same host.

@@ -1592,6 +1592,27 @@
     "empty": "尚无已发现的主机。请从代理或通过“代理扫描”选项卡运行扫描。",
     "selectAllAria": "选择全部可纳管项",
     "probeTooltip": "深度探测此主机",
+    "probe": {
+      "title": "{{ip}} 的深度探测",
+      "running": "代理正在探测该主机，可能需要两分钟。",
+      "failed": "探测未完成。",
+      "noAnswer": "该主机未响应探测。",
+      "nothingMore": "该主机有响应，但探测未发现更多信息。",
+      "noReport": "代理未报告结果。请确认代理在线，然后重新探测。",
+      "loadError": "无法读取探测结果。",
+      "fields": {
+        "hostname": "主机名",
+        "mac_address": "MAC",
+        "vendor": "厂商",
+        "manufacturer": "制造商",
+        "model": "型号",
+        "firmware_version": "固件",
+        "serial_number": "序列号",
+        "http_title": "网页标题",
+        "http_server": "Web 服务器",
+        "open_ports": "开放端口"
+      }
+    },
     "columns": {
       "ip": "IP",
       "mac": "MAC",
@@ -1612,10 +1633,6 @@
       "noAgentForProbe": "该主机没有关联的代理可用于深度探测"
     },
     "toast": {
-      "probeDispatched": {
-        "title": "已派发深度探测",
-        "description": "正在识别 {{ip}}, 任务 {{taskId}}…"
-      },
       "probeFailed": {
         "title": "深度探测失败"
       },

@@ -139,18 +139,32 @@ it('offers an account only what the server takes from it', async () => {
     await user.keyboard('{Escape}');
     await user.click(await screen.findByRole('checkbox', { name: /select all/i }));
     expect(await screen.findByRole('button', { name: 'Delete' })).toBeDisabled();
-    // A site admin changes and deletes a site, and adds none.
-    act(() => useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['site:read'] }) }));
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+    // A site admin changes a site, deletes none and adds none (E661).
+    const as = (permissions: string[], level?: 'write' | 'admin') => act(() => useAuthStore.setState({ user: {
+      ...makeUser({ role: 'site_admin', is_org_admin: false, permissions }), ...(level ? { site_access: { [hq.id]: level } } : {}),
+    } }));
+    const editOffered = async () => {
+      await user.click(screen.getByRole('button', { name: 'Actions for HQ' }));
+      const offered = !(await screen.findByRole('menuitem', { name: 'Edit site' })).hasAttribute('data-disabled');
+      expect(screen.getByRole('menuitem', { name: 'Delete site' })).toHaveAttribute('data-disabled');
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+      return offered;
+    };
+    as(['site:read', 'site:update']);
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Add site' })).toBeDisabled();
     expect(screen.queryByText(note)).not.toBeInTheDocument();
+    expect(await editOffered()).toBe(true);
     // One limited to sites needs the "admin" level at this one.
-    const at = (level: 'write' | 'admin') => act(() => useAuthStore.setState({ user: {
-      ...makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['site:read'] }), site_access: { [hq.id]: level },
-    } }));
-    at('write');
+    as(['site:read', 'site:update'], 'write');
+    expect(await editOffered()).toBe(false);
+    as(['site:read', 'site:update'], 'admin');
+    expect(await editOffered()).toBe(true);
+    // Who holds site:delete deletes, with the "admin" level too.
+    as(['site:*'], 'write');
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
-    at('admin');
+    as(['site:*'], 'admin');
     expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
   } finally {
     act(() => useAuthStore.setState({ user: before }));

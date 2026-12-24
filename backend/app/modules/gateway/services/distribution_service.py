@@ -643,7 +643,7 @@ class DistributionService:
         made from a template whose subnet held the page's suggested placeholder
         (``10.{site}.78.0/24``) reached the OpenWrt brain: it took an interface with no
         address and a DHCP scope, and the run failed at the address set, after the
-        writes (fsdn-lab, 2026-12-09).
+        writes (lab, 2026-12-09).
         """
         if brain is None:
             return
@@ -2447,6 +2447,35 @@ class DistributionService:
             run.rollback_executed = True
             if undo.status == DistributionStatus.COMPLETED and not left and not left_by_steps:
                 run.status = DistributionStatus.ROLLED_BACK
+
+    async def distributed_to(self, vlan: CanonicalVLAN) -> list[str]:
+        """The names of the gateways that can still have ``vlan`` from a distribution: a run
+        made something of it there, or left unknown whether it did, and was not wholly
+        rolled back; or a run is still going on. Not a gateway that had it before, nor one
+        that is no longer in FreeSDN."""
+        runs = await self.db.scalars(
+            select(DistributionRecord).where(
+                DistributionRecord.resource_type == "vlan",
+                DistributionRecord.resource_id == vlan.id,
+                DistributionRecord.action == "create",
+                DistributionRecord.status != DistributionStatus.ROLLED_BACK,
+            )
+        )
+        there: list[dict[str, Any]] = []
+        for run in runs:
+            if run.status in _UNFINISHED:
+                there += (run.plan or {}).get("steps") or []
+                continue
+            there += [
+                result
+                for result in run.step_results or []
+                # Before 27.01 a step did not say whether it had made the thing.
+                if (result.get("status") == "success" and result.get("created") is not False)
+                or str(result.get("error") or "").startswith(_UNKNOWN_OUTCOME)
+            ]
+        there = [step for step in there if step.get("action") in _UNDO]
+        gateways = await self._preload_gateways(there, org_id=vlan.organization_id)
+        return sorted(gateway.name for gateway in gateways.values())
 
     async def rollback_distribution(
         self,

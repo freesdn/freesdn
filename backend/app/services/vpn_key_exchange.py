@@ -599,7 +599,7 @@ class VPNKeyExchangeService:
 
         if not tunnel:
             # A 404 like every other tunnel route: the ValueError reached the client as a
-            # 500 (generate-keys on a deleted tunnel, fsdn-lab 2026-12-10).
+            # 500 (generate-keys on a deleted tunnel, lab 2026-12-10).
             raise HTTPException(status_code=404, detail="Tunnel not found")
 
         from app.core.site_access import assert_site_access_for_request

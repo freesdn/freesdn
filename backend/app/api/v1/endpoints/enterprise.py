@@ -32,7 +32,12 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
-from app.core.redaction import CONFIG_MASK_DEPTH, _key_is_sensitive, mask_config
+from app.core.redaction import (
+    CONFIG_MASK_DEPTH,
+    _key_is_sensitive,
+    holds_redaction_mark,
+    mask_config,
+)
 from app.core.site_access import (
     assert_can_access_site,
     reachable_site_ids,
@@ -690,7 +695,7 @@ async def _emit_site_group_event(
 # ==========================================================================
 # Nothing put a site in a group: no route or schema set Site.site_group_id, so
 # every group stayed empty and the site-group level of config template
-# inheritance never applied (fsdn-lab, 2026-12-10). A site is in at most one
+# inheritance never applied (lab, 2026-12-10). A site is in at most one
 # group; adding it to another moves it.
 
 
@@ -1424,7 +1429,10 @@ def _redacted_dc(db: AsyncSession, dc: DeviceConfig) -> DeviceConfig:
     for _field in _DC_SECRET_FIELDS:
         _val = getattr(dc, _field, None)
         if _val:
-            setattr(dc, _field, redact_secrets(_val))
+            # The overrides are edited and sent back: they carry the mark of the
+            # templates, which a save turns back into the stored value (E1249).
+            mask = _redact_template_config if _field == "device_overrides" else redact_secrets
+            setattr(dc, _field, mask(_val))
     return dc
 
 
@@ -1459,6 +1467,13 @@ async def update_device_overrides(
     """Set per-device config overrides (most specific level in template hierarchy)."""
     org_id = _org_id(user)
     await _verify_device_org(db, device_id, org_id, user)
+    if holds_redaction_mark(payload.device_overrides):
+        # The mark of the other configurations of this device, and of the overrides
+        # themselves until 27.01.0-beta.4: nothing says which stored value it stands for.
+        raise HTTPException(
+            status_code=422,
+            detail="'***' stands for a hidden value; read the overrides again or enter the value",
+        )
     result = await db.execute(select(DeviceConfig).where(DeviceConfig.device_id == device_id))
     dc = result.scalar_one_or_none()
     if not dc:
@@ -1469,10 +1484,13 @@ async def update_device_overrides(
         )
         db.add(dc)
 
-    dc.device_overrides = payload.device_overrides
+    # An edit sends the hidden values back as they were shown: the mark was stored in
+    # place of the secret (E1249).
+    dc.device_overrides = _unredact_config(payload.device_overrides, dc.device_overrides or {})
     dc.desired_updated_at = datetime.now(UTC)
     dc.desired_updated_by = user.id
-    dc.config_version += 1
+    # A new row has no number before it is stored: the first overrides were an error 500.
+    dc.config_version = (dc.config_version or 0) + 1
 
     await db.commit()
     await db.refresh(dc)

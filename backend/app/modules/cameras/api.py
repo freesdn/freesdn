@@ -12,9 +12,9 @@ import contextlib
 import logging
 import string
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import IO, TYPE_CHECKING, Annotated, Any, Literal, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -23,16 +23,19 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Web
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, false, func, or_, select
+from sqlalchemy import event as sa_event
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from app.adapters.exceptions import (
+    AdapterError,
     AdapterPartlyDoneError,
     AdapterReadOnlyError,
     CapabilityNotSupportedError,
     FootageNotYetRecordedError,
 )
 from app.adapters.recorder_clock import RecorderClock, clock_headers, read_recorder_clock
+from app.core.access_changes import note_access_change
 from app.core.crypto import decrypt_credential, encrypt_credential
 from app.core.dependencies import (
     CurrentUser,
@@ -52,6 +55,7 @@ from app.core.site_access import (
     assert_can_probe_unsaved,
     can_reach_site,
     reachable_site_ids,
+    resolve_actor_site_grants,
     site_ids_for_request,
     site_scope_filter,
 )
@@ -62,6 +66,7 @@ from app.modules.cameras import restream
 from app.modules.cameras.config_write import staged_camera_write
 from app.modules.cameras.host_guard import CameraHostRefused, refuse_a_public_camera_host
 from app.modules.cameras.models import NVR as NVRModel
+from app.modules.cameras.models import CameraAccessGrant
 from app.modules.cameras.schemas import (
     # Two-way Audio
     AudioSessionResponse,
@@ -229,6 +234,7 @@ from app.services.device_live_read import take_device_turn
 from app.services.device_writes import (
     adapter_has,
     audited_device_action,
+    ledger_session,
     write_through_staging,
 )
 from app.services.public_host import refuse_a_blocked_name
@@ -343,17 +349,51 @@ async def _authenticate_media_request(
     )
 
 
+async def _may_still_watch(user_id: str, camera_id: UUID) -> bool:
+    """Whether the viewer's sites and camera grants, read now, still allow the live picture:
+    they were asked only when it opened, so a right taken back left it running until the
+    tab was closed (E1126). Closed as well when they cannot be read."""
+    from app.core.dependencies import _get_user_by_id
+    from app.db import async_session_factory
+
+    try:
+        async with async_session_factory() as session:
+            user = await _get_user_by_id(session, user_id)
+            if user is None:
+                return False
+            viewer = CurrentUser(
+                user=user,
+                permissions=[],
+                accessible_site_ids={at.site_id for at in user.site_access},
+                site_access_levels={at.site_id: at.access_level for at in user.site_access},
+            )
+            await _enforce_camera_access(session, viewer, camera_id, "live")
+        return True
+    except HTTPException:
+        return False
+    except Exception:
+        logger.warning("Could not check the access to camera %s", camera_id, exc_info=True)
+        return False
+
+
+@sa_event.listens_for(CameraAccessGrant, "after_insert")
+@sa_event.listens_for(CameraAccessGrant, "after_update")
+@sa_event.listens_for(CameraAccessGrant, "after_delete")
+def _camera_grant_changed(_mapper: Any, _connection: Any, grant: CameraAccessGrant) -> None:
+    """The open live pictures of its holder ask again, as after a change of their sites."""
+    note_access_change(grant, grant.user_id)
+
+
 def _session_recheck(user: Any, camera_id: UUID, feed: str) -> Callable[[], Awaitable[bool]]:
     """A check a long-running feed calls between chunks: False once the viewer's
     session is no longer live (account disabled or deleted, signed out everywhere or
-    on this device, organization retired).
+    on this device, organization retired) or may no longer watch this camera.
 
     A feed is authenticated when it opens and then runs for as long as the browser
     keeps it, so it asks the database again on the realtime socket's interval, as the
-    live MSE relay does, and at once when the viewer's account, sign-in or sites changed;
-    it answers True in between. It asks about the sign-in only: a site or a camera grant
-    taken away does not end a feed that runs. The first call always asks: that is when the
-    sign-in behind the token is noted, which a later token refresh hides.
+    live MSE relay does, and at once when the viewer's account, sign-in, sites or camera
+    grants changed; it answers True in between. The first call always asks: that is when
+    the sign-in behind the token is noted, which a later token refresh hides.
     """
     from app.api.v1.endpoints import websocket as realtime
     from app.core.session_revocation import session_jti_of
@@ -376,10 +416,13 @@ def _session_recheck(user: Any, camera_id: UUID, feed: str) -> Callable[[], Awai
             return True
         checked_at = time.monotonic()
         recheck_at = checked_at + realtime._WS_REVALIDATION_INTERVAL_SECONDS
-        if await realtime._revalidate_ws_session(viewer):
-            return True
-        logger.info("%s stream closed for camera %s: session revoked", feed, camera_id)
-        return False
+        if not await realtime._revalidate_ws_session(viewer):
+            logger.info("%s stream closed for camera %s: session revoked", feed, camera_id)
+            return False
+        if not await _may_still_watch(viewer.user_id, camera_id):
+            logger.info("%s stream closed for camera %s: access taken back", feed, camera_id)
+            return False
+        return True
 
     return still_signed_in
 
@@ -1605,7 +1648,9 @@ async def get_snapshot(
     await _enforce_camera_access(session, user, camera_id, "live")
 
     try:
-        image_data = await service.get_snapshot(camera_id, organization_id=user.organization_id)
+        image_data = await service.get_snapshot(
+            camera_id, organization_id=user.organization_id, free_connection=True
+        )
         if image_data:
             return Response(
                 content=image_data,
@@ -1666,6 +1711,7 @@ async def get_playback_frame(
             camera_id,
             time,
             organization_id=user.organization_id,
+            free_connection=True,
         )
         headers = {
             "Cache-Control": "no-store",
@@ -2169,7 +2215,11 @@ async def live_mse_ws(
     import websockets
 
     from app.api.v1.endpoints import websocket as realtime
-    from app.api.v1.endpoints.websocket import _validate_ws_origin, authenticate_websocket
+    from app.api.v1.endpoints.websocket import (
+        _load_ws_site_scope,
+        _validate_ws_origin,
+        authenticate_websocket,
+    )
     from app.core.config import settings
     from app.core.cookies import ACCESS_COOKIE
     from app.modules.cameras.models import Camera
@@ -2201,6 +2251,30 @@ async def live_mse_ws(
         return
     org_id = auth.get("organization_id")
 
+    # ``authenticate_websocket`` checks only the token's signature and claims.
+    # The realtime socket then asks the database whether the account is still
+    # live (disabled, deleted, signed out, organization retired); this relay did
+    # not, so a disabled user's or a signed-out session's token opened a live
+    # camera feed for as long as the token had left, and the feed then ran for
+    # as long as the browser kept it. Check at connect, and again on the
+    # realtime socket's interval while the relay runs.
+    viewer = realtime.ConnectionInfo(
+        websocket=None,
+        user_id=str(auth.get("user_id")),
+        organization_id=org_id,
+        token_version=auth.get("token_version", 0) or 0,
+        access_jti=auth.get("access_jti"),
+    )
+    checked_at = time.monotonic()
+    if not await realtime._revalidate_ws_session(viewer):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    # This and the check above ask the database on a connection of their own, so they come
+    # before this request takes one: many pictures opened at the same moment took every
+    # connection, and each waited for one more (E1219).
+    _ws_limited, _ws_sites = await _load_ws_site_scope(str(auth.get("user_id")), auth.get("role"))
+
     # ── Resolve + org-scope the camera ──
     q = select(Camera).where(Camera.id == camera_id, Camera.deleted_at.is_(None))
     if org_id:
@@ -2211,22 +2285,12 @@ async def live_mse_ws(
         return
 
     # R5 site-grant: a site-limited operator must not open a live subscription
-    # for a sibling-site camera. The JWT carries no site grants, so resolve the
-    # per-user scope from UserSiteAccess (same helper the main WS uses; fails
+    # for a sibling-site camera. The JWT carries no site grants, so the
+    # per-user scope came from UserSiteAccess (same helper the main WS uses; fails
     # CLOSED). Mirrors the HTTP path's _enforce_camera_access, which runs
     # assert_can_access_site BEFORE the role-fallback grant. No-op for
     # super_admin / org_admin (never site-limited).
-    try:
-        from app.api.v1.endpoints.websocket import _load_ws_site_scope
-
-        _ws_limited, _ws_sites = await _load_ws_site_scope(
-            str(auth.get("user_id")), auth.get("role")
-        )
-        if _ws_limited and camera.site_id is not None and str(camera.site_id) not in set(_ws_sites):
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
-    except Exception as exc:  # pragma: no cover - never stream when scope is indeterminate
-        logger.warning("MSE site-scope check failed for camera %s: %s", camera_id, exc)
+    if _ws_limited and camera.site_id is not None and str(camera.site_id) not in set(_ws_sites):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
@@ -2253,25 +2317,6 @@ async def live_mse_ws(
         # unexpected role), do not serve the stream — matches the HTTP path's
         # _enforce_camera_access which propagates rather than swallowing.
         logger.warning("MSE access check failed for camera %s: %s", camera_id, exc)
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-
-    # ``authenticate_websocket`` checks only the token's signature and claims.
-    # The realtime socket then asks the database whether the account is still
-    # live (disabled, deleted, signed out, organization retired); this relay did
-    # not, so a disabled user's or a signed-out session's token opened a live
-    # camera feed for as long as the token had left, and the feed then ran for
-    # as long as the browser kept it. Check at connect, and again on the
-    # realtime socket's interval while the relay runs.
-    viewer = realtime.ConnectionInfo(
-        websocket=None,
-        user_id=str(auth.get("user_id")),
-        organization_id=org_id,
-        token_version=auth.get("token_version", 0) or 0,
-        access_jti=auth.get("access_jti"),
-    )
-    checked_at = time.monotonic()
-    if not await realtime._revalidate_ws_session(viewer):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
@@ -2336,9 +2381,9 @@ async def live_mse_ws(
                         await websocket.send_text(frame)
 
             async def viewer_still_signed_in() -> None:
-                # Ends the relay once the viewer's session is no longer live: checked on
-                # the interval, and within a second of a change to the viewer's account,
-                # sign-in or sites. The sites and camera grants themselves are not checked.
+                # Ends the relay once the viewer's session is no longer live or may no longer
+                # watch this camera: checked on the interval, and within a second of a change
+                # to the viewer's account, sign-in, sites or camera grants.
                 last_check = checked_at
                 while True:
                     due = last_check + realtime._WS_REVALIDATION_INTERVAL_SECONDS
@@ -2349,6 +2394,9 @@ async def live_mse_ws(
                     last_check = time.monotonic()
                     if not await realtime._revalidate_ws_session(viewer):
                         logger.info("MSE relay closed for camera %s: session revoked", camera_id)
+                        return
+                    if not await _may_still_watch(viewer.user_id, camera_id):
+                        logger.info("MSE relay closed for camera %s: access taken back", camera_id)
                         return
 
             tasks = [
@@ -2470,6 +2518,28 @@ async def create_stream_token(
 # =============================================================================
 
 
+async def _record_ptz(
+    db: AsyncSession, current_user: CurrentUser, camera_id: UUID, **move: Any
+) -> None:
+    """The audit record of a PTZ move, saved at once: the reply to a move the camera did
+    not make is an error, and the record went with that request's transaction (E1208).
+    Best-effort: the camera has answered by now."""
+    try:
+        async with ledger_session(db) as records:
+            await AuditService(db=records).log(
+                action=AuditAction.UPDATE,
+                resource_type=ResourceType.CAMERA,
+                resource_id=camera_id,
+                organization_id=org_scope_or_platform(current_user),
+                actor_id=current_user.id,
+                extra_metadata=move,
+                tags=["ptz"],
+            )
+            await records.commit()
+    except Exception:
+        logger.exception("PTZ of camera %s: audit log failed", camera_id)
+
+
 @router.post("/{camera_id}/ptz", response_model=PTZActionResponse)
 async def control_ptz(
     camera_id: UUID,
@@ -2517,20 +2587,14 @@ async def control_ptz(
 
         # Audit log — PTZ control. Recorded either way, because an attempted
         # move is what an investigator needs to see, but tagged honestly.
-        audit = AuditService(db=ptz_service.db)
-        await audit.log(
-            action=AuditAction.UPDATE,
-            resource_type=ResourceType.CAMERA,
-            resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
-            actor_id=current_user.id,
-            extra_metadata={
-                "ptz_action": action,
-                "speed": speed,
-                "preset": preset,
-                "succeeded": succeeded,
-            },
-            tags=["ptz"],
+        await _record_ptz(
+            ptz_service.db,
+            current_user,
+            camera_id,
+            ptz_action=action,
+            speed=speed,
+            preset=preset,
+            succeeded=succeeded,
         )
 
         if not succeeded:
@@ -2557,6 +2621,16 @@ async def control_ptz(
         )
     except CameraError as e:
         logger.error("PTZ control error for %s: %s", camera_id, e)
+        # Also when its answer was lost: the camera may have moved.
+        await _record_ptz(
+            ptz_service.db,
+            current_user,
+            camera_id,
+            ptz_action=action,
+            speed=speed,
+            preset=preset,
+            succeeded=False,
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="PTZ command failed",
@@ -4276,12 +4350,19 @@ async def set_holiday_schedule(
 
 
 class _ClipResponse(StreamingResponse):
-    """An exported clip. The recorder's connection is closed when the response ends, not
-    by the stream: a client that left before the first byte never started the stream, and
-    a ``finally`` inside it did not run (E717)."""
+    """An exported clip, of which the ``first`` bytes were read already. The recorder's
+    connection is closed when the response ends, not by the stream: a client that left
+    before the first byte never started the stream, and a ``finally`` inside it did not
+    run (E717)."""
 
-    def __init__(self, clip: Any, adapter: Any, **kwargs: Any) -> None:
-        super().__init__(clip, **kwargs)
+    def __init__(self, first: bytes, clip: Any, adapter: Any, **kwargs: Any) -> None:
+        async def whole() -> AsyncIterator[bytes]:
+            yield first
+            async for chunk in clip:
+                yield chunk
+
+        super().__init__(whole(), **kwargs)
+        self._clip = clip
         self._adapter = adapter
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -4290,6 +4371,8 @@ class _ClipResponse(StreamingResponse):
         finally:
             # A client that leaves stops the request, which would stop the close too.
             with anyio.CancelScope(shield=True):
+                with contextlib.suppress(Exception):
+                    await self._clip.aclose()  # its FFmpeg, or its own connection
                 await _close_quietly(self._adapter)
 
 
@@ -4440,31 +4523,29 @@ async def export_video_clip(
             if clock_details["recorder_clock_shift_s"]:
                 overlay += f"  recorder clock {clock_details['recorder_clock_shift_s']:+d} s"
 
-            async def _stream() -> Any:
-                async for chunk in adapter.stream_clip_watermarked(
-                    channel=channel,
-                    start_iso=start_iso,
-                    end_iso=end_iso,
-                    overlay_text=overlay,
-                ):
-                    yield chunk
+            clip = adapter.stream_clip_watermarked(
+                channel=channel, start_iso=start_iso, end_iso=end_iso, overlay_text=overlay
+            )
         else:
-
-            async def _stream() -> Any:
-                async for chunk in adapter.stream_video_clip(
-                    playback_uri=playback_uri,
-                    start_time=start_iso,
-                    end_time=end_iso,
-                ):
-                    yield chunk
-
-        return _ClipResponse(_stream(), adapter, media_type="video/mp4", headers=custody_headers)
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("Failed to export video clip for camera %s", camera_id)
+            clip = adapter.stream_video_clip(
+                playback_uri=playback_uri, start_time=start_iso, end_time=end_iso
+            )
+        # The recorder's answer is waited for here: told after the 200, a refusal was a
+        # clip that had arrived, and was empty (E1209).
+        first = await anext(clip, None)
+        if first is None:
+            raise AdapterError("the recorder sent no footage for this time range")
+    except AdapterError as e:
+        logger.warning("Video export of camera %s failed: %s", camera_id, e)
         await _close_quietly(adapter)
-        raise HTTPException(status_code=502, detail="Failed to export video clip")
+        raise HTTPException(status_code=502, detail=reply_text(e)) from None
+    except BaseException as e:
+        await _close_quietly(adapter)
+        if not isinstance(e, Exception):
+            raise  # the request was stopped
+        logger.exception("Failed to export video clip for camera %s", camera_id)
+        raise HTTPException(status_code=502, detail="Failed to export video clip") from None
+    return _ClipResponse(first, clip, adapter, media_type="video/mp4", headers=custody_headers)
 
 
 # ── Camera Health ─────────────────────────────────────────────────────────────
@@ -5027,6 +5108,7 @@ async def import_nvr(
         await audit.log(
             action=AuditAction.IMPORT,
             resource_type=ResourceType.NVR,
+            resource_id=result.get("nvr_id"),
             resource_name=body.name or body.host,
             organization_id=owner_org_id,
             actor_id=current_user.id,
@@ -5124,6 +5206,7 @@ async def import_standalone_camera(
         await audit.log(
             action=AuditAction.IMPORT,
             resource_type=ResourceType.CAMERA,
+            resource_id=result.get("camera_id"),
             resource_name=body.name or body.host,
             organization_id=org_scope_or_platform(current_user),
             actor_id=current_user.id,
@@ -5863,6 +5946,7 @@ async def set_nvr_holidays(
             resource_type=ResourceType.CAMERA,
             resource_id=nvr_id,
             organization_id=org_scope_or_platform(current_user),
+            site_id=getattr(nvr, "site_id", None),
             actor_id=current_user.id,
             extra_metadata={"config": "nvr_holidays"},
         )
@@ -6378,18 +6462,22 @@ async def create_evidence_batch(
     for arch in archives:
         await session.refresh(arch)
 
+    # One record for each site, as a record names one (E1210).
     audit = AuditService(db=session)
-    await audit.log(
-        action=AuditAction.CREATE,
-        resource_type=ResourceType.CAMERA,
-        organization_id=org_scope_or_platform(current_user),
-        actor_id=current_user.id,
-        extra_metadata={
-            "action": "evidence_batch",
-            "count": len(archives),
-            "archive_ids": [str(a.id) for a in archives],
-        },
-    )
+    for site_id in dict.fromkeys(cam.site_id for cam in found.values()):
+        at_site = [str(a.id) for a in archives if found[a.camera_id].site_id == site_id]
+        await audit.log(
+            action=AuditAction.CREATE,
+            resource_type=ResourceType.CAMERA,
+            organization_id=org_scope_or_platform(current_user),
+            site_id=site_id,
+            actor_id=current_user.id,
+            extra_metadata={
+                "action": "evidence_batch",
+                "count": len(at_site),
+                "archive_ids": at_site,
+            },
+        )
 
     for arch in archives:
         try:
@@ -6467,44 +6555,56 @@ async def download_evidence_bundle(
 
     from app.core.config import settings
 
-    fd, zip_path = tempfile.mkstemp(suffix=".zip", dir=settings.EVIDENCE_DIR)
-    os.close(fd)
+    clips: list[tuple[str, str]] = []
     manifest = ["FreeSDN evidence bundle", f"archives: {len(ready)}", ""]
-    try:
-        # ZIP_STORED — the MP4s are already compressed, so streaming-copy (no CPU).
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
-            for r in ready:
-                raw = (
-                    f"evidence_{str(r.id)[:8]}_{r.camera_name or r.camera_id}_"
-                    f"{r.start_time.strftime('%Y%m%d_%H%M%S')}.mp4"
-                )
-                arcname = re.sub(r"[^A-Za-z0-9._-]", "_", raw)
-                zf.write(r.file_path, arcname=arcname)
-                manifest.append(
-                    f"{arcname}\n"
-                    f"  camera : {r.camera_name}\n"
-                    f"  window : {r.start_time.isoformat()} -> {r.end_time.isoformat()}\n"
-                    f"  sha256 : {r.sha256}\n"
-                    f"  bytes  : {r.file_size}\n"
-                    f"  sealed : {r.completed_at.isoformat() if r.completed_at else ''}\n"
-                )
-            zf.writestr("MANIFEST.txt", "\n".join(manifest))
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.remove(zip_path)
-        raise
+    for r in ready:
+        raw = (
+            f"evidence_{str(r.id)[:8]}_{r.camera_name or r.camera_id}_"
+            f"{r.start_time.strftime('%Y%m%d_%H%M%S')}.mp4"
+        )
+        arcname = re.sub(r"[^A-Za-z0-9._-]", "_", raw)
+        clips.append((str(r.file_path), arcname))
+        manifest.append(
+            f"{arcname}\n"
+            f"  camera : {r.camera_name}\n"
+            f"  window : {r.start_time.isoformat()} -> {r.end_time.isoformat()}\n"
+            f"  sha256 : {r.sha256}\n"
+            f"  bytes  : {r.file_size}\n"
+            f"  sealed : {r.completed_at.isoformat() if r.completed_at else ''}\n"
+        )
 
-    from starlette.background import BackgroundTask
+    def build() -> tuple[IO[bytes], int]:
+        # On the disk of the clips, but without a name: a worker killed on the way left
+        # the archive, often gigabytes, in their folder for good (E1204).
+        bundle = tempfile.TemporaryFile(dir=settings.EVIDENCE_DIR)
+        try:
+            # ZIP_STORED: the MP4s are already compressed, so a plain copy (no CPU).
+            with zipfile.ZipFile(bundle, "w", zipfile.ZIP_STORED) as zf:
+                for path, name in clips:
+                    zf.write(path, arcname=name)
+                zf.writestr("MANIFEST.txt", "\n".join(manifest))
+            size = bundle.tell()
+            bundle.seek(0)
+        except BaseException:
+            bundle.close()
+            raise
+        return bundle, size
 
-    def _cleanup(path: str) -> None:
-        with contextlib.suppress(OSError):
-            os.remove(path)
+    # In a thread: this process answered nobody else while it copied the clips.
+    bundle, size = await asyncio.to_thread(build)
 
-    return FileResponse(
-        zip_path,
+    def chunks() -> Iterator[bytes]:
+        with bundle:
+            while chunk := bundle.read(1024 * 1024):
+                yield chunk
+
+    return StreamingResponse(
+        chunks(),
         media_type="application/zip",
-        filename="evidence_bundle.zip",
-        background=BackgroundTask(_cleanup, zip_path),
+        headers={
+            "Content-Disposition": 'attachment; filename="evidence_bundle.zip"',
+            "Content-Length": str(size),
+        },
     )
 
 
@@ -6670,20 +6770,31 @@ async def delete_evidence(
         )
 
     # A removed file does not come back, so its record is saved first (E1202).
+    entry: dict[str, Any] = {
+        "action": AuditAction.DELETE,
+        "resource_type": ResourceType.CAMERA,
+        "resource_id": arch.camera_id,
+        "organization_id": org_scope_or_platform(current_user),
+        "actor_id": current_user.id,
+        "extra_metadata": {"action": "evidence_delete", "archive_id": str(arch.id)},
+    }
     await record_before_handing_out(
-        session,
-        refusal="audit log unavailable; refusing evidence delete",
-        action=AuditAction.DELETE,
-        resource_type=ResourceType.CAMERA,
-        resource_id=arch.camera_id,
-        organization_id=org_scope_or_platform(current_user),
-        actor_id=current_user.id,
-        extra_metadata={"action": "evidence_delete", "archive_id": str(arch.id)},
+        session, refusal="audit log unavailable; refusing evidence delete", **entry
     )
     if arch.file_path:
-        with contextlib.suppress(OSError):
-            if os.path.isfile(arch.file_path):
-                os.remove(arch.file_path)
+        try:
+            os.remove(arch.file_path)
+        except FileNotFoundError:
+            pass  # gone already
+        except OSError as exc:
+            # The hold stays: without it nothing says that the footage is still stored, and
+            # nobody can delete it (E1216).
+            logger.error("Evidence file of hold %s could not be removed: %s", arch.id, exc)
+            reason = reply_text(exc.strerror)
+            why = f"The evidence file could not be removed ({reason}); the hold was kept"
+            await AuditService(session).log(**entry, status="failure", error_message=why)
+            await session.commit()
+            raise HTTPException(status_code=503, detail=why) from exc
     await session.delete(arch)
     await session.commit()
     return {"status": "ok", "deleted": str(archive_id)}
@@ -7835,6 +7946,28 @@ async def delete_access_grant(
     )
 
 
+async def _held_to_sites(
+    service: "CameraAccessService",
+    camera_id: UUID,
+    access: dict[str, Any],
+    sees: set[UUID] | None,
+    changes: set[UUID] | None,
+) -> dict[str, Any]:
+    """What an access check answers, held to the person's site grants as their requests are
+    by ``_enforce_camera_access`` (E1278). ``sees`` and ``changes`` are the sites where the
+    grants let them read and change something, None for every site."""
+    from app.modules.cameras.models import Camera
+
+    site_id = await service.db.scalar(
+        select(Camera.site_id).where(Camera.id == camera_id, Camera.deleted_at.is_(None))
+    )
+    if site_id is not None and sees is not None and site_id not in sees:
+        return service.role_access(None)
+    if site_id is not None and changes is not None and site_id not in changes:
+        return access | {"can_ptz": False, "can_configure": False}
+    return access
+
+
 @access_router.get("/check/{camera_id}", response_model=CameraAccessCheckResponse)
 async def check_camera_access(
     camera_id: UUID,
@@ -7850,7 +7983,13 @@ async def check_camera_access(
         if hasattr(current_user.role, "value")
         else str(current_user.role),
     )
-    return result
+    return await _held_to_sites(
+        service,
+        camera_id,
+        result,
+        reachable_site_ids(current_user, need="read"),
+        reachable_site_ids(current_user, need="write"),
+    )
 
 
 @access_router.get("/check/{camera_id}/user/{user_id}", response_model=CameraAccessCheckResponse)
@@ -7887,6 +8026,8 @@ async def check_user_camera_access(
         )
         if await session.scalar(shown) is None:
             raise HTTPException(status_code=404, detail="Camera not found")
+    if not user.is_active or user.deleted_at is not None:
+        return service.role_access(None)  # a closed account reaches nothing
 
     access = await service.check_access(
         user_id=user_id,
@@ -7894,7 +8035,13 @@ async def check_user_camera_access(
         organization_id=_grants_organization(current_user),  # type: ignore[arg-type]
         user_role=user.role.value if hasattr(user.role, "value") else str(user.role),
     )
-    return access
+    return await _held_to_sites(
+        service,
+        camera_id,
+        access,
+        await resolve_actor_site_grants(session, user_id),
+        await resolve_actor_site_grants(session, user_id, need="write"),
+    )
 
 
 # =============================================================================
@@ -7943,6 +8090,9 @@ async def start_hls_stream(
 
     host, _port, username, password = await _resolve_credentials(camera, session)
     rtsp_url = await _main_stream_with_login(camera, session, host, username, password)
+    # Nothing below reads this session, and the camera may take its time: its database
+    # connection goes back to the pool (E1218).
+    await session.commit()
     source = await _restream(_hls_stream_name(camera_id), rtsp_url)
     session_key = camera_media_identity("live", rtsp_url)
     codec = await _live_source_codec(session_key, source)
@@ -8301,8 +8451,10 @@ async def get_codec_info(
     # 401 and reports codec "unknown" (see _main_stream_with_login), and ffprobe's
     # own command line must not carry the login (see _restream).
     host, _port, username, password = await _resolve_credentials(camera, session)
-    await _camera_turn(camera, session)
     rtsp_url = await _main_stream_with_login(camera, session, host, username, password)
+    device = await _camera_device_slot(camera, session)
+    await session.commit()  # as in ``start_hls_stream``: not while the camera answers
+    await take_device_turn(device)
     try:
         source = await _restream(_hls_stream_name(camera_id), rtsp_url)
     except HTTPException:

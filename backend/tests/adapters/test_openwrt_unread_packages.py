@@ -171,8 +171,14 @@ async def test_the_real_client_s_refusal_of_both_says_what_is_not_known() -> Non
         assert "ACL" in (result.error or "")
 
 
-async def test_a_wrong_login_is_not_told_as_an_unknown_package() -> None:
-    """E1062: a failed login has the class of a refused file. Its own words stay."""
+@pytest.mark.parametrize("running_for", [3.0, 900.0])
+async def test_a_wrong_login_is_not_told_as_an_unknown_package(
+    monkeypatch: pytest.MonkeyPatch, running_for: float
+) -> None:
+    """E1062: a failed login has the class of a refused file. Its own words stay, also on a
+    machine that has just started, where no login yet counted as one of just now (E1295)."""
+    clock = SimpleNamespace(monotonic=lambda: running_for)
+    monkeypatch.setattr("app.adapters.openwrt.client.time", clock)
     client = _client_answering({("session", "login"): [0, {}]})
     result = await _fresh(client).get_openvpn_status()
     assert not result.success and "login failed" in (result.error or "")

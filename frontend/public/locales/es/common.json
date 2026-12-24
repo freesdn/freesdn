@@ -1602,6 +1602,27 @@
     "empty": "Aún no hay hosts descubiertos. Ejecuta un escaneo desde un agente o desde la pestaña Escaneo del agente.",
     "selectAllAria": "Seleccionar todos los adoptables",
     "probeTooltip": "Sondeo profundo de este host",
+    "probe": {
+      "title": "Sondeo profundo de {{ip}}",
+      "running": "El agente está sondeando el host. Puede tardar dos minutos.",
+      "failed": "El sondeo no terminó.",
+      "noAnswer": "El host no respondió al sondeo.",
+      "nothingMore": "El host respondió, pero el sondeo no encontró nada más sobre él.",
+      "noReport": "El agente no ha comunicado ningún resultado. Comprueba que esté en línea y vuelve a sondear.",
+      "loadError": "No se pudo leer el resultado del sondeo.",
+      "fields": {
+        "hostname": "Nombre de host",
+        "mac_address": "MAC",
+        "vendor": "Proveedor",
+        "manufacturer": "Fabricante",
+        "model": "Modelo",
+        "firmware_version": "Firmware",
+        "serial_number": "Número de serie",
+        "http_title": "Título de la página web",
+        "http_server": "Servidor web",
+        "open_ports": "Puertos abiertos"
+      }
+    },
     "columns": {
       "ip": "IP",
       "mac": "MAC",
@@ -1622,10 +1643,6 @@
       "noAgentForProbe": "El host no tiene un agente asociado para el sondeo profundo"
     },
     "toast": {
-      "probeDispatched": {
-        "title": "Sondeo profundo enviado",
-        "description": "Identificando {{ip}}, tarea {{taskId}}…"
-      },
       "probeFailed": {
         "title": "Error en el sondeo profundo"
       },

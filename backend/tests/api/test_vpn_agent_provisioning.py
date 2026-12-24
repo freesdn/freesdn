@@ -3,7 +3,7 @@
 """Agent WireGuard provisioning writes the agent's own config and a config the agent
 can bring up.
 
-Found on fsdn-lab (2026-12-10):
+Found on the lab (2026-12-10):
 
 * it looked up the site's VPN config, whatever it was, and wrote the agent's key over
   its peer key: a brain import, an OpenVPN profile or FreeSDN's own WireGuard link

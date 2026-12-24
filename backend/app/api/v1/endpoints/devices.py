@@ -616,10 +616,10 @@ async def batch_upgrade_firmware(
 ) -> dict[str, Any]:
     """Batch firmware upgrade for multiple devices.
 
-    Gated on the super_admin-only ``firmware:upgrade`` permission (org/site_admin
-    deliberately excluded — a bad fleet flash can brick devices), matching
-    controllers.batch_firmware_upgrade and the modern firmware paths. ``device:admin``
-    is held by site/org admins, so the prior gate let them batch-flash a fleet.
+    Gated on the ``firmware:upgrade`` permission, which an organization administrator
+    holds and a site administrator does not (a bad fleet flash can brick devices),
+    matching controllers.batch_firmware_upgrade and the modern firmware paths.
+    ``device:admin`` is held by site admins, so the prior gate let them batch-flash.
     """
     # a fleet firmware flash is irreversible — require explicit
     # confirmation, matching the batch-reboot sibling.
@@ -1146,7 +1146,7 @@ async def upgrade_device_firmware(
         False, description="Must be true — firmware flashing can brick the device."
     ),
 ) -> dict[str, Any]:
-    """Trigger firmware upgrade for a device (super_admin-only firmware:upgrade)."""
+    """Trigger firmware upgrade for a device (needs ``firmware:upgrade``)."""
     # firmware flashing reboots the device and is irreversible —
     # require an explicit confirmation, matching the AP-upgrade + batch-reboot
     # sibling gates (the upgrade paths were the only destructive ops missing it).
@@ -1192,7 +1192,7 @@ def _device_read_reply(result: Any) -> dict[str, Any]:
 
     Only Omada has per-device firmware and metrics reads. Every other adapter
     answers with the base adapter's NOT_SUPPORTED stub, an AdapterResult, which
-    the dict return type turned into a 500 (the Proxmox nodes on fsdn-lab,
+    the dict return type turned into a 500 (the Proxmox nodes on the lab,
     2026-12-10). A failed result raises its own status (501 when not supported);
     called outside the routes' ``except Exception`` so that is not made a 502.
     """

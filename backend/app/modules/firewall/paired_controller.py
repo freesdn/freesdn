@@ -100,7 +100,7 @@ async def paired_controller(db: AsyncSession, gw: Any) -> Controller | None:
 
     A new row is committed in a transaction of its own, like the staging ledger that
     records the write needing it: the ledger writes in its own transaction, and a row
-    only this session holds is invisible to it (the tunnel push on fsdn-lab answered
+    only this session holds is invisible to it (the tunnel push on the lab answered
     IntegrityError, the ledger row's controller key, 2026-12-09). A concurrent pairing
     that wins is read back.
     """

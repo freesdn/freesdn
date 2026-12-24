@@ -1198,12 +1198,12 @@
   },
   "HLSPlayer": {
     "errors": {
-      "streamFailed": "多次恢复尝试后视频流仍失败",
-      "playbackError": "原生 HLS 播放错误",
-      "notSupported": "此浏览器不支持 HLS",
-      "networkError": "网络错误：无法加载视频流",
-      "mediaError": "媒体错误：视频流格式问题",
-      "streamError": "视频流错误：{{details}}"
+      "streamFailed": "视频已停止，无法继续播放。",
+      "playbackError": "浏览器无法播放此视频。",
+      "notSupported": "此浏览器无法播放这种视频。",
+      "networkError": "无法加载视频，请检查连接。",
+      "mediaError": "浏览器无法读取此视频。",
+      "streamError": "视频因错误停止（{{details}}）。"
     }
   },
   "RecordedHlsPlayer": {

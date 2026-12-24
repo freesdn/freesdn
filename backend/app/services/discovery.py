@@ -66,13 +66,19 @@ class DiscoveryService:
         discovered = int(result.get("devices_discovered") or 0)
         created = int(result.get("devices_created") or 0)
         updated = int(result.get("devices_updated") or 0)
+        over_quota = int(result.get("devices_over_quota") or 0)
         return {
             "total": discovered,
             "new": created,
             "updated": updated,
-            "unchanged": max(discovered - created - updated, 0),
+            "unchanged": max(discovered - created - updated - over_quota, 0),
             "skipped": bool(result.get("skipped")),
-            "errors": [],
+            "errors": [
+                f"Not added: {over_quota} new device(s). The organization has as many devices "
+                "as its quota allows"
+            ]
+            if over_quota
+            else [],
         }
 
     async def discover_all(

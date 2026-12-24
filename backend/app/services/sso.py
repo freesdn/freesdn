@@ -53,6 +53,7 @@ from app.schemas.sso import (
     SSOTestConnectionResponse,
     SSOUserInfo,
 )
+from app.services.organization import OrganizationService
 
 logger = logging.getLogger(__name__)
 
@@ -1753,6 +1754,14 @@ class SSOService:
             role = UserRole(role_str)
         except ValueError:
             role = UserRole.VIEWER
+
+        # As for an account that an administrator makes (E1248).
+        kind = "admins" if role in (UserRole.ORG_ADMIN, UserRole.SUPER_ADMIN) else "users"
+        if not await OrganizationService(self.db).check_quota(provider.organization_id, kind):
+            raise SSOAuthError(
+                f"The organization has as many {kind} as its quota allows",
+                why="account_over_quota",
+            )
 
         user = User(
             id=uuid4(),

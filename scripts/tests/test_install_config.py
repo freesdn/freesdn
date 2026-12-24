@@ -1198,7 +1198,7 @@ def test_an_upgrade_reads_a_colon_as_compose_does(installation, lines, gains):
     """Compose reads ``KEY: value`` as an
     assignment; the installer skipped every line without ``=``, so a pooled install
     written ``DB_HOST: pgbouncer`` read as direct PostgreSQL and its runs stayed on the
-    main pool. Checked against Docker Compose v5.8.1 on fsdn-build."""
+    main pool. Checked against Docker Compose v5.8.1 on the build host."""
     path = _with(installation, "max", *lines)
 
     result = run(installation, "--tier", "max")
@@ -1267,7 +1267,7 @@ def test_an_upgrade_reads_a_quoted_value_across_lines(installation, lines, gains
     """Compose reads a quoted value to its closing
     quote, across lines; the installer read each line alone, so a line inside a value
     (``DB_HOST: postgres`` in a multiline NOTES) decided the install. Checked against
-    Docker Compose v5.8.1 on fsdn-build."""
+    Docker Compose v5.8.1 on the build host."""
     path = _with(installation, "max", *lines)
 
     result = run(installation, "--tier", "max")
@@ -1298,7 +1298,7 @@ def test_a_single_quoted_value_is_read_as_compose_reads_it() -> None:
     """in single quotes Compose takes a backslash
     before a quote as escaping it (``\\'`` is the quote, the value goes on) and keeps
     every other backslash as written; the installer ended the value at the escaped
-    quote. Checked against Docker Compose v5.8.1 on fsdn-build."""
+    quote. Checked against Docker Compose v5.8.1 on the build host."""
     dotenv_value = config_module().dotenv_value
 
     assert dotenv_value("'a\\'b' # c") == "a'b"

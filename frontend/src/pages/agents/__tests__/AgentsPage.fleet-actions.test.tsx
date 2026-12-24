@@ -49,6 +49,17 @@ const select = async (user: ReturnType<typeof userEvent.setup>, ...rows: number[
   for (const row of rows) await user.click(screen.getAllByRole('checkbox')[row]);
 };
 
+it('marks an agent that said something is wrong with it, although it is online (E1264)', async () => {
+  answers.unshift([/^\/agents\/?$/, { items: [{ ...agent('a-1', 'branch-east'), needs_attention: true }, { ...agent('a-2', 'branch-west'), needs_attention: false }, agent('a-3', 'old-server')], total: 3, page: 1, per_page: 200, pages: 1 }]);
+  renderWithProviders(<AgentsPage />);
+  const rowOf = async (name: string) => within((await screen.findByText(name)).closest('tr') as HTMLElement);
+  expect((await rowOf('branch-east')).getByText('Needs attention')).toBeInTheDocument();
+  expect((await rowOf('branch-east')).getByText('Online')).toBeInTheDocument();
+  expect((await rowOf('branch-east')).getByTitle(/clock is off or a listener is not running/)).toBeInTheDocument();
+  expect((await rowOf('branch-west')).queryByText('Needs attention')).toBeNull();
+  expect((await rowOf('old-server')).queryByText('Needs attention')).toBeNull();
+});
+
 it('asks before it disables agents, naming them; Cancel sends nothing', async () => {
   const user = userEvent.setup();
   renderWithProviders(<AgentsPage />);

@@ -669,6 +669,8 @@ export default function RolesPage() {
       />
       <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
       <ViewOnlyNote show={!mayCreate && !mayUpdate && !mayDelete} />
+      {/* A role says what somebody may do, the sites of the user say where (CurrentUser.is_site_limited). */}
+      <p className="text-sm text-muted-foreground">{t('RolesPage.sitesNote')}</p>
 
       {/* Stats */}
       <StatsGrid

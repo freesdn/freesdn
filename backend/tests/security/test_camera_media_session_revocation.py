@@ -175,6 +175,7 @@ async def test_a_running_fmp4_feed_ends_when_its_session_is_signed_out(
     monkeypatch.setattr(cameras_api, "_ensure_go2rtc_stream", AsyncMock())
     monkeypatch.setattr(realtime, "_WS_REVALIDATION_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(realtime, "_revalidate_ws_session", _revalidate)
+    monkeypatch.setattr(cameras_api, "_may_still_watch", AsyncMock(return_value=True))
 
     request = SimpleNamespace(cookies={}, headers={}, is_disconnected=AsyncMock(return_value=False))
     service = SimpleNamespace(get_camera=AsyncMock(return_value=camera))

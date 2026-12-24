@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """The VPN connectivity check and a site's VPN test reach what Tailscale does not know.
 
-Found on fsdn-lab (2026-12-09): FreeSDN's own WireGuard connection to the lab OpenWrt
+Found on the lab (2026-12-09): FreeSDN's own WireGuard connection to the lab OpenWrt
 was up, the router's address across it answered pings from FreeSDN's api container,
 and ``POST /vpn/connectivity`` said unreachable: it asked only ``tailscale ping``,
 which knows only tailnet devices. A site's VPN test did the same for OpenVPN, so an

@@ -230,20 +230,20 @@ async def _device(db_session: Any, world: Any) -> Any:
     ).one()
 
 
-async def test_an_import_does_not_put_back_online_what_the_sweep_marked_offline(
-    db_session: Any,
+@pytest.mark.parametrize("swept", ["offline", "unknown"])
+async def test_an_import_does_not_put_back_online_what_the_sweep_marked(
+    db_session: Any, swept: str
 ) -> None:
+    """Unknown is what the sweep gives a node whose controller is not polled (E1240)."""
     world = await _world(db_session)
     await _import(db_session, world)
     ext = f"pve:{world.node.id}"
     # The stale sweep: not seen for two hours.
-    await db_session.execute(
-        update(Device).where(Device.external_id == ext).values(status="offline")
-    )
+    await db_session.execute(update(Device).where(Device.external_id == ext).values(status=swept))
 
     for _ in range(3):
         await _import(db_session, world)
-        assert (await _device(db_session, world)).status == "offline"
+        assert (await _device(db_session, world)).status == swept
 
     # A fresh read of the node brings it back.
     world.node.last_seen = datetime.now(UTC)

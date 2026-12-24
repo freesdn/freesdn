@@ -35,6 +35,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.api.v1.endpoints import auth as auth_routes
 from app.api.v1.endpoints import sso as sso_routes
+from app.core.config import settings
 from app.core.user_lifecycle import (
     lock_user_lifecycle,
     try_lock_user_lifecycle,
@@ -51,6 +52,7 @@ from app.models.security_audit import (
 )
 from app.models.sso import SSOProtocol, SSOProvider, SSOProviderStatus, SSOSession
 from app.services import sso
+from app.services.organization import TIER_QUOTAS, OrganizationTier
 from app.services.security_audit import PersistentSecurityAuditService as Svc
 from tests.account_helpers import (
     PASSWORD,
@@ -771,6 +773,7 @@ class _Jane:
         ("account_changed", "Account changed; start a new sign-in"),
         ("account_provider_changed", "Identity provider changed; start a new sign-in"),
         ("account_identity_changed", "Account identity changed; start a new sign-in"),
+        ("account_over_quota", "as many users as its quota allows"),
     ],
 )
 async def test_the_right_directory_password_is_told_to_nobody(
@@ -812,6 +815,10 @@ async def test_the_right_directory_password_is_told_to_nobody(
             sso_provider_id=provider.id,
             external_id=_Jane.entry_dn,
         )
+    elif reason == "account_over_quota":
+        monkeypatch.setattr(settings, "ENFORCE_ORG_QUOTAS", True)
+        for _ in range(TIER_QUOTAS[OrganizationTier.FREE].max_users):
+            await account(db_session, org)
     if reason in ("account_inactive", "account_locked", "account_changed"):
         until = datetime.now(UTC) + timedelta(minutes=20)
         await account(
@@ -874,7 +881,8 @@ async def test_the_right_directory_password_is_told_to_nobody(
     assert mail not in caplog.text and PASSWORD not in caplog.text
     assert free == [True], "no lock is held any more"
     # Only what nobody can know before takes the lock that keeps everybody else waiting.
-    assert bool(locked) is (reason in ("account_provider_changed", "account_identity_changed"))
+    under_the_lock = {"account_provider_changed", "account_identity_changed", "account_over_quota"}
+    assert bool(locked) is (reason in under_the_lock)
 
 
 async def _lifecycle_taken(_db: Any) -> bool:

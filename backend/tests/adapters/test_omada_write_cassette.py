@@ -415,7 +415,7 @@ async def test_ssid_write_on_a_real_controller() -> None:
     VLAN and the SSID's id were not in the form 6.3 uses.
     """
     require_lab_write_target()
-    name = "fsdn-lab-recording"
+    name = "lab-recording"
     with use_cassette(_cassette("write_ssid"), verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             client = adapter._client

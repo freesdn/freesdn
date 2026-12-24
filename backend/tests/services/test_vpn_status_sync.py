@@ -516,7 +516,7 @@ async def test_a_wireguard_record_shows_its_handshake_and_bytes(
     assert (rec.status, rec.last_handshake, rec.rx_bytes) == ("error", shook, 5_000_000_000)
 
 
-# ── how the health check pings, and what it records (fsdn-lab, 2026-12-10) ──
+# ── how the health check pings, and what it records (lab, 2026-12-10) ──
 
 
 def test_each_type_is_pinged_the_way_it_answers(monkeypatch: pytest.MonkeyPatch) -> None:

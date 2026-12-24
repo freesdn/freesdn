@@ -3048,7 +3048,7 @@ def test_behind_pgbouncer_the_run_path_has_client_slots_of_its_own() -> None:
     result could not be written. Each alias has client slots of its own: the main one
     is capped, the run one keeps at least the reserved connections of every API worker
     of the max tier, run twice over (the HA deployment). PgBouncer 1.26.1 enforces the
-    per-alias cap (checked on fsdn-build, 2026-12-12: the second client of an alias
+    per-alias cap (checked on the build host, 2026-12-12: the second client of an alias
     capped at one was refused)."""
     import configparser
     import pathlib

@@ -160,7 +160,7 @@ def _require_grantable(current_user: CurrentUser, permissions: list[str] | None)
     """A custom role may hold only permissions its author holds.
 
     The API-key scope ceiling, applied to roles: an org admin could save a role
-    with ``*`` or with permissions it lacks (fsdn-lab, 2026-12-11). Nobody can
+    with ``*`` or with permissions it lacks (lab, 2026-12-11). Nobody can
     hold a custom role yet, so it granted nothing; it would be an escalation the
     day roles become assignable.
     """

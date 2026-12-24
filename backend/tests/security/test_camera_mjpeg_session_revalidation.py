@@ -60,6 +60,7 @@ def feed(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(cameras_api._nvr_limiter, "release", AsyncMock())
     monkeypatch.setattr(realtime, "_WS_REVALIDATION_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(realtime, "_revalidate_ws_session", _revalidate)
+    monkeypatch.setattr(cameras_api, "_may_still_watch", AsyncMock(return_value=True))
     return state
 
 

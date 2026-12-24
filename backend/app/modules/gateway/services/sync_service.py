@@ -452,7 +452,7 @@ def _nat_fields(
     ``source``, ``destination`` and ``target`` as given, as destination NAT.
     OPNsense's and pfSense's lists are outbound (source) NAT with a plain-text
     target (OPNsense 26.7: ``"wanip"``), so the imported NAT list answered 500 for
-    the whole organization (fsdn-lab, 2026-12-19) and outbound rules were labelled
+    the whole organization (lab, 2026-12-19) and outbound rules were labelled
     destination NAT; OpenWrt's ``target`` is the rule's kind (``"DNAT"``).
     """
     vendor = (vendor or "").lower()
@@ -809,7 +809,7 @@ class SyncService:
         Only the Test and Sync buttons stored them, so a gateway added by API
         showed "-" as its version on the gateway page and no firmware in
         Devices until someone pressed one (three of the four lab gateways,
-        fsdn-lab 2026-12-10), and an upgraded box kept its old version.
+        the lab 2026-12-10), and an upgraded box kept its old version.
         """
         discover = getattr(adapter, "discover_devices", None)
         if discover is None:

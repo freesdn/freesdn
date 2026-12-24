@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
-import { asked, startsHeldChanges, toPublicHost, type Answer } from './asked';
+import { asked, deleteParams, startsHeldChanges, toPublicHost, type Answer } from './asked';
 import type { components } from './generated/openapi';
 import type {
   GatewayConnection, GatewayConnectionCreate, GatewayConnectionUpdate,
@@ -638,8 +638,9 @@ export const gatewayOrchApi = {
     api.post<CanonicalVLANResponse>('/firewall/vlans', data),
   updateVlan: (id: string, data: CanonicalVLANUpdate) =>
     api.patch<CanonicalVLANResponse>(`/firewall/vlans/${enc(id)}`, data),
-  deleteVlan: (id: string) =>
-    api.delete(`/firewall/vlans/${enc(id)}`),
+  /** Asked about first (409, `useAskedRequest`) while gateways can still have the VLAN from a distribution. */
+  deleteVlan: (id: string, confirmed = false) =>
+    api.delete(`/firewall/vlans/${enc(id)}`, deleteParams({ confirmed })),
 
   // DHCP
   getDhcpScopes: (params?: { site_id?: string }) =>

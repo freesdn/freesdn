@@ -4,7 +4,7 @@
 
 The job row stores each device's status and reason, but the reply carried counts
 only: a bulk reboot across the lab firewalls answered "devices_failed: 1" and
-nothing said which box or why (fsdn-lab, 2026-12-10). One job's reply (and a new
+nothing said which box or why (lab, 2026-12-10). One job's reply (and a new
 job's) now carries ``device_results`` with each device's current name; the list
 leaves it out. A reason goes straight onto the page, so it is one line, capped, and
 hidden whole when it may hold a credential. Real PostgreSQL: the names come through

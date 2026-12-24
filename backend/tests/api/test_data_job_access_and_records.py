@@ -42,7 +42,7 @@ async def w(db_session, monkeypatch: pytest.MonkeyPatch, tmp_path) -> Any:
     use_session(db_session, monkeypatch)
     monkeypatch.setattr(data, "DATA_DIR", tmp_path)
     for name in ("run_export_job", "run_import_job"):
-        monkeypatch.setattr(getattr(tasks, name), "delay", lambda _id: SimpleNamespace(id="task-1"))
+        monkeypatch.setattr(getattr(tasks, name), "apply_async", lambda **_kwargs: None)
     org = await organization(db_session)
     admin = await account(db_session, org, "org_admin")
     file = tmp_path / "export.json"

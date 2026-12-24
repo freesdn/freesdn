@@ -1351,7 +1351,9 @@ async def _ports_using(session: AsyncSession, profiles: Sequence[PortProfile]) -
     of an imported one those its controller has it on.
 
     The stored number was that of the last time it was applied, whatever had it already
-    or got something else since (E1185).
+    or got something else since (E1185). Which ports those were is not recorded, so for a
+    profile that was last applied before 27.01.0-beta.5 the number stands in: 0 looked as
+    if no port had it (E1258).
     """
     written = DevicePort.port_metadata[APPLIED_PROFILE].astext
     assigned = DevicePort.port_metadata["profile_id"].astext
@@ -1368,9 +1370,10 @@ async def _ports_using(session: AsyncSession, profiles: Sequence[PortProfile]) -
         )
     )
     # What FreeSDN wrote to a port counts before the profile it overrides there.
-    return Counter(
+    using = Counter(
         mine or imported.get((controller_id, theirs), "") for controller_id, mine, theirs in ports
     )
+    return using | Counter({str(p.id): p.ports_using for p in profiles if not using[str(p.id)]})
 
 
 def _profile_to_out(p: PortProfile, ports_using: int = 0) -> SwitchPortProfileOut:
@@ -2376,6 +2379,8 @@ async def apply_profile(
                 **{APPLIED_PROFILE: str(profile.id)},
             )
             done.append(port.port_number)
+    if done:
+        profile.ports_using = 0  # its ports are on record now (``_ports_using``)
     # What did reach the switch is kept, and the answer says how far it got.
     await session.commit()
     if failed := [result for result in results.values() if not result.success]:

@@ -148,6 +148,35 @@ async def check_redis() -> ComponentHealth:
         )
 
 
+async def check_log_database(timeout: float) -> ComponentHealth | None:
+    """Check the log database (metrics and events); None when none is configured.
+
+    The health routes never looked at it and said "healthy" while it was down (E1191).
+    DEGRADED, never UNHEALTHY: everything else works without it, as readiness has it.
+    """
+    from app.db.session import readiness_logdb_engine
+
+    if readiness_logdb_engine is None:
+        return None
+    start = time.monotonic()
+    try:
+        await _probe_db_engine(readiness_logdb_engine, timeout)
+    except Exception as e:
+        return ComponentHealth(
+            status=HealthStatus.DEGRADED,
+            error="The log database does not answer",
+            details={
+                "message": "Metrics and events are not recorded or shown until it is back",
+                "reason": type(e).__name__,
+            },
+        )
+    return ComponentHealth(
+        status=HealthStatus.HEALTHY,
+        latency_ms=round((time.monotonic() - start) * 1000, 2),
+        details={"type": "postgresql"},
+    )
+
+
 async def _count_celery_workers(celery_app: Any) -> int | None:
     """Best-effort count of live Celery workers via ``inspect()``.
 
@@ -317,10 +346,12 @@ async def _collect_components(
     session: AsyncSession, *, count_workers: bool
 ) -> dict[str, ComponentHealth]:
     """Run all component checks concurrently and assemble the map."""
-    db_check, redis_check, celery_check = await asyncio.gather(
+    db_check, redis_check, celery_check, log_check = await asyncio.gather(
         check_database(session),
         check_redis(),
         check_celery(count_workers=count_workers),
+        # Shorter for the public route, which holds a connection until it answers (E1190).
+        check_log_database(3.0 if count_workers else 1.0),
         return_exceptions=True,
     )
     components: dict[str, ComponentHealth] = {}
@@ -339,6 +370,12 @@ async def _collect_components(
         if isinstance(celery_check, Exception)
         else celery_check
     )
+    if log_check is not None:
+        components["logdb"] = (
+            ComponentHealth(status=HealthStatus.DEGRADED)
+            if isinstance(log_check, Exception)
+            else log_check
+        )
     for name, st in SUBSYSTEM_STATUS.items():
         if st != "healthy":
             components[name] = ComponentHealth(

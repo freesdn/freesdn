@@ -1465,6 +1465,8 @@ export interface AgentSummary {
   site_name?: string;
   is_approved: boolean;
   is_enabled: boolean;
+  /** The agent last said that its clock is off or that a listener does not run (`AgentTroubles` says which). */
+  needs_attention?: boolean;
 }
 
 export interface AgentDetail {
@@ -3566,7 +3568,8 @@ export interface WifiNetwork {
   ssid: string;
   security: string;
   vlan_id?: number;
-  /** The VLANs that `vlan_id` cannot say as one number, in the controller's own text ("10,20", "10-12"). Read-only. */
+  /** The VLANs that `vlan_id` cannot say as one number, in the controller's own text ("10,20", "10-12"). Beside a
+   *  `vlan_id` that the controller has not taken: those still in use, empty when not known. Read-only. */
   vlan_in_force?: string | null;
   site_id?: string;
   hidden: boolean;

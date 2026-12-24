@@ -6,6 +6,7 @@
  * - A VLAN's record can be edited: the server asked for it ("set its range"), and the page had no way to.
  * - A template has no DHCP range, so it is asked for when the template is applied, and saved on the new VLAN.
  * - A drift check says what it could not compare (E446), and a refused "Re-apply" shows its reason.
+ * - A VLAN that gateways can still have is deleted only after the server's question is answered (E1241).
  * - Imported rows name their gateway (E448), and an interface nobody asked about is not "Down".
  */
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
@@ -22,11 +23,12 @@ import { fillIn } from '@/test-utils/fill';
 import GatewayPage from '../GatewayPage';
 
 class Refusal {
-  constructor(readonly status: number, readonly detail: string) {}
+  /** `question`: the flag the server names in a question, and wants for a yes. */
+  constructor(readonly status: number, readonly detail: string, readonly question?: string) {}
 }
 const oldAdapter = api.defaults.adapter;
 let answers: Array<{ method: string; path: RegExp; answer: unknown }> = [];
-let sent: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
+let sent: Array<{ method: string; path: string; body: Record<string, unknown>; params?: unknown }> = [];
 const reply = (method: string, path: RegExp, answer: unknown) => answers.unshift({ method, path, answer });
 const calls = (method: string, path: RegExp) => sent.filter((s) => s.method === method && path.test(s.path));
 
@@ -37,12 +39,13 @@ beforeEach(() => {
   api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     const method = String(config.method);
     const path = String(config.url).split('?')[0];
-    sent.push({ method, path, body: typeof config.data === 'string' && config.data ? JSON.parse(config.data) : {} });
+    sent.push({ method, path, body: typeof config.data === 'string' && config.data ? JSON.parse(config.data) : {}, params: config.params });
     const hit = answers.find((a) => a.method === method && a.path.test(path));
     if (!hit) return (await demoAxiosAdapter(config)) as AxiosResponse;
     if (hit.answer instanceof Refusal) {
-      const { status, detail } = hit.answer;
-      const response = { config, status, statusText: '', headers: {}, data: { detail } } as AxiosResponse;
+      const { status, detail, question } = hit.answer;
+      const data = question ? { error: { code: status, type: 'confirmation_required', confirm_with: question, message: detail } } : { detail };
+      const response = { config, status, statusText: '', headers: {}, data } as AxiosResponse;
       throw new AxiosError('Request failed', 'ERR', config, null, response);
     }
     return { config, status: 200, statusText: 'OK', headers: {}, data: hit.answer } as AxiosResponse;
@@ -99,6 +102,56 @@ describe('Distribution log', () => {
     expect(await screen.findByText('Another distribution is running at this site')).toBeInTheDocument();
     await waitFor(() => expect(calls('get', DETAIL)).toHaveLength(2));
     expect(calls('get', LIST).length).toBeGreaterThan(asked);
+  }, 30_000);
+});
+
+describe('Delete a VLAN', () => {
+  const ONE = /^\/firewall\/vlans\/v-1$/;
+  const QUESTION = 'This VLAN was distributed to edge-a, edge-b, and deleting it here removes nothing there. To remove it there too, '
+    + 'roll back its distribution first. Nothing was deleted';
+  const flags = () => calls('delete', ONE).map((s) => s.params);
+
+  async function askToDelete(user: ReturnType<typeof userEvent.setup>) {
+    reply('get', /^\/firewall\/vlans$/, page([vlan]));
+    open('vlans');
+    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: /delete/i }));
+  }
+
+  it('sends the delete of a VLAN that is on no gateway once', async () => {
+    const user = userEvent.setup();
+    reply('delete', ONE, null);
+    await askToDelete(user);
+    await waitFor(() => expect(flags()).toEqual([undefined]));
+    await waitFor(() => expect(calls('get', /^\/firewall\/vlans$/).length).toBeGreaterThan(1));
+    expect(screen.queryByText(/was distributed to/)).not.toBeInTheDocument();
+  }, 30_000);
+
+  it.each([['Continue', true], ['Cancel', false]])('shows which gateways can still have it, and on "%s" sends a yes: %s', async (button, agreed) => {
+    const user = userEvent.setup();
+    reply('delete', ONE, new Refusal(409, `${QUESTION}; send it again with confirmed=true to delete it in FreeSDN alone`, 'confirmed'));
+    await askToDelete(user);
+    // In the server's words, without the part for API callers.
+    const question = (await screen.findByText(`${QUESTION}.`)).closest('[role="alertdialog"]') as HTMLElement;
+    expect(flags()).toEqual([undefined]);
+    reply('delete', ONE, null);
+    await user.click(within(question).getByRole('button', { name: button }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    if (agreed) await waitFor(() => expect(flags()).toEqual([undefined, { confirmed: true }]));
+    else expect(flags()).toEqual([undefined]);
+    // A no is not a failure.
+    expect(screen.queryByText('Failed to delete VLAN')).not.toBeInTheDocument();
+  }, 30_000);
+
+  it('shows any other refusal as it came, and asks nothing', async () => {
+    const user = userEvent.setup();
+    reply('delete', ONE, new Refusal(409, 'A distribution of this VLAN is running'));
+    await askToDelete(user);
+    expect(await screen.findByText('A distribution of this VLAN is running')).toBeInTheDocument();
+    expect(flags()).toEqual([undefined]);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   }, 30_000);
 });
 

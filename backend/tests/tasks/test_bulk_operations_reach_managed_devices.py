@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.adapters.base import AdapterResult
+from app.adapters.base import OUTCOME_UNKNOWN, AdapterResult
 from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterTimeoutError,
@@ -731,6 +731,20 @@ async def test_an_answer_that_was_lost_is_a_failure(w: Any, adapter: _Adapter) -
     _row, said = await _reboot_job(w, {"scope": "site", "scope_id": str(w.site.id)})
 
     assert said[switch.id][0] == "failed"
+
+
+@pytest.mark.parametrize("code", [OUTCOME_UNKNOWN, None])
+async def test_only_a_refusal_is_called_one(w: Any, adapter: _Adapter, code: str | None) -> None:
+    """E1259: a router that restarts at once sends no answer to the reboot. The job said
+    "refused by device" of it, with "it may be restarting" behind."""
+    [switch] = await _switches(w, adapter, 1)
+    adapter.answers["sw-a"] = AdapterResult.fail("it may be restarting", error_code=code)
+
+    _row, said = await _reboot_job(w, {"scope": "site", "scope_id": str(w.site.id)})
+
+    status, error = said[switch.id]
+    assert status == "failed" and "it may be restarting" in error
+    assert ("refused" in error, "may have been made" in error) == (code is None, code is not None)
 
 
 async def test_the_failures_are_judged_against_the_whole_job(w: Any, adapter: _Adapter) -> None:

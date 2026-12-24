@@ -5,13 +5,15 @@
  * reset, controller restore or port change was in no queue; and its Apply was one click for every change, naming
  * neither the feature nor the target.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders } from 'axios';
 
 import PendingChangesPage from '../PendingChangesPage';
-import { applyPermission } from '@/lib/applyPermission';
+import { applyPermission, FIRMWARE_FEATURES } from '@/lib/applyPermission';
 import { discardPendingChange } from '@/lib/api';
 import { controllersApi } from '@/lib/api/controllers';
 import { gatewayVpnApi } from '@/lib/api/gatewayVpn';
@@ -359,6 +361,15 @@ it('takes a change only at a site where the account may write', async () => {
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }
+});
+
+it('knows the firmware installs of the server, each with a permission of its own', () => {
+  const guards = readFileSync(resolve(process.cwd(), '../backend/app/api/v1/endpoints/staging_guards.py'), 'utf8');
+  const list = guards.match(/^FIRMWARE_FEATURES = frozenset\(\s*\{([^}]+)\}/m)![1];
+  const server = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  expect(server.length).toBeGreaterThan(5);
+  expect([...FIRMWARE_FEATURES].sort()).toEqual(server.sort());
+  for (const feature of server) expect(applyPermission(feature)).toBe('firmware:upgrade');
 });
 
 it('asks the permission the server asks', () => {

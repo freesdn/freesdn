@@ -102,6 +102,10 @@ NO_TARGET_SITE = (
     "this import takes no target site. Export and import in FreeSDN format instead."
 )
 
+YAML_NOT_READ = (
+    "A YAML file cannot be imported. Make the export again as JSON and import that file instead."
+)
+
 
 #: The import waited for another save of the same sites, and the database ended the wait.
 SITES_BUSY = (
@@ -132,6 +136,18 @@ def _why_not_stored(kind: str, row: dict[str, Any], error: Exception) -> str | E
     if code == "23502" and column:
         return f"This {kind} has no {column} in the file"
     return f"The database could not store this {kind}; check the values of its row"
+
+
+def _never_imported(preview: dict[str, Any], source_format: str) -> dict[str, Any]:
+    """The preview of a file that ``run_import`` refuses whatever it holds. It said "valid",
+    and the import that followed always failed (E1193)."""
+    reason = YAML_NOT_READ if source_format == "yaml" else NO_TARGET_SITE.format(fmt=source_format)
+    return {
+        **preview,
+        "valid": False,
+        "source_format": source_format,
+        "errors": [*preview.get("errors", []), reason],
+    }
 
 
 def _site_slug_base(name: str) -> str:
@@ -695,19 +711,24 @@ class DataImportExportService:
                 except ImportError:
                     return {"valid": False, "errors": ["PyYAML not installed"]}
             elif source_format == "generic_csv":
-                return DataImportExportService._validate_csv(content)
+                return _never_imported(
+                    DataImportExportService._validate_csv(content), source_format
+                )
             elif source_format == "unifi":
                 data = json.loads(content)
-                return DataImportExportService._validate_unifi(data)
+                return _never_imported(DataImportExportService._validate_unifi(data), source_format)
             elif source_format == "meraki":
                 data = json.loads(content)
-                return DataImportExportService._validate_meraki(data)
+                return _never_imported(
+                    DataImportExportService._validate_meraki(data), source_format
+                )
             else:
                 return {"valid": False, "errors": [f"Unknown format: {source_format}"]}
         except (json.JSONDecodeError, Exception) as e:
             return {"valid": False, "errors": [f"Parse error: {str(e)}"]}
 
-        return DataImportExportService._validate_freesdn(data)
+        preview = DataImportExportService._validate_freesdn(data)
+        return preview if source_format == "freesdn" else _never_imported(preview, source_format)
 
     @staticmethod
     def _validate_freesdn(data: Any) -> dict[str, Any]:
@@ -996,7 +1017,18 @@ class DataImportExportService:
 
         from app.models.core import Controller, Site
         from app.models.devices import Device
+        from app.services.organization import OrganizationService
         from app.services.site_contents import hold_live_sites
+
+        async def has_room(kind: str) -> bool:
+            return organization_id is None or await OrganizationService(session).check_quota(
+                organization_id, kind
+            )
+
+        async def refuse_over_quota(kind: str) -> None:
+            """Before each new row; the refusal is that row's error (E1248)."""
+            if not await has_room(kind):
+                raise ValueError(f"The organization has as many {kind} as its quota allows")
 
         entities = data.get("entities", {})
         imported = 0
@@ -1016,7 +1048,7 @@ class DataImportExportService:
         # Each entity is written in its own SAVEPOINT. A failed insert used to
         # leave the session in a failed transaction, so every later statement,
         # the job's own status included, raised "This Session's transaction has
-        # been rolled back" and the whole import failed (fsdn-lab, 2026-12-11).
+        # been rolled back" and the whole import failed (lab, 2026-12-11).
         org_sites = [
             row
             for row in (
@@ -1040,6 +1072,9 @@ class DataImportExportService:
         named &= {row.id for row in org_sites}
         try:
             async with session.begin_nested():
+                # A quota locks the organization. Here already, as a discovery does it before
+                # its sites: later, each of the two could wait for the other.
+                await has_room("sites")
                 held = await hold_live_sites(session, named, changes=conflict_resolution != "skip")
         except DBAPIError as exc:
             if getattr(exc.orig, "sqlstate", None) not in ("55P03", "40P01"):
@@ -1092,6 +1127,7 @@ class DataImportExportService:
                             await session.flush()
                         imported += 1
                 else:
+                    await refuse_over_quota("sites")
                     # slug is required and unique per organization; the import
                     # never set one, so every new site failed.
                     slug = _site_slug_base(str(site_data["name"]))
@@ -1156,6 +1192,7 @@ class DataImportExportService:
                 if isinstance(host, str):
                     host = host.strip()
                 await refuse_another_spelling(session, host, org_id=organization_id)
+                await refuse_over_quota("controllers")
                 ctrl = Controller(
                     name=ctrl_data["name"],
                     controller_type=ctrl_data.get("controller_type", "generic"),
@@ -1207,6 +1244,7 @@ class DataImportExportService:
                 ):
                     skipped += 1
                     continue
+                await refuse_over_quota("devices")
                 device = Device(
                     name=dev_data["name"],
                     device_type=normalize_device_type(dev_data.get("device_type")),

@@ -4,7 +4,7 @@
 
 It used to TCP-connect to the auth port. RADIUS is UDP, so a standard server never
 accepted, and every profile was stored as unhealthy by the two-minute health task
-(found on fsdn-lab, 2026-12-11). These tests run a real UDP responder on localhost.
+(found on the lab, 2026-12-11). These tests run a real UDP responder on localhost.
 """
 
 from __future__ import annotations

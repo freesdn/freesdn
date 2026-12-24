@@ -2,7 +2,8 @@
 # Copyright (C) 2024-2026 FreeSDN
 """The firmware reads and checks need ``firmware:read`` (S3).
 
-The firmware writes need an org or super admin and refuse a scoped API key. The ten
+The firmware catalog's writes need an org or super admin and refuse a scoped API key, and
+what starts or schedules an upgrade needs ``firmware:upgrade`` (E660). The ten
 reads and checks asked only for a signed-in caller: a guest, a custom role without
 ``firmware:read`` or an API key scoped away from it listed firmware, upgrade jobs and
 schedules, and started an update check that reaches the devices and saves what they

@@ -22,7 +22,7 @@ from sqlalchemy.sql.dml import Update
 import app.tasks.sync as sync_tasks
 from app.db.models import Device, DeviceStatus
 from app.db.session import CelerySessionLocal
-from app.models.core import Organization, Site
+from app.models.core import Controller, Organization, Site
 from app.models.platform_settings import PlatformSetting
 
 
@@ -72,6 +72,7 @@ def _stale_row() -> Any:
         site_id=uuid4(),
         last_seen=datetime.now(UTC) - timedelta(hours=2),
         standalone=False,
+        not_polled=False,
     )
 
 
@@ -239,6 +240,7 @@ async def adopted(
         status: str = await db_session.scalar(select(Device.status).where(Device.id == device.id))
         return status
 
+    _swept.site_id = site.id  # type: ignore[attr-defined]
     return _swept
 
 
@@ -265,6 +267,39 @@ async def test_a_device_a_poll_stopped_reading_is_offline(
 
     assert await adopted(device_type="switch", external_id="sw:1", last_seen=seen) == "offline"
     assert [c["data"]["new_status"] for c in published if c["data"]["name"] == "d"] == ["offline"]
+
+
+@pytest.mark.parametrize(
+    ("switches", "reads"),
+    [({}, "offline"), ({"sync_enabled": False}, "unknown"), ({"is_active": False}, "unknown")],
+    ids=["polled", "auto-sync-off", "controller-off"],
+)
+async def test_a_device_of_a_controller_that_is_not_polled_is_not_called_offline(
+    adopted: Any,
+    db_session: Any,
+    published: list[dict[str, Any]],
+    switches: dict[str, bool],
+    reads: str,
+) -> None:
+    """E1240: Auto sync switched off, and thirty minutes after the last sync every device of
+    the controller was offline, with an event for each that an alert rule could act on."""
+    controller = Controller(
+        site_id=adopted.site_id,
+        name="c",
+        controller_type="omada",
+        host="192.0.2.10",
+        port=443,
+        **switches,
+    )
+    db_session.add(controller)
+    await db_session.commit()
+    seen = datetime.now(UTC) - timedelta(minutes=40)
+    of_it = {"controller_id": controller.id, "external_id": uuid4().hex, "last_seen": seen}
+
+    assert await adopted(device_type="switch", **of_it) == reads
+
+    told = [c["data"]["new_status"] for c in published if c["data"]["name"] == "d"]
+    assert told == ([] if switches else ["offline"])
 
 
 async def test_a_modules_own_row_is_left_to_the_module(adopted: Any) -> None:

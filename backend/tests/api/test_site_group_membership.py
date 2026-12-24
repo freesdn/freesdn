@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""A site can be put in a site group (fsdn-lab, 2026-12-10).
+"""A site can be put in a site group (lab, 2026-12-10).
 
 No route or schema set ``Site.site_group_id``: a site group could be made, renamed
 and nested, but never hold a site, so the site-group level of config template

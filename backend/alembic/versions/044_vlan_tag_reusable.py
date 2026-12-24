@@ -5,7 +5,7 @@
 A canonical VLAN's delete is soft, but ``uq_gw_vlan_per_site`` was a plain unique
 constraint on (site_id, vlan_id), so a deleted VLAN kept its tag for ever: the VLAN
 form and a template checked only live VLANs, then the insert hit the constraint and
-answered 500 (fsdn-lab, 2026-12-09). It becomes a unique index over live rows only.
+answered 500 (lab, 2026-12-09). It becomes a unique index over live rows only.
 
 A database built from the current models already has the index; the upgrade then
 changes nothing. The downgrade restores the plain constraint, and refuses while a tag

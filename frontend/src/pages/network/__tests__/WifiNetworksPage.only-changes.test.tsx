@@ -6,7 +6,7 @@
  * them (E1072), and a band FreeSDN has no name for read "2.4 / 5 GHz" (E1101).
  */
 import { beforeEach, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import WifiNetworksPage from '../WifiNetworksPage';
 import { networkApi } from '@/lib/api';
@@ -46,7 +46,7 @@ beforeEach(() => {
 async function openEdit(network: Record<string, unknown>) {
   wifi.list.mockResolvedValue({ data: { items: [network], total: 1 } } as never);
   const user = userEvent.setup();
-  renderWithProviders(<WifiNetworksPage />);
+  const { queryClient } = renderWithProviders(<WifiNetworksPage />);
   await user.click(await screen.findByRole('button', { name: 'Actions for Guest' }));
   await user.click(await screen.findByRole('menuitem', { name: /Edit/ }));
   const dialog = await screen.findByRole('dialog');
@@ -55,11 +55,24 @@ async function openEdit(network: Record<string, unknown>) {
     await waitFor(() => expect(wifi.update).toHaveBeenCalledTimes(1));
     return wifi.update.mock.calls[0][1];
   };
-  return { user, dialog, save };
+  return { user, dialog, save, queryClient };
 }
 
 it('sends a rename as a rename', async () => {
   const { user, dialog, save } = await openEdit(GUEST);
+  const name = within(dialog).getByRole('textbox', { name: /SSID/ });
+  await user.clear(name);
+  await user.type(name, 'Visitors');
+  expect(await save()).toEqual({ ssid: 'Visitors' });
+});
+
+it('does not send the band of a form that was opened before a sync corrected it (E1273)', async () => {
+  const { user, dialog, save, queryClient } = await openEdit(GUEST);
+  const reads = wifi.list.mock.calls.length;
+  wifi.list.mockResolvedValue({ data: { items: [{ ...GUEST, band: 'unknown' }], total: 1 } } as never);
+  await act(() => queryClient.invalidateQueries());
+  expect(wifi.list.mock.calls.length).toBeGreaterThan(reads);
+  expect(await screen.findByText('Unknown band')).toBeInTheDocument();
   const name = within(dialog).getByRole('textbox', { name: /SSID/ });
   await user.clear(name);
   await user.type(name, 'Visitors');

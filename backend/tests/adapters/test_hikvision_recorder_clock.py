@@ -28,7 +28,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.adapters import recorder_clock as rc
-from app.adapters.exceptions import FootageNotYetRecordedError
+from app.adapters.exceptions import AdapterError, FootageNotYetRecordedError
 from app.adapters.hikvision import adapter as hik
 from app.adapters.recorder_clock import RecorderClock
 
@@ -304,13 +304,11 @@ async def test_the_plain_export_asks_for_the_moved_window(monkeypatch) -> None:
             return None
 
     monkeypatch.setattr(hik, "build_async_client", lambda **_kwargs: _Client())
-    chunks = [
-        c
-        async for c in adapter.stream_video_clip(
-            "rtsp://0.0.0.0/Streaming/tracks/101", "2026-12-07T10:00:00Z", "2026-12-07T10:00:30Z"
-        )
-    ]
-    assert chunks == []
+    clip = adapter.stream_video_clip(
+        "rtsp://0.0.0.0/Streaming/tracks/101", "2026-12-07T10:00:00Z", "2026-12-07T10:00:30Z"
+    )
+    with pytest.raises(AdapterError, match="HTTP 404"):
+        await anext(clip)
     (body,) = sent
     assert "<startTime>2026-12-07T04:46:31-05:00</startTime>" in body
     assert "<endTime>2026-12-07T04:47:01-05:00</endTime>" in body

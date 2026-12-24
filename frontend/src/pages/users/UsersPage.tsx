@@ -632,10 +632,14 @@ function AddUserDialog({
    Edit User Dialog
    ============================================================ */
 
-const buildEditUserSchema = (t: TFn) =>
+/**
+ * An address or a name that the account has already is no mistake of this form: the directory or an older version gave
+ * it ("jo", "jo@corp"), and it is not sent back. Only a new one has to follow the rules for new accounts.
+ */
+const buildEditUserSchema = (t: TFn, user: Pick<UserAccount, 'email' | 'username'>) =>
   z.object({
-    email: z.string().trim().email(t('UsersPage.addUser.validation.email')),
-    username: z.string().trim().min(3, t('UsersPage.addUser.validation.username')),
+    email: z.string().trim().refine((v) => v === user.email || z.email().safeParse(v).success, t('UsersPage.addUser.validation.email')),
+    username: z.string().trim().refine((v) => v === user.username || v.length >= 3, t('UsersPage.addUser.validation.username')),
     full_name: z.string(),
     role: z.enum(['super_admin', 'admin', 'org_admin', 'site_admin', 'operator', 'viewer']),
     is_active: z.boolean(),
@@ -670,7 +674,7 @@ function EditUserDialog({
   organizationsRead: ReadState;
 }) {
   const { t } = useTranslation('users');
-  const editUserSchema = buildEditUserSchema(t);
+  const editUserSchema = buildEditUserSchema(t, user);
   // Show the user's current role even if it isn't in the assignable set (so we
   // never silently change it on save), plus the roles the caller may assign.
   const roleOptions = Array.from(new Set([user.role, ...assignableRoles])).sort(

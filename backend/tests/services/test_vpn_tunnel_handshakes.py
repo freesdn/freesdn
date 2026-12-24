@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """A keyed WireGuard site-to-site tunnel's health comes from its gateways' handshakes.
 
-The lab tunnel between OPNsense and the CHR (fsdn-lab, 2026-12-09) got no health row in its
+The lab tunnel between OPNsense and the CHR (lab, 2026-12-09) got no health row in its
 ten minutes up: the health task pinged ``health_check_ip`` or ``endpoint``, and generate
 keys stores the far side as ``peer_endpoint`` (host:port). Each gateway reports when it last
 completed a handshake with the far side's public key; that is the tunnel's health.

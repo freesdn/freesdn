@@ -86,7 +86,7 @@ async def test_live_hls_reads_go2rtc_and_go2rtc_gets_the_login(media) -> None:
         api.HLSSessionStartRequest(quality="source"),
         await _admin(),
         _service(camera_id),
-        MagicMock(),
+        AsyncMock(),
     )
     name = f"freesdn_hls_{camera_id.hex}"
     assert media.go2rtc == [(name, LOGIN_URL)]
@@ -99,7 +99,7 @@ async def test_live_hls_reads_go2rtc_and_go2rtc_gets_the_login(media) -> None:
 
 async def test_codec_detection_reads_go2rtc(media) -> None:
     camera_id = uuid4()
-    info = await api.get_codec_info(camera_id, await _admin(), _service(camera_id), MagicMock())
+    info = await api.get_codec_info(camera_id, await _admin(), _service(camera_id), AsyncMock())
     assert info.codec == "h265"
     assert media.probe == [f"rtsp://go2rtc:{settings.GO2RTC_RTSP_PORT}/freesdn_hls_{camera_id.hex}"]
 
@@ -113,7 +113,7 @@ async def test_without_go2rtc_live_hls_says_what_is_missing(media) -> None:
             api.HLSSessionStartRequest(quality="source"),
             await _admin(),
             _service(camera_id),
-            MagicMock(),
+            AsyncMock(),
         )
     assert caught.value.status_code == 503
     assert "cameras" in caught.value.detail and SECRET not in caught.value.detail
@@ -123,7 +123,7 @@ async def test_without_go2rtc_live_hls_says_what_is_missing(media) -> None:
 async def test_without_go2rtc_codec_detection_says_unknown(media) -> None:
     media.go2rtc_up = False
     camera_id = uuid4()
-    info = await api.get_codec_info(camera_id, await _admin(), _service(camera_id), MagicMock())
+    info = await api.get_codec_info(camera_id, await _admin(), _service(camera_id), AsyncMock())
     assert info.codec == "unknown" and media.probe == []
 
 

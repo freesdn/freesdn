@@ -151,7 +151,7 @@ def _event_record_readers() -> set[str]:
 
 def test_every_event_route_reading_event_records_takes_a_logdb_session() -> None:
     """The ORM side of the rule above: ``POST /events/replay`` read EventRecord through
-    the main session, a 500 ("relation does not exist") on every install (fsdn-lab,
+    the main session, a 500 ("relation does not exist") on every install (lab,
     2026-12-11), while the suite, whose LogDB is the main database, passed."""
     import inspect
 

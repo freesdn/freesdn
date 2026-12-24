@@ -3,6 +3,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Hls from 'hls.js';
+// From our own address: hls.js would start its worker from a blob:, which the page's security header refuses.
+import hlsWorkerUrl from 'hls.js/dist/hls.worker.js?url';
+
+/** MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED: the browser does not load the source, or cannot play its kind. */
+const SOURCE_REFUSED = 4;
+/** So often may a part of a recording be refused by the video buffer while the picture does not move on. */
+const MAX_REFUSED_PARTS = 5;
 
 interface HLSPlayerProps {
   src: string;
@@ -91,13 +98,27 @@ export function HLSPlayer({
 
     const handleTimeUpdate = () => onProgressRef.current?.(video.currentTime);
 
+    // The element's own error. hls.js only logs it: a video that the browser refused to load kept the spinner for good,
+    // and the caller never went on to its still pictures. A damaged picture is left to hls.js, which loads the
+    // video again by itself.
+    const viaHlsJs = Hls.isSupported();
+    const handleVideoError = () => {
+      if (viaHlsJs && video.error?.code !== SOURCE_REFUSED) return;
+      const message = tRef.current('HLSPlayer.errors.playbackError');
+      setError(message);
+      setLoading(false);
+      onErrorRef.current?.(message);
+    };
+
+    video.addEventListener('error', handleVideoError);
     video.addEventListener('playing', handlePlaying);
     video.addEventListener('waiting', handleWaiting);
     video.addEventListener('timeupdate', handleTimeUpdate);
 
-    if (Hls.isSupported()) {
+    if (viaHlsJs) {
       const hls = new Hls({
         enableWorker: true,
+        workerPath: hlsWorkerUrl,
         // Live HLS rides the edge for low latency; recorded VOD must NOT, it
         // builds a buffer and plays through, which is what stops the choppy,
         // stall-on-every-jitter behaviour on a ~real-time 4K-HEVC transcode.
@@ -135,15 +156,33 @@ export function HLSPlayer({
         }
       });
 
+      const giveUp = () => {
+        hls.destroy();
+        hlsRef.current = null;
+        const message = tRef.current('HLSPlayer.errors.streamFailed');
+        setError(message);
+        setLoading(false);
+        onErrorRef.current?.(message);
+      };
+      let refused = { at: 0, times: 0 };
+
       hls.on(Hls.Events.ERROR, (_event, data) => {
+        // hls.js answers a part that the buffer refuses by loading the video again, and never calls that fatal: with
+        // one broken part in a recording it did so without end. A live stream leaves such a part behind by itself.
+        // A stall is no refusal: the server may still be converting the next part.
+        if (!data.fatal && !live && String(data.details).startsWith('bufferAppend')) {
+          if (Math.abs(video.currentTime - refused.at) > 1) refused = { at: video.currentTime, times: 0 };
+          refused.times++;
+          if (refused.times >= MAX_REFUSED_PARTS) giveUp();
+          return;
+        }
         if (data.fatal) {
           let message: string;
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
               message = tRef.current('HLSPlayer.errors.networkError');
               if (recoveryAttemptsRef.current >= MAX_RECOVERY_ATTEMPTS) {
-                setError(tRef.current('HLSPlayer.errors.streamFailed'));
-                onErrorRef.current?.('Stream failed after multiple recovery attempts');
+                giveUp();
                 return;
               }
               recoveryAttemptsRef.current++;
@@ -153,8 +192,7 @@ export function HLSPlayer({
             case Hls.ErrorTypes.MEDIA_ERROR:
               message = tRef.current('HLSPlayer.errors.mediaError');
               if (recoveryAttemptsRef.current >= MAX_RECOVERY_ATTEMPTS) {
-                setError(tRef.current('HLSPlayer.errors.streamFailed'));
-                onErrorRef.current?.('Stream failed after multiple recovery attempts');
+                giveUp();
                 return;
               }
               recoveryAttemptsRef.current++;
@@ -183,23 +221,14 @@ export function HLSPlayer({
         });
       }
 
-      const handleNativeError = () => {
-        const message = tRef.current('HLSPlayer.errors.playbackError');
-        setError(message);
-        setLoading(false);
-        onErrorRef.current?.(message);
-      };
-
-      video.addEventListener('error', handleNativeError);
-
       return () => {
+        video.removeEventListener('error', handleVideoError);
         video.pause();
         video.removeAttribute('src');
         video.load(); // Release the media resource
         video.removeEventListener('playing', handlePlaying);
         video.removeEventListener('waiting', handleWaiting);
         video.removeEventListener('timeupdate', handleTimeUpdate);
-        video.removeEventListener('error', handleNativeError);
       };
     } else {
       const message = tRef.current('HLSPlayer.errors.notSupported');
@@ -209,6 +238,7 @@ export function HLSPlayer({
     }
 
     return () => {
+      video.removeEventListener('error', handleVideoError);
       video.pause();
       video.removeEventListener('playing', handlePlaying);
       video.removeEventListener('waiting', handleWaiting);

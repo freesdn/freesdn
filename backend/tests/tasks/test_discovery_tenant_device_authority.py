@@ -2,6 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Real committed inventory must not be reassigned across tenant boundaries."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -15,9 +16,12 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.adapters.base import DiscoveredDevice
+from app.core.config import settings
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller, Organization, Site
 from app.models.devices import Device
+from app.services.discovery import DiscoveryService
+from app.services.organization import TIER_QUOTAS, OrganizationTier
 from app.tasks import discovery
 
 
@@ -403,6 +407,120 @@ async def test_a_device_at_a_site_that_is_gone_comes_back(inventory, gone, assig
         row = await db.get(Device, f.device)
     assert row.site_id == f.site
     assert "site_assigned" not in row.discovery_data
+
+
+async def devices_of(controller_id):
+    async with CelerySessionLocal() as observer:
+        rows = await observer.scalars(
+            select(Device).where(Device.controller_id == controller_id).order_by(Device.created_at)
+        )
+        return rows.all()
+
+
+async def _is_a(f, kind):
+    async with CelerySessionLocal() as db:
+        await db.execute(
+            update(Controller).where(Controller.id == f.controller).values(controller_type=kind)
+        )
+        await db.commit()
+
+
+@pytest.mark.parametrize("kind", ["opnsense", "pfsense", "mikrotik", "openwrt", "truenas"])
+async def test_a_controller_that_is_its_own_device_keeps_it_under_a_new_address(inventory, kind):
+    """E1233: these list one device, themselves, without a MAC. With another address, or a
+    TrueNAS with another name, that was a new device, and the known one went offline."""
+    f = inventory
+    await _is_a(f, kind)
+    address = None if kind == "truenas" else "192.0.2.10"
+    f.devices[0] = replace(f.devices[0], mac_address="", ip_address=address, name="edge")
+    await discovery._discover_devices_for_controller_impl(str(f.controller))
+    [known] = await devices_of(f.controller)
+
+    moved = {"name": "nas-2"} if kind == "truenas" else {"ip_address": "192.0.2.99"}
+    f.devices[0] = replace(f.devices[0], **moved)
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+
+    assert (result["devices_updated"], result["devices_created"]) == (1, 0)
+    [row] = await devices_of(f.controller)
+    assert row.id == known.id
+    assert {field: getattr(row, field) for field in moved} == moved
+
+
+@pytest.mark.parametrize("why", ["made by a person", "several devices listed"])
+async def test_only_the_row_of_the_box_is_taken_for_it(inventory, why):
+    """E1233, the other side: a row somebody made under the controller is not the box's, and
+    a controller that lists several devices without a MAC is none of them."""
+    f = inventory
+    await _is_a(f, "opnsense" if why == "made by a person" else "freepbx")
+    await seed_device(f, f.controller, f.site)
+    async with CelerySessionLocal() as db:
+        named = {} if why == "made by a person" else {"source_name": "Keep original name"}
+        await db.execute(
+            update(Device)
+            .where(Device.id == f.device)
+            .values(mac_address=None, discovery_data=named)
+        )
+        await db.commit()
+    f.devices[0] = replace(f.devices[0], mac_address="", ip_address="192.0.2.99")
+
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+
+    assert (result["devices_updated"], result["devices_created"]) == (0, 1)
+    kept, _found = await devices_of(f.controller)
+    assert (kept.id, kept.ip_address) == (f.device, "192.0.2.20")
+
+
+@pytest.fixture
+def two_devices_at_most(monkeypatch):
+    monkeypatch.setattr(settings, "ENFORCE_ORG_QUOTAS", True)
+    free = replace(TIER_QUOTAS[OrganizationTier.FREE], max_devices=2)
+    monkeypatch.setitem(TIER_QUOTAS, OrganizationTier.FREE, free)
+
+
+async def test_a_sync_adds_no_more_devices_than_the_quota_allows(
+    inventory, two_devices_at_most, monkeypatch
+):
+    """E1248: a controller's devices were all added, however many the organization may have.
+    The known ones are kept up to date as before, and the answer says what is missing."""
+    f = inventory
+    monkeypatch.setattr(
+        discovery,
+        "_discover_devices_for_controller",
+        discovery._discover_devices_for_controller_impl,
+    )
+    f.devices += [another(f), another(f)]
+    first = await DiscoveryService(None).discover_controller(f.controller)
+    assert (first["total"], first["new"], first["unchanged"]) == (3, 2, 0)
+    [why] = first["errors"]
+    assert "1 new device" in why and "quota" in why
+
+    f.devices[:] = [replace(found, model="newer") for found in f.devices]
+    again = await DiscoveryService(None).discover_controller(f.controller)
+    assert (again["new"], again["updated"]) == (0, 2)
+    assert [row.model for row in await devices_of(f.controller)] == ["newer", "newer"]
+
+
+async def test_two_syncs_at_once_keep_the_quota_together(inventory, two_devices_at_most):
+    """E1248: both hold the organization while they store; neither waits for the other for
+    good, and together they add what one may."""
+    f = inventory
+    f.devices += [another(f), another(f)]
+    async with CelerySessionLocal() as db:  # another box: one box is read by one run at a time
+        await db.execute(
+            update(Controller).where(Controller.id == f.peer).values(host="192.0.2.77")
+        )
+        await db.commit()
+    f.before_return = asyncio.Barrier(2).wait
+    async with asyncio.timeout(60):
+        results = await asyncio.gather(
+            *(
+                discovery._discover_devices_for_controller_impl(str(one))
+                for one in (f.controller, f.peer)
+            )
+        )
+    assert [result["success"] for result in results] == [True, True]
+    assert sum(result["devices_created"] for result in results) == 2
+    assert len(await devices_of(f.controller)) + len(await devices_of(f.peer)) == 2
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """The route conflict report does not count a tunnel against itself.
 
-Found on fsdn-lab (2026-12-10): a site reached through a saved WireGuard connection has
+Found on the lab (2026-12-10): a site reached through a saved WireGuard connection has
 a VPN config naming the connection's interface, with the far network as its remote
 subnet. The connection's allowed IPs sit inside that subnet, so ``/vpn/routes/conflicts``
 reported a "subset" warning between the connection and the site config: one tunnel,

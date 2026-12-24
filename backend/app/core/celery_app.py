@@ -770,7 +770,8 @@ celery_app.conf.update(
             "schedule": crontab(hour=3, minute=30),
             "options": {"queue": "default"},
         },
-        # Camera: start an evidence export again whose worker died - every 10 minutes.
+        # Camera: start an evidence export again that never began, or whose worker died -
+        # every 10 minutes.
         # On "default", not the metrics lane the exports themselves fill for hours.
         "camera-sweep-interrupted-evidence": {
             "task": "cameras.sweep_interrupted_evidence",

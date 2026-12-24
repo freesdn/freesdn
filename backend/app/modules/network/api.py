@@ -533,6 +533,9 @@ AuthUser = Annotated[CurrentUser, Depends(get_current_active_user)]
 DeviceReadUser = Annotated[CurrentUser, Depends(require_permissions("device:read"))]
 DeviceWriteUser = Annotated[CurrentUser, Depends(require_permissions("device:update"))]
 DeviceAdminUser = Annotated[CurrentUser, Depends(require_permissions("device:admin"))]
+# A VLAN or a Wi-Fi network is configuration, as the core network routes have it: an
+# operator, who holds ``device:update``, changes neither (E659).
+NetworkConfigUser = Annotated[CurrentUser, Depends(require_permissions("config:write"))]
 
 
 def _action_error_status(error: str | None) -> int:
@@ -642,7 +645,7 @@ async def list_vlans(
 async def create_vlan(
     vlan: VlanCreate,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: NetworkConfigUser,
 ) -> VlanResponse:
     """Create a new VLAN."""
     await _assert_site_in_org(db, vlan.site_id, current_user)
@@ -708,7 +711,7 @@ async def update_vlan(
     vlan_uuid: UUID,
     vlan: VlanUpdate,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: NetworkConfigUser,
 ) -> VlanResponse:
     """Update a VLAN."""
     service = VlanService(db)
@@ -784,7 +787,7 @@ async def list_wifi_networks(
 async def create_wifi_network(
     wifi: WifiNetworkCreate,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: NetworkConfigUser,
 ) -> WifiNetworkResponse:
     """Create a new WiFi network."""
     await _assert_site_in_org(db, wifi.site_id, current_user)
@@ -850,7 +853,7 @@ async def update_wifi_network(
     wifi_id: UUID,
     wifi: WifiNetworkUpdate,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: NetworkConfigUser,
 ) -> WifiNetworkResponse:
     """Update a WiFi network."""
     service = WifiNetworkService(db)
@@ -895,7 +898,7 @@ async def delete_wifi_network(
 async def enable_wifi_network(
     wifi_id: UUID,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: NetworkConfigUser,
 ) -> WifiNetworkResponse:
     """Enable a WiFi network."""
     service = WifiNetworkService(db)
@@ -917,7 +920,7 @@ async def enable_wifi_network(
 async def disable_wifi_network(
     wifi_id: UUID,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: NetworkConfigUser,
 ) -> WifiNetworkResponse:
     """Disable a WiFi network."""
     service = WifiNetworkService(db)

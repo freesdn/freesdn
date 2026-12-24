@@ -175,9 +175,10 @@ function DeviceTypeIcon({ type, className }: { type: string | null | undefined; 
 
 export default function FirmwarePage() {
   const { t } = useTranslation('firmware');
-  // The server's own rule for every change here (firmware.py, require_admin): a role, not a permission. Checking for
-  // updates only needs firmware:read.
-  const mayWrite = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin);
+  // The server's own rules (firmware.py): what starts, plans, repeats or stops an upgrade asks for a permission, a file
+  // in the catalog for the role of an organization admin. Checking for updates only needs firmware:read.
+  const mayUpgrade = useMayWrite('firmware:upgrade');
+  const mayKeepFiles = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin);
   // A check saves each device's status, so an account limited to some sites needs "write" there.
   const mayCheck = useMayWrite('firmware:read', undefined, 'write');
   const queryClient = useQueryClient();
@@ -613,12 +614,12 @@ export default function FirmwarePage() {
               label: t('FirmwarePage.actions.uploadFirmware'),
               icon: Upload,
               onClick: () => setUploadDialogOpen(true),
-              disabled: !mayWrite,
+              disabled: !mayKeepFiles,
             }
           ]}
         />
 
-        <ViewOnlyNote show={!mayWrite} />
+        <ViewOnlyNote show={!mayUpgrade && !mayKeepFiles} />
 
         <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm">
           {t('FirmwarePage.catalogExecutionUnavailable')}
@@ -843,7 +844,7 @@ export default function FirmwarePage() {
                 <Button
                   size="sm"
                   onClick={() => handleUpgrade(updatableSelected)}
-                  disabled={!mayWrite || updatableSelected.length === 0}
+                  disabled={!mayUpgrade || updatableSelected.length === 0}
                 >
                   <ArrowUpCircle className="mr-2 h-4 w-4" />
                   {updatableSelected.length > 0
@@ -978,7 +979,7 @@ export default function FirmwarePage() {
                         <DropdownMenuContent align="end">
                           {device.update_available && (
                             <>
-                              <DropdownMenuItem disabled={!mayWrite} onClick={() => handleUpgrade([device.device_id])}>
+                              <DropdownMenuItem disabled={!mayUpgrade} onClick={() => handleUpgrade([device.device_id])}>
                                 <ArrowUpCircle className="mr-2 h-4 w-4" />
                                 {t('FirmwarePage.actions.upgradeNow')}
                               </DropdownMenuItem>
@@ -1062,7 +1063,7 @@ export default function FirmwarePage() {
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={!mayWrite}
+                            disabled={!mayUpgrade}
                             onClick={() => handleUpgrade(devices.filter(d => d.update_available).map(d => d.device_id))}
                           >
                             <ArrowUpCircle className="mr-2 h-4 w-4" />
@@ -1207,7 +1208,7 @@ export default function FirmwarePage() {
                       <Button aria-label={t('common:download')}
                         variant="outline"
                         size="sm"
-                        disabled={!mayWrite || (cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id)}
+                        disabled={!mayKeepFiles || (cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id)}
                         onClick={() => cacheFirmwareMut.mutate(firmware.id)}
                       >
                         {cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id ? (
@@ -1287,7 +1288,7 @@ export default function FirmwarePage() {
                               {expandedJob === job.id ? t('FirmwarePage.actions.hideDetails') : t('FirmwarePage.actions.viewDetails')}
                             </DropdownMenuItem>
                             {job.status === 'running' && (
-                              <DropdownMenuItem disabled={!mayWrite || cancelJobMut.isPending}
+                              <DropdownMenuItem disabled={!mayUpgrade || cancelJobMut.isPending}
                                 className="text-destructive"
                                 onClick={() => cancelJobMut.mutate(job.id)}
                               >
@@ -1296,7 +1297,7 @@ export default function FirmwarePage() {
                               </DropdownMenuItem>
                             )}
                             {job.status === 'failed' && (
-                              <DropdownMenuItem disabled={!mayWrite || retryJobMut.isPending} onClick={() => retryJobMut.mutate(job.id)}>
+                              <DropdownMenuItem disabled={!mayUpgrade || retryJobMut.isPending} onClick={() => retryJobMut.mutate(job.id)}>
                                 <RefreshCw className="mr-2 h-4 w-4" />
                                 {t('FirmwarePage.actions.retryFailed')}
                               </DropdownMenuItem>
@@ -1443,7 +1444,7 @@ export default function FirmwarePage() {
                     <div className="flex items-center gap-3">
                       <Switch aria-label={t('common:enableNamed', { name: schedule.name })}
                         checked={schedule.is_enabled}
-                        disabled={!mayWrite || toggleScheduleMut.isPending || !schedule.is_enabled}
+                        disabled={!mayUpgrade || toggleScheduleMut.isPending || !schedule.is_enabled}
                         onCheckedChange={() => toggleScheduleMut.mutate(schedule.id)}
                       />
                       <div>
@@ -1458,7 +1459,7 @@ export default function FirmwarePage() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem disabled={!mayWrite} onClick={() => handleEditSchedule(schedule)}>
+                        <DropdownMenuItem disabled={!mayUpgrade} onClick={() => handleEditSchedule(schedule)}>
                           <Edit className="mr-2 h-4 w-4" />
                           {t('FirmwarePage.actions.edit')}
                         </DropdownMenuItem>
@@ -1469,7 +1470,7 @@ export default function FirmwarePage() {
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           className="text-destructive"
-                          disabled={!mayWrite}
+                          disabled={!mayUpgrade}
                           onClick={async () => {
                             const ok = await confirm({
                               title: t('FirmwarePage.confirm.deleteSchedule.title', { name: schedule.name }),

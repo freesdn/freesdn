@@ -5,7 +5,7 @@
 A gateway's device row (``gateway:<id>``) has no controller, and the bulk executor
 built every adapter from the device's controller, so a bulk reboot across the lab
 firewalls failed on each with "has no controller; it cannot be reached for a bulk
-operation" and rebooted none (fsdn-lab, 2026-12-10). It now reboots through the
+operation" and rebooted none (lab, 2026-12-10). It now reboots through the
 gateway's own adapter, as the gateway page does, and a config push on one gets the
 records-only refusal rather than "has no controller". And the MikroTik adapter had no
 ``reboot_device`` at all, so the gateway page's reboot answered NOT_SUPPORTED for a CHR.

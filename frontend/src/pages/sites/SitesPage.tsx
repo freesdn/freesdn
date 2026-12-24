@@ -40,7 +40,7 @@ import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicato
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { PageHeader, PageToolbar } from '@/components/layout';
-import { ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -72,7 +72,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { sitesApi, api } from '@/lib/api';
-import { siteAllows } from '@/lib/siteAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { cn } from '@/lib/utils';
 import { deviceCounts } from '@/lib/deviceCounts';
@@ -387,13 +386,14 @@ export default function SitesPage() {
   const [selectedSites, setSelectedSites] = useState<Site[]>([]);
 
   const isSuperAdmin = user?.is_superuser ?? false;
-  // The server's own rules (sites.py): it asks the role. Adding a site takes an organization admin, changing or
-  // deleting one also a site admin.
+  // The server's own rules (sites.py): adding a site takes an organization admin, changing one site:update and deleting
+  // it site:delete, which a site admin does not hold.
   const mayCreate = !user || user.is_superuser || user.is_org_admin;
-  const mayChange = mayCreate || user?.role === 'site_admin';
+  const mayChange = useAuthStore((s) => !s.user || s.hasPermission('site:update'));
   // A user limited to some sites also needs the "admin" level at the site itself.
-  const siteAccess = user?.site_access;
-  const mayChangeSite = useCallback((id: string) => mayChange && siteAllows(siteAccess, 'admin', id), [mayChange, siteAccess]);
+  const mayAt = useMayWriteAt();
+  const mayChangeSite = useCallback((id: string) => mayAt('site:update', id, 'admin'), [mayAt]);
+  const mayDeleteSite = useCallback((id: string) => mayAt('site:delete', id, 'admin'), [mayAt]);
 
   // Fetch organisations for filter (super_admin only)
   const { data: orgs = [] } = useQuery<{ id: string; name: string; slug: string }[]>({
@@ -716,7 +716,7 @@ export default function SitesPage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-destructive focus:text-destructive"
-                  disabled={!mayChangeSite(s.id)}
+                  disabled={!mayDeleteSite(s.id)}
                   onClick={() => setDeleteSite(s)}
                 >
                   <Trash2 className="mr-2 h-4 w-4" />
@@ -728,7 +728,7 @@ export default function SitesPage() {
         ),
       },
     ],
-    [navigate, mayChangeSite, t],
+    [navigate, mayChangeSite, mayDeleteSite, t],
   );
 
   if (isLoadingError) {
@@ -889,7 +889,7 @@ export default function SitesPage() {
             icon: Trash2,
             variant: 'destructive',
             onClick: () => setBulkDeleteOpen(true),
-            disabled: !selectedSites.every((s) => mayChangeSite(s.id)),
+            disabled: !selectedSites.every((s) => mayDeleteSite(s.id)),
           },
         ]}
       />

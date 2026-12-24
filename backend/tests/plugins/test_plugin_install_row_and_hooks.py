@@ -1683,22 +1683,75 @@ async def test_an_enable_of_a_plugin_in_error_names_what_works(world, monkeypatc
     assert "update it again" in refused.value.detail
 
 
-@pytest.mark.parametrize(
-    ("status", "says"),
-    [("disabled", "Enable it first"), ("uninstalled", "Install it first")],
-)
-async def test_an_update_that_is_refused_names_what_works(world, monkeypatch, status, says) -> None:
-    """E904: a plugin that is turned off was "not installed" too."""
+async def test_an_update_that_is_refused_names_what_works(world, monkeypatch) -> None:
     w = world
     await w.loader.install_plugin(_archive("1.0.0"), w.db, w.person.id)
     row = await _row(w)
-    row.status, row.is_active = status, False
+    row.status, row.is_active = "uninstalled", False
     await w.db.commit()
     with pytest.raises(HTTPException) as refused:
         await _from_the_marketplace(w, monkeypatch, "1.1.0", route="upgrade_from_marketplace")
     assert refused.value.status_code == 404
-    assert says in refused.value.detail
+    assert "Install it first" in refused.value.detail
     assert (await _row(w)).version == "1.0.0"
+
+
+# ── E1247 ────────────────────────────────────────────────────────────────────
+
+
+async def test_a_plugin_that_is_turned_off_is_updated_and_stays_off(world, monkeypatch) -> None:
+    """E1247: the Marketplace refused to update a plugin turned off for everyone, so the old
+    version had to be switched on for everyone first."""
+    w = world
+    await w.loader.install_plugin(_archive("1.0.0"), w.db, w.person.id)
+    row = await _row(w)
+    row.status, row.is_active = "disabled", False
+    await w.db.commit()
+    answer = await _from_the_marketplace(
+        w,
+        monkeypatch,
+        "1.1.0",
+        route="upgrade_from_marketplace",
+        after=_method("on_upgrade", NOTES_FROM),
+    )
+    assert (answer["status"], answer["version"]) == ("upgraded", "1.1.0")
+    row = await _row(w)
+    assert (row.status, row.is_active, row.version) == ("disabled", False, "1.1.0")
+    assert await _installed_calls(w) == ["1.0.0", "from 1.0.0"]
+    assert _runs_for(w) == []
+
+    with pytest.raises(HTTPException) as refused:
+        await _from_the_marketplace(w, monkeypatch, "1.1.0", route="upgrade_from_marketplace")
+    assert refused.value.status_code == 409
+    assert "already on 1.1.0" in refused.value.detail
+
+
+@pytest.mark.parametrize("before", ["disabled", "error"])
+async def test_an_install_over_a_plugin_does_its_upgrade_step(world, monkeypatch, before) -> None:
+    """E1247: the new files were put in place with neither on_install nor on_upgrade, so the
+    plugin's database changes never ran and nothing said so. One whose step fails is undone,
+    as an update is."""
+    w = world
+    await w.loader.install_plugin(_archive("1.0.0"), w.db, w.person.id)
+    row = await _row(w)
+    row.status, row.is_active = before, False
+    await w.db.commit()
+    with monkeypatch.context() as patched, pytest.raises(HTTPException) as failed:
+        await _from_the_marketplace(w, patched, "1.1.0", after=_method("on_upgrade", *RAISES))
+    assert failed.value.status_code == 400
+    assert "so the update was undone" in failed.value.detail
+    row = await _row(w)
+    assert (row.status, row.is_active, row.version) == (before, False, "1.0.0")
+
+    await w.db.refresh(w.person)
+    await w.db.refresh(w.org)
+    after = "disabled" if before == "disabled" else "installed"
+    answer = await _from_the_marketplace(
+        w, monkeypatch, "1.1.0", after=_method("on_upgrade", NOTES_FROM)
+    )
+    assert (answer["status"], answer["version"]) == (after, "1.1.0")
+    assert await _installed_calls(w) == ["1.0.0", "from 1.0.0"]
+    assert bool(_runs_for(w)) is (after == "installed")
 
 
 @pytest.mark.parametrize("fails", [NO_START, _method("on_start", BAD_SQL)])

@@ -302,8 +302,9 @@ class SyslogReceiver:
             "source_type": "syslog",
             "facility": FACILITY_NAMES.get(facility, str(facility)),
             "severity": SEVERITY_NAMES.get(severity, str(severity)),
-            "hostname": m.group("hostname") if m.group("hostname") != "-" else "",
-            "app_name": m.group("appname") if m.group("appname") != "-" else "",
+            # Cut to what a log row holds: a longer name lost the whole line (E1195).
+            "hostname": m.group("hostname")[:255] if m.group("hostname") != "-" else "",
+            "app_name": m.group("appname")[:100] if m.group("appname") != "-" else "",
             "message": m.group("message"),
         }
 

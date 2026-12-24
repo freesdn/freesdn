@@ -387,6 +387,14 @@ class OperationExecutor:
         so auth keys never sit in the staged row. STAGED, not applied: an operator
         applies via the PendingChanges dual-gate; the Fabric never auto-forces it.
         """
+        # The appliance's own VPN belongs to no site, so no site check tells a caller whose
+        # grants only read: the VPN routes refuse it (``assert_can_change_org_wide``), and
+        # this path staged its change (E1269). The set holds the sites it may change.
+        if ctx.accessible_site_ids is not None and not ctx.accessible_site_ids:
+            from app.core.site_access import ORG_WIDE_CHANGE_READ_ONLY
+
+            return OperationResult.fail(ORG_WIDE_CHANGE_READ_ONLY, "SITE_NOT_GRANTED")
+
         # ctx.db is already guaranteed non-None by the _execute_native_write caller.
         # The connection-bound ops (wireguard/openvpn/netbird) target a stored VPN
         # connection record; Tailscale singleton ops carry no connection_id.

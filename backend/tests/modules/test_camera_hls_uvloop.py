@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Live HLS starts on the API's own event loop (uvloop).
 
-On the lab cameras (fsdn-lab, 2026-12-09) every live HLS start answered 503 "HLS service
+On the lab cameras (lab, 2026-12-09) every live HLS start answered 503 "HLS service
 temporarily unavailable", while snapshot, the go2rtc MP4 view and codec detection worked
 on both. The session owner runs in an API worker, where uvicorn uses uvloop; the FFmpeg
 launch passed ``umask=0o077`` to ``create_subprocess_exec``, which uvloop 0.23 refuses

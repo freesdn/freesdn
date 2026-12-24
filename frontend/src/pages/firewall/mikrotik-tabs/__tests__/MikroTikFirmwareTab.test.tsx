@@ -13,10 +13,12 @@
  *   - isActive=false short-circuits all fetches.
  */
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { MikroTikFirmwareTab } from '../MikroTikFirmwareTab';
 import { mikrotikApi } from '@/lib/api';
 import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
+import { useAuthStore } from '@/stores/authStore';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -68,6 +70,30 @@ describe('MikroTikFirmwareTab smoke', () => {
     // so we accept "at least one" match.
     expect(screen.getAllByText(/Update channel/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/Installed packages/i)).toBeInTheDocument();
+  });
+
+  it('offers an update only to who may upgrade, whatever else the account may change (E660)', async () => {
+    mockStatus.mockResolvedValue({ data: { channel: 'stable', 'installed-version': '7.21.3', 'latest-version': '7.22', status: 'New version is available' } });
+    mockPackages.mockResolvedValue(emptyList);
+    const before = useAuthStore.getState().user;
+    const as = (...more: string[]) => act(() => useAuthStore.setState({
+      user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['network:*', 'controller:*', ...more] }),
+    }));
+    try {
+      as();
+      renderWithProviders(<MikroTikFirmwareTab controllerId="c1" isActive />);
+      const install = await screen.findByRole('button', { name: /^Install/ });
+      const download = screen.getByRole('button', { name: /^Download/ });
+      expect(await screen.findByText('7.22')).toBeInTheDocument();
+      expect(install).toBeDisabled();
+      expect(download).toBeDisabled();
+      expect(screen.getByRole('button', { name: /^Check/ })).toBeEnabled();
+      as('firmware:upgrade');
+      expect(install).toBeEnabled();
+      expect(download).toBeEnabled();
+    } finally {
+      act(() => useAuthStore.setState({ user: before }));
+    }
   });
 
   it('disables Install when no update is available', async () => {

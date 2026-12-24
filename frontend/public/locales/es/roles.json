@@ -1,5 +1,6 @@
 {
   "RolesPage": {
+    "sitesNote": "El rol indica qué puede hacer un usuario, y los sitios asignados indican dónde. Un usuario sin ningún sitio asignado puede usar todos los sitios de la organización, también los que se agreguen después. Para limitar a un usuario, abre Usuarios, luego «Administrar acceso a sitios», y elige uno o más sitios. Los administradores de organización nunca están limitados a sitios.",
     "header": {
       "title": "Roles y permisos",
       "description": "Gestiona los roles y las concesiones de permisos detalladas de tu organización."

@@ -113,16 +113,19 @@ async def test_a_second_delivery_during_the_export_does_not_start(
     assert arch.file_size == len(CLIP.read_bytes())
 
 
-async def _interrupted(db_session, evidence: Path, *, age: timedelta = timedelta(0)) -> Any:
-    """A hold as a killed worker leaves it: archiving, half a clip, nobody at work."""
+async def _interrupted(
+    db_session, evidence: Path, *, age: timedelta = timedelta(0), idle: timedelta = timedelta(0)
+) -> Any:
+    """A hold as a killed worker leaves it: archiving, half a clip, nobody at work. The
+    first run began ``age`` ago, the last one ``idle`` ago."""
     arch = await _hold(db_session, seconds=6)
     arch.status = "archiving"
     await db_session.flush()
     (evidence / f"{arch.id}.mp4.part").write_bytes(b"half a clip")
     lock = evidence / f"{arch.id}.lock"
     lock.touch()
-    began = (datetime.now(UTC) - age).timestamp()
-    os.utime(lock, (began, began))
+    now = datetime.now(UTC)
+    os.utime(lock, ((now - idle).timestamp(), (now - age).timestamp()))
     return arch
 
 
@@ -141,6 +144,81 @@ async def test_an_export_whose_worker_died_is_started_again_and_finishes(
     await db_session.refresh(arch)
     assert Path(arch.file_path).read_bytes() == CLIP.read_bytes()
     assert [p.name for p in evidence.iterdir()] == [Path(arch.file_path).name]
+
+
+async def _never_started(db_session, *, age: timedelta = timedelta(0)) -> Any:
+    """A hold as the API leaves it when its message does not reach a worker."""
+    arch = await _hold(db_session, seconds=6)
+    arch.created_at = datetime.now(UTC) - age
+    await db_session.flush()
+    return arch
+
+
+@needs_ffprobe
+async def test_a_hold_that_never_started_is_started_by_the_sweep(
+    db_session, evidence: Path, sent: list[str]
+) -> None:
+    """E1206: the first message was lost (the broker was down, or emptied by a restart). The
+    sweep looked at "archiving" only, so the hold stayed "pending" for good and the recorder
+    overwrote the footage. However long the workers were away, it is started, not given up."""
+    arch = await _never_started(db_session, age=timedelta(days=3))
+
+    swept = await cam_tasks._sweep_interrupted_evidence()
+
+    assert swept == {"restarted": 1, "given_up": 0}
+    assert sent == [str(arch.id)]
+    assert (await cam_tasks._archive_evidence(arch.id))["status"] == "ready"
+    # Its first message turns up after all: nothing is exported again, or sent again.
+    assert (await cam_tasks._archive_evidence(arch.id))["skipped"] is True
+    assert (await cam_tasks._sweep_interrupted_evidence())["restarted"] == 0
+
+
+async def test_the_sweep_does_not_give_up_a_hold_that_waits_for_its_turn(
+    db_session, evidence: Path, sent: list[str]
+) -> None:
+    """Exports are slow, so a batch queues for days: asking again is all the sweep does."""
+    arch = await _never_started(db_session)
+    for _ in range(3):
+        await cam_tasks._sweep_interrupted_evidence()
+
+    assert sent == [str(arch.id)] * 3
+    assert list(evidence.iterdir()) == []  # nothing marks it as begun
+    await db_session.refresh(arch)
+    assert arch.status == "pending"
+
+
+async def test_a_pending_hold_whose_run_dies_each_time_is_given_up(
+    db_session, evidence: Path, sent: list[str]
+) -> None:
+    """E1206: a run that ends before it says "archiving" leaves the hold pending too."""
+    arch = await _interrupted(db_session, evidence, age=timedelta(days=3))
+    arch.status = "pending"
+    await db_session.flush()
+
+    swept = await cam_tasks._sweep_interrupted_evidence()
+
+    assert swept == {"restarted": 0, "given_up": 1}
+    await db_session.refresh(arch)
+    assert arch.status == "failed"
+    assert "place the hold again" in arch.error
+
+
+async def test_a_folder_that_cannot_be_written_does_not_stop_the_sweep(
+    db_session, evidence: Path, sent: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1206: the first hold ended the sweep, so the ones behind it were not looked at. Each
+    is sent, and its run puts the reason on the hold."""
+    from app.core.config import settings
+
+    first = await _interrupted(db_session, evidence)
+    second = await _never_started(db_session, age=-timedelta(minutes=1))
+    (evidence / "file").write_text("not a folder")
+    monkeypatch.setattr(settings, "EVIDENCE_DIR", str(evidence / "file"))
+
+    swept = await cam_tasks._sweep_interrupted_evidence()
+
+    assert swept == {"restarted": 2, "given_up": 0}
+    assert sent == [str(first.id), str(second.id)]
 
 
 async def test_the_sweep_leaves_a_running_export_alone(
@@ -171,6 +249,31 @@ async def test_an_export_that_never_finishes_is_given_up(
     assert arch.status == "failed"
     assert "interrupted" in arch.error
     assert list(evidence.iterdir()) == []
+
+
+async def test_days_without_a_worker_do_not_give_up_an_export_that_was_cut_off(
+    db_session, evidence: Path, sent: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1290: all workers were down for three days. The first sweep gave up the hold that was
+    being exported then, although nothing had tried it since. It is tried again, however
+    long that takes; only when that run is cut off as well is it given up."""
+    days = timedelta(days=3)
+    arch = await _interrupted(db_session, evidence, age=days, idle=days - timedelta(hours=1))
+
+    for _ in range(2):  # the message of the first sweep expired in a busy queue
+        assert await cam_tasks._sweep_interrupted_evidence() == {"restarted": 1, "given_up": 0}
+    assert sent == [str(arch.id)] * 2
+
+    async def dies(_archive_id: Any, _claim: Any) -> Any:
+        raise RuntimeError("the worker is gone")
+
+    monkeypatch.setattr(cam_tasks, "_export_evidence", dies)
+    with pytest.raises(RuntimeError):
+        await cam_tasks._archive_evidence(arch.id)
+
+    assert await cam_tasks._sweep_interrupted_evidence() == {"restarted": 0, "given_up": 1}
+    await db_session.refresh(arch)
+    assert arch.status == "failed"
 
 
 async def test_an_export_past_its_time_limit_says_so(

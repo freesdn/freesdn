@@ -3,7 +3,7 @@
 """Proxmox adapter — replay against REAL recorded PVE payloads.
 
 Record (lab cluster only): FREESDN_RECORD_FIXTURES=1 FREESDN_CASSETTE_DIR=<off-repo>
-plus FREESDN_RECORD_HOST (a lab node; from fsdn-build its labmgmt address 10.250.9.31)
+plus FREESDN_RECORD_HOST (a lab node; from the build host its labmgmt address 10.250.9.31)
 and FREESDN_RECORD_USERNAME / _PASSWORD (an API token as ``user@realm!name`` and its
 secret). Reads only. Absent: SKIP. Structural assertions.
 """

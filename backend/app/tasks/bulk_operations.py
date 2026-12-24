@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.adapters.base import UNSETTLED_RESULT_CODES
 from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterTimeoutError,
@@ -742,6 +743,9 @@ def _raise_if_adapter_failed(result: Any, device: Device, operation: str) -> Non
     if getattr(result, "success", True):
         return
     reason = getattr(result, "message", None) or getattr(result, "error", None) or "no reason given"
+    if getattr(result, "error_code", None) in UNSETTLED_RESULT_CODES:
+        # A router that restarts at once often sends no answer: that is no refusal (E1259).
+        raise RuntimeError(f"{operation} of device {device.id} may have been made: {reason}")
     raise RuntimeError(f"{operation} refused by device {device.id}: {reason}")
 
 

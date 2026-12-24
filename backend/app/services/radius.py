@@ -447,7 +447,7 @@ class RadiusProfileService:
 
         It used to TCP-connect to the auth port, which a RADIUS server (UDP) never
         accepts, so every profile was stored as unhealthy every two minutes (found
-        on fsdn-lab, 2026-12-11).
+        on the lab, 2026-12-11).
 
         Updates ``is_healthy`` and ``last_health_check`` on the profile.
         """

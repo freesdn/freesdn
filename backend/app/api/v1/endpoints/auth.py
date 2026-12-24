@@ -1905,7 +1905,7 @@ async def change_password(
     # _get_security_mutation_user) is given up. The audit writes through its own connection,
     # and its security event's foreign key to this user waits for that lock: the request
     # waited on itself while the audit held the chain's advisory lock, and every audited
-    # request on the instance, logins included, queued behind it (fsdn-lab, 2026-12-10, one
+    # request on the instance, logins included, queued behind it (lab, 2026-12-10, one
     # wrong current password).
     await _check_own_proof(
         session,

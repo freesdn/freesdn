@@ -474,7 +474,7 @@ export default function AgentsPage() {
       header: t('AgentsPage.columns.status'),
       accessorKey: 'status',
       cell: (agent) => (
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col items-start gap-1">
           <StatusBadge variant={AGENT_STATUS_VARIANT[agent.status] ?? 'unknown'}>
             {AGENT_STATUS_VARIANT[agent.status]
               ? t(`AgentsPage.status.${agent.status}`)
@@ -489,6 +489,14 @@ export default function AgentsPage() {
             <StatusBadge variant="disconnected" hideIcon size="sm">
               {t('AgentsPage.status.disabled')}
             </StatusBadge>
+          )}
+          {/* Online says only that it answers: a listener can be down, or its clock off. Its own page names it. */}
+          {agent.needs_attention && (
+            <span title={t('AgentsPage.status.needsAttentionHint')}>
+              <StatusBadge variant="warning" size="sm">
+                {t('AgentsPage.status.needsAttention')}
+              </StatusBadge>
+            </span>
           )}
         </div>
       ),

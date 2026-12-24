@@ -1,7 +1,7 @@
 {
   "name": "freesdn-frontend",
   "private": true,
-  "version": "27.01.0-beta.4",
+  "version": "27.01.0-beta.5",
   "description": "FreeSDN Unified Network Management Platform, React Frontend",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -63,7 +63,7 @@
     "@tanstack/react-table": "^9.3.1",
     "@tanstack/react-virtual": "^3.14.26",
     "@xyflow/react": "^12.12.1",
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",

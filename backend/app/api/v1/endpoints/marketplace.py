@@ -674,11 +674,9 @@ async def upgrade_from_marketplace(
     broken = installed.status == "error"
     if installed.status == "upgrading":
         raise HTTPException(status_code=409, detail=str(PluginBeingUpdated(slug)))
-    if installed.status != "installed" and not broken:
-        raise HTTPException(
-            status_code=404,
-            detail=f"'{slug}' is installed, but turned off. Enable it first, then update it.",
-        )
+    # One turned off for everyone is updated and stays off, as by an uploaded archive: to
+    # switch the old version on first, only to update it, is what turning it off was to
+    # prevent (E1247).
 
     from_version = installed.version
     target = plugin.latest_version

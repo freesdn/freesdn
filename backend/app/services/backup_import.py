@@ -286,6 +286,7 @@ def _refused_settings(config: dict[str, Any], existing: Any) -> list[str]:
     if config.get("connection_mode") not in (None, "local", "cloud"):
         refused.append("connection_mode")
         del config["connection_mode"]
+    here = (existing.config or {}) if existing is not None else {}
     mappings = config.get("site_mappings") or {}
     good = (
         {k: v for k, v in mappings.items() if isinstance(v, str) and max(len(k), len(v)) <= 64}
@@ -296,8 +297,12 @@ def _refused_settings(config: dict[str, Any], existing: Any) -> list[str]:
         refused.append("site_mappings")
         del config["site_mappings"]
         if good:
-            config["site_mappings"] = good
-    here = (existing.config or {}) if existing is not None else {}
+            # Where the file has a wrong value the stored one stays; it was lost with the
+            # refused one, and the controller with it a site (E1274).
+            stored = here.get("site_mappings")
+            stored = stored if isinstance(stored, dict) else {}
+            kept = {k: stored[k] for k in mappings if k not in good and k in stored}
+            config["site_mappings"] = {**kept, **good}
     for name in refused:
         if name in here:
             config.setdefault(name, here[name])

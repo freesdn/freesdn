@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -82,7 +82,7 @@ async def _start(camera_id: Any, quality: str = "source") -> Any:
         api.HLSSessionStartRequest(quality=quality),
         await _admin(),
         SimpleNamespace(get_camera=AsyncMock(return_value=camera)),
-        MagicMock(),
+        AsyncMock(),
     )
 
 

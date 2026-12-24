@@ -80,6 +80,7 @@ _HTTP_STATUS: dict[str, int] = {
     "NO_PARENT_INTERFACE": 400,
     "SERVICE_NOT_ALLOWED": 403,
     "MODULE_DISABLED": 403,
+    "SITE_NOT_GRANTED": 403,
 }
 
 

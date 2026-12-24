@@ -9,8 +9,8 @@ away (E1086). The rows say when access changes, whichever route or service write
 The check every five minutes stays the second guard: for a change made with a bulk
 statement, and for a process that Valkey did not reach.
 
-A camera feed that runs is told too, and asks whether the sign-in goes on, nothing else: a
-site or a camera grant taken away does not end it.
+A camera feed that runs is told too, also of a changed camera grant (the cameras module
+notes those), and asks whether the sign-in goes on and the camera may still be watched.
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ _CHANGED = "access_changed_users"
 _CHECKS: set[asyncio.Task[None]] = set()
 
 
-def _note(row: Any, user_id: Any) -> None:
+def note_access_change(row: Any, user_id: Any) -> None:
+    """Have this person's access checked once the change of ``row`` is committed."""
     session = object_session(row)
     if session is not None:
         session.info.setdefault(_CHANGED, set()).add(str(user_id))
@@ -46,20 +47,20 @@ def _changed(row: Any, *columns: str) -> bool:
 @event.listens_for(User, "after_update")
 def _account_changed(_mapper: Any, _connection: Any, user: User) -> None:
     if _changed(user, "token_version", "is_active", "deleted_at"):
-        _note(user, user.id)
+        note_access_change(user, user.id)
 
 
 @event.listens_for(UserSession, "after_update")
 def _sign_in_changed(_mapper: Any, _connection: Any, sign_in: UserSession) -> None:
     if _changed(sign_in, "revoked_at"):
-        _note(sign_in, sign_in.user_id)
+        note_access_change(sign_in, sign_in.user_id)
 
 
 @event.listens_for(UserSiteAccess, "after_insert")
 @event.listens_for(UserSiteAccess, "after_update")
 @event.listens_for(UserSiteAccess, "after_delete")
 def _sites_changed(_mapper: Any, _connection: Any, grant: UserSiteAccess) -> None:
-    _note(grant, grant.user_id)
+    note_access_change(grant, grant.user_id)
 
 
 @event.listens_for(Session, "after_commit")

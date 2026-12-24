@@ -132,10 +132,10 @@ it('shows pfSense certificate expiry and does not invent in-use', async () => {
 
 it('shows a CA subject and key length under the names the adapters send', async () => {
   // OPNsense and pfSense send dn_commonname and key_size; the table read only dn and key_length.
-  const ca = { uuid: 'ca1', refid: 'ca1', descr: 'Lab CA', trust: false, dn_commonname: 'fsdn-lab-ca', key_type: 'RSA', key_size: 2048, valid_from: '2026-12-05 00:00:00', valid_to: '2027-12-05 00:00:00' };
+  const ca = { uuid: 'ca1', refid: 'ca1', descr: 'Lab CA', trust: false, dn_commonname: 'lab-ca', key_type: 'RSA', key_size: 2048, valid_from: '2026-12-05 00:00:00', valid_to: '2027-12-05 00:00:00' };
   state.trust.mockResolvedValue({ data: { gateway_id: ID, trust: { ...emptyTrust.trust, certificate_authorities: [ca], ca_count: 1 } } });
   await show('trust');
   const row = (await within(panel('trust')).findByText('Lab CA')).closest('tr') as HTMLElement;
-  expect(within(row).getByText('fsdn-lab-ca')).toBeInTheDocument();
+  expect(within(row).getByText('lab-ca')).toBeInTheDocument();
   expect(within(row).getByText('RSA 2048')).toBeInTheDocument();
 });

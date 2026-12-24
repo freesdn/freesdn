@@ -56,7 +56,7 @@ def _health_target(conn: Any) -> tuple[str, str] | None:
         It pinged every connection's endpoint with ``tailscale ping``, which answers only
         for tailnet nodes: with Tailscale not running, or for any WireGuard, OpenVPN or
         IPsec far side, every check failed, and for IPsec (whose ping decides its status)
-        a working tunnel went down with an alert each cycle (fsdn-lab, 2026-12-10). A
+        a working tunnel went down with an alert each cycle (lab, 2026-12-10). A
         tunnel's far side is pinged at its tunnel address (``remote_ip``) when known: a
         public endpoint often drops pings and says nothing about the tunnel.
 

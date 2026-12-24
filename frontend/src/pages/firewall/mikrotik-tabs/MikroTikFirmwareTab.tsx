@@ -119,6 +119,8 @@ export function MikroTikFirmwareTab({
   const mayWrite = useMayWrite('network:write');
   // Installing an update and removing a package ask for more.
   const mayWriteDevice = useMayWrite('controller:write');
+  // Fetching and installing an update also need the right to upgrade, which a site administrator does not hold.
+  const mayUpgrade = useMayWrite('firmware:upgrade');
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -410,7 +412,7 @@ export function MikroTikFirmwareTab({
               size="sm"
               variant="outline"
               onClick={() => downloadMut.mutate()}
-              disabled={!mayWrite || !hasUpdate || downloadMut.isPending}
+              disabled={!mayWrite || !mayUpgrade || !hasUpdate || downloadMut.isPending}
             >
               {downloadMut.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -432,7 +434,7 @@ export function MikroTikFirmwareTab({
               size="sm"
               variant="destructive"
               onClick={() => setInstallDialogOpen(true)}
-              disabled={!mayWriteDevice || !hasUpdate || installMut.isPending}
+              disabled={!mayWriteDevice || !mayUpgrade || !hasUpdate || installMut.isPending}
             >
               <AlertTriangle className="h-4 w-4 mr-1" />
               {t('MikroTikFirmwareTab.actions.installReboot')}

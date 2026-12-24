@@ -87,6 +87,7 @@ import {
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
+import { gatewayOnline } from '@/lib/gatewayOnline';
 import { TypeBadge, typeAccent } from '@/components/ui/type-badge';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -286,6 +287,22 @@ function SeverityBadge({ severity }: { severity: string }) {
 /** The vendor in its one brand colour (the shared registry; this page had its own, different colours). */
 function VendorBadge({ vendor }: { vendor: string }) {
   return <TypeBadge type={vendor} hideIcon />;
+}
+
+function GatewayOnlineBadge({ gw }: { gw: GatewayConnection }) {
+  const { t } = useTranslation('firewall');
+  const online = gatewayOnline(gw);
+  return (
+    <Badge variant="outline" className={cn(
+      'gap-1',
+      online === null ? 'bg-muted text-muted-foreground' : online
+        ? 'bg-success/10 text-success border-success/20'
+        : 'bg-destructive/10 text-destructive border-destructive/20',
+    )}>
+      {online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+      {t(`FirewallPage.status.${online === null ? 'unknown' : online ? 'online' : 'offline'}`)}
+    </Badge>
+  );
 }
 
 function SyncStatusBadge({ status }: { status: string }) {
@@ -1570,15 +1587,7 @@ export default function FirewallPage() {
       id: 'status',
       header: t('FirewallPage.gatewayColumns.status'),
       cell: (gw) => (
-        <Badge variant="outline" className={cn(
-          'gap-1',
-          gw.is_online
-            ? 'bg-success/10 text-success border-success/20'
-            : 'bg-destructive/10 text-destructive border-destructive/20',
-        )}>
-          {gw.is_online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-          {gw.is_online ? t('FirewallPage.status.online') : t('FirewallPage.status.offline')}
-        </Badge>
+        <GatewayOnlineBadge gw={gw} />
       ),
     },
     {
@@ -2046,13 +2055,7 @@ export default function FirewallPage() {
                     <VendorBadge vendor={gw.vendor} />
                   </div>
                   <div className="flex items-center justify-between text-sm">
-                    <Badge variant="outline" className={cn(
-                      'gap-1',
-                      gw.is_online ? 'bg-success/10 text-success' : 'bg-destructive/10 text-destructive',
-                    )}>
-                      {gw.is_online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-                      {gw.is_online ? t('FirewallPage.status.online') : t('FirewallPage.status.offline')}
-                    </Badge>
+                    <GatewayOnlineBadge gw={gw} />
                     <span className="text-muted-foreground">
                       {gw.detected_version}
                     </span>

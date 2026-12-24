@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Data import and export against the real database.
 
-Every FreeSDN-format import failed on fsdn-lab (2026-12-11): a new site was inserted
+Every FreeSDN-format import failed on the lab (2026-12-11): a new site was inserted
 without its required, per-organization unique ``slug``, the failed flush left the
 session in a failed transaction, and every later statement, the job's own status
 included, raised "This Session's transaction has been rolled back". The fake session

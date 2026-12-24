@@ -123,6 +123,7 @@ class TaskProgressStore:
     """
 
     PREFIX = "task_progress:"
+    CANCELLED = "task_cancelled:"
     TTL = 3600 * 24  # 24 hours
 
     def __init__(self) -> None:
@@ -182,6 +183,19 @@ class TaskProgressStore:
         except Exception:
             logger.warning("Failed to get task progress")
         return None
+
+    def note_cancelled(self, task_id: str) -> None:
+        """Remember that a task was cancelled while it runs: the run goes on, no retry does."""
+        try:
+            self.redis.setex(f"{self.CANCELLED}{task_id}", self.TTL, "1")
+        except Exception:
+            logger.warning("Failed to store the cancellation of a task")
+
+    def was_cancelled(self, task_id: str) -> bool:
+        try:
+            return bool(self.redis.get(f"{self.CANCELLED}{task_id}"))
+        except Exception:
+            return False
 
     def delete_progress(self, task_id: str) -> None:
         """Delete task progress."""
@@ -438,11 +452,14 @@ class FreeSDNTask(Task):  # type: ignore[misc]
 
     def on_retry(self, exc: Exception, task_id: str, args: Any, kwargs: Any, einfo: Any) -> None:
         """Called on task retry."""
+        # The workers drop the retry of a cancelled task and run nothing of it, so it would
+        # read "retry" for good (E1268).
+        cancelled = progress_store.was_cancelled(task_id)
         self._progress = TaskProgress(
             task_id=task_id,
             task_name=self.name,
             organization_id=self._preserved_org_id(task_id),
-            status=TaskStatus.RETRY,
+            status=TaskStatus.REVOKED if cancelled else TaskStatus.RETRY,
             message=f"Retrying ({self.request.retries + 1}/{self.max_retries})",
             error="task_retry",
             started_at=datetime.fromtimestamp(self._start_time, tz=UTC)
@@ -585,18 +602,23 @@ def revoke_task(task_id: str, terminate: bool = False) -> bool:
     Returns:
         Whether that ends it. A task that is over is not cancelled any more, and one that
         a worker already runs goes on unless ``terminate``: both were answered and shown
-        as revoked, and the running one read "success" later (E1216).
+        as revoked, and the running one read "success" later (E1216). If that run fails, it
+        is not tried again: the workers are told in any case (E1268).
     """
     progress = progress_store.get_progress(task_id)
-    if progress:
-        over = progress.status in (TaskStatus.SUCCESS, TaskStatus.FAILURE, TaskStatus.REVOKED)
-        running = progress.status in (TaskStatus.STARTED, TaskStatus.PROGRESS)
-        if over or (running and not terminate):
-            return False
+    if progress and progress.status in (
+        TaskStatus.SUCCESS,
+        TaskStatus.FAILURE,
+        TaskStatus.REVOKED,
+    ):
+        return False
 
     celery_app.control.revoke(task_id, terminate=terminate)
 
     if progress:
+        if progress.status in (TaskStatus.STARTED, TaskStatus.PROGRESS) and not terminate:
+            progress_store.note_cancelled(task_id)
+            return False
         progress.status = TaskStatus.REVOKED
         progress.message = "Task was revoked"
         progress_store.set_progress(task_id, progress)

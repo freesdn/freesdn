@@ -246,10 +246,11 @@ def _conflict_set(
 
     For a source whose ``last_seen`` dates its status (``status_dated_by_last_seen``),
     an older observation does not reverse a newer state: the row keeps its status when
-    it was seen later than the source's row, or when it is offline and the source saw
-    its status before the stale sweep's window; and ``last_seen`` never moves back. A
-    Proxmox node gone from its cluster kept its stored online, the sweep marked its
-    device offline and every import put online back (baseline review B27).
+    it was seen later than the source's row, or when it is offline or unknown and the
+    source saw its status before the stale sweep's window (the sweep gives a device one of
+    the two); and ``last_seen`` never moves back. A Proxmox node gone from its cluster kept
+    its stored online, the sweep marked its device offline and every import put online back
+    (baseline review B27).
 
     The operator owns ``is_active``, ``is_managed`` and ``lifecycle_state`` once the row
     exists, and its name once they changed it: ``discovery_data.source_name`` keeps the
@@ -286,7 +287,7 @@ def _conflict_set(
     if dated_status and "last_seen" in set_ and stale_cutoff is not None:
         newer_here = or_(
             table.c.last_seen > new.last_seen,
-            and_(table.c.status == "offline", new.last_seen < stale_cutoff),
+            and_(table.c.status.in_(("offline", "unknown")), new.last_seen < stale_cutoff),
         )
         set_["status"] = case((and_(~readopted, newer_here), table.c.status), else_=new.status)
         set_["last_seen"] = func.greatest(table.c.last_seen, new.last_seen)

@@ -545,7 +545,7 @@ export default function GatewayPage() {
   });
 
   const deleteVlanMutation = useMutation({
-    mutationFn: (id: string) => gatewayOrchApi.deleteVlan(id),
+    mutationFn: (id: string) => ask((confirmed) => gatewayOrchApi.deleteVlan(id, confirmed)),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['gateway', 'vlans'] });
       queryClient.invalidateQueries({ queryKey: ['gateway', 'overview'] });

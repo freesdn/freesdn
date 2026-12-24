@@ -686,7 +686,7 @@ class GatewayDashboardResponse(BaseModel):
 def _stored_side(value: Any) -> Any:
     """A rule side, NAT target or tunnel end stored before the sync shaped it: a vendor's plain
     value (pfSense's ``"any"``, OPNsense's ``"wanip"``) failed the reply, and one row
-    turned the whole list into a 500 (fsdn-lab, 2026-12-19)."""
+    turned the whole list into a 500 (lab, 2026-12-19)."""
     if value is None or value == "":
         return {}
     if isinstance(value, dict):
@@ -897,7 +897,7 @@ def template_subnet(value: str) -> str:
 
     The page suggested ``10.{site}.30.0/24``, but nothing fills a placeholder in: the
     applied VLAN carried it to the brain, which took an interface with no address and
-    a DHCP scope before the run failed (fsdn-lab, 2026-12-09).
+    a DHCP scope before the run failed (lab, 2026-12-09).
     """
     try:
         ipaddress.ip_network(value, strict=False)

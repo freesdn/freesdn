@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""What a site's analytics count (fsdn-lab, 2026-12-10).
+"""What a site's analytics count (lab, 2026-12-10).
 
 The site network overview counted deleted devices (Main Site: 11 devices, 2
 offline, where it has 7) and the clients of deleted devices; the cross-site

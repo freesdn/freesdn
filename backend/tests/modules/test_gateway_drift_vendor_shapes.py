@@ -4,7 +4,7 @@
 
 ``_check_brain_vlans`` read ``get_vlan_devices`` as ``{"vlans": [{"tag": ...}]}``,
 OPNsense's shape. MikroTik and OpenWrt answer a list of rows with ``vlan_id``, so on
-the lab's OpenWrt brain (fsdn-lab, 2026-12-09) the check raised "'list' object has no
+the lab's OpenWrt brain (lab, 2026-12-09) the check raised "'list' object has no
 attribute 'get'", logged it and reported no events: a VLAN removed from the brain by
 hand went unseen. OPNsense cannot be a brain (its API cannot address an interface),
 so the VLAN check never worked on a brain that can be one. The DNS check read
@@ -45,7 +45,7 @@ class _DB:
         return _Result(self._results.pop(0) if self._results else [])
 
 
-# What the lab brains answered (fsdn-lab, 2026-12-09), trimmed to the keys read.
+# What the lab brains answered (lab, 2026-12-09), trimmed to the keys read.
 OPENWRT_VLANS = [{"name": "vlan377", "device": "br-lan.377", "vlan_id": 377, "parent": "br-lan"}]
 MIKROTIK_VLANS = [{"id": "*9", "name": "fsdn-dist-377", "vlan_id": 377, "interface": "ether2"}]
 OPNSENSE_VLANS = {"vlans": [{"device": "vlan01", "tag": 377}], "count": 1}

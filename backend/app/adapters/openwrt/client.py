@@ -439,7 +439,9 @@ class OpenWRTClient:
         self.base_url = f"{scheme}://{url_host(host)}:{port}"
 
         self._session_id: str = "00000000000000000000000000000000"
-        self._session_time: float = 0.0
+        #: On the machine's running time, which starts near 0 at a boot: "never" is
+        #: -inf, as 0 counted as a login of just now for the first minutes after one.
+        self._session_time: float = float("-inf")
         self._may_log_out = False
         #: UCI packages with a change this session has not committed yet, and when the
         #: change was sent: see :meth:`_ensure_session`.
@@ -568,7 +570,7 @@ class OpenWRTClient:
                 # Force a fresh re-auth on the next call; don't retain
                 # whatever stale id/timestamp we had.
                 self._session_id = None
-                self._session_time = 0.0
+                self._session_time = float("-inf")
                 raise
 
     # ── Core RPC ─────────────────────────────────────────────────────────

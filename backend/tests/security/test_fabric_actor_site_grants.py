@@ -655,7 +655,8 @@ async def test_every_advertised_native_write_op_is_gated_the_same_way(monkeypatc
 
     ``overlay.*`` is excluded by design -- appliance-local daemon writes with no
     controller at all; a site-limited operator is blocked from APPLYING one in
-    ``adapter_omada_vpn.apply_change``.
+    ``adapter_omada_vpn.apply_change``, and one whose grants only read from staging one
+    (``test_an_overlay_change_needs_a_write_grant``).
     """
     import importlib
     import pathlib
@@ -704,6 +705,75 @@ async def test_every_advertised_native_write_op_is_gated_the_same_way(monkeypatc
             leaked.append(f"{op.id} -> {res.error_code}")
     assert not leaked, f"native write ops not gated on the caller's site grant: {leaked}"
     assert staged == {}, "a refused write still reached the staging table"
+
+
+# ─────────────────────────────────────────────────────────────────
+# E1269: the appliance's own VPN has no controller and no site
+# ─────────────────────────────────────────────────────────────────
+
+
+def _overlay_caller(level: str | None):
+    """An operator with ``vpn:write``: one site at ``level``, or no grants at all."""
+    from app.core.dependencies import CurrentUser
+    from app.models.core import User
+
+    return CurrentUser(
+        User(id=uuid4(), email="op@example.com", organization_id=ORG, role="operator"),
+        ["vpn:write"],
+        accessible_site_ids={SITE_A} if level else set(),
+        site_access_levels={SITE_A: level} if level else {},
+    )
+
+
+@pytest.mark.parametrize("door", ["invoke", "assistant"])
+@pytest.mark.parametrize("level", ["read", "write", None])
+async def test_an_overlay_change_needs_a_write_grant(monkeypatch, level, door) -> None:
+    """E1269: with ``vpn:write`` and grants that only read, the VPN pages refuse every
+    change to the appliance's own VPN, while /fabric/invoke and the assistant staged the
+    same change: an overlay operation has no controller, and the grants were read only
+    where there is one. A write grant, or no site limit at all, still stages it."""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints.fabric import InvokeIn, invoke_operation
+    from app.core.fabric.ai_bridge import _make_handler
+    from app.core.fabric.registry import fabric_registry
+    from app.core.site_access import request_need_var
+
+    op = Operation(
+        id="overlay.tailscale.disconnect",
+        title="disconnect",
+        write=True,
+        feature="overlay.tailscale.disconnect",
+        permission="vpn:write",
+        handler=None,
+        tier=OperationTier.NATIVE,
+        provider_id="network",
+    )
+    staged = _staging_recorder(monkeypatch)
+    db = AsyncMock()
+    user = _overlay_caller(level)
+    allowed = level != "read"
+
+    if door == "invoke":
+        monkeypatch.setattr(type(fabric_registry), "get_operation", lambda _self, _id: op)
+        if allowed:
+            answer = await invoke_operation(op.id, InvokeIn(), user, db)
+            assert answer["success"] is True
+        else:
+            with pytest.raises(HTTPException) as refused:
+                await invoke_operation(op.id, InvokeIn(), user, db)
+            assert refused.value.status_code == 403
+            assert "read-only" in refused.value.detail
+            db.commit.assert_not_awaited()
+    else:
+        need = request_need_var.set("write")  # as the tool is registered (``site_need``)
+        try:
+            answer = await _make_handler(op)(user=user, db=db)
+        finally:
+            request_need_var.reset(need)
+        assert answer["success"] is allowed, answer
+
+    assert bool(staged) is allowed
 
 
 # ─────────────────────────────────────────────────────────────────

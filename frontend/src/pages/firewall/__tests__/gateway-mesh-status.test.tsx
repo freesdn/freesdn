@@ -47,6 +47,12 @@ describe('gateway mesh replies pass the envelope check', () => {
     expect(() => validatedAggregate(tailscale({}), 'gw-1', 'tailscale')).not.toThrow();
   });
 
+  it('a stopped client, which names its state and nothing else', () => {
+    expect(() => validatedAggregate(tailscale({ running: false, tailnet: { backend_state: 'NotRunning' } }), 'gw-1', 'tailscale')).not.toThrow();
+    expect(() => validatedAggregate(tailscale({ tailnet: { backend_state: null } }), 'gw-1', 'tailscale')).toThrow();
+    expect(() => validatedAggregate(tailscale({ tailnet: { backend_state: 'Running', peer_count: 2 } }), 'gw-1', 'tailscale')).toThrow();
+  });
+
   it('refuses a tailnet that is not one', () => {
     expect(() => validatedAggregate(tailscale({ tailnet: { ...tailnet, peers: 'x' } }), 'gw-1', 'tailscale')).toThrow();
     expect(() => validatedAggregate(tailscale({ tailnet: { ...tailnet, peer_count: 1 } }), 'gw-1', 'tailscale')).toThrow();
@@ -64,6 +70,13 @@ describe('gateway mesh replies pass the envelope check', () => {
 });
 
 describe('the mesh panels', () => {
+  it('shows the state of a stopped client, and does not count other devices for it', () => {
+    renderWithProviders(<TailnetDetails tailnet={{ backend_state: 'NotRunning' }} />);
+    expect(screen.getByText('NotRunning')).toBeInTheDocument();
+    expect(screen.queryByText('0 of 0')).not.toBeInTheDocument();
+    expect(screen.queryByText('No other devices in the tailnet.')).not.toBeInTheDocument();
+  });
+
   it('shows the tailnet: this gateway, peers online, each peer and its path', () => {
     renderWithProviders(<TailnetDetails tailnet={tailnet} />);
     expect(screen.getByText('gw.tailnet.example.test')).toBeInTheDocument();

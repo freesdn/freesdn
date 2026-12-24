@@ -95,6 +95,7 @@ export const systemRoleSource: SystemRoleSource[] = [
       'device:*',
       'device:reboot',
       'config:push',
+      'firmware:upgrade',
       'user:read',
       'user:create',
       'user:update',
@@ -144,6 +145,7 @@ export const systemRoleSource: SystemRoleSource[] = [
     level: 40,
     permissions: [
       'site:read',
+      'site:update',
       'controller:*',
       'network:*',
       'firewall:*',

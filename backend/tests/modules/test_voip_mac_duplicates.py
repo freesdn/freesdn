@@ -94,7 +94,11 @@ async def test_provisioning_a_flagged_phone_is_refused_naming_its_twin(
     assert str(b.id) in str(exc.value) and "desk B" in str(exc.value)
 
 
-async def test_the_provision_endpoint_answers_409_with_the_twin(db_session: AsyncSession) -> None:
+async def test_the_provision_endpoint_answers_409_with_the_twin(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Read-only mode, the code default, refuses Provision before this (E1243).
+    monkeypatch.setattr("app.core.runtime_flags.is_adapter_read_only", lambda: False)
     org, _, a, b = await _flagged_pair(db_session)
 
     with pytest.raises(HTTPException) as exc:

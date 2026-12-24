@@ -15,13 +15,17 @@ import contextlib
 import fcntl
 import logging
 import os
+import tempfile
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+from celery.signals import celeryd_after_setup
 from sqlalchemy import and_, delete, func, or_, select
 
 from app.core.celery_app import celery_app
@@ -1031,10 +1035,95 @@ _EVIDENCE_UNFINISHED = ("pending", "archiving")
 #: How often the sweep looks for exports whose worker died (its beat entry), and so how
 #: long the message it queues is worth starting.
 _EVIDENCE_SWEEP_SECONDS = 600
-#: An export started this long ago that no worker ever finished is given up: its worker
-#: dies each time, and a hold must not stay "archiving" for good (the operator can
-#: neither download nor delete it).
+#: An export that was tried again this long after it first started, and that no worker ever
+#: finished, is given up: its worker dies each time, and a hold must not stay "archiving"
+#: for good (the operator can neither download nor delete it).
 _EVIDENCE_GIVE_UP_AFTER = timedelta(days=2)
+
+
+#: How long the other jobs of a worker with one process may keep an export waiting.
+_EVIDENCE_OTHERS_FIRST_SECONDS = 3600
+
+#: The lock files of this worker's export slots. Empty: exports are not limited.
+_export_slots: list[str] = []
+#: A worker with one process: the queues whose waiting jobs go before its next export.
+_queues_between: list[str] = []
+
+
+@celeryd_after_setup.connect  # type: ignore[untyped-decorator]
+def _leave_one_process_to_other_jobs(instance: Any, **_: Any) -> None:
+    """Give the exports all of this worker's processes but one (E1205).
+
+    An export takes up to four hours. On lite one worker runs everything, so two holds
+    stopped the alerts, the notifications and the backups for as long. Celery sends this
+    signal in the worker's main process, when it knows how many processes it starts and
+    before it starts them, so each has the answer, also one that replaces another later.
+    The names are this worker's own: another one on the same machine has its own slots.
+    """
+    from celery.concurrency.prefork import TaskPool
+
+    processes = instance.min_concurrency if issubclass(instance.pool_cls, TaskPool) else 0
+    name = os.path.join(tempfile.gettempdir(), f"freesdn-evidence-export-{os.getpid()}")
+    # One process has to export too: its other jobs go in between.
+    slots = max(processes - 1, 1) if processes else 0
+    _export_slots[:] = [f"{name}-{number + 1}" for number in range(slots)]
+    _queues_between[:] = sorted(instance.app.amqp.queues.consume_from) if processes == 1 else []
+
+
+@contextlib.contextmanager
+def _export_slot() -> Iterator[bool]:
+    """Take an export slot of this worker for one run; False while all are taken.
+
+    A lock like the claim below: the kernel drops it when its process ends, however it ends.
+    """
+    free = not _export_slots
+    for path in _export_slots:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        except OSError as exc:
+            # The other jobs may have to wait, the footage may be overwritten meanwhile.
+            logger.warning("Evidence exports are not limited: %s", exc.strerror)
+            free = True
+            break
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            continue
+        try:
+            yield True
+        finally:
+            os.close(fd)
+        return
+    yield free
+
+
+def _last_export_ended() -> int:
+    """When a worker with one process ended an export that the next one still has to let the
+    other jobs go after; 0 when it has not. Not for longer than an hour: footage is
+    overwritten, also while a worker cannot keep up with its other jobs."""
+    if _queues_between:
+        with contextlib.suppress(OSError):
+            ended = os.stat(f"{_export_slots[0]}-ended").st_mtime_ns
+            if time.time_ns() - ended < _EVIDENCE_OTHERS_FIRST_SECONDS * 10**9:
+                return ended
+    return 0
+
+
+def _let_others_first(archive_id: UUID, ended: int, queues: list[str]) -> dict[str, Any]:
+    """Send a hold to the end of each queue, one after the other: when it comes back, what
+    waited there as the last export ``ended`` has had its turn."""
+    lock = _evidence_path(archive_id, ".lock")
+    with contextlib.suppress(OSError):
+        # As for a hold without a slot; not again when its own runs are all there were.
+        if os.stat(lock).st_mtime_ns < ended:
+            os.utime(lock, ns=(ended, ended))
+    archive_evidence.apply_async(
+        args=[str(archive_id), ended, queues[1:]],
+        queue=queues[0],
+        expires=_EVIDENCE_SWEEP_SECONDS,
+    )
+    return {"archive_id": str(archive_id), "status": "waiting"}
 
 
 class _EvidenceFolderError(Exception):
@@ -1044,9 +1133,11 @@ class _EvidenceFolderError(Exception):
 @dataclass
 class _EvidenceClaim:
     """The right to export one hold. ``started_at`` is when the first run that has not
-    finished took it; ``finished`` says that the hold reached a final state."""
+    finished took it, ``tried_at`` when the last one did; ``finished`` says that the hold
+    reached a final state."""
 
     started_at: datetime
+    tried_at: datetime
     finished: bool = False
 
 
@@ -1064,7 +1155,8 @@ def _evidence_claim(archive_id: UUID) -> Iterator[_EvidenceClaim | None]:
     kernel drops it when its process ends, however it ends, so a crashed worker leaves
     no claim behind, and nothing has to renew it for the four hours an export may take.
     (A PostgreSQL lock would not last that long: PgBouncer ends the idle transaction.)
-    The file itself stays when its worker dies, and its age says when the export began.
+    The file itself stays when its worker dies, and its age says when the export began;
+    its access time says when a run last took it (``_note_the_try``).
     """
     path = _evidence_path(archive_id, ".lock")
     try:
@@ -1086,7 +1178,10 @@ def _evidence_claim(archive_id: UUID) -> Iterator[_EvidenceClaim | None]:
         if not mine:
             yield None
             return
-        claim = _EvidenceClaim(started_at=datetime.fromtimestamp(held.st_mtime, UTC))
+        claim = _EvidenceClaim(
+            started_at=datetime.fromtimestamp(held.st_mtime, UTC),
+            tried_at=datetime.fromtimestamp(held.st_atime, UTC),
+        )
         try:
             yield claim
         finally:
@@ -1097,7 +1192,77 @@ def _evidence_claim(archive_id: UUID) -> Iterator[_EvidenceClaim | None]:
         os.close(fd)
 
 
-async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
+def _note_the_try(archive_id: UUID) -> None:
+    """Say on the claim's file that a run begins now; its age stays that of the first run.
+
+    With the age alone, a hold was given up for the days on which no worker ran, without
+    another try (E1290)."""
+    path = _evidence_path(archive_id, ".lock")
+    with contextlib.suppress(OSError):
+        os.utime(path, ns=(time.time_ns(), os.stat(path).st_mtime_ns))
+
+
+async def _archive_evidence(archive_id: UUID, turn: int = 0) -> dict[str, Any]:
+    """Export one legal hold when this worker has an export slot free (E1205).
+
+    The slot comes before the claim, whose file says when the export began: a hold that
+    only waits has none, and is not given up for its age. The sweep sends it again, and so
+    does the export that ends, once its slot is free. On a worker with one process it lets
+    the other jobs go first; ``turn`` is the end of the export after which it has done so.
+    """
+    try:
+        with _export_slot() as free:
+            if not free:
+                # One that was cut off has the file. The time it may take to finish
+                # (_EVIDENCE_GIVE_UP_AFTER) starts again: it could not be tried.
+                with contextlib.suppress(OSError):
+                    os.utime(_evidence_path(archive_id, ".lock"))
+                logger.info("Evidence archive %s waits for another export to end", archive_id)
+                return {"archive_id": str(archive_id), "status": "waiting"}
+            ended = _last_export_ended()
+            if ended and ended != turn:
+                return _let_others_first(archive_id, ended, _queues_between)
+            result = await _export_once(archive_id)
+    except asyncio.CancelledError:  # its time limit; the hold says so
+        await _start_waiting_evidence()
+        raise
+    await _start_waiting_evidence()
+    return result
+
+
+async def _start_waiting_evidence() -> None:
+    """After an export: send the hold that has waited longest, one message for the one slot.
+
+    Not after an export that raised, whose hold is still unfinished: two of those would
+    send each other without end. The sweep sends them.
+    """
+    from app.modules.cameras.models import EvidenceArchive
+
+    if not _export_slots:
+        return  # not limited, so none was turned away
+    try:
+        if _queues_between:
+            Path(f"{_export_slots[0]}-ended").touch()
+        async with AsyncSessionLocal() as session:
+            rows = await session.execute(
+                select(EvidenceArchive.id)
+                .where(EvidenceArchive.status.in_(_EVIDENCE_UNFINISHED))
+                .order_by(EvidenceArchive.created_at)
+            )
+            waiting = rows.scalars().all()
+        for archive_id in waiting:
+            if os.path.exists(_evidence_path(archive_id, ".lock")):
+                with _evidence_claim(archive_id) as claim:
+                    if claim is None:
+                        continue  # being exported now
+            archive_evidence.apply_async(args=[str(archive_id)], expires=_EVIDENCE_SWEEP_SECONDS)
+            return
+    except Exception:
+        # This export is done, whatever happens here; the sweep sends the next one.
+        logger.warning("The next evidence export was not started", exc_info=True)
+
+
+async def _export_once(archive_id: UUID) -> dict[str, Any]:
     """Export one legal hold, once (E159).
 
     The broker hands a task out again when its worker is lost or its visibility timeout
@@ -1115,6 +1280,7 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
             if claim is None:
                 logger.info("Evidence archive %s is already being exported", archive_id)
                 return {"archive_id": str(archive_id), "status": "already running"}
+            _note_the_try(archive_id)
             return await _export_evidence(archive_id, claim)
     except _EvidenceFolderError as exc:
         logger.error("Evidence archive %s failed: %s", archive_id, exc)
@@ -1303,17 +1469,28 @@ async def _export_evidence(archive_id: UUID, claim: _EvidenceClaim) -> dict[str,
     time_limit=4 * 3600 + 300,
 )
 @async_task
-async def archive_evidence(self: Any, archive_id: str) -> dict[str, Any]:
-    """Export + persist + hash a legal-hold clip (dispatched on demand)."""
-    return await _archive_evidence(UUID(archive_id))
+async def archive_evidence(
+    self: Any, archive_id: str, turn: int = 0, queues: list[str] | None = None
+) -> dict[str, Any]:
+    """Export + persist + hash a legal-hold clip (dispatched on demand).
+
+    ``turn`` and ``queues`` are for a hold that lets other jobs go first, see there."""
+    if queues:
+        return _let_others_first(UUID(archive_id), turn, queues)
+    return await _archive_evidence(UUID(archive_id), turn)
 
 
 async def _sweep_interrupted_evidence() -> dict[str, Any]:
-    """Start again every export whose worker died; give up one that never finishes.
+    """Start again every export that has no run left; give up one that never finishes.
 
     A hold is set to "archiving" only under its claim, so one without a claim has no run
     left. Its message may be gone too, or not be handed out again for hours
     (``BROKER_VISIBILITY_TIMEOUT_SECONDS``) while the recorder overwrites the footage.
+    A hold still "pending" is sent again as well: when its first message was lost, or
+    never sent because the broker did not answer, nothing else would ever start it
+    (E1206). A message too many does nothing: a run needs the claim, and an unfinished
+    hold. One that was never started is not given up, however long it waits: exports
+    are slow, and a batch of them queues for days.
     A hold is work the operator asked for, not polling, so it is finished also when the
     Cameras module was switched off meanwhile.
     """
@@ -1324,32 +1501,45 @@ async def _sweep_interrupted_evidence() -> dict[str, Any]:
     restarted = given_up = 0
     async with AsyncSessionLocal() as session:
         rows = await session.execute(
-            select(EvidenceArchive.id).where(EvidenceArchive.status == "archiving")
+            select(EvidenceArchive.id, EvidenceArchive.status)
+            .where(EvidenceArchive.status.in_(_EVIDENCE_UNFINISHED))
+            .order_by(EvidenceArchive.created_at)
         )
-        for archive_id in rows.scalars().all():
-            with _evidence_claim(archive_id) as claim:
-                if claim is None:
-                    continue  # being exported now
-                if datetime.now(UTC) - claim.started_at > _EVIDENCE_GIVE_UP_AFTER:
-                    await session.execute(
-                        update(EvidenceArchive)
-                        .where(
-                            EvidenceArchive.id == archive_id,
-                            EvidenceArchive.status == "archiving",
+        for archive_id, status in rows.all():
+            if status == "pending" and not os.path.exists(_evidence_path(archive_id, ".lock")):
+                archive_evidence.apply_async(
+                    args=[str(archive_id)], expires=_EVIDENCE_SWEEP_SECONDS
+                )
+                restarted += 1
+                logger.info("Evidence archive %s had not started: sent again", archive_id)
+                continue
+            try:
+                with _evidence_claim(archive_id) as claim:
+                    if claim is None:
+                        continue  # being exported now
+                    if claim.tried_at - claim.started_at > _EVIDENCE_GIVE_UP_AFTER:
+                        await session.execute(
+                            update(EvidenceArchive)
+                            .where(
+                                EvidenceArchive.id == archive_id,
+                                EvidenceArchive.status.in_(_EVIDENCE_UNFINISHED),
+                            )
+                            .values(
+                                status="failed",
+                                error="the export was interrupted each time it was started; "
+                                "place the hold again if the recorder still has the footage",
+                            )
                         )
-                        .values(
-                            status="failed",
-                            error="the export was interrupted each time it was started; "
-                            "place the hold again if the recorder still has the footage",
-                        )
-                    )
-                    await session.commit()
-                    with contextlib.suppress(OSError):
-                        os.remove(_evidence_path(archive_id, ".mp4.part"))
-                    claim.finished = True
-                    given_up += 1
-                    logger.warning("Evidence archive %s given up: never finished", archive_id)
-                    continue
+                        await session.commit()
+                        with contextlib.suppress(OSError):
+                            os.remove(_evidence_path(archive_id, ".mp4.part"))
+                        claim.finished = True
+                        given_up += 1
+                        logger.warning("Evidence archive %s given up: never finished", archive_id)
+                        continue
+            except _EvidenceFolderError as exc:
+                # One hold must not keep the others waiting; its run says so on the hold.
+                logger.error("Evidence archive %s: %s", archive_id, exc)
             # Sent after the claim is let go, or the run would find it taken. A message
             # still waiting at the next sweep expires, so they do not pile up.
             archive_evidence.apply_async(args=[str(archive_id)], expires=_EVIDENCE_SWEEP_SECONDS)
@@ -1365,7 +1555,8 @@ async def _sweep_interrupted_evidence() -> dict[str, Any]:
 )
 @async_task
 async def sweep_interrupted_evidence() -> dict[str, Any]:
-    """Every 10 minutes: legal holds whose export was cut off with its worker."""
+    """Every 10 minutes: legal holds whose export never started, or was cut off with
+    its worker."""
     return await _sweep_interrupted_evidence()
 
 
@@ -1665,7 +1856,7 @@ async def _ingest_nvr_alerts(nvr_id: UUID) -> dict[str, Any]:
 #: .21, 2026-12-09: five posts in a five second read). Motion alerts of one camera no
 #: further apart than this are one occurrence: its first post stores it, later posts move
 #: its ``last_seen`` (in the row's metadata) forward. Merging on the first post alone
-#: stored a row a minute for .21's motion (seven in its first eight minutes on fsdn-lab).
+#: stored a row a minute for .21's motion (seven in its first eight minutes on the lab).
 #: A read listens five seconds of every 30, so sightings either side of one missed read
 #: are 55 to 65 s apart: at 60 s, .21's motion split at a 61 s gap; 90 s spans it.
 _MOTION_MERGE_GAP = timedelta(seconds=90)

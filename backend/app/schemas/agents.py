@@ -197,6 +197,11 @@ class AgentSummary(BaseSchema):
     site_name: str | None = None
     is_approved: bool
     is_enabled: bool
+    needs_attention: bool = Field(
+        default=False,
+        description="The agent last said that its clock is off or that a listener does not run; "
+        "its own page says which.",
+    )
 
 
 class AgentStatsResponse(BaseSchema):

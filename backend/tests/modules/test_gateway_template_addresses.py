@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """A VLAN template makes a VLAN the brain can route, or says why it cannot.
 
-Found on fsdn-lab (2026-12-09):
+Found on the lab (2026-12-09):
 
 * the page suggested ``10.{site}.30.0/24`` as a template's subnet, but nothing fills a
   placeholder in. The template was saved and applied as it was, and the VLAN's

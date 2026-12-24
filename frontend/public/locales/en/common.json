@@ -1666,6 +1666,27 @@
     "empty": "No discovered hosts yet. Run a scan from an agent, or from the Agent scan tab.",
     "selectAllAria": "Select all adoptable",
     "probeTooltip": "Deep probe this host",
+    "probe": {
+      "title": "Deep probe of {{ip}}",
+      "running": "The agent is probing the host. This can take two minutes.",
+      "failed": "The probe did not finish.",
+      "noAnswer": "The host did not answer the probe.",
+      "nothingMore": "The host answered, and the probe found nothing more about it.",
+      "noReport": "The agent has not reported a result. Check that it is online, then probe again.",
+      "loadError": "Could not read the result of the probe.",
+      "fields": {
+        "hostname": "Hostname",
+        "mac_address": "MAC",
+        "vendor": "Vendor",
+        "manufacturer": "Manufacturer",
+        "model": "Model",
+        "firmware_version": "Firmware",
+        "serial_number": "Serial number",
+        "http_title": "Web page title",
+        "http_server": "Web server",
+        "open_ports": "Open ports"
+      }
+    },
     "columns": {
       "ip": "IP",
       "mac": "MAC",
@@ -1686,10 +1707,6 @@
       "noAgentForProbe": "Host has no associated agent for deep probe"
     },
     "toast": {
-      "probeDispatched": {
-        "title": "Deep probe dispatched",
-        "description": "Fingerprinting {{ip}}, task {{taskId}}…"
-      },
       "probeFailed": {
         "title": "Deep probe failed"
       },

@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """A tunnel mesh takes each site's gateway, and a refused tunnel says why.
 
-Found on fsdn-lab (2026-12-10): ``POST /vpn/tunnels/mesh`` made bare records, with no
+Found on the lab (2026-12-10): ``POST /vpn/tunnels/mesh`` made bare records, with no
 gateway on either side and nothing pushed. Nothing can set a tunnel's gateway
 afterwards, so each mesh tunnel's push answered "No gateway device assigned" for good.
 The mesh now goes through ``create_tunnel`` with each site's gateway; a site with

@@ -9,6 +9,151 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.5] - 2026-12-24 - Clear rights for WiFi, firmware and sites, and evidence that waits its turn
+
+The fifth public beta of FreeSDN 27.01. Three rights are now the same on every page, a
+live camera picture ends when the right to it is taken away, evidence exports no longer
+hold up alerts and backups, and imports say beforehand what they will not take. It is a
+beta: **back up your data before upgrading**, and report what you find.
+
+### Upgrade notes
+
+- **No database migrations since 27.01.0-beta.1.** Coming from an older version, the
+  upgrade notes of the betas below apply as well.
+- **Operators do not change VLANs and WiFi networks.** Most pages already refused it; the
+  routes of the network module still allowed it. They ask for the right `config:write`
+  now, which administrators hold. Reading stays as it is.
+- **An organization administrator can start firmware upgrades,** and everybody below that
+  role cannot. The right is `firmware:upgrade`. A site administrator could still install
+  firmware on an OPNsense or a MikroTik; that is refused now.
+- **A site administrator can edit the own site, and no longer delete one.** Deleting asks
+  for `site:delete`, which organization administrators hold. An API key with scopes can
+  now edit and delete a site too, when it has these rights and its owner's role holds
+  them.
+- **Read-only mode refuses "Provision" for phones.** It refused only the restart after it,
+  so a phone that asks for its settings by itself still took the change.
+- **Evidence exports take turns.** A worker with several processes keeps one of them free
+  for other jobs, so on lite one export runs at a time and the next ones wait as
+  "pending". With a single process, the jobs that wait go first.
+- **With `ENFORCE_ORG_QUOTAS` on, every way in counts.** A controller sync, the automatic
+  adoption after a scan, a first sign-in through SSO or LDAP and a data import could go
+  past the limit of an organization. What does not fit is left out, and named. FreeSDN
+  ships with this switched off.
+
+### Security updates
+
+- **A right that is taken back ends the open live picture.** The sites and camera grants
+  of a viewer were checked only when the picture opened, and it ran on until the browser
+  tab was closed. They are now checked every five minutes, and at once after a change.
+- **Read access to a site cannot change the VPN of FreeSDN itself.** The VPN pages refused
+  it, but the assistant, a connection and an automation could stage the same change.
+- **The passwords in the overrides of a device survive an edit.** An override that was
+  read, changed and saved stored `***` as the password. A hidden value now keeps what is
+  stored, and `***` itself is refused.
+- **The audit log keeps camera changes that failed.** When the camera refused a setting or
+  did not answer, the record was lost with the request. A movement without an answer is
+  recorded as failed, because the camera may have moved.
+- **Records of cameras, recorders and evidence name their site,** so they no longer vanish
+  from the Logs page as soon as a site is chosen.
+- **Dependencies:** axios is updated to 1.22.0 for GHSA-26pv-57r2-4g6r.
+
+### Added
+
+- **The list of agents marks one that needs attention,** because its clock is off or a
+  listener does not run. The agent's own page names the trouble.
+- **A deep probe shows its answer.** The Discovery page said only that the probe was sent.
+- **The page for roles says what no assigned site means:** such a user can use every site
+  of the organization. It also says how to limit a user.
+
+### Changed
+
+- **Deleting a VLAN asks first when gateways may still have it.** It is removed in FreeSDN
+  only; its interface, address and DHCP scope stay on each gateway it was distributed to.
+  The question names those gateways.
+- **Devices of a controller that is not polled are "Unknown", not "Offline".** With Auto
+  sync switched off, all of them were called offline after 30 minutes, and an alert could
+  fire for devices that worked.
+- **A plugin that is turned off can be updated,** and stays off. It had to be turned on
+  for everybody first.
+
+### Fixed
+
+- **Accounts: an account with a short name or address can be edited again.** The form held
+  the unchanged name to the rules for new accounts.
+- **Accounts: a super administrator with an assigned site reaches every site,** also with
+  an API key that has scopes.
+- **Backups: a wrong site in an imported configuration no longer removes the right one**
+  from a controller that is overwritten.
+- **Cameras: the fast live picture works.** Its connection failed before it began, and
+  every live view fell back to a slower picture.
+- **Cameras: many cameras that do not answer no longer stop all pages.** A snapshot, a
+  playback or an analysis kept a database connection while it waited, and a wall of 20
+  cameras used up all of them on a small installation. The same happened when about 20
+  live pictures were opened at the same moment.
+- **Cameras: a clip that the recorder refuses is an error with its reason,** not a
+  finished file of zero bytes.
+- **Cameras: a player that cannot go on says why,** in plain words and in all three
+  languages. A recording with a broken part ends with that message; it kept loading
+  without end. One damaged picture does not end it.
+- **Cameras: the access check knows the site grants.** It said "has access" of somebody
+  whom every request for that camera refused.
+- **Data: the check before an import tells the truth.** A UniFi, Meraki, CSV, JSON or YAML
+  file was called valid, and its import always failed. The answer to a new export or
+  import no longer waits for the whole job.
+- **Discovery: a device without a MAC address keeps its entry under a new address.** An
+  OPNsense, pfSense, MikroTik or OpenWrt that got a new address, or a TrueNAS with a new
+  name, appeared as a second device, and the first went offline with its history.
+- **Evidence: a hold that never started is started again.** It stayed "pending" for good
+  when the message queue was down at that moment, and the recorder overwrote the footage.
+  A hold that was cut off by a long outage is tried again too.
+- **Evidence: several clips in one ZIP file no longer stop FreeSDN for everybody else,**
+  and a download that is broken off leaves no half file behind.
+- **Evidence: a hold whose file cannot be removed is kept, and says so.** The page said it
+  was deleted, while the footage stayed in the folder.
+- **Firewall: three wrong displays.** The Tailscale card of an OPNsense shows a stopped
+  client, the end of a certificate is a date, and a gateway that was never asked reads
+  "Unknown" instead of "Offline".
+- **Health: a log database that is down is shown.** The page said "healthy" while no
+  metric and no event was stored.
+- **Logs: syslog lines with very long names are kept,** and SNMP informs get their answer,
+  so the sender no longer repeats them.
+- **OpenWrt: a wrong login is told as one,** also in the first minutes after a restart of
+  the machine FreeSDN runs on.
+- **Plugins: an install over a plugin that is off or failed does its upgrade step.** The
+  files were new and the database was not, and nothing said so.
+- **Switches: the ports of a profile are shown after the upgrade.** The number was 0 until
+  the profile was applied again. A bulk restart whose answer is lost says that the switch
+  may have restarted, not that it refused.
+- **Tasks: a running task that is cancelled is not tried again** when it fails.
+- **Webhooks: events in the first half minute after a restart of the machine are sent,**
+  also when the list of webhooks could not be read at once.
+- **WiFi: a VLAN that the controller refused is shown as refused.** The list, the details
+  and the export name the VLAN that is still in use.
+- **WiFi: a page that was open during the upgrade no longer changes the band** of a
+  network when only its name is changed.
+
+### API
+
+- `DELETE /api/v1/firewall/vlans/<id>` answers 409 with the type `confirmation_required`
+  when gateways may still have the VLAN; repeat it with `confirmed=true`.
+- `PUT /api/v1/network/vlans/<id>`, `PUT /api/v1/network/wifi/<id>` and its `enable` and
+  `disable` ask for `config:write`. The firmware routes ask for `firmware:upgrade`, also
+  to stage and to apply an upgrade.
+- `POST /api/v1/voip/phones/<id>/provision` and `POST /api/v1/voip/fleet/bulk/provision`
+  answer 403 in read-only mode.
+- `POST /api/v1/cameras/<id>/recordings/export` answers 502 with the reason when the
+  recorder refuses the clip. `DELETE /api/v1/cameras/evidence/<id>` answers 503 when the
+  file cannot be removed.
+- `PUT /api/v1/enterprise/devices/<id>/config/overrides` answers 422 to the value `***`. A
+  hidden value is now `***REDACTED***`, and sending it back keeps what is stored.
+- `POST /api/v1/data/exports` and `POST /api/v1/data/imports` answer 422 to an unknown
+  format or conflict handling, with the possible values.
+- `GET /api/v1/health/` and `GET /api/v1/health/detail` have a component `logdb`. Their
+  status code is still 200, and `/health/ready` is unchanged.
+- An agent has the new field `needs_attention`, and `vlan_in_force` of a WiFi network is
+  now also set when only one VLAN was refused. An operation on FreeSDN's own VPN that is
+  refused for its site grants answers 403, no longer 502.
+
 ## [27.01.0-beta.4] - 2026-12-24 - Devices land in the right site, and an unfinished plugin update is undone
 
 The fourth public beta of FreeSDN 27.01. FreeSDN asks before it sends a login to an

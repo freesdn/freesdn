@@ -108,7 +108,7 @@ async def test_site_comparison_tracks_only_comparable_firmware(db_session):
     """No known latest version is not compliance, and a deleted device is gone.
 
     Every lab site read 100% compliant with nothing compared: a device with no
-    library image for its model was stored "up to date" (fsdn-lab, 2026-12-10).
+    library image for its model was stored "up to date" (lab, 2026-12-10).
     """
     from app.api.v1.endpoints.analytics import get_sites_comparison
 

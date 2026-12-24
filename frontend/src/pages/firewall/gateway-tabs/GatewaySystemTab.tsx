@@ -79,9 +79,11 @@ function validTrustInventory(data: any, gatewayId: string, kind: 'trust' | 'acme
   );
 }
 
-/** pfSense writes certificate dates as "YYYY-MM-DD HH:MM:SS" in UTC; anything unparseable is shown as given. */
+/** pfSense writes certificate dates as "YYYY-MM-DD HH:MM:SS" in UTC, OPNsense as epoch seconds; anything unparseable is shown as given. */
 function certDate(value: unknown): string {
+  if (typeof value === 'number') return certDate(String(value));
   if (typeof value !== 'string' || !value.trim()) return '-';
+  if (/^\d{9,11}$/.test(value.trim())) return formatDateTime(new Date(Number(value) * 1000), 'date');
   const parsed = Date.parse(value.trim().replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(value.trim()) ? '' : 'Z'));
   return Number.isFinite(parsed) ? formatDateTime(new Date(parsed), 'date') : value;
 }

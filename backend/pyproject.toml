@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "freesdn-backend"
-version = "27.01.0-beta.4"
+version = "27.01.0-beta.5"
 description = "FreeSDN - Unified Network Management Platform"
 license = "AGPL-3.0-only"
 authors = ["PyPV - Python Platform Ventures <contact@freesdn.org>"]

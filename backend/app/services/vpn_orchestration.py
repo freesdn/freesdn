@@ -407,7 +407,7 @@ def _awaits_keys(vpn_type: str | None, tunnel: SiteToSiteTunnel) -> bool:
 
     Create, generate-keys, enable is the only order there is, and every gateway
     refuses a WireGuard side without keys: the push on create turned every new
-    WireGuard tunnel "error" (fsdn-lab, 2026-12-09).
+    WireGuard tunnel "error" (lab, 2026-12-09).
     """
     from app.adapters.wireguard_link import is_tunnel_side
 
@@ -1488,7 +1488,7 @@ class VPNOrchestrationService:
         Each tunnel takes its sites' gateways (``_site_gateways``) and goes through
         ``create_tunnel``, as one made by hand would. The mesh made bare records: no
         gateway on either side, nothing pushed, and no way to set a gateway later, so a
-        mesh tunnel's push answered "No gateway device assigned" for good (fsdn-lab,
+        mesh tunnel's push answered "No gateway device assigned" for good (lab,
         2026-12-10). A site with more than one gateway is refused (which one is the
         admin's choice); a site with none gets a side without a gateway.
         """

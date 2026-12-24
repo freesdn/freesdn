@@ -39,6 +39,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.endpoints.staging_guards import FIRMWARE_FEATURES
 from app.core.controller_reach import request_time_left
 from app.core.dependencies import (
     CurrentUser,
@@ -324,6 +325,10 @@ _CATASTROPHIC_FEATURE_PREFIXES = (
 # enforced — otherwise a vpn:write user could apply a system.admin
 # change a different operator staged.
 def _required_apply_permission(feature: str) -> str:
+    # Installing firmware is its own right with every vendor, before the vendor's ordinary
+    # one below: a site administrator holds that one and may not start an upgrade (E660).
+    if feature.startswith("firmware.") or feature in FIRMWARE_FEATURES:
+        return "firmware:upgrade"
     if feature.startswith(("system.", "monitoring.")):
         return "controller:write"
     # Overlay (daemon) VPN writes are vpn-tier — same grant as the Omada ``vpn.``
@@ -348,13 +353,6 @@ def _required_apply_permission(feature: str) -> str:
         or feature.startswith("openwrt.")
     ):
         return "firewall:write"
-    # Firmware upgrade is staged behind the admin-only ``firmware:upgrade``
-    # permission (adapter_omada_firmware.py). Apply must demand the same
-    # tier so the deliberately admin-only firmware boundary isn't defeated
-    # by the default ``network:write`` fallback (the catastrophic role gate
-    # is additional, not a substitute for the permission tier).
-    if feature.startswith("firmware."):
-        return "firmware:upgrade"
     # Storage writes are storage-tier. WITHOUT this branch every ``storage.*``
     # feature fell through to the ``network:write`` default at the bottom --
     # wrong in both directions at once. A network operator could apply a
@@ -398,14 +396,6 @@ def _required_apply_permission(feature: str) -> str:
     # destructive subset (device restart, factory reset, client forget
     # which clears historical state) lifts up to ``controller:write``.
     if feature.startswith("unifi."):
-        # Firmware flash is the platform's admin-only ``firmware:upgrade`` tier
-        # everywhere else (Omada ``firmware.upgrade`` above, adapter_omada_firmware
-        # stage gate, dependencies.py reserves it from org_admin). A UniFi upgrade
-        # flashes + reboots the device — same blast radius — so it must NOT fall
-        # through to the ``network:write`` default. (The catastrophic role gate
-        # below also adds ``site_admin`` on top.)
-        if feature == "unifi.devices.upgrade":
-            return "firmware:upgrade"
         if feature in _UNIFI_CONTROLLER_TIER_FEATURES:
             return "controller:write"
         return "network:write"

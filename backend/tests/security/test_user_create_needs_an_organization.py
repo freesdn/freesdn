@@ -4,7 +4,7 @@
 
 An unscoped super admin who left the Users page's organization empty created an
 account with no organization: tenant_filter answers false() for such a principal,
-so it could sign in and see nothing, and the seat quota was skipped (fsdn-lab,
+so it could sign in and see nothing, and the seat quota was skipped (lab,
 2026-12-10).
 """
 

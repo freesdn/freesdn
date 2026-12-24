@@ -6,7 +6,7 @@ A site holds its subnets as ``{"cidr": ..., "name": ...}`` entries, and the whol
 entries were handed on as the tunnel's allowed IPs, which no gateway takes (the push
 refused them as not valid networks). A site with no subnets got ``0.0.0.0/0``, and a
 gateway that routes a peer's allowed IPs (OPNsense) would have taken that as a default
-route into the tunnel. Found building a tunnel between the lab firewalls (fsdn-lab,
+route into the tunnel. Found building a tunnel between the lab firewalls (lab,
 2026-12-09).
 """
 
@@ -95,7 +95,7 @@ async def test_a_site_without_subnets_is_refused_and_nothing_changes(bare: str) 
 
 async def test_generate_keys_for_a_tunnel_that_is_gone_is_a_404(db_session) -> None:
     """generate-keys on a deleted tunnel answered 500 (its lookup raised a ValueError the
-    route never caught; fsdn-lab, 2026-12-10)."""
+    route never caught; lab, 2026-12-10)."""
     from app.api.v1.endpoints import vpn as vpn_ep
 
     user = SimpleNamespace(organization_id=uuid4(), is_superuser=False)

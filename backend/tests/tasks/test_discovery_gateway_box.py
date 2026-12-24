@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Controller discovery makes one device per box.
 
-Found on fsdn-lab (2026-12-09/10):
+Found on the lab (2026-12-09/10):
 
 * a firewall gateway's paired controller (the row a staged change needs, under the
   gateway's own id) was discovered like any controller, so the router got a second

@@ -1228,12 +1228,12 @@
   },
   "HLSPlayer": {
     "errors": {
-      "streamFailed": "Stream failed after multiple recovery attempts",
-      "playbackError": "Native HLS playback error",
-      "notSupported": "HLS is not supported in this browser",
-      "networkError": "Network error: unable to load stream",
-      "mediaError": "Media error: stream format issue",
-      "streamError": "Stream error: {{details}}"
+      "streamFailed": "The video stopped and could not be resumed.",
+      "playbackError": "The browser could not play this video.",
+      "notSupported": "This browser cannot play this kind of video.",
+      "networkError": "The video could not be loaded. Check the connection.",
+      "mediaError": "The browser could not read this video.",
+      "streamError": "The video stopped with an error ({{details}})."
     }
   },
   "RecordedHlsPlayer": {

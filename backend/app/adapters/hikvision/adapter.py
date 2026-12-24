@@ -4644,6 +4644,9 @@ class HikvisionAdapter(BaseAdapter):
         ~minutes a clip download takes. Spin up a one-off
         ``httpx.AsyncClient`` here and close it in ``finally`` so
         the shared client stays free for snapshot/PTZ traffic.
+
+        Raises AdapterError when the recorder refuses the clip or sends nothing: a
+        stream that only ended was a finished, empty clip to whoever read it (E1209).
         """
         if not self._connected or not self._client:
             await self.connect()
@@ -4681,8 +4684,7 @@ class HikvisionAdapter(BaseAdapter):
                 headers={"Content-Type": "application/xml"},
             ) as resp:
                 if resp.status_code != 200:
-                    logger.warning("stream_video_clip HTTP %d", resp.status_code)
-                    return
+                    raise AdapterError(f"the recorder refused the export (HTTP {resp.status_code})")
                 _MAX_STREAM_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB safety cap
                 _total = 0
                 async for chunk in resp.aiter_bytes(chunk_size=65536):
@@ -4695,6 +4697,8 @@ class HikvisionAdapter(BaseAdapter):
                             "export limit and is incomplete"
                         )
                     yield chunk
+                if not _total:
+                    raise AdapterError("the recorder sent no footage for this time range")
         finally:
             await export_client.aclose()
 

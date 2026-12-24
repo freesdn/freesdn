@@ -28,6 +28,10 @@ from app.modules.cameras import api
 from app.modules.cameras.schemas import VideoExportRequest
 
 
+async def _clip(**_window: object):
+    yield b"mp4"
+
+
 @pytest.mark.parametrize(
     ("start", "expected"),
     [
@@ -39,7 +43,9 @@ from app.modules.cameras.schemas import VideoExportRequest
 async def test_the_export_window_is_the_requested_instant_in_utc(
     monkeypatch, start, expected
 ) -> None:
-    adapter = SimpleNamespace(disconnect=AsyncMock(), ensure_recorded=AsyncMock())
+    adapter = SimpleNamespace(
+        disconnect=AsyncMock(), ensure_recorded=AsyncMock(), stream_clip_watermarked=_clip
+    )
     camera = SimpleNamespace(id=uuid4(), channel_id=1, name="Door")
     record = AsyncMock()
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
@@ -107,7 +113,7 @@ async def test_the_export_says_how_its_window_allowed_for_the_recorder_clock(mon
 
 async def test_an_adapter_without_a_clock_read_says_it_was_not_measured(monkeypatch) -> None:
     start = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
-    adapter = SimpleNamespace(disconnect=AsyncMock())
+    adapter = SimpleNamespace(disconnect=AsyncMock(), stream_clip_watermarked=_clip)
     camera = SimpleNamespace(id=uuid4(), channel_id=1, name="Door")
     record = AsyncMock()
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())

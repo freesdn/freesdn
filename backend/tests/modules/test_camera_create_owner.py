@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """A new camera or NVR belongs to the caller's organization.
 
-Found adding the first lab camera on fsdn-lab (2026-12-09): the FreeSDN admin is a
+Found adding the first lab camera on the lab (2026-12-09): the FreeSDN admin is a
 super_admin with an organization, and create_camera took the new row's owner from
 ``org_scope_or_platform``, a READ filter whose None means "every organization" for an
 unscoped super_admin. The None reached the INSERT of the NOT NULL column: HTTP 500.

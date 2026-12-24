@@ -255,7 +255,7 @@
       },
       "online": {
         "title": "Online",
-        "description": "Connected and healthy"
+        "description": "Connected now"
       },
       "offline": {
         "title": "Offline",
@@ -377,6 +377,8 @@
     "partialFailure": "Some data failed to load. Results may be incomplete.",
     "itemNameSingular": "agent",
     "status": {
+      "needsAttention": "Needs attention",
+      "needsAttentionHint": "Its clock is off or a listener is not running. Open the agent to see which.",
       "online": "Online",
       "offline": "Offline",
       "connecting": "Connecting",

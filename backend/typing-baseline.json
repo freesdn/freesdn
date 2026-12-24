@@ -2,7 +2,7 @@
   "recorded_at": "2026-11-11",
   "mypy_version": "2.4.1",
   "scope": "app; existing pyproject exclusions retained, no new exclusions added",
-  "total_errors": 761,
+  "total_errors": 760,
   "diagnostics": {
     "[\"app/adapters/onvif/adapter.py\", \"no-untyped-call\", \"Call to untyped function \\\"Transport\\\" in typed context\"]": 1,
     "[\"app/adapters/openwrt/client.py\", \"assignment\", \"Incompatible types in assignment (expression has type \\\"None\\\", variable has type \\\"str\\\")\"]": 1,
@@ -504,7 +504,6 @@
     "[\"app/modules/ai/service.py\", \"unused-ignore\", \"Unused \\\"type: ignore\\\" comment\"]": 2,
     "[\"app/modules/ai/tools/estate.py\", \"assignment\", \"Incompatible types in assignment (expression has type \\\"dict[str, Any] | None\\\", variable has type \\\"dict[str, Any]\\\")\"]": 1,
     "[\"app/modules/cameras/api.py\", \"arg-type\", \"Argument 1 to \\\"urlunsplit\\\" has incompatible type \\\"tuple[str, str | int, str, str, str]\\\"; expected \\\"Iterable[None]\\\"\"]": 1,
-    "[\"app/modules/cameras/api.py\", \"arg-type\", \"Argument 1 to \\\"write\\\" of \\\"ZipFile\\\" has incompatible type \\\"str | None\\\"; expected \\\"str | PathLike[str]\\\"\"]": 1,
     "[\"app/modules/cameras/api.py\", \"arg-type\", \"Argument \\\"accessible_site_ids\\\" to \\\"count_nvrs\\\" of \\\"NVRService\\\" has incompatible type \\\"set[UUID] | None\\\"; expected \\\"list[UUID] | None\\\"\"]": 1,
     "[\"app/modules/cameras/api.py\", \"arg-type\", \"Argument \\\"accessible_site_ids\\\" to \\\"list_nvrs\\\" of \\\"NVRService\\\" has incompatible type \\\"set[UUID] | None\\\"; expected \\\"list[UUID] | None\\\"\"]": 1,
     "[\"app/modules/cameras/api.py\", \"arg-type\", \"Argument \\\"organization_id\\\" to \\\"import_standalone_camera\\\" of \\\"NVRDiscoveryService\\\" has incompatible type \\\"UUID | None\\\"; expected \\\"UUID\\\"\"]": 1,

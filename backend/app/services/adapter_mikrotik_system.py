@@ -329,8 +329,9 @@ _APPLY: dict[tuple[str, str], str] = {
     ("mikrotik.system.tool_fetch", "create"): "fetch_url",
     # ── firmware / package / backup / neighbor lifecycle ──
     # Firmware update path. Each verb maps to a distinct RouterOS
-    # action. ``firmware.install`` is dual-gated (catastrophic role +
-    # controller:write) at the endpoint layer.
+    # action. ``firmware.download`` and ``firmware.install`` ask for
+    # ``firmware:upgrade`` at the endpoint layer, and the install for the
+    # catastrophic role and controller:write as well.
     ("mikrotik.system.firmware.check", "create"): "check_for_updates",
     ("mikrotik.system.firmware.channel", "update"): "set_update_channel",
     ("mikrotik.system.firmware.download", "create"): "download_update",

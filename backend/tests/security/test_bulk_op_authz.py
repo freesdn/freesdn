@@ -4,7 +4,7 @@
 
 Validates that:
   - Each bulk-op type has its own permission scope
-  - Firmware upgrade is restricted to admin-level roles
+  - Firmware upgrade is restricted to organization administrators and above
   - Operators can reboot (triage) but not push config or upgrade firmware
   - Viewers/guests have no bulk-op write permissions
 """
@@ -36,7 +36,7 @@ def _role_has_permission(role: str, permission: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# firmware:upgrade — admin only (super_admin + admin)
+# firmware:upgrade: organization administrators and above (E660)
 # ---------------------------------------------------------------------------
 
 def test_admin_has_firmware_upgrade() -> None:
@@ -47,9 +47,8 @@ def test_super_admin_has_firmware_upgrade() -> None:
     assert _role_has_permission("super_admin", "firmware:upgrade")
 
 
-def test_org_admin_cannot_firmware_upgrade() -> None:
-    """org_admin is too risky to hold firmware:upgrade (can brick fleet)."""
-    assert not _role_has_permission("org_admin", "firmware:upgrade")
+def test_org_admin_has_firmware_upgrade() -> None:
+    assert _role_has_permission("org_admin", "firmware:upgrade")
 
 
 def test_site_admin_cannot_firmware_upgrade() -> None:

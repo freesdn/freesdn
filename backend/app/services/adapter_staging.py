@@ -1379,7 +1379,7 @@ class AdapterStagingService:
 
         On the event loop an expired cache is answered with the value this
         process last read while a background refresh runs, so a process that sat
-        idle answers once with a value of any age: on fsdn-lab (2026-12-09) an
+        idle answers once with a value of any age: on the lab (2026-12-09) an
         apply was refused as read-only a minute after the switch was turned off,
         and the same window lets a write through just after it is turned on. The
         switch is read again first, Postgres included (``refresh_adapter_read_only``),

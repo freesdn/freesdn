@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, get_current_active_user, require_permissions
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import JudgedText, reply_text
 from app.db import get_session
 from app.modules.gateway.schemas import (
     CanonicalVLANCreate,
@@ -40,6 +40,8 @@ from app.modules.gateway.services.canonical_service import (
     VLANNotFoundError,
     VLANRangeError,
 )
+from app.modules.gateway.services.distribution_service import DistributionService
+from app.services.adapter_preflight_common import confirmation_required
 
 router = APIRouter(tags=["Gateway Canonical Resources"])
 
@@ -162,12 +164,31 @@ async def delete_vlan(
     vlan_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("gateway.manage_vlans"))],
     svc: Annotated[CanonicalService, Depends(_svc)],
+    confirmed: Annotated[
+        bool,
+        Query(
+            description="The answer to the 409 of type confirmation_required: the VLAN was "
+            "distributed, and is deleted in FreeSDN alone."
+        ),
+    ] = False,
 ):
-    """Delete a canonical VLAN and cascade remove related resources."""
+    """Delete a canonical VLAN in FreeSDN. It is removed from no device: that is what the
+    rollback of its distribution does."""
     org_id = _org_id(current_user)
     try:
         existing = await svc.get_vlan(vlan_id, org_id=org_id)
         _assert_can_access_site(current_user, existing.site_id)
+        if not confirmed and (names := await DistributionService(svc.db).distributed_to(existing)):
+            # It was deleted without a word, and stayed on them (E1241).
+            raise confirmation_required(
+                JudgedText(
+                    f"This VLAN was distributed to {reply_text(', '.join(names))}, and deleting "
+                    "it here removes nothing there. To remove it there too, roll back its "
+                    "distribution first. Nothing was deleted; send it again with "
+                    "confirmed=true to delete it in FreeSDN alone"
+                ),
+                confirm_with="confirmed",
+            )
         await svc.delete_vlan(vlan_id, org_id=org_id)
     except VLANNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "VLAN not found")

@@ -4,7 +4,7 @@
 
 A VLAN's delete is soft, but the tag was unique over every row, so it could never be
 made again: the VLAN form and a template checked only live VLANs, then the insert hit
-the constraint and answered 500 (fsdn-lab, 2026-12-09). Runs the real Alembic CLI
+the constraint and answered 500 (lab, 2026-12-09). Runs the real Alembic CLI
 from 043 with real rows.
 """
 

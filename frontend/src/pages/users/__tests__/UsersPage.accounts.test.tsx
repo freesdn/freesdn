@@ -82,6 +82,26 @@ describe('edit user', () => {
     await waitFor(() => expect(writes).toEqual([{ method: 'patch', path: '/users/ana', body: { full_name: 'Ana Ruiz Soto' } }]));
   });
 
+  it('takes an address and a name that the account has already, and holds only new ones to the rules', async () => {
+    USERS.push(account('jo', 'Jo Lane', { email: 'jo@corp' }));
+    const user = userEvent.setup();
+    renderWithProviders(<UsersPage />);
+    const dialog = await editFormOf(user, 'jo');
+    const save = () => user.click(within(dialog).getByRole('button', { name: /^Save/ }));
+    await replaceText(user, within(dialog).getByLabelText('Full name'), 'Jo Lane-Diaz');
+    await replaceText(user, within(dialog).getByLabelText('Email'), 'jo@other');
+    await replaceText(user, within(dialog).getByLabelText('Username'), 'al');
+    await save();
+    await waitFor(() => expect(within(dialog).getByLabelText('Email')).toHaveAttribute('aria-invalid', 'true'));
+    expect(within(dialog).getByLabelText('Username')).toHaveAttribute('aria-invalid', 'true');
+    expect(writes).toEqual([]);
+
+    await replaceText(user, within(dialog).getByLabelText('Email'), 'jo@corp');
+    await replaceText(user, within(dialog).getByLabelText('Username'), 'jo');
+    await save();
+    await waitFor(() => expect(writes).toEqual([{ method: 'patch', path: '/users/jo', body: { full_name: 'Jo Lane-Diaz' } }]));
+  });
+
   it('sends nothing when nothing changed', async () => {
     const user = userEvent.setup();
     renderWithProviders(<UsersPage />);

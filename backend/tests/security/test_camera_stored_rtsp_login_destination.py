@@ -86,9 +86,9 @@ async def _open_both(camera: SimpleNamespace) -> None:
     service = SimpleNamespace(get_camera=AsyncMock(return_value=camera))
     user = await _admin()
     await api.start_hls_stream(
-        camera.id, api.HLSSessionStartRequest(quality="source"), user, service, MagicMock()
+        camera.id, api.HLSSessionStartRequest(quality="source"), user, service, AsyncMock()
     )
-    await api.get_codec_info(camera.id, user, service, MagicMock())
+    await api.get_codec_info(camera.id, user, service, AsyncMock())
 
 
 OTHER = "10.20.30.66"  # what another host's name resolves to (12-17: it is pinned too)

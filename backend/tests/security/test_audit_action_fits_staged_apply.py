@@ -4,7 +4,7 @@
 
 A staged apply is audited as ``apply:<feature>:<operation>``. The column held 50
 characters while a feature may hold 128, so Postgres refused the row of every apply
-with a feature over 37 characters, and the apply went through unaudited: on fsdn-lab
+with a feature over 37 characters, and the apply went through unaudited: on the lab
 (2026-12-09) not one VLAN distribution step had an audit row (77 device writes).
 """
 

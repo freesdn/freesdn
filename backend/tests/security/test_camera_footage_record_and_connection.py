@@ -7,6 +7,8 @@ record's lock on the audit chain was held until the last byte was out: every oth
 action waited, and after some minutes the record was lost with its transaction.
 E1202: one that could not be recorded was handed out, or deleted, all the same.
 E1203: a live picture kept its request's database connection for as long as it was open.
+E1218: so did one picture, for as long as its camera took to answer, or not to.
+E1219: opening a live picture asked for a second connection while it had the first.
 
 Real PostgreSQL; the recorder and go2rtc are replaced, nothing is contacted.
 """
@@ -34,10 +36,16 @@ from app.core.crypto import encrypt_credential
 from app.core.dependencies import CurrentUser
 from app.models.core import Site
 from app.models.security_audit import AuditLogRecord
+from app.modules.ai.governance import governance
 from app.modules.cameras import api
 from app.modules.cameras.models import Camera, EvidenceArchive
 from app.modules.cameras.schemas import VideoExportRequest
-from app.modules.cameras.service import CameraService
+from app.modules.cameras.service import (
+    CameraService,
+    RecordingService,
+    StreamService,
+    TranscodeService,
+)
 from app.services.audit import AuditService
 from tests.account_helpers import account, organization
 
@@ -163,16 +171,52 @@ async def test_a_deleted_hold_is_recorded_and_gone(held: Any) -> None:
     assert await _recorded(held) == ["evidence_delete"]
 
 
+async def test_a_hold_whose_file_cannot_be_removed_is_kept(
+    held: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1216. Fails on the old route: "deleted", with the footage still in the evidence
+    folder and no hold left that shows it or can delete it."""
+    monkeypatch.setattr("os.remove", MagicMock(side_effect=OSError(30, "Read-only file system")))
+
+    with pytest.raises(HTTPException) as refused:
+        await ASKED["evidence_delete"](held)
+
+    assert refused.value.status_code == 503
+    assert "Read-only file system" in refused.value.detail
+    assert "the hold was kept" in refused.value.detail
+    await held.db.rollback()  # as the request ends
+    assert await held.db.scalar(select(EvidenceArchive.status)) == "ready"
+    rows = await held.db.scalars(
+        select(AuditLogRecord.status)
+        .where(AuditLogRecord.actor_id == str(held.user.id))
+        .order_by(AuditLogRecord.timestamp)
+    )
+    assert list(rows) == ["success", "failure"]
+
+    monkeypatch.undo()
+    assert (await ASKED["evidence_delete"](held))["status"] == "ok"
+    assert not held.clip.exists()
+
+
+async def test_a_hold_whose_file_is_gone_can_be_deleted(held: Any) -> None:
+    held.clip.unlink()
+
+    assert (await ASKED["evidence_delete"](held))["status"] == "ok"
+    assert await held.db.scalar(select(EvidenceArchive.id)) is None
+
+
 @pytest.fixture
 def live(held: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The camera's live feeds: the viewer is asked for again at every chunk, in a session
     of its own, and ``held.open`` notes at each whether the request's is still in use."""
     held.open = []
     held.asked_again = 0
+    held.beside = []  # whether the request's connection is in use as another is asked for
 
     @contextlib.asynccontextmanager
     async def own_session() -> AsyncIterator[AsyncSession]:
         held.asked_again += 1
+        held.beside.append(held.db.in_transaction())
         async with AsyncSession(
             bind=held.db.bind, join_transaction_mode="create_savepoint"
         ) as session:
@@ -237,10 +281,8 @@ async def test_an_open_picture_holds_no_database_connection(live: Any, route: An
     assert live.asked_again >= 2, "the viewer is still asked for while the picture is open"
 
 
-async def test_an_open_mse_relay_holds_no_database_connection(
-    live: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """E1203. Fails on the old relay, which is open for as long as the browser's socket."""
+async def _relay(live: Any, monkeypatch: pytest.MonkeyPatch, role: str) -> Any:
+    """A browser's socket, through which the live picture went until its feed ended."""
 
     class Upstream:
         async def recv(self) -> bytes:
@@ -262,7 +304,7 @@ async def test_an_open_mse_relay_holds_no_database_connection(
     claims = {
         "user_id": str(live.user.id),
         "organization_id": str(live.user.organization_id),
-        "role": "org_admin",
+        "role": role,
         "token_version": live.user.token_claims["tv"],
         "access_jti": None,
     }
@@ -273,7 +315,102 @@ async def test_an_open_mse_relay_holds_no_database_connection(
         setattr(socket, name, AsyncMock())
 
     await api.live_mse_ws(socket, live.camera.id, live.db, token=None, quality="main")
+    return socket
+
+
+async def test_an_open_mse_relay_holds_no_database_connection(
+    live: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1203. Fails on the old relay, which is open for as long as the browser's socket."""
+    socket = await _relay(live, monkeypatch, "org_admin")
 
     socket.accept.assert_awaited_once()
     assert socket.send_bytes.await_count == 2
     assert live.open == [False, False, False]
+
+
+@pytest.mark.parametrize(("role", "asked"), [("org_admin", 1), ("operator", 2)])
+async def test_opening_a_live_picture_takes_one_connection_at_a_time(
+    live: Any, monkeypatch: pytest.MonkeyPatch, role: str, asked: int
+) -> None:
+    """E1219. Fails on the old relay: the viewer's sign-in, and an operator's sites, were
+    asked for on a second connection while the request had its own. As many pictures at once
+    as there are connections each waited for one more, and after 30 s all were refused."""
+    socket = await _relay(live, monkeypatch, role)
+
+    socket.accept.assert_awaited_once()
+    assert live.beside == [False] * asked
+
+
+def _asked(held: Any, answer: Any) -> Any:
+    """A camera's answer, which notes whether the request still has a connection then."""
+
+    async def asked(*_args: Any, **_kwargs: Any) -> Any:
+        held.open.append(held.db.in_transaction())
+        return answer
+
+    return asked
+
+
+async def _snapshot(held: Any) -> Any:
+    request = SimpleNamespace(cookies={}, headers={})
+    return await api.get_snapshot(held.camera.id, request, StreamService(held.db), held.db, None)
+
+
+async def _playback_frame(held: Any) -> Any:
+    request = SimpleNamespace(cookies={}, headers={})
+    service = RecordingService(held.db)
+    return await api.get_playback_frame(held.camera.id, request, service, held.db, START, None)
+
+
+async def _hls(held: Any) -> Any:
+    body = api.HLSSessionStartRequest(quality="source")
+    return await api.start_hls_stream(
+        held.camera.id, body, held.user, CameraService(held.db), held.db
+    )
+
+
+async def _codec(held: Any) -> Any:
+    return await api.get_codec_info(held.camera.id, held.user, CameraService(held.db), held.db)
+
+
+async def _scene(held: Any) -> Any:
+    return await api.analyze_scene(held.camera.id, held.user, CameraService(held.db), held.db)
+
+
+@pytest.mark.parametrize("ask", [_snapshot, _playback_frame, _hls, _codec, _scene])
+async def test_a_camera_is_waited_for_without_a_database_connection(
+    held: Any, monkeypatch: pytest.MonkeyPatch, ask: Callable[[Any], Awaitable[Any]]
+) -> None:
+    """E1218. Fails on the old routes: each kept its connection while the camera, the
+    recorder or the model answered, so 20 tiles of cameras that did not answer took every
+    connection of a small installation, and no page loaded."""
+    held.open = []
+    adapter = SimpleNamespace(
+        connect=_asked(held, True),
+        get_snapshot=_asked(held, b"jpeg"),
+        get_playback_frame=_asked(held, b"jpeg"),
+        disconnect=AsyncMock(),
+    )
+    monkeypatch.setattr(StreamService, "_create_camera_adapter", lambda *_a, **_kw: adapter)
+    monkeypatch.setattr(api, "_authenticate_media_request", AsyncMock(return_value=held.user))
+    monkeypatch.setattr(api, "_ensure_go2rtc_stream", _asked(held, None))
+    monkeypatch.setattr(TranscodeService, "detect_codec", _asked(held, {"codec": "h264"}))
+    monkeypatch.setattr(api, "_LIVE_CODEC_CACHE", {})
+    started = {"session_id": "s", "playlist_url": "/p", "codec": "h264"}
+    monkeypatch.setattr(api, "_shared_hls_request", _asked(held, started))
+    monkeypatch.setenv("LLM_GLOBALLY_ENABLED", "true")
+    monkeypatch.setenv("AI_VISION_URL", "http://192.0.2.80/v1")
+    monkeypatch.setattr(governance, "get_org_policy", AsyncMock(return_value="cloud_approved"))
+    monkeypatch.setattr(governance, "check_org_policy", lambda _policy: None)
+    labels = httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": "yard, night"}}]},
+        request=httpx.Request("POST", "http://192.0.2.80/v1"),
+    )
+    monkeypatch.setattr("app.core.security_utils.safe_http_request", _asked(held, labels))
+
+    assert await ask(held) is not None
+
+    assert len(held.open) >= 2
+    assert not any(held.open)

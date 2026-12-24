@@ -63,7 +63,7 @@ class SiteGroupResponse(BaseModel):
 _MAX_MATCH_RULES_BYTES = 64 * 1024
 
 #: The rules are kept and shown, never evaluated: nothing reads them, and a bulk
-#: operation aimed at a group reaches its explicit members only (fsdn-lab,
+#: operation aimed at a group reaches its explicit members only (lab,
 #: 2026-12-10). Say so where the API describes them.
 _MATCH_RULES_STORED_ONLY = (
     "Stored only, not evaluated: a device is in the group when it is added to it "

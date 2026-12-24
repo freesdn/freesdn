@@ -59,7 +59,7 @@ POLICY_DST = "192.0.2.80/32"
 LAN = "10.251.4.0/24"  # the lab CHR's ether2, nothing behind it
 NOTE = "fsdn-cassette"
 GUARD = "fsdn-cassette-guard"  # every policy the guard scenario makes
-LAB_NET = "10.250.0.0/16"  # the lab: FreeSDN on fsdn-lab and the recorder on fsdn-build
+LAB_NET = "10.250.0.0/16"  # the lab: FreeSDN on the lab and the recorder on the build host
 TEST_NET = "192.0.2.0/24"  # TEST-NET-1: nothing there
 WAN = "ether1"  # FreeSDN reaches the lab CHR through this port
 

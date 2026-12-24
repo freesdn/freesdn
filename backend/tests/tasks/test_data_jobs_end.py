@@ -22,7 +22,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from app.api.v1.endpoints import data
 from app.core.dependencies import CurrentUser
@@ -126,7 +126,7 @@ async def test_a_job_the_queue_did_not_take_fails_at_once(
         raise ConnectionError("broker")
 
     model = ExportJob if kind == "export" else ImportJob
-    monkeypatch.setattr(getattr(tasks, f"run_{kind}_job"), "delay", _no_broker)
+    monkeypatch.setattr(getattr(tasks, f"run_{kind}_job"), "apply_async", _no_broker)
 
     with pytest.raises(HTTPException) as failed:
         if kind == "export":
@@ -172,7 +172,7 @@ async def test_a_job_that_a_worker_has_already_is_not_failed(
         )
         return await real(session, job, nothing)
 
-    monkeypatch.setattr(getattr(tasks, f"run_{kind}_job"), "delay", _answer_lost)
+    monkeypatch.setattr(getattr(tasks, f"run_{kind}_job"), "apply_async", _answer_lost)
     monkeypatch.setattr(data, "_close_unqueued", _after_the_worker)
 
     # What became of the job is looked at first, whatever the answer was.
@@ -192,6 +192,47 @@ async def test_a_job_that_a_worker_has_already_is_not_failed(
     row = await _row(w, model, job_id)
     assert (row.status, row.error_message, row.completed_at) == (JobStatus.IN_PROGRESS, None, None)
     assert (answer.id, answer.status) == (job_id, JobStatus.IN_PROGRESS)
+
+
+@pytest.mark.parametrize("kind", ["export", "import"])
+async def test_the_answer_does_not_wait_for_a_worker_that_was_faster(
+    w: Any, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1194: a worker holds the row of its job until the job ends. The id of the task was
+    written to that row after the queue had the job, so the answer to a large import came
+    when the import was over. Now the row holds the id first and is left alone after."""
+    model = ExportJob if kind == "export" else ImportJob
+    queued: list[Any] = []
+    written: list[str] = []
+
+    def _taken_at_once(args: Any = None, kwargs: Any = None, **options: Any) -> Any:
+        queued.append(options.get("task_id"))
+        return SimpleNamespace(id="given by the queue")
+
+    def _statement(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if queued and statement.startswith("UPDATE") and model.__tablename__ in statement:
+            written.append(statement)
+
+    monkeypatch.setattr(getattr(tasks, f"run_{kind}_job"), "apply_async", _taken_at_once)
+    connection = (await w.db.connection()).sync_connection
+    event.listen(connection, "before_cursor_execute", _statement)
+    try:
+        if kind == "export":
+            answer = await data.create_export(ExportRequest(), session=w.db, user=w.user)
+        else:
+            answer = await data.create_import(
+                UploadFile(filename="x.json", file=io.BytesIO(b"{}")),
+                source_format="freesdn",
+                conflict_resolution="skip",
+                session=w.db,
+                user=w.user,
+            )
+    finally:
+        event.remove(connection, "before_cursor_execute", _statement)
+
+    assert written == []
+    stored = await w.db.scalar(select(model.celery_task_id).where(model.id == answer.id))
+    assert queued == [stored] and answer.celery_task_id == stored
 
 
 @pytest.mark.parametrize("model", [ExportJob, ImportJob])

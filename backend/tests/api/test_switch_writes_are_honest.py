@@ -2935,6 +2935,109 @@ async def test_an_imported_profiles_ports_are_those_its_controller_names(
     assert await _using(db_session, world) == {"desk": 1, "All": 2}
 
 
+async def test_a_profile_applied_before_the_upgrade_is_not_shown_as_unused(
+    db_session: Any, world: Any
+) -> None:
+    """E1258: until 27.01.0-beta.4 only the number was stored, not the ports, so after the
+    upgrade each profile had 0 ports. The number stands in until it is applied again."""
+    desk = await _profile(db_session, world, native_vlan=10)
+    desk.ports_using = 4
+    await db_session.commit()
+    assert await _using(db_session, world) == {"desk": 4}
+
+    await _apply(db_session, world, desk, world.ports[0])
+    assert await _using(db_session, world) == {"desk": 1}
+    await _patch(db_session, world, 1, vlan_config={"native_vlan": 20})
+    assert await _using(db_session, world) == {"desk": 0}
+
+
+class _ReadPorts(_Switch):
+    """A switch whose three ports a sync reads as ``now`` has them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now: dict[int, dict[str, Any]] = {
+            n: {"port_number": n, "profile_id": "prof-1"} for n in (1, 2, 3)
+        }
+
+    async def get_ports(self, _mac: str) -> list[dict[str, Any]]:
+        return list(self.now.values())
+
+
+async def _sync_ports(db_session: Any, w: Any) -> dict[str, int]:
+    await controller_sync._sync_switch_ports(
+        db_session, w.adapter, w.ctrl, {SWITCH_MAC: w.device}
+    )
+    await db_session.commit()
+    return await _using(db_session, w)
+
+
+@pytest.mark.parametrize(
+    ("tagged", "read"),
+    [([], {"tagged_mode": "list"}), ([10], {"tagged_mode": "none"}), (None, {})],
+    ids=["none, as an empty list", "the native one alone", "not in the profile"],
+)
+async def test_a_sync_keeps_the_mark_of_what_was_written(
+    db_session: Any, world: Any, tagged: list[int] | None, read: dict[str, Any]
+) -> None:
+    """E1258: the controller has another way to say what FreeSDN wrote to the port."""
+    world.adapter = _ReadPorts()
+    await _sync_ports(db_session, world)
+    desk = await _profile(db_session, world, native_vlan=10, tagged_vlans=tagged)
+    await _apply(db_session, world, desk, world.ports[0])
+
+    world.adapter.now[1] |= {"native_network_id": "net-ten", "tagged_network_ids": [], **read}
+
+    assert await _sync_ports(db_session, world) == {"desk": 1}
+
+
+_UNREAD = {"native_network_id": None, "tagged_mode": None, "stp_enabled": None}
+
+
+@pytest.mark.parametrize(
+    ("there", "still"),
+    [
+        ({}, 2),
+        ({"name": "printer", "status": "down", "poe_enabled": True}, 2),
+        ({**_UNREAD, "tagged_network_ids": []}, 2),
+        ({"native_network_id": "net-twenty"}, 1),
+        ({"tagged_network_ids": ["net-twenty", "net-ten"]}, 2),  # the native one says nothing
+        ({"tagged_network_ids": ["net-twenty", "net-thirty"]}, 1),
+        ({"tagged_mode": "all", "tagged_network_ids": []}, 1),
+        ({"stp_enabled": False}, 1),
+        ({"profile_id": "prof-2"}, 1),
+    ],
+    ids=[
+        "nothing",
+        "other settings",
+        "not read",
+        "native",
+        "native in the list",
+        "tagged",
+        "all",
+        "stp",
+        "profile",
+    ],
+)
+async def test_a_port_changed_on_the_controller_has_the_profile_no_more(
+    db_session: Any, world: Any, there: dict[str, Any], still: int
+) -> None:
+    """E1258: a sync kept the mark of the profile on a port that somebody had given other
+    VLANs, or another profile, on the controller since."""
+    world.adapter = _ReadPorts()
+    await _sync_ports(db_session, world)
+    desk = await _profile(db_session, world, native_vlan=10, tagged_vlans=[20], stp_enabled=True)
+    await _apply(db_session, world, desk, *world.ports[:2])
+    for n in (1, 2):
+        world.adapter.now[n] |= {**_TEN_AND_TWENTY, "tagged_mode": "list", "stp_enabled": True}
+    assert await _sync_ports(db_session, world) == {"desk": 2}
+
+    world.adapter.now[1] |= there
+
+    assert await _sync_ports(db_session, world) == {"desk": still}
+    assert await _sync_ports(db_session, world) == {"desk": still}
+
+
 async def test_the_clients_of_a_switch_are_those_online(db_session: Any, world: Any) -> None:
     """E1183: every client the switch ever had was counted as connected. The controller's
     own number stands in only for a switch without a client record."""

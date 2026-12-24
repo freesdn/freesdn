@@ -648,6 +648,8 @@ class PluginLoader:
         5. Load plugin class, call plugin.on_install(db), or on_upgrade for an upgrade
         6. Register in DB
         """
+        from sqlalchemy import select
+
         from app.models.plugins import InstalledPlugin
 
         raw = await _read_plugin_source(source)
@@ -720,6 +722,25 @@ class PluginLoader:
                     "Plugin declares python_dependencies but runtime dependency "
                     "installs are disabled by policy"
                 )
+            if upgrade_from is None:
+                # The status alone: the row itself would stay in this session as it is now,
+                # and be what the check under the lock below sees after the wait for it.
+                there = await db.scalar(
+                    select(InstalledPlugin.status).where(InstalledPlugin.plugin_id == manifest.id)
+                )
+                if there in ("disabled", "error"):
+                    # Its tables are those of the version before. Installed over it, the new
+                    # files got neither on_install nor on_upgrade, so its database changes
+                    # never ran (E1247). As an update, one whose step fails is undone too.
+                    return await self.upgrade_plugin(
+                        manifest.id,
+                        raw,
+                        db,
+                        installed_by_id,
+                        expected_version=expected_version,
+                        before_mutation=before_mutation,
+                        source_url=source_url,
+                    )
             plugin_dest = PLUGIN_DIR / manifest.id
 
             # NOTE: serialise lifecycle operations from this point

@@ -983,7 +983,7 @@ async def test_notification_provider(
     service = NotificationService(db=session)
     # Load the organization's providers first, as /send does. A service built
     # without them answered "No provider configured" for every channel, so this
-    # test failed for every configured provider (fsdn-lab, 2026-12-11).
+    # test failed for every configured provider (lab, 2026-12-11).
     await service.load_providers_from_db(organization_id=_delivery_org(current_user))
     result = await service.test_provider(
         channel=test_data.channel,

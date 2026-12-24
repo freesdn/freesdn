@@ -26,7 +26,7 @@ from app.core.dependencies import (
 from app.core.security_utils import escape_like
 from app.core.tenancy import tenant_filter
 from app.db import get_session
-from app.models import Controller, Organization, Site, User, UserRole
+from app.models import Controller, Organization, Site, User
 from app.models.devices import STATE_NOT_KNOWN, Device
 from app.schemas import (
     PaginatedResponse,
@@ -71,7 +71,8 @@ async def _check_site_access(
     site: Site | None,
     require_admin: bool = False,
 ) -> Site:
-    """Validate existence + org membership + optional admin role."""
+    """Validate existence + org membership + optional admin grant. What the role may do
+    is the route's own permission (``site:update``, ``site:delete``; E661)."""
     if site is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Site not found")
 
@@ -85,9 +86,10 @@ async def _check_site_access(
     # A site-limited user — any non-admin holding >=1 UserSiteAccess grant — may
     # only act on the sites they're granted. Previously this guard never
     # consulted the grants, so a site_admin scoped to Site A could still
-    # update/delete Site B in the same org. org_admin/super_admin are never
-    # site-limited; a user with zero grants keeps role-based access (compat).
-    if current_user.role != UserRole.ORG_ADMIN:
+    # update/delete Site B in the same org. Every kind of administrator of the
+    # organization is never site-limited, as everywhere (``is_site_limited``); a user
+    # with no site assigned reaches all of them.
+    if not getattr(current_user, "is_org_admin", False):
         from app.models.core import UserSiteAccess
 
         grants = (
@@ -108,18 +110,6 @@ async def _check_site_access(
         from app.core.site_access import assert_can_access_site
 
         assert_can_access_site(current_user, site.id, need="admin")
-
-    if require_admin and (
-        getattr(current_user, "is_scoped", False)
-        or current_user.role
-        not in (
-            UserRole.ORG_ADMIN,
-            UserRole.SITE_ADMIN,
-        )
-    ):
-        # Scope ceiling: a scoped API key cannot satisfy the admin role requirement
-        # via its owner's role (scope-ceiling class).
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
 
     return site
 
@@ -423,10 +413,11 @@ async def update_site(
     site_id: UUID,
     site_data: SiteUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[User, Depends(require_permissions("site:update"))],
     request: Request = None,  # type: ignore[assignment]
 ) -> Any:
-    """Partial update a site (admin required)."""
+    """Partial update a site (``site:update``, and an admin grant where the account is
+    limited to sites)."""
 
     site = (
         await session.execute(select(Site).where(Site.id == site_id, Site.deleted_at.is_(None)))
@@ -477,10 +468,10 @@ async def update_site(
 async def delete_site(
     site_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[User, Depends(require_permissions("site:delete"))],
     request: Request = None,  # type: ignore[assignment]
 ) -> None:
-    """Soft-delete a site (admin required).
+    """Soft-delete a site (``site:delete``, which a site administrator does not hold).
 
     Refused while something still belongs to it. Controllers and devices stayed behind,
     still polled with their logins and on no page (E488). Deleting them along would take

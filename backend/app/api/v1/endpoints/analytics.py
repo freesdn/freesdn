@@ -345,7 +345,7 @@ async def get_sites_comparison(
     # Tracked means comparable: both versions known (a library image for the
     # model). A device with no known latest version read "up to date", so every
     # lab site was 100% compliant with nothing compared; deleted devices kept
-    # their rows and counted too (fsdn-lab, 2026-12-10).
+    # their rows and counted too (lab, 2026-12-10).
     fw_known = and_(
         DeviceFirmwareStatus.latest_version.isnot(None),
         DeviceFirmwareStatus.current_version.isnot(None),
@@ -793,7 +793,7 @@ async def get_network_overview(
     ).where(
         Device.site_id == site_id,
         # Deleted devices counted: Main Site read 11 devices, 2 offline, where
-        # it has 7 (fsdn-lab, 2026-12-10). Their clients counted too.
+        # it has 7 (lab, 2026-12-10). Their clients counted too.
         Device.deleted_at.is_(None),
     )
     device_row = (await session.execute(device_q)).one()

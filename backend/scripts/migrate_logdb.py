@@ -140,7 +140,7 @@ def update_timescaledb(engine) -> None:
     After the update every other session that loaded the old library fails its next
     statement (FATAL: "timescaledb" already loaded with a different version), PgBouncer's
     pooled server sessions too, which this script itself goes through on the max tier
-    (measured on fsdn-build 2026-12-21: the migration failed on one). So the update's
+    (measured on the build host 2026-12-21: the migration failed on one). So the update's
     session ends the database's other client sessions at once, while they are idle;
     the pooler and the app reconnect on the new version.
     """

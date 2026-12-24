@@ -9,7 +9,7 @@ no limit) and there was no firewall log. RouterOS lists its in-memory log oldest
 firewall rules with logging on write to it under the ``firewall`` topic.
 
 The cassette test replays a recording from the lab CHR with a throwaway logging rule
-(``~/lab-proof/chr_log_rule.py up|down`` on fsdn-build); record with
+(``~/lab-proof/chr_log_rule.py up|down`` on the build host); record with
 ``TESTFILE=tests/adapters/test_mikrotik_logs.py ~/rec_mk.sh <test name>``.
 """
 

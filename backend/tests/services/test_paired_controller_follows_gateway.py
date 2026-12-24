@@ -4,7 +4,7 @@
 
 The first staged change on a firewall gateway pairs it with a ``core.controllers`` row
 under the gateway's id, and the gateway services, the device sync and the tunnel push
-read that row from then on. Found building a site-to-site tunnel on fsdn-lab
+read that row from then on. Found building a site-to-site tunnel on the lab
 (2026-12-09): the lab CHR's gateway was moved to a new site, its paired row stayed at
 the old one, so the device synced from it did too and the tunnel refused it for the
 new site; the row held the CHR's password in plain text; and the device FreeSDN keeps
@@ -340,7 +340,7 @@ async def test_the_create_route_answers_with_the_tunnel_its_push_changed(
 ) -> None:
     """The push sets the tunnel's status after its insert, and the database sets
     updated_at on an update: the route answered 500 for every tunnel created with a
-    gateway (fsdn-lab, 2026-12-09), though the tunnel was stored."""
+    gateway (lab, 2026-12-09), though the tunnel was stored."""
     from app.api.v1.endpoints import vpn_orchestration as api
     from app.models.vpn import VPNTunnelTemplate
     from app.services.vpn_orchestration import VPNOrchestrationService
@@ -390,7 +390,7 @@ async def test_a_wireguard_tunnel_without_keys_waits_for_them(
 ) -> None:
     """Create, generate-keys, enable is the only order there is, and every gateway
     refuses a WireGuard side without keys: create pushed anyway and every new
-    WireGuard tunnel was "error" (fsdn-lab, 2026-12-09). It stays pending with the
+    WireGuard tunnel was "error" (lab, 2026-12-09). It stays pending with the
     next step and nothing is sent; enable before the keys does the same."""
     from app.models.vpn import VPNTunnelTemplate
     from app.services.vpn_orchestration import AWAITS_KEYS, VPNOrchestrationService

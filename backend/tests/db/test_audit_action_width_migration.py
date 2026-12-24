@@ -4,7 +4,7 @@
 
 At 50 characters Postgres refused the audit row of every VLAN distribution step
 (``apply:direct.gateway.distribution.create_vlan_interface:create`` is 62), and the
-apply went through unaudited (fsdn-lab, 2026-12-09). Runs the real Alembic CLI from
+apply went through unaudited (lab, 2026-12-09). Runs the real Alembic CLI from
 042; the downgrade leaves the column wide rather than cut signed rows.
 """
 

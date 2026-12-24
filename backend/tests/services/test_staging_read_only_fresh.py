@@ -4,7 +4,7 @@
 
 On the event loop ``is_adapter_read_only`` answers an expired cache with the value
 the process last read while a background refresh runs, so an API process that sat
-idle answered once with a value of any age. On fsdn-lab (2026-12-09) an apply was
+idle answered once with a value of any age. On the lab (2026-12-09) an apply was
 refused as read-only a minute after the Settings switch was turned off; the same
 window let a write through right after the switch was turned on. The staging gates
 (``apply_change``, ``apply_now``, ``apply_group_now``) and the edge agent's device

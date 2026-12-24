@@ -1095,7 +1095,8 @@ def test_redacted_dc_masks_all_config_blobs():
     assert out.desired_config["radius_secret"] == "***"
     assert out.pushed_config["preSharedKey"] == "***"
     assert out.running_config["snmp_community"] == "***"
-    assert out.device_overrides["password"] == "***"
+    # The mark a save of the overrides turns back into the stored value (E1249).
+    assert out.device_overrides["password"] == "***REDACTED***"
     assert out.drift_details["changed"]["wpa_psk"] == "***"
 
 

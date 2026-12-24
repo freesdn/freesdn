@@ -34,6 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.validation import validate_id
+from app.api.v1.endpoints.staging_guards import assert_may_stage_firmware
 from app.core.dependencies import (
     CurrentUser,
     require_min_role,
@@ -158,6 +159,7 @@ async def stage_opnsense_system_change(
             400,
             detail=("OPNsense system endpoint only accepts opnsense.system.* features"),
         )
+    assert_may_stage_firmware(user, feature)
     # Backup delete / restore target a backup by filename — validate it
     # before staging so a path-traversal payload never lands in the
     # staging table where it would only be checked at apply-time.

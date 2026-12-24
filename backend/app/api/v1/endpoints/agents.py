@@ -178,6 +178,7 @@ def _agent_to_response(agent: Any) -> AgentResponse:
 
 def _agent_to_summary(agent: Any) -> AgentSummary:
     """Convert DB model to summary schema."""
+    said = agent.capabilities if isinstance(agent.capabilities, dict) else {}
     return AgentSummary(
         id=agent.id,
         name=agent.name,
@@ -189,6 +190,7 @@ def _agent_to_summary(agent: Any) -> AgentSummary:
         site_name=agent.site.name if agent.site else None,
         is_approved=agent.is_approved,
         is_enabled=agent.is_enabled,
+        needs_attention=bool(said.get("listeners_down") or said.get("clock_offset_seconds")),
     )
 
 

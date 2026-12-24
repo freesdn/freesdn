@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { useSameDevice } from './useSameDevice';
+import { ProbeResult, type Probe } from './ProbeResult';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -59,6 +60,8 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
   const queryClient = useQueryClient();
   const [showAdopted, setShowAdopted] = useState(false);
   const [filter, setFilter] = useState('');
+  // The last probe sent from here; its answer is shown over the list.
+  const [probe, setProbe] = useState<Probe | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const read = useQuery({
@@ -75,21 +78,13 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
       if (!host.discovered_by_agent_id) {
         throw new Error(t('AgentDiscoveriesTab.errors.noAgentForProbe'));
       }
-      const resp = await agentsApi.fingerprintHost(
-        host.discovered_by_agent_id,
-        host.ip_address,
-      );
-      return { host, data: resp.data };
+      const agentId = host.discovered_by_agent_id;
+      const resp = await agentsApi.fingerprintHost(agentId, host.ip_address);
+      // The demo sends nothing, and says so instead of naming a task.
+      if (!resp.data.task_id) throw new Error(resp.data.message);
+      return { agentId, taskId: resp.data.task_id, ip: host.ip_address, sentAt: Date.now() };
     },
-    onSuccess: ({ host, data }) => {
-      toast({
-        title: t('AgentDiscoveriesTab.toast.probeDispatched.title'),
-        description: t('AgentDiscoveriesTab.toast.probeDispatched.description', {
-          ip: host.ip_address,
-          taskId: data.task_id.slice(0, 8),
-        }),
-      });
-    },
+    onSuccess: setProbe,
     onError: (err: any) => {
       toast({
         title: t('AgentDiscoveriesTab.toast.probeFailed.title'),
@@ -228,6 +223,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
           </Button>
         </div>
 
+        {probe && <ProbeResult key={probe.taskId} probe={probe} onClose={() => setProbe(null)} />}
         <ReadProblem read={read} message={t('AgentDiscoveriesTab.loadError')} className="mb-3" />
         {read.isError && !read.data ? null : isLoading ? (
           <div className="text-sm text-muted-foreground p-4">{t('AgentDiscoveriesTab.loading')}</div>

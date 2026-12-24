@@ -72,7 +72,7 @@ async def test_a_preview_modules_gate_refuses_every_caller_first() -> None:
 
 
 async def test_access_control_routes_are_closed_through_the_real_loader() -> None:
-    """Live on fsdn-lab (2026-12-10) a signed-in POST /access/controllers wrote a row and
+    """Live on the lab (2026-12-10) a signed-in POST /access/controllers wrote a row and
     answered 500: the gate refused only an explicit "off" row, which no organization holds
     for a module it can never switch on, and most routes return database objects FastAPI
     cannot serialize. Every route of the preview module must refuse before it runs.

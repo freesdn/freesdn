@@ -1,6 +1,6 @@
 """The FreePBX gateway's single-row reads say what happened.
 
-Lab sweep 2026-12-10 (fsdn-lab, the lab PBX added with the API application only): a
+Lab sweep 2026-12-10 (lab, the lab PBX added with the API application only): a
 missing extension answered 200 with no data, and a queue or trunk read that could not
 run (FreePBX shows them only on its admin web pages, which need the web login) answered
 404 "not found" with the web-login reason. Now a row the PBX does not have is 404, a

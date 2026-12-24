@@ -691,7 +691,7 @@ class BrainVPNService:
 
         A server's tunnel address is its own address with the prefix
         (``198.18.44.1/24``); the site's remote subnet is the network
-        (``198.18.44.0/24``): it was stored in host form (fsdn-lab, 2026-12-10). The
+        (``198.18.44.0/24``): it was stored in host form (lab, 2026-12-10). The
         brain's LANs are left out on purpose: where FreeSDN sits on that LAN, routing it
         into the tunnel would cut FreeSDN's own path to it; the admin adds them."""
         subnets: list[str] = []

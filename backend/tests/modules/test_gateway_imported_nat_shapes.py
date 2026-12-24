@@ -5,7 +5,7 @@
 The gateway sync stored each vendor's ``source``, ``destination`` and ``target`` as
 given and called every NAT row destination NAT. OPNsense 26.7's source NAT rows carry
 ``target`` as text (``"wanip"``), so ``GET /firewall/dashboard/nat-rules`` answered 500
-for the whole organization (fsdn-lab, 2026-12-19, the all-areas read sweep), and its
+for the whole organization (lab, 2026-12-19, the all-areas read sweep), and its
 outbound rules were labelled destination NAT. pfSense gives its sides as text, OpenWrt's
 ``target`` is the rule's kind, and OPNsense 26 and RouterOS spell a side in flat keys,
 which were stored as ``{}``. DB-free; the sync's write is covered against PostgreSQL in

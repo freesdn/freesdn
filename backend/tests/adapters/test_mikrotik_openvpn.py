@@ -444,8 +444,8 @@ LIVE_USER = "fsdn-ovpn-user"
 
 async def test_a_live_session_on_the_lab_chr_is_listed_and_ended_replay() -> None:
     """A live OpenVPN session on the lab CHR (RouterOS 7.25.2): FreeSDN's own OpenVPN
-    client on fsdn-lab, connected with the PPP secret ``fsdn-ovpn-user`` (owner-approved,
-    2026-12-06; ``~/lab-proof/chr_ovpn_live.py up`` on fsdn-build sets it up, ``down``
+    client on the lab, connected with the PPP secret ``fsdn-ovpn-user`` (owner-approved,
+    2026-12-06; ``~/lab-proof/chr_ovpn_live.py up`` on the build host sets it up, ``down``
     removes it all). Listed and ended through the adapter as the gateway page does:
     RouterOS answers the delete at once and drops the session within a second or two
     (the client then reconnects as a new session id)."""

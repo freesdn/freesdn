@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""GET /devices/{id}/firmware and /metrics on real devices (fsdn-lab, 2026-12-10).
+"""GET /devices/{id}/firmware and /metrics on real devices (lab, 2026-12-10).
 
 The firmware read passed the device's MAC to every adapter, but only Omada's
 per-device read takes one: the single-box adapters (OPNsense, pfSense, OpenWrt,

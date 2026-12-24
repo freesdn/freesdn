@@ -274,6 +274,17 @@ class ResourceType(StrEnum):
     PLUGIN = "plugin"
 
 
+#: Their records take the site of the camera or recorder they name.
+_CAMERA_RECORDS = frozenset(
+    {
+        ResourceType.CAMERA,
+        ResourceType.NVR,
+        ResourceType.CAMERA_EVENT,
+        ResourceType.RECORDING,
+    }
+)
+
+
 class SecurityEventType(StrEnum):
     """Security-specific event types."""
 
@@ -494,6 +505,10 @@ class AuditService:
         Returns:
             Created AuditEntry
         """
+        kind = resource_type.value if isinstance(resource_type, Enum) else resource_type
+        if site_id is None and resource_id and kind in _CAMERA_RECORDS:
+            site_id = await self._site_of_camera_record(kind, resource_id)
+
         # What the caller of ``log`` leaves out is taken from the request, if there is one
         # (app/core/audit_context.py).
         ctx = request_context.get({})
@@ -510,7 +525,7 @@ class AuditService:
             id=uuid4(),
             timestamp=datetime.now(UTC),
             action=action.value if isinstance(action, Enum) else action,
-            resource_type=resource_type.value if isinstance(resource_type, Enum) else resource_type,
+            resource_type=kind,
             resource_id=resource_id,
             resource_name=resource_name,
             actor_id=actor_id or caller.get("user_id"),
@@ -548,6 +563,41 @@ class AuditService:
         )
 
         return entry
+
+    async def _site_of_camera_record(self, kind: str, resource_id: UUID | str) -> UUID | None:
+        """The site of the camera, recorder, camera grant, event or recording a record names.
+
+        No call named it, so the Logs page left these records out once a site was chosen
+        (E1210). None for what belongs to no site (a view, a group), and when it cannot be
+        read: the record is written all the same.
+        """
+        from app.modules.cameras.models import (
+            NVR,
+            Camera,
+            CameraAccessGrant,
+            CameraEvent,
+            Recording,
+        )
+
+        try:
+            named = UUID(str(resource_id))
+            if kind == ResourceType.NVR:
+                query = select(NVR.site_id).where(NVR.id == named)
+            else:
+                through: Any = {
+                    ResourceType.CAMERA: CameraAccessGrant,
+                    ResourceType.CAMERA_EVENT: CameraEvent,
+                    ResourceType.RECORDING: Recording,
+                }[ResourceType(kind)]
+                camera = select(through.camera_id).where(through.id == named).scalar_subquery()
+                query = select(Camera.site_id).where(or_(Camera.id == named, Camera.id == camera))
+            # The record of a deletion comes after it.
+            query = query.execution_options(include_deleted=True)
+            site_id = (await self.db.execute(query)).scalar_one_or_none()
+        except Exception as exc:
+            logger.warning("No site for the audit record of a %s: %s", kind, type(exc).__name__)
+            return None
+        return site_id if isinstance(site_id, UUID) else None
 
     def _sanitize_entry(self, entry: AuditEntry | AuditLogRecord) -> None:
         """Remove sensitive data from audit entry.

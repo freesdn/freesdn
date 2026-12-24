@@ -31,6 +31,31 @@ from fastapi import Depends, HTTPException
 
 from app.core.dependencies import CurrentUser, get_current_active_user
 
+#: The staged changes that install firmware on a vendor's own route and are not named
+#: ``firmware.*`` (Omada's are). RouterOS installs what ``firmware.download`` fetched at the
+#: router's next restart, so the download starts the upgrade as well.
+FIRMWARE_FEATURES = frozenset(
+    {
+        "mikrotik.system.firmware.download",
+        "mikrotik.system.firmware.install",
+        "opnsense.system.firmware_update",
+        "opnsense.system.firmware_upgrade",
+        "pfsense.system.firmware_update",
+        "pfsense.system.firmware_upgrade",
+        "unifi.devices.upgrade",
+    }
+)
+
+
+def assert_may_stage_firmware(user: CurrentUser, feature: str) -> None:
+    """Staging a firmware install asks for ``firmware:upgrade``, as applying it does: a
+    site administrator staged and applied one with the vendor's ordinary right (E660)."""
+    if feature in FIRMWARE_FEATURES and not user.has_permission("firmware:upgrade"):
+        raise HTTPException(
+            status_code=403,
+            detail=f"{feature} requires the firmware:upgrade permission to stage.",
+        )
+
 
 async def enforce_catastrophic_stage_role(
     current_user: Annotated[CurrentUser, Depends(get_current_active_user)],

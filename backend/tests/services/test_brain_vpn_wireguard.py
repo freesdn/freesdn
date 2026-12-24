@@ -251,6 +251,6 @@ async def test_the_real_adapters_offer_openvpn_only_where_it_can_be_imported(
 
 def test_the_remote_subnets_are_networks_not_the_servers_address() -> None:
     """A server's tunnel address is host form; the site's remote subnet is its network,
-    once (it was stored as 198.18.44.1/24 on fsdn-lab, 2026-12-10)."""
+    once (it was stored as 198.18.44.1/24 on the lab, 2026-12-10)."""
     row = {"tunnel_address": "198.18.44.1/24, fd44::1/64", "allowed_ips": "198.18.44.0/24"}
     assert BrainVPNService._extract_wg_allowed_ips(row) == ["198.18.44.0/24", "fd44::/64"]

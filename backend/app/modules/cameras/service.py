@@ -923,10 +923,18 @@ class StreamService:
         return f"/api/v1/cameras/{camera_id}/stream/{protocol}"
 
     async def get_snapshot(
-        self, camera_id: UUID, organization_id: UUID | None = None
+        self,
+        camera_id: UUID,
+        organization_id: UUID | None = None,
+        *,
+        free_connection: bool = False,
     ) -> bytes | None:
         """
         Get a snapshot from a camera via the appropriate adapter.
+
+        ``free_connection``: the session is the caller's own, with nothing of it waiting to
+        be saved or undone. Its database connection goes back to the pool before the camera
+        is asked: a wall of cameras that do not answer held every one (E1218).
 
         Selects adapter based on camera/NVR vendor:
         - Hikvision: uses ISAPI adapter directly
@@ -973,6 +981,8 @@ class StreamService:
             password=password,
             vendor=vendor,
         )
+        if free_connection:
+            await self.db.commit()
         snapshot: bytes | None = None
         outcome = "failed"
         try:
@@ -1266,6 +1276,8 @@ class RecordingService:
         camera_id: UUID,
         playback_time: datetime,
         organization_id: UUID | None = None,
+        *,
+        free_connection: bool = False,
     ) -> tuple[bytes, RecorderClock | None]:
         """Grab a single recorded JPEG frame at an absolute playback time.
 
@@ -1279,7 +1291,8 @@ class RecordingService:
 
         Resolves credentials from the parent NVR when attached (the same
         org-scoped resolution the snapshot path uses), then delegates to
-        the adapter's ``get_playback_frame``.
+        the adapter's ``get_playback_frame``. ``free_connection`` as for
+        ``StreamService.get_snapshot``.
 
         Raises:
             CameraNotFoundError: camera missing or not in the caller's org.
@@ -1340,6 +1353,8 @@ class RecordingService:
             playback_time = playback_time.replace(tzinfo=UTC)
         iso = playback_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+        if free_connection:
+            await self.db.commit()
         try:
             await adapter.connect()
             frame = await adapter.get_playback_frame(channel=channel, playback_time=iso)
@@ -5245,9 +5260,12 @@ class SceneLabelingService:
         camera_id = camera.id
         camera_settings: dict[str, Any] = camera.settings or {}
 
-        # Take snapshot
+        # Take snapshot. Nothing of this session is unsaved here, for the button and for the
+        # daily run, and neither the camera nor the model is waited for with its connection.
         stream_svc = StreamService(self.db)
-        snapshot = await stream_svc.get_snapshot(camera_id, organization_id=organization_id)
+        snapshot = await stream_svc.get_snapshot(
+            camera_id, organization_id=organization_id, free_connection=True
+        )
         if snapshot is None:
             raise CameraError("Failed to capture snapshot for scene analysis")
 

@@ -1228,12 +1228,12 @@
   },
   "HLSPlayer": {
     "errors": {
-      "streamFailed": "La transmisión falló tras varios intentos de recuperación",
-      "playbackError": "Error de reproducción HLS nativa",
-      "notSupported": "HLS no es compatible con este navegador",
-      "networkError": "Error de red: no se pudo cargar la transmisión",
-      "mediaError": "Error de medios: problema con el formato de la transmisión",
-      "streamError": "Error de transmisión: {{details}}"
+      "streamFailed": "El vídeo se detuvo y no se pudo reanudar.",
+      "playbackError": "El navegador no pudo reproducir este vídeo.",
+      "notSupported": "Este navegador no puede reproducir este tipo de vídeo.",
+      "networkError": "No se pudo cargar el vídeo. Comprueba la conexión.",
+      "mediaError": "El navegador no pudo leer este vídeo.",
+      "streamError": "El vídeo se detuvo con un error ({{details}})."
     }
   },
   "RecordedHlsPlayer": {

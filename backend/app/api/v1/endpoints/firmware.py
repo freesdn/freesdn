@@ -65,8 +65,10 @@ def _org_site_filter(organization_id: UUID) -> dict[str, Any]:
 
 
 def require_admin(user: Any) -> None:
+    # For the firmware catalog alone: what starts, stops or schedules an upgrade asks for
+    # ``firmware:upgrade`` (E660).
     # Scope ceiling: a scoped API key must not satisfy this role-only admin gate
-    # via its owner's raw role. Firmware dispatch can brick a fleet.
+    # via its owner's raw role.
     if getattr(user, "is_scoped", False):
         raise HTTPException(
             status_code=403, detail="Scoped API keys cannot satisfy role-based gates"
@@ -380,9 +382,8 @@ async def rollback_device(
     device_id: UUID,
     data: DeviceRollbackRequest,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)
@@ -512,9 +513,8 @@ async def get_job(
 async def create_job(
     data: UpgradeJobCreate,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     if data.scheduled_at is not None:
         # Nothing starts a job at its time: it was stored, and the job ran at once (E821).
         raise HTTPException(
@@ -587,9 +587,8 @@ async def create_job(
 async def cancel_job(
     job_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     existing = await svc.get_job(session, job_id)
@@ -607,9 +606,8 @@ async def retry_job(
     job_id: UUID,
     failed_only: bool = Query(True),
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     existing = await svc.get_job(session, job_id)
@@ -654,9 +652,8 @@ async def list_schedules(
 async def create_schedule(
     data: ScheduleCreate,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)
@@ -674,9 +671,8 @@ async def update_schedule(
     schedule_id: UUID,
     data: ScheduleUpdate,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)
@@ -708,9 +704,8 @@ async def update_schedule(
 async def delete_schedule(
     schedule_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> None:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)
@@ -729,9 +724,8 @@ async def delete_schedule(
 async def toggle_schedule(
     schedule_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)
@@ -755,9 +749,8 @@ async def toggle_schedule(
 async def run_schedule_now(
     schedule_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
-    require_admin(user)
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)

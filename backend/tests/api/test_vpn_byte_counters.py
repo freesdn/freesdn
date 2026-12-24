@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """VPN byte counters are whole numbers, and wide enough for a busy tunnel.
 
-Found on fsdn-lab (2026-12-10): ``/vpn/dashboard`` answered ``"total_rx_bytes": "92"``.
+Found on the lab (2026-12-10): ``/vpn/dashboard`` answered ``"total_rx_bytes": "92"``.
 SUM over a BIGINT column is a NUMERIC, so the routes without a response model sent a
 string, and the dashboard widget's byte formatter showed "-" for it.
 
