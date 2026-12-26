@@ -67,6 +67,7 @@ it('phone: no provisioning, lifecycle or power action', async () => {
 it('fleet dashboard: no phone to add', async () => {
   renderWithProviders(<FleetDashboardPage />);
   expect(await screen.findByRole('button', { name: 'Add phone' })).toBeDisabled();
+  expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
 });
 
 it('PBX systems: nothing to add, sync or delete', async () => {

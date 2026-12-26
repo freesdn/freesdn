@@ -34,6 +34,7 @@ from app.schemas.correlation import (
     IncidentResponse,
     IncidentUpdate,
 )
+from app.services.author_access import mark_lost_authors
 from app.services.correlation import (
     EventCorrelationService,
     assert_can_access_incident,
@@ -100,6 +101,11 @@ def _same_patterns(stored: Any, sent: list[EventPatternItem]) -> bool:
     return held == [p.model_dump() for p in sent]
 
 
+async def _may_change(author: CurrentUser, _rule: Any) -> bool:
+    """A rule covers the organization: nobody limited to sites changes one."""
+    return not author.is_site_limited
+
+
 @router.get("/rules", response_model=CorrelationRuleListResponse)
 async def list_correlation_rules(
     rule_status: str | None = Query(None, alias="status"),
@@ -110,6 +116,7 @@ async def list_correlation_rules(
     org_id = _org_id(user)
     service = EventCorrelationService(db)
     rules, total = await service.list_rules(org_id, status=rule_status)
+    await mark_lost_authors(db, rules, "event:write", _may_change)
     return CorrelationRuleListResponse(rules=rules, total=total)
 
 
@@ -159,6 +166,7 @@ async def get_correlation_rule(
     # 404 rather than a sibling-site-revealing rule.
     if not rule or rule.organization_id != org_id or getattr(user, "is_site_limited", False):
         raise HTTPException(status_code=404, detail="Correlation rule not found")
+    await mark_lost_authors(db, [rule], "event:write", _may_change)
     return rule
 
 
@@ -200,7 +208,7 @@ async def update_correlation_rule(
         # be renamed or switched off.
         if not _same_patterns(existing.event_patterns, body.event_patterns or []):
             _refuse_never_matched(data["event_patterns"])
-    rule = await service.update_rule(rule_id, data)
+    rule = await service.update_rule(rule_id, data, updated_by=user.id)
     if not rule:
         raise HTTPException(status_code=404, detail="Correlation rule not found")
     await db.commit()

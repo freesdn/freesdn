@@ -41,6 +41,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
+from app.core.redaction import mask_config
 from app.core.site_access import assert_can_access_site, reachable_site_ids, site_scope_filter
 from app.core.tenancy import tenant_filter
 from app.core.url_secrets import exception_text, reply_text
@@ -778,6 +779,15 @@ _CONFIRM_REQUIRED_TASK_TYPES: frozenset[str] = frozenset(
 )
 
 
+def _shown_task(task: Any) -> TaskResponse:
+    """A task as a person reads it. What it carries for the agent can hold a login
+    (``update_credentials``, ``push_config``), and reading tasks is an operator's; the agent
+    itself gets it whole from ``/tasks/pending``."""
+    shown = TaskResponse.model_validate(task)
+    shown.task_data = mask_config(shown.task_data, "***")
+    return shown
+
+
 @router.post("/{agent_id}/tasks", response_model=TaskResponse)
 async def create_task(
     agent_id: UUID,
@@ -983,7 +993,7 @@ async def create_task(
             detail=reply_text(f"Could not deliver the task to the agent: {exception_text(exc)}"),
         ) from exc
 
-    return TaskResponse.model_validate(task)
+    return _shown_task(task)
 
 
 @router.get("/{agent_id}/tasks", response_model=list[TaskResponse])
@@ -1006,7 +1016,7 @@ async def list_agent_tasks(
         limit=limit,
         offset=offset,
     )
-    return [TaskResponse.model_validate(t) for t in tasks]
+    return [_shown_task(t) for t in tasks]
 
 
 @router.get("/{agent_id}/tasks/pending", response_model=list[TaskResponse])
@@ -1344,7 +1354,7 @@ async def get_interactive_scan_status(
     if not task:
         raise HTTPException(status_code=404, detail="Scan task not found")
 
-    return TaskResponse.model_validate(task)
+    return _shown_task(task)
 
 
 # =============================================================================

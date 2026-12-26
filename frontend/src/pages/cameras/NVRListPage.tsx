@@ -565,7 +565,8 @@ export default function NVRListPage() {
             variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
             size="icon"
             className="h-9 w-9 rounded-r-none"
-            onClick={() => setViewMode('grid')}
+            // The tiles show no ticks: a selection kept from the table would be taken by the bulk bar unseen.
+            onClick={() => { setSelected([]); setViewMode('grid'); }}
             aria-label={t('NVRListPage.toolbar.gridView')} title={t('NVRListPage.toolbar.gridView')}
           >
             <LayoutGrid className="h-4 w-4" />
@@ -743,6 +744,7 @@ export default function NVRListPage() {
           ] satisfies DataTableColumn<NVRDevice>[]}
           isLoading={false}
           selectable={mayWrite}
+          selectedRows={selected}
           onSelectionChange={setSelected}
           searchable={false}
           itemName={t('NVRListPage.table.itemName')}

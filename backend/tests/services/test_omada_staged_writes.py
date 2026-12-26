@@ -137,6 +137,7 @@ def _change(feature: str, operation: str, target_id: str | None, payload: dict[s
     return SimpleNamespace(
         controller_id=uuid4(),
         organization_id=uuid4(),
+        site_id=None,
         omada_site_id="s1",
         feature=feature,
         operation=operation,

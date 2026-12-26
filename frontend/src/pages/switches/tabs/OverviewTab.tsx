@@ -29,7 +29,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatBytes, formatSpeed, getPoeClassLabel } from './_formatters';
+import { formatBytes, formatSpeed, getPoeClassLabel, poeShare } from './_formatters';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 
@@ -70,8 +70,9 @@ export interface OverviewTabSwitch {
   ports_up: number;
   ports_down: number;
   ports_disabled: number;
-  poe_budget: number;
-  poe_used: number;
+  // Null for what the switch did not report.
+  poe_budget: number | null;
+  poe_used: number | null;
   firmware_version: string;
   hardware_version?: string;
   update_available: boolean;
@@ -88,6 +89,7 @@ export interface OverviewTabProps {
 
 export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: OverviewTabProps) {
   const { t } = useTranslation('switches');
+  const share = poeShare(selectedSwitch);
   // The server's own rule for the locator LED (devices.py).
   const mayFlashLed = useMayWrite('device:action');
   return (
@@ -186,15 +188,18 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
               {/* Main power gauge */}
               <div className="text-center">
                 <div className="text-4xl font-bold tabular-nums">
-                  {formatDecimal(selectedSwitch.poe_used, 1)}<span className="text-lg font-normal text-muted-foreground">W</span>
+                  {selectedSwitch.poe_used == null ? '-' : (
+                    <>{formatDecimal(selectedSwitch.poe_used, 1)}<span className="text-lg font-normal text-muted-foreground">W</span></>
+                  )}
                 </div>
-                <p className="text-sm text-muted-foreground mt-1">
-                  {t('OverviewTab.poe.ofBudget', {
-                    budget: selectedSwitch.poe_budget,
-                    pct: selectedSwitch.poe_budget > 0 ? ((selectedSwitch.poe_used / selectedSwitch.poe_budget) * 100).toFixed(0) : 0,
-                  })}
-                </p>
-                <Progress value={selectedSwitch.poe_budget > 0 ? (selectedSwitch.poe_used / selectedSwitch.poe_budget) * 100 : 0} className="mt-3 h-3" />
+                {selectedSwitch.poe_budget != null && (
+                  <p className="text-sm text-muted-foreground mt-1">
+                    {share === null
+                      ? t('SwitchesPage.summary.ofBudget', { budget: selectedSwitch.poe_budget })
+                      : t('OverviewTab.poe.ofBudget', { budget: selectedSwitch.poe_budget, pct: share.toFixed(0) })}
+                  </p>
+                )}
+                {share !== null && <Progress value={share} className="mt-3 h-3" />}
               </div>
 
               {/* PoE port breakdown from actual data */}
@@ -336,7 +341,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
                 { label: t('OverviewTab.device.controllerIp'), value: selectedSwitch.controller_connection_ip },
                 { label: t('OverviewTab.device.firmware'), value: selectedSwitch.firmware_version || undefined },
                 { label: t('OverviewTab.device.hardwareVersion'), value: selectedSwitch.hardware_version },
-                { label: t('OverviewTab.device.totalPorts'), value: `${selectedSwitch.total_ports} (${selectedSwitch.poe_ports} PoE, ${selectedSwitch.sfp_ports} SFP+)` },
+                { label: t('OverviewTab.device.totalPorts'), value: `${selectedSwitch.total_ports} (${selectedSwitch.poe_ports} PoE, ${selectedSwitch.sfp_ports} SFP)` },
                 { label: t('OverviewTab.device.site'), value: selectedSwitch.site_name },
                 { label: t('OverviewTab.device.vlans'), value: String(selectedSwitch.vlans_configured) },
                 { label: t('OverviewTab.device.clients'), value: String(selectedSwitch.connected_clients) },

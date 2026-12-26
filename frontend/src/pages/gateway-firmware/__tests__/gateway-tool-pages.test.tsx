@@ -13,12 +13,15 @@
 import type { ComponentType } from 'react';
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { act, screen, waitFor, within } from '@testing-library/react';
+import i18n from 'i18next';
+import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { demoIds } from '@/demo/identity';
 import { api } from '@/lib/api/client';
 import { formatDateTime } from '@/lib/formatLocale';
 import { renderWithProviders } from '@/test-utils';
+import esCommon from '../../../../public/locales/es/common.json';
 import GatewayBulkPage from '@/pages/gateway-bulk/GatewayBulkPage';
 import GatewayDiagnosticsPage from '@/pages/gateway-diagnostics/GatewayDiagnosticsPage';
 import GatewayFirewallPage from '@/pages/gateway-firewall/GatewayFirewallPage';
@@ -26,7 +29,6 @@ import GatewayHotspotPage from '@/pages/gateway-hotspot/GatewayHotspotPage';
 import GatewayInsightsPage from '@/pages/gateway-insights/GatewayInsightsPage';
 import GatewayProfilesPage from '@/pages/gateway-profiles/GatewayProfilesPage';
 import GatewayRoutingPage from '@/pages/gateway-routing/GatewayRoutingPage';
-import GatewaySwitchAdvancedPage from '@/pages/gateway-switch-advanced/GatewaySwitchAdvancedPage';
 import GatewaySystemPage from '@/pages/gateway-system/GatewaySystemPage';
 import GatewayVPNPage from '@/pages/gateway-vpn/GatewayVPNPage';
 import GatewayFirmwarePage from '../GatewayFirmwarePage';
@@ -69,7 +71,6 @@ describe.each([
   ['hotspot', GatewayHotspotPage],
   ['profiles', GatewayProfilesPage],
   ['routing', GatewayRoutingPage],
-  ['switch advanced', GatewaySwitchAdvancedPage],
   ['system', GatewaySystemPage],
   ['VPN', GatewayVPNPage],
 ] as Array<[string, ComponentType]>)('the Pending tab of %s', (_name, Page) => {
@@ -118,9 +119,25 @@ describe('firmware history', () => {
     });
     open(GatewayFirmwarePage, 'history');
     expect((await screen.findByText('In progress')).className).not.toMatch(/destructive/);
-    expect(screen.getByText('Fail').className).toMatch(/destructive/);
+    expect(screen.getByText('Failed').className).toMatch(/destructive/);
     expect(screen.getByText(formatDateTime(1766200000000))).toBeInTheDocument();
     expect(screen.getByText('last Tuesday')).toBeInTheDocument();
+  });
+
+  // "in-progress" and "fail" are the controller's own words; the pages know them as in_progress and failed, and
+  // printed the English ones in every language.
+  it('says a running and a failed upgrade in the language of the page', async () => {
+    reply(/\/history/, { items: [{ deviceMac: 'AA-01', status: 'in-progress' }, { deviceMac: 'AA-02', status: 'fail' }] });
+    i18n.addResourceBundle('es', 'common', esCommon);
+    await i18n.changeLanguage('es');
+    const inSpanish = () => <I18nextProvider i18n={i18n}><GatewayFirmwarePage /></I18nextProvider>;
+    try {
+      open(inSpanish, 'history');
+      expect(await screen.findByText('En curso')).toBeInTheDocument();
+      expect(screen.getByText('Fallido')).toBeInTheDocument();
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
   });
 });
 
@@ -204,7 +221,7 @@ describe('values the controller sends', () => {
 it.each([
   ['VPN', GatewayVPNPage], ['firewall', GatewayFirewallPage], ['firmware', GatewayFirmwarePage], ['bulk', GatewayBulkPage],
   ['diagnostics', GatewayDiagnosticsPage], ['hotspot', GatewayHotspotPage], ['insights', GatewayInsightsPage],
-  ['profiles', GatewayProfilesPage], ['routing', GatewayRoutingPage], ['advanced switching', GatewaySwitchAdvancedPage],
+  ['profiles', GatewayProfilesPage], ['routing', GatewayRoutingPage],
   ['system', GatewaySystemPage],
 ])('gateway %s offers a controller that was added a moment ago', async (_name, Page) => {
   let added = false;

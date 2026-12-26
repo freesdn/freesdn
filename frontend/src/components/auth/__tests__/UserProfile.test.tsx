@@ -446,3 +446,18 @@ describe('UserProfile changes that sign you out', () => {
     await toLogin('tooManyWrong');
   });
 });
+
+it('brings the answer into view: it stands above the forms, a whole phone screen away from the last one', async () => {
+  const shown = vi.spyOn(Element.prototype, 'scrollIntoView');
+  post.mockRejectedValue({ response: { status: 400, data: { detail: 'The password is wrong' } } });
+  const user = userEvent.setup();
+  renderWithProviders(<UserProfile />);
+  await user.click(screen.getByRole('button', { name: /disable mfa/i }));
+  await user.type(screen.getByLabelText(/current password/i, { selector: '#disable_mfa_password' }), 'made-up');
+  shown.mockClear();
+  await user.click(screen.getAllByRole('button', { name: /disable mfa/i }).slice(-1)[0]);
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('The password is wrong');
+  expect(shown.mock.contexts.some((el) => (el as Element).contains(alert))).toBe(true);
+  shown.mockRestore();
+});

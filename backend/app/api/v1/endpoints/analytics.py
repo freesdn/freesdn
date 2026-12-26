@@ -52,6 +52,7 @@ from app.db.session import get_logdb_session
 
 logger = logging.getLogger(__name__)
 from app.models.core import Site
+from app.models.devices import STATE_NOT_KNOWN
 from app.schemas.analytics import (
     AlertResponse,
     AlertUpdateRequest,
@@ -255,6 +256,7 @@ async def get_sites_comparison(
             Device.site_id,
             func.count(Device.id).label("total"),
             func.count(case((Device.status == "online", 1))).label("online"),
+            func.count(case((Device.status.in_(STATE_NOT_KNOWN), 1))).label("unknown"),
             func.count(case((Device.device_type == "switch", 1))).label("switches"),
             func.count(case((Device.device_type == "access_point", 1))).label("aps"),
             func.count(case((Device.device_type == "firewall", 1))).label("firewalls"),
@@ -333,6 +335,7 @@ async def get_sites_comparison(
         )
         .where(
             Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
             Controller.site_id.in_(site_ids),
         )
         .group_by(Controller.site_id)
@@ -342,7 +345,8 @@ async def get_sites_comparison(
     # Firmware compliance — counts up-to-date vs total managed. The model's
     # column is ``is_up_to_date``; this read ``.compliant``, which does not
     # exist, so building the query raised AttributeError, the except below
-    # swallowed it, and every site's firmware figure was empty.
+    # swallowed it, and every site's firmware figure was empty. A figure that cannot be
+    # read is an error of the page, as on the dashboard (E1463).
     # Tracked means comparable: both versions known (a library image for the
     # model). A device with no known latest version read "up to date", so every
     # lab site was 100% compliant with nothing compared; deleted devices kept
@@ -352,28 +356,23 @@ async def get_sites_comparison(
         DeviceFirmwareStatus.current_version.isnot(None),
         DeviceFirmwareStatus.current_version != "",
     )
-    try:
-        fw_q = (
-            sa_select(
-                DeviceFirmwareStatus.site_id,
-                func.count(case((fw_known, 1))).label("total"),
-                func.count(
-                    case((and_(fw_known, DeviceFirmwareStatus.is_up_to_date.is_(True)), 1))
-                ).label("compliant"),
-            )
-            .where(
-                DeviceFirmwareStatus.site_id.in_(site_ids),
-                DeviceFirmwareStatus.device_id.in_(
-                    sa_select(Device.id).where(Device.deleted_at.is_(None))
-                ),
-            )
-            .group_by(DeviceFirmwareStatus.site_id)
+    fw_q = (
+        sa_select(
+            DeviceFirmwareStatus.site_id,
+            func.count(case((fw_known, 1))).label("total"),
+            func.count(
+                case((and_(fw_known, DeviceFirmwareStatus.is_up_to_date.is_(True)), 1))
+            ).label("compliant"),
         )
-        fw_rows = {r.site_id: r for r in (await session.execute(fw_q)).all()}
-    except Exception:
-        # A firmware query failure must not blow up the whole comparison.
-        logger.warning("Firmware compliance unavailable for the site comparison", exc_info=True)
-        fw_rows = {}
+        .where(
+            DeviceFirmwareStatus.site_id.in_(site_ids),
+            DeviceFirmwareStatus.device_id.in_(
+                sa_select(Device.id).where(Device.deleted_at.is_(None))
+            ),
+        )
+        .group_by(DeviceFirmwareStatus.site_id)
+    )
+    fw_rows = {r.site_id: r for r in (await session.execute(fw_q)).all()}
 
     # ── 3. Stitch per-site rows. ──
     site_data: list[dict[str, Any]] = []
@@ -387,7 +386,9 @@ async def get_sites_comparison(
 
         total_devices = (dev.total if dev else 0) or 0
         online_devices = (dev.online if dev else 0) or 0
-        online_pct = round(100.0 * online_devices / total_devices, 1) if total_devices > 0 else None
+        # A device whose state nobody could tell is neither online nor offline (E1516).
+        rated = total_devices - ((dev.unknown if dev else 0) or 0)
+        online_pct = round(100.0 * online_devices / rated, 1) if rated > 0 else None
 
         fw_total = (fw.total if fw else 0) or 0
         fw_compliant = (fw.compliant if fw else 0) or 0
@@ -557,7 +558,7 @@ async def update_metric_definition(
     record = await svc.update_metric_definition(
         session,
         metric_name,
-        data.model_dump(exclude_none=True),
+        data.model_dump(exclude_unset=True),
     )
     if not record:
         raise HTTPException(status_code=404, detail="Metric definition not found")
@@ -610,18 +611,13 @@ async def query_metrics(
         limit=request.limit or 1000,
     )
 
-    # Calculate aggregations from returned data
-    values = [dp["value"]["value"] for dp in data_points if dp["value"].get("value") is not None]
-    aggregations = None
-    if values:
-        aggregations = {
-            "min": min(values),
-            "max": max(values),
-            "avg": sum(values) / len(values),
-            "count": len(values),
-            "sum": sum(values),
-            "last": values[-1],
-        }
+    aggregations = await svc.metric_window_totals(
+        logdb,
+        metric_name=request.metric_name,
+        start_time=request.start_time,
+        end_time=request.end_time,
+        filters=filters,
+    )
 
     return MetricQueryResponse(
         metric_name=request.metric_name,
@@ -649,16 +645,30 @@ async def record_metric(
     # a sibling-site device. Resolve + grant-check the device's owning site.
     if data.device_id:
         await _verify_device_site(session, data.device_id, org, user)
-    await svc.record_metric(
-        logdb,
-        metric_name=data.metric_name,
-        value=data.value,
-        labels=data.labels,
-        timestamp=data.timestamp,
-        organization_id=org,
-        site_id=data.site_id,
-        device_id=data.device_id,
-    )
+    at = data.timestamp
+    if at is not None:
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+        if at > datetime.now(UTC) + timedelta(minutes=5):
+            # It was the latest reading of its series from then on (E1411).
+            raise HTTPException(422, detail="timestamp is in the future")
+    # A series is its labels. Named by the device too, as the collector's: two devices with one
+    # metric at one time were one point, and the second answered 500 (E1411).
+    owner = {"site_id": data.site_id, "device_id": data.device_id}
+    labels = {k: str(v) for k, v in owner.items() if v} | (data.labels or {})
+    try:
+        await svc.record_metric(
+            logdb,
+            metric_name=data.metric_name,
+            value=data.value,
+            labels=labels,
+            timestamp=at,
+            organization_id=org,
+            site_id=data.site_id,
+            device_id=data.device_id,
+        )
+    except IntegrityError as exc:
+        await logdb.rollback()
+        raise HTTPException(409, detail="This series already has a reading at that time") from exc
     return MessageResponse(message="Metric recorded")
 
 
@@ -999,41 +1009,39 @@ async def get_client_analytics(
     # ``last_seen`` are outside any window and are excluded.
     cutoff = datetime.now(UTC) - timedelta(hours=hours)
 
-    total = 0
-    active = 0
-    try:
-        q = (
-            select(func.count())
+    # One row per Wi-Fi network; the wired clients name none. Wired and wireless were always
+    # 0, and the networks and the signal empty (E1408).
+    rows = (
+        await session.execute(
+            select(
+                DeviceClient.ssid,
+                func.count().label("total"),
+                func.count().filter(DeviceClient.is_online.is_(True)).label("active"),
+                func.sum(DeviceClient.signal_dbm).label("signal"),
+                func.count(DeviceClient.signal_dbm).label("measured"),
+            )
             .select_from(DeviceClient)
             .join(Device, DeviceClient.device_id == Device.id)
             .where(
                 Device.site_id == site_id,
                 Device.deleted_at.is_(None),
-                DeviceClient.last_seen.is_not(None),
                 DeviceClient.last_seen >= cutoff,
             )
+            .group_by(DeviceClient.ssid)
         )
-        total = (await session.execute(q)).scalar() or 0
-
-        active_q = (
-            select(func.count())
-            .select_from(DeviceClient)
-            .join(Device, DeviceClient.device_id == Device.id)
-            .where(
-                Device.site_id == site_id,
-                Device.deleted_at.is_(None),
-                DeviceClient.is_online.is_(True),
-                DeviceClient.last_seen.is_not(None),
-                DeviceClient.last_seen >= cutoff,
-            )
-        )
-        active = (await session.execute(active_q)).scalar() or 0
-    except SQLAlchemyError:
-        pass
-
+    ).all()
+    by_ssid = {row.ssid: row.total for row in rows if row.ssid is not None}
+    total = sum(row.total for row in rows)
+    measured = sum(row.measured for row in rows)
     return ClientAnalyticsResponse(
         total_clients=total,
-        active_clients=active,
+        active_clients=sum(row.active for row in rows),
+        wired_clients=total - sum(by_ssid.values()),
+        wireless_clients=sum(by_ssid.values()),
+        clients_by_ssid=by_ssid,
+        avg_signal_strength=(
+            round(sum(float(row.signal or 0) for row in rows) / measured, 1) if measured else 0.0
+        ),
     )
 
 
@@ -1107,7 +1115,7 @@ async def update_alert(
     from app.models.analytics import AnalyticsAlert
 
     check = await session.execute(
-        select(AnalyticsAlert.id, AnalyticsAlert.site_id).where(
+        select(AnalyticsAlert.id, AnalyticsAlert.site_id, AnalyticsAlert.status).where(
             AnalyticsAlert.id == alert_id,
             AnalyticsAlert.organization_id == org,
         )
@@ -1118,6 +1126,9 @@ async def update_alert(
     # SITE-GRANT: a site-limited operator may only mutate alerts
     # for sites they were granted.
     assert_can_access_site(user, row.site_id, detail="Alert not found")
+    if row.status == "resolved" and data.status not in (None, "resolved"):
+        # Open again with its old times, it kept the series from alerting (E1405).
+        raise HTTPException(409, detail="A resolved alert stays resolved; a new one is opened")
 
     alert = await svc.update_alert(
         session,
@@ -1460,6 +1471,7 @@ async def get_enterprise_analytics(
             func.count(Device.id).label("device_count"),
             func.count().filter(Device.status == DeviceStatus.ONLINE).label("online"),
             func.count().filter(Device.status == DeviceStatus.OFFLINE).label("offline"),
+            func.count().filter(Device.status.in_(STATE_NOT_KNOWN)).label("unknown"),
         )
         .outerjoin(Device, and_(Device.site_id == Site.id, Device.deleted_at.is_(None)))
         .where(
@@ -1479,8 +1491,11 @@ async def get_enterprise_analytics(
             "devices": r.device_count,
             "online": r.online,
             "offline": r.offline,
-            # No devices, nothing to rate: that is not a perfect site (E490).
-            "health": round(r.online / r.device_count * 100, 1) if r.device_count else None,
+            # No devices, nothing to rate: that is not a perfect site (E490). Nor is one
+            # whose state nobody could tell offline (E1516).
+            "health": round(r.online / (r.device_count - r.unknown) * 100, 1)
+            if r.device_count > r.unknown
+            else None,
         }
         for r in site_rows
     ]
@@ -1501,6 +1516,7 @@ async def get_enterprise_analytics(
         .where(
             Controller.site_id.in_(org_site_sub),
             Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
             site_scope_filter(user, Controller.site_id),
         )
         .group_by(
@@ -1777,10 +1793,10 @@ async def get_enterprise_analytics(
             # null: nobody reports it. 0 % is a reading (E490).
             "avg_cpu": round(avg_cpu, 1) if dr.avg_cpu is not None else None,
             "avg_memory": round(avg_mem, 1) if dr.avg_mem is not None else None,
-            "avg_temp": round(float(dr.avg_temp or 0), 1) if dr.avg_temp else None,
-            "max_cpu": round(float(dr.max_cpu or 0), 1) if dr.max_cpu else None,
-            "max_memory": round(float(dr.max_mem or 0), 1) if dr.max_mem else None,
-            "max_temp": round(float(dr.max_temp or 0), 1) if dr.max_temp else None,
+            "avg_temp": round(float(dr.avg_temp or 0), 1) if dr.avg_temp is not None else None,
+            "max_cpu": round(float(dr.max_cpu or 0), 1) if dr.max_cpu is not None else None,
+            "max_memory": round(float(dr.max_mem or 0), 1) if dr.max_mem is not None else None,
+            "max_temp": round(float(dr.max_temp or 0), 1) if dr.max_temp is not None else None,
             "by_type": by_type,
             "by_manufacturer": by_manufacturer,
         },
@@ -1792,7 +1808,9 @@ async def get_enterprise_analytics(
             "band_6g": cr.band_6g or 0,
             "band_unknown": cr.band_unknown or 0,
             "wired": cr.wired or 0,
-            "avg_signal_dbm": round(float(cr.avg_signal or 0), 1) if cr.avg_signal else None,
+            "avg_signal_dbm": (
+                round(float(cr.avg_signal), 1) if cr.avg_signal is not None else None
+            ),
             "total_tx_bytes": int(cr.total_tx or 0),
             "total_rx_bytes": int(cr.total_rx or 0),
             "signal_distribution": signal_distribution,

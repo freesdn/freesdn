@@ -217,3 +217,76 @@ describe('add user', () => {
     expect(writes).toEqual([]);
   });
 });
+
+/** The server refuses every change to an account whose role is not below the caller's, but a super admin's (S2). */
+describe('an account whose role is not below your own', () => {
+  const REASON = 'You can change only accounts whose role is below yours.';
+  beforeEach(() => USERS.push(account('pia', 'Pia Peer', { role: 'org_admin' }), account('root', 'Root', { role: 'super_admin' })));
+
+  it('cannot be edited, disabled or deleted from its row, and says why', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<UsersPage />);
+    const menu = await menuOf(user, 'pia');
+    for (const name of ['Edit user', 'Disable account', 'Delete user']) {
+      expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');
+    }
+    expect(within(menu).getByRole('menuitem', { name: 'Manage site access' })).not.toHaveAttribute('aria-disabled');
+    expect(within(menu).getByText(REASON)).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    const below = await menuOf(user, 'ana');
+    expect(within(below).getByRole('menuitem', { name: 'Edit user' })).not.toHaveAttribute('aria-disabled');
+    expect(within(below).queryByText(REASON)).toBeNull();
+  });
+
+  it('is left out of a bulk disable, and the page says so', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<UsersPage />);
+    await screen.findByText('Ana Ruiz');
+    await user.click(screen.getAllByRole('checkbox')[0]);
+    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(writes.map((w) => w.path).sort()).toEqual(['/users/ana', '/users/ben']));
+    expect(await screen.findByText(REASON)).toBeInTheDocument();
+  });
+
+  it('can be changed by a super admin, but for its role', async () => {
+    signIn('me', 'super_admin');
+    USERS[0].role = 'super_admin';
+    const user = userEvent.setup();
+    renderWithProviders(<UsersPage />);
+    const dialog = await editFormOf(user, 'root');
+    expect(within(dialog).getByLabelText('Full name')).toBeEnabled();
+    expect(within(dialog).getByRole('combobox', { name: 'Role' })).toBeDisabled();
+    expect(within(dialog).getByText('You can change only a role that is below your own.')).toBeInTheDocument();
+  });
+});
+
+it('the role of your own account cannot be chosen: the server never changes it', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<UsersPage />);
+  const own = await editFormOf(user, 'me');
+  expect(within(own).getByRole('combobox', { name: 'Role' })).toBeDisabled();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(within(await editFormOf(user, 'ana')).getByRole('combobox', { name: 'Role' })).toBeEnabled();
+});
+
+/** An account made on this page is never "verified" and signs in all the same; one that waits is switched off. */
+it('finds the accounts that wait for an administrator, and calls no active one pending', async () => {
+  USERS.push(
+    account('new', 'Newly Made', { is_verified: false }),
+    account('back', 'Back Again', { is_active: false }),
+    account('gone', 'Gone Away', { is_active: false, last_login: '2026-12-01T00:00:00Z' }),
+  );
+  const user = userEvent.setup();
+  renderWithProviders(<UsersPage />);
+  const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
+  expect(within(await rowOf('Newly Made')).getByText('Active')).toBeInTheDocument();
+  expect(within(await rowOf('Back Again')).getByText('Inactive, never signed in')).toBeInTheDocument();
+  expect(within(await rowOf('Gone Away')).getByText('Inactive')).toBeInTheDocument();
+
+  await user.click(screen.getByRole('combobox', { name: 'Status' }));
+  await user.click(await screen.findByRole('option', { name: 'Inactive, never signed in' }));
+  await waitFor(() => expect(screen.queryByText('Newly Made')).toBeNull());
+  expect(screen.getByText('Back Again')).toBeInTheDocument();
+  expect(screen.queryByText('Gone Away')).toBeNull();
+});

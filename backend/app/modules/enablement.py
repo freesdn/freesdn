@@ -73,6 +73,7 @@ __all__ = [
     "ModulePreviewError",
     "is_module_explicitly_disabled",
     "module_enabled_dependency",
+    "module_owner_for_feature",
     "module_owner_for_router_prefix",
 ]
 
@@ -107,7 +108,31 @@ MODULE_OWNED_ROUTER_PREFIXES: dict[str, str] = {
     "/gateway-firewall": "firewall",
     "/gateway-mikrotik-firewall": "firewall",
     "/gateway-openwrt-firewall": "firewall",
+    "/gateway-unifi-firewall": "firewall",
 }
+
+#: The same owners by the name of a staged change, for the one route that applies a change
+#: of any vendor: what waited when its module was switched off was still sent to the device.
+MODULE_OWNED_FEATURE_PREFIXES: dict[str, str] = {
+    "proxmox.": "hypervisor",
+    "pbx.": "voip",
+    "storage.": "storage",
+    "truenas.storage.": "storage",
+    "opnsense.": "firewall",
+    "pfsense.": "firewall",
+    "firewall.": "firewall",
+    "mikrotik.firewall.": "firewall",
+    "openwrt.firewall.": "firewall",
+    "unifi.firewall.": "firewall",
+}
+
+
+def module_owner_for_feature(feature: str) -> str | None:
+    """The module that owns a staged change, or None."""
+    for family, module_id in MODULE_OWNED_FEATURE_PREFIXES.items():
+        if feature.startswith(family):
+            return module_id
+    return None
 
 
 def module_owner_for_router_prefix(prefix: str | None) -> str | None:

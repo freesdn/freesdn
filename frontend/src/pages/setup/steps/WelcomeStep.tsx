@@ -138,7 +138,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <CheckCircle2 className="h-5 w-5 text-success" />
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
             {t('WelcomeStep.restore.doneTitle')}
           </CardTitle>
           <CardDescription>{t('WelcomeStep.restore.doneNotes')}</CardDescription>
@@ -192,9 +192,9 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
               >
                 <div className="flex items-center gap-3">
                   {req.passed ? (
-                    <CheckCircle2 className="h-5 w-5 text-success" />
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                   ) : (
-                    <XCircle className="h-5 w-5 text-destructive" />
+                    <XCircle className="h-5 w-5 shrink-0 text-destructive" />
                   )}
                   <div>
                     <p className="font-medium">{req.name}</p>

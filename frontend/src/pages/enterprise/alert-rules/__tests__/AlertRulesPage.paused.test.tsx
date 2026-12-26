@@ -80,7 +80,7 @@ describe('a paused alert rule', () => {
     });
     const banner = await screen.findByRole('status');
     expect(banner).toHaveTextContent(`Paused: ${why}.`);
-    expect(banner).toHaveTextContent('Change what it counts and save it to run it again.');
+    expect(banner).toHaveTextContent('Saving it unchanged does not run it again.');
     // The events a rule can count are offered at the field, and named under it.
     const field = screen.getByRole('combobox', { name: 'Event type' });
     expect(field).toHaveValue('device.offline');

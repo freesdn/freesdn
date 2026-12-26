@@ -17,6 +17,7 @@ Background tasks for VoIP operations:
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from datetime import UTC, date, datetime, timedelta
@@ -25,6 +26,7 @@ from uuid import UUID
 
 from celery import shared_task
 
+from app.adapters.grandstream.exceptions import GrandstreamLoginRefusedError
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 
@@ -90,14 +92,21 @@ def _phone_creds(phone) -> tuple[str, str] | None:
     if not password:
         return None
     if is_encrypted(password):
-        password = decrypt_credential(password)
+        try:
+            password = decrypt_credential(password)
+        except ValueError:
+            # One phone's unreadable password ended the whole run, for every phone (E1501).
+            logger.warning(
+                "The saved login of phone %s cannot be read; save it on the phone again", phone.id
+            )
+            return None
     username = settings.get("web_username") or settings.get("username") or "admin"
     return username, password
 
 
 #: Phones an operator has adopted. Onboarding moves a phone to "onboarding" and
-#: nothing moves it on to "managed" (mark_phone_managed has no caller, and under
-#: ADAPTER_READ_ONLY a phone cannot be provisioned at all), so polling only
+#: nothing moves it on to "managed" (and under ADAPTER_READ_ONLY a phone cannot be
+#: provisioned at all), so polling only
 #: "managed" phones polled none: status, SIP registration and uptime froze at
 #: whatever the discovery scan saw.
 _POLLED_LIFECYCLE_STATES = ("managed", "onboarding")
@@ -216,11 +225,41 @@ async def _bump_phone_fail_count(session, phone) -> None:
 
 
 async def _reset_phone_fail_count(session, phone) -> None:
-    """Clear the consecutive-failure counter after a successful poll."""
-    from app.modules.voip.service import merge_settings
+    """Clear what earlier polls noted, after a successful one: the consecutive-failure
+    counter, and that the phone refused its login."""
+    from app.modules.voip.service import LOGIN_REFUSED_AT, merge_settings
 
+    settings = phone.settings or {}
+    if settings.get("_health_fail_count") or LOGIN_REFUSED_AT in settings:
+        await merge_settings(session, phone, {"_health_fail_count": 0}, remove=(LOGIN_REFUSED_AT,))
+
+
+async def _phone_refused_login(session, phone) -> None:
+    """The phone answered and refused its saved login: it is there, and the polls leave it
+    alone until another login is saved or an hour is over (E1497). Its status said
+    "offline" after three of them. Commits."""
+    from app.modules.voip.service import merge_settings, note_refused_login
+
+    logger.warning(
+        "Phone %s (%s) refused its saved login; not polled until a login is saved again, "
+        "for an hour at most",
+        phone.id,
+        phone.ip_address,
+    )
+    await note_refused_login(session, phone)
+    phone.last_seen = datetime.now(UTC)
+    if phone.status == "offline":
+        phone.status = "online"
     if (phone.settings or {}).get("_health_fail_count"):
         await merge_settings(session, phone, {"_health_fail_count": 0})
+    await _sync_phone_shadow_status(session, phone.id, phone.status, phone.last_seen)
+    await session.commit()
+
+
+async def _read_phone_status(adapter, key: str) -> Any:
+    """The phone's status read, raising what went wrong where the adapter can say it."""
+    read = getattr(adapter, "read_device_status", None) or adapter.get_device_status
+    return await read(key)
 
 
 # Columns only a status poll writes: update_phone keeps the fields an operator edits,
@@ -349,7 +388,7 @@ def sync_phones(self, site_id: str | None = None) -> dict:
         from app.db.session import celery_session_factory
 
         async with celery_session_factory() as session:
-            from app.modules.voip.service import VoIPService
+            from app.modules.voip.service import VoIPService, login_refused_lately
 
             service = VoIPService(session)
             phones = await _adopted_phones(service, site_id, limit=1000)
@@ -357,6 +396,7 @@ def sync_phones(self, site_id: str | None = None) -> dict:
             synced = 0
             errors = 0
             no_credentials = 0
+            login_refused = 0
 
             # Group phones by IP for batch probes  (one adapter per phone)
             for phone in phones:
@@ -368,12 +408,15 @@ def sync_phones(self, site_id: str | None = None) -> dict:
                     # leave its status alone rather than counting a failure.
                     no_credentials += 1
                     continue
+                if login_refused_lately(phone):
+                    login_refused += 1
+                    continue
                 uname, pwd = creds
                 try:
                     adapter = _phone_adapter(phone, uname, pwd)
                     async with adapter:
-                        status_data = await adapter.get_device_status(
-                            _phone_key(adapter, phone, pwd)
+                        status_data = await _read_phone_status(
+                            adapter, _phone_key(adapter, phone, pwd)
                         )
                     # Update phone from adapter response
                     update: dict = {"last_seen": datetime.now(UTC)}
@@ -410,6 +453,10 @@ def sync_phones(self, site_id: str | None = None) -> dict:
                         update.get("last_seen"),
                         uptime_seconds=update.get("uptime_seconds"),
                     )
+                except GrandstreamLoginRefusedError:
+                    login_refused += 1
+                    with contextlib.suppress(Exception):
+                        await _phone_refused_login(session, phone)
                 except Exception as exc:
                     logger.warning(
                         "Phone sync failed for %s (%s): %s",
@@ -437,6 +484,7 @@ def sync_phones(self, site_id: str | None = None) -> dict:
                 "synced": synced,
                 "errors": errors,
                 "no_credentials": no_credentials,
+                "login_refused": login_refused,
                 "total": len(phones),
             }
 
@@ -466,7 +514,7 @@ CDR_TRUNCATED_SHOWN_DAYS = 30
 CDR_REREAD_DAYS = 1
 
 
-def _cdr_resume_day(pbx: Any) -> date | None:
+def _cdr_resume_day(pbx: Any, today: date) -> date | None:
     """The last day the call import has read through.
 
     Release gate 09: runs resumed from the newest stored call's day, so after a quiet
@@ -489,7 +537,7 @@ def _cdr_resume_day(pbx: Any) -> date | None:
         day = date.fromisoformat(raw) if isinstance(raw, str) else None
     except ValueError:
         return None
-    return min(day, datetime.now(UTC).date()) if day else None
+    return min(day, today) if day else None
 
 
 async def _correct_call_directions(session: Any, pbx_id: UUID, extensions: set[str]) -> None:
@@ -549,19 +597,34 @@ async def _record_cdr_state(session, pbx, **state) -> None:
     await merge_settings(session, pbx, {"cdr_sync": outcome})
 
 
+async def _record_cdr_day(session, pbx, read_through: date, truncated: list[str]) -> None:
+    """Keep how far the import has read while it runs, next to the last run's outcome: a
+    run that is cut off goes on from there, not from where it began (E1499)."""
+    from app.modules.voip.service import merge_settings
+
+    state = (pbx.settings or {}).get("cdr_sync")
+    state = state if isinstance(state, dict) else {}
+    earlier = state.get("truncated_days")
+    if isinstance(earlier, list):
+        truncated = sorted({*truncated, *(d for d in earlier if isinstance(d, str))})
+    state = {**state, "read_through": read_through.isoformat(), "truncated_days": truncated}
+    await merge_settings(session, pbx, {"cdr_sync": state})
+
+
 async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
     """Import new call detail records for one PBX into voip.call_logs.
 
     Incremental: resumes from the last day the import has read through, reading the
     day before it again (``create_call_log`` skips a ``unique_id`` it already has, so
     re-reads and retries never duplicate); ``read_through`` records the last day
-    actually read and outlives a failed run. Bounded by the constants above.
+    actually read and outlives a failed run. Bounded by the constants above. Each day is
+    committed with its checkpoint.
     """
     from sqlalchemy import func, select
 
     from app.db.session import celery_session_factory
     from app.modules.voip.models import CallLog, Extension
-    from app.modules.voip.service import VoIPService
+    from app.modules.voip.service import VoIPService, pbx_now
 
     async with celery_session_factory() as session:
         service = VoIPService(session)
@@ -585,7 +648,7 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
             )
             # The checkpoint outlives a while without the application: the import then
             # resumes where it stopped, not with a new backfill.
-            kept = _cdr_resume_day(pbx)
+            kept = _cdr_resume_day(pbx, datetime.now(UTC).date())
             await _record_cdr_state(
                 session,
                 pbx,
@@ -597,11 +660,11 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
             await session.commit()
             return {"status": "unsupported", "pbx_id": pbx_id, "reason": reason}
 
-        today = datetime.now(UTC).date()
+        today = (await pbx_now(session, pbx.id)).date()
         # The import's own checkpoint, not the newest stored call: a call stored with a
         # wrong date would move that past days never read. The newest call is the
         # resume point only for a PBX whose state predates the checkpoint.
-        checkpoint = _cdr_resume_day(pbx)
+        checkpoint = _cdr_resume_day(pbx, today)
         resume = checkpoint
         if resume is None:
             newest = await session.scalar(
@@ -617,6 +680,10 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
             for i in range(CDR_MAX_DAYS_PER_RUN)
             if first_day + timedelta(days=i) <= today
         ]
+        if days[-1] == today:
+            # The PBX dates its records by its own clock, which can be ahead of the site's:
+            # east of UTC its calls of the morning came in only after UTC's midnight (E1503).
+            days.append(today + timedelta(days=1))
         extensions = {
             str(n)
             for n in (
@@ -647,11 +714,11 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
                 async with adapter:
                     for day in days:
                         stamp = day.isoformat()
-                        offset, failed = 0, False
+                        offset, failed, new = 0, False, 0
+                        seen: set[str] = set()
                         # Release gate 09: one request per day stopped at its cap and
-                        # the checkpoint moved past the rest of that day. Pages that
-                        # overlap (calls written while the day is read) are skipped by
-                        # unique_id; a page that fails leaves the day unread.
+                        # the checkpoint moved past the rest of that day. A page that
+                        # fails leaves the day unread.
                         while True:
                             result = await adapter.search_call_logs(
                                 start_date=stamp,
@@ -660,19 +727,32 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
                                 offset=offset,
                             )
                             if not getattr(result, "success", False):
+                                failed = True
+                                if day > today:
+                                    # Only a look ahead: the day is read again when it comes.
+                                    logger.info("PBX %s gave no calls of %s", pbx_id, stamp)
+                                    break
                                 code = getattr(result, "error_code", None)
                                 status = "unsupported" if code == "NOT_SUPPORTED" else "error"
                                 error = str(getattr(result, "error", "") or "CDR read failed")
                                 error = error[:300]
-                                failed = True
                                 break
                             rows = [r for r in (result.data or []) if isinstance(r, dict)]
-                            for record in rows:
-                                record = dict(record)
+                            # Newest first: calls written while the day is read push the
+                            # end of a page onto the next, and those records were stored
+                            # twice (E1498). The same record again is alike in every
+                            # field; another one with its unique_id is another leg.
+                            page = [(json.dumps(r, sort_keys=True, default=str), r) for r in rows]
+                            fresh = [dict(r) for key, r in page if key not in seen]
+                            seen.update(key for key, _r in page)
+                            stored = await service.stored_call_logs(pbx.id, fresh)
+                            for record in fresh:
                                 record.setdefault("direction", _call_direction(record, extensions))
-                                call = await service.create_call_log(pbx_id=pbx.id, **record)
+                                call = await service.create_call_log(
+                                    pbx_id=pbx.id, stored=stored, **record
+                                )
                                 if call in session.new:
-                                    imported += 1
+                                    new += 1
                                 elif call.direction == "inbound":
                                     # Stored before the extensions were known (E194).
                                     call.direction = record["direction"]
@@ -683,14 +763,22 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
                                 truncated.append(stamp)
                                 break
                         if failed:
+                            imported += new  # stored with the outcome below
                             break
-                        # Flush per day so the next day's dedupe sees these rows.
-                        await session.flush()
-                        read_through = day
+                        done = min(day, today)  # tomorrow is never read through
+                        # Per day, so the next day's look-up sees these calls too.
+                        reached = max(done, checkpoint or done)
+                        await _record_cdr_day(session, pbx, reached, truncated)
+                        await session.commit()
+                        read_through, imported = done, imported + new
             except Exception as exc:
                 logger.warning("CDR sync failed for PBX %s: %s", pbx_id, type(exc).__name__)
                 status, error = "error", f"CDR sync failed ({failure_name(exc)})"
                 turn.failed(exc)
+                # The day it stopped in is read again; a call that could not be stored
+                # leaves the session unusable until this.
+                await session.rollback()
+                await session.refresh(pbx)
 
         if extensions:
             await _correct_call_directions(session, pbx.id, extensions)
@@ -1005,6 +1093,10 @@ def poll_extension_states() -> dict:
 # Phone Reboot
 # =============================================================================
 
+#: A reboot is for now: one that waited longer (no worker ran) is dropped, not sent into
+#: the calls of a later hour.
+PHONE_REBOOT_EXPIRES = 600
+
 
 @shared_task(
     bind=True,
@@ -1012,11 +1104,15 @@ def poll_extension_states() -> dict:
     max_retries=2,
     default_retry_delay=10,
 )
-def reboot_phone(self, phone_id: str) -> dict:
+def reboot_phone(
+    self, phone_id: str, actor_id: str | None = None, request_id: str | None = None
+) -> dict:
     """Reboot a single phone via its vendor adapter.
 
     Records ``phone.reboot.ok`` or ``phone.reboot.failed`` from what the phone did. The
-    bulk route recorded "ok" when it had only queued this task (E206).
+    bulk route recorded "ok" when it had only queued this task (E206). ``request_id`` is
+    this phone's place in one request: a worker that is lost after the phone took the
+    command gets the message again, and the phone restarted a second time (E1335).
     """
     import asyncio
 
@@ -1073,19 +1169,28 @@ def reboot_phone(self, phone_id: str) -> dict:
             if creds is None:
                 return {
                     "status": "error",
-                    "reason": "Phone has no saved admin credentials; save them on the phone first",
+                    "reason": "Phone has no saved admin credentials that can be read; "
+                    "save them on the phone first",
                 }
             uname, pwd = creds
             adapter = _phone_adapter(phone, uname, pwd)
 
             try:
-                from app.core.device_slot import phone_slot_key
+                from app.adapters.base import OUTCOME_UNKNOWN, AdapterResult
+                from app.core.device_slot import begin_cooldown, phone_slot_key
                 from app.services.device_writes import audited_device_action
 
                 async def _reboot() -> Any:
                     # Login and reboot are one request group, inside the
                     # phone's turn, so neither lands on a health poll.
                     async with adapter:
+                        if request_id and not await begin_cooldown(
+                            request_id, "phone reboot", 86400
+                        ):
+                            return AdapterResult.fail(
+                                error="Already sent once; how it went is not known",
+                                error_code="ALREADY_SENT",
+                            )
                         return await adapter.reboot_phone(_phone_key(adapter, phone, pwd))
 
                 result = await audited_device_action(
@@ -1096,11 +1201,17 @@ def reboot_phone(self, phone_id: str) -> dict:
                     target_name=f"phone {phone.ip_address}",
                     organization_id=phone_org,
                     site_id=getattr(phone, "site_id", None),
-                    actor_id=None,
+                    actor_id=UUID(actor_id) if actor_id else None,
                     parameters={"phone_ip": phone.ip_address},
                     perform=_reboot,
                     slot_key=phone_slot_key(phone),
                 )
+                if getattr(result, "error_code", None) == OUTCOME_UNKNOWN:
+                    return {
+                        "status": "error",
+                        "phone_id": phone_id,
+                        "error": "It is not known whether the phone took the reboot",
+                    }
                 if not getattr(result, "success", False):
                     # A refusal (read-only mode, the phone said no) is no reboot: it
                     # was reported as one.
@@ -1126,6 +1237,42 @@ def reboot_phone(self, phone_id: str) -> dict:
 # =============================================================================
 # Network Discovery Scan
 # =============================================================================
+
+
+#: How long a scan probes: it is stopped after 540 s, and what it found has to be stored
+#: by then. A /20 takes longer; it lost everything it had found, and read "running" for
+#: good (E1500).
+SCAN_PROBE_SECONDS = 420.0
+#: A scan this old that still reads "running" lost its worker (hard limit: 600 s).
+SCAN_ABANDONED_AFTER = timedelta(minutes=15)
+
+
+async def _close_abandoned_scans() -> None:
+    """Scans whose worker was stopped or restarted: nothing else ends them (E1500)."""
+    from sqlalchemy import update
+
+    from app.db.session import celery_session_factory
+    from app.modules.voip.models import DiscoveryScan, ScanStatus
+
+    now = datetime.now(UTC)
+    try:
+        async with celery_session_factory() as session:
+            await session.execute(
+                update(DiscoveryScan)
+                .where(
+                    DiscoveryScan.status == ScanStatus.RUNNING.value,
+                    DiscoveryScan.started_at < now - SCAN_ABANDONED_AFTER,
+                )
+                .values(
+                    status=ScanStatus.FAILED.value,
+                    completed_at=now,
+                    error_message="The scan was stopped before its end; start it again",
+                )
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+    except Exception as exc:
+        logger.warning("Abandoned discovery scans were not closed: %s", type(exc).__name__)
 
 
 @shared_task(
@@ -1192,8 +1339,16 @@ def run_discovery_scan_task(
             }
             await session.commit()
 
+            unreached: list[str] = []
+
             # Progress callback — writes to DB so frontend can poll
             async def on_progress(phase: str, detail: dict):
+                stopped = ""
+                if phase == "out_of_time":
+                    stopped = str(detail["step"])
+                    if "probed" in detail:
+                        stopped += f" after {detail['probed']} of {detail['total']} addresses"
+                    unreached.append(stopped)
                 meta = scan.metadata_json or {}
                 prog = meta.get("progress", {})
                 log = prog.get("log", [])
@@ -1238,6 +1393,7 @@ def run_discovery_scan_task(
                         90,
                         f"SIP complete — {detail.get('found', 0)} SIP devices responded",
                     ),
+                    "out_of_time": (prog.get("percent", 0), f"Out of time: {stopped}"),
                     "complete": (
                         100,
                         f"Scan complete — {detail.get('total_devices', 0)} devices found in {detail.get('elapsed', 0)}s",
@@ -1305,6 +1461,7 @@ def run_discovery_scan_task(
                     on_progress=on_progress,
                     credentials=scan_credentials,
                     try_default_credentials=bool(try_default_credentials),
+                    time_limit=SCAN_PROBE_SECONDS,
                 )
 
                 # Check if scan was cancelled during execution
@@ -1312,33 +1469,61 @@ def run_discovery_scan_task(
                 if scan.status == ScanStatus.CANCELLED.value:
                     return {"status": "cancelled", "scan_id": scan_id}
 
-                # Batch-upsert discovered devices into the phones table
-                # (single commit at end instead of N+1 per-device commits)
+                # Upsert discovered devices into the phones table, each on its own: one
+                # that cannot be stored does not take the others with it (E1500).
                 new_count = 0
                 updated_count = 0
+                not_stored = 0
                 metadata = scan.metadata_json or {}
-                upserted_phones = []
+                #: (phone id, lifecycle state, is new) of each device found. Not the rows: a
+                #: later rollback empties them.
+                upserted_phones: list[tuple[Any, Any, bool]] = []
 
                 for device in discovered:
-                    phone, is_new = await service.upsert_discovered_phone(
-                        ip_address=device.ip_address,
-                        mac_address=device.mac_address,
-                        vendor=device.vendor,
-                        model=device.model,
-                        firmware_version=device.firmware_version,
-                        discovery_method=",".join(device.discovery_methods),
-                        site_id=scan.site_id,
-                        sip_registered=device.sip_registered,
-                        sip_account=device.sip_account,
-                        sip_registrar=device.sip_registrar,
-                        authenticated=device.authenticated,
-                        raw_data=device.raw_data,
-                    )
+                    try:
+                        phone, is_new = await service.upsert_discovered_phone(
+                            ip_address=device.ip_address,
+                            mac_address=device.mac_address,
+                            vendor=device.vendor,
+                            model=device.model,
+                            firmware_version=device.firmware_version,
+                            discovery_method=",".join(device.discovery_methods),
+                            site_id=scan.site_id,
+                            sip_registered=device.sip_registered,
+                            sip_account=device.sip_account,
+                            sip_registrar=device.sip_registrar,
+                            authenticated=device.authenticated,
+                            raw_data=device.raw_data,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Discovery scan %s: the device at %s was not stored (%s)",
+                            scan_id,
+                            device.ip_address,
+                            type(exc).__name__,
+                        )
+                        await session.rollback()
+                        await session.refresh(scan)
+                        not_stored += 1
+                        upserted_phones.append((None, None, False))
+                        continue
                     if is_new:
                         new_count += 1
                     else:
                         updated_count += 1
-                    upserted_phones.append((phone, is_new))
+                    upserted_phones.append(
+                        (phone.id, phone.lifecycle_state, is_new)
+                        if phone is not None
+                        else (None, None, is_new)
+                    )
+                notes = []
+                if unreached:
+                    notes.append(
+                        f"Not every address was reached in time: {', '.join(unreached)}. "
+                        "Scan a smaller network"
+                    )
+                if not_stored:
+                    notes.append(f"{not_stored} device(s) could not be stored")
 
                 # Auto-onboard if requested
                 auto_onboard = metadata.get("auto_onboard", False)
@@ -1347,14 +1532,13 @@ def run_discovery_scan_task(
                 onboarded = onboard_failed = 0
                 if auto_onboard and not template_id:
                     # The API refuses this now; a scan queued before may still ask for it.
-                    scan.error_message = (
+                    notes.append(
                         "No phone was onboarded: auto-onboarding needs a configuration template"
                     )
                 elif auto_onboard:
-                    for phone, _is_new in upserted_phones:
-                        if not phone or phone.lifecycle_state != "discovered":
+                    for phone_id, state, _is_new in upserted_phones:
+                        if phone_id is None or state != "discovered":
                             continue
-                        phone_id = phone.id
                         try:
                             await service.onboard_phone(
                                 phone_id=phone_id,
@@ -1369,11 +1553,14 @@ def run_discovery_scan_task(
                                 phone_id,
                                 type(exc).__name__,
                             )
+                            await session.rollback()
+                            await session.refresh(scan)
                     if onboard_failed:
                         # The scan read "completed", without a word about them (E444).
-                        scan.error_message = f"{onboard_failed} phone(s) could not be onboarded"
+                        notes.append(f"{onboard_failed} phone(s) could not be onboarded")
 
                 # Final update
+                scan.error_message = "; ".join(notes) or None
                 scan.status = ScanStatus.COMPLETED.value
                 scan.completed_at = datetime.now(UTC)
                 scan.devices_found = new_count + updated_count
@@ -1396,10 +1583,12 @@ def run_discovery_scan_task(
                         "sip_account": d.sip_account,
                         "sip_registrar": d.sip_registrar,
                         "authenticated": d.authenticated,
-                        "phone_id": str(phone.id) if phone is not None else None,
+                        "phone_id": str(phone_id) if phone_id is not None else None,
                         "is_new": is_new,
                     }
-                    for d, (phone, is_new) in zip(discovered, upserted_phones, strict=True)
+                    for d, (phone_id, _state, is_new) in zip(
+                        discovered, upserted_phones, strict=True
+                    )
                 ]
                 # Final progress
                 meta = scan.metadata_json or {}
@@ -1431,16 +1620,23 @@ def run_discovery_scan_task(
                     "onboard_failed": onboard_failed,
                 }
 
-            except Exception as exc:
-                logger.exception("Discovery scan %s failed: %s", scan_id, exc)
+            except (Exception, asyncio.CancelledError) as exc:
+                # Cancelled: the task's time limit, or its worker stops.
+                cut_off = isinstance(exc, asyncio.CancelledError)
+                said = reply_text("The scan was stopped before its end" if cut_off else exc)
+                logger.exception("Discovery scan %s failed: %s", scan_id, said)
+                # The failure may be the session's own: it takes nothing more until then,
+                # and the scan read "running" for good (E1500).
+                await session.rollback()
+                await session.refresh(scan)
                 scan.status = ScanStatus.FAILED.value
                 scan.completed_at = datetime.now(UTC)
-                scan.error_message = reply_text(exc)
+                scan.error_message = said
                 meta = scan.metadata_json or {}
                 meta["progress"] = {
                     "phase": "error",
                     "percent": 0,
-                    "message": f"Scan failed: {reply_text(exc)}",
+                    "message": f"Scan failed: {said}",
                     "devices_found": 0,
                     "log": meta.get("progress", {}).get("log", []),
                     "devices": [],
@@ -1451,6 +1647,8 @@ def run_discovery_scan_task(
 
                 flag_modified(scan, "metadata_json")
                 await session.commit()
+                if cut_off:
+                    raise
                 return {
                     "status": "error",
                     "scan_id": scan_id,
@@ -1467,6 +1665,8 @@ def run_discovery_scan_task(
 
 #: ``_poll_phone_status`` could not read the phone.
 _POLL_FAILED = object()
+#: The phone answered and refused its saved login.
+_POLL_LOGIN_REFUSED = object()
 #: The phone's device slot or breaker turned the poll away (nothing was sent).
 _POLL_SKIPPED = object()
 
@@ -1501,7 +1701,8 @@ async def _poll_phones(candidates: list, budget: float) -> dict[int, Any]:
     """Poll ``candidates`` (phone, username, password) in order, at most
     :data:`PHONE_POLL_CONCURRENCY` at once, starting none once ``budget`` seconds are
     spent. Each phone keeps its device slot and breaker. Returns each started
-    phone's answer by its index: the status, ``_POLL_FAILED`` or ``_POLL_SKIPPED``.
+    phone's answer by its index: the status, ``_POLL_FAILED``, ``_POLL_LOGIN_REFUSED`` or
+    ``_POLL_SKIPPED``.
 
     Phones that share a device slot (one host) are one group, polled one after
     another by one worker: polled at once, the second found the slot held by the first
@@ -1546,11 +1747,13 @@ async def _poll_phones(candidates: list, budget: float) -> dict[int, Any]:
 
 
 async def _poll_phone_status(turn, phone, username: str, password: str):
-    """One login and one status read, or ``_POLL_FAILED``."""
+    """One login and one status read, or ``_POLL_FAILED`` or ``_POLL_LOGIN_REFUSED``."""
     try:
         adapter = _phone_adapter(phone, username, password)
         async with adapter:
-            return await adapter.get_device_status(_phone_key(adapter, phone, password))
+            return await _read_phone_status(adapter, _phone_key(adapter, phone, password))
+    except GrandstreamLoginRefusedError:
+        return _POLL_LOGIN_REFUSED
     except Exception as exc:
         # WARNING, not DEBUG: at DEBUG a fleet whose every poll failed produced
         # no log line at all.
@@ -1598,8 +1801,9 @@ def health_check(site_id: str | None = None) -> dict:
     async def run_health():
         from app.db.session import celery_session_factory
 
+        await _close_abandoned_scans()
         async with celery_session_factory() as session:
-            from app.modules.voip.service import VoIPService
+            from app.modules.voip.service import VoIPService, login_refused_lately
 
             service = VoIPService(session)
             # Every adopted phone: the rotation orders them all (R4).
@@ -1611,6 +1815,7 @@ def health_check(site_id: str | None = None) -> dict:
             degraded = 0
             offline = 0
             no_credentials = 0
+            login_refused = 0
             skipped = 0
 
             candidates: list = []
@@ -1625,6 +1830,9 @@ def health_check(site_id: str | None = None) -> dict:
                     # Unknown login is not evidence the phone is down: leave its
                     # status alone instead of letting the grace gate flip it.
                     no_credentials += 1
+                    continue
+                if login_refused_lately(phone):
+                    login_refused += 1
                     continue
                 candidates.append((phone, *creds))
 
@@ -1659,6 +1867,11 @@ def health_check(site_id: str | None = None) -> dict:
                 await session.commit()
                 if status_data is _POLL_SKIPPED:
                     skipped += 1
+                    continue
+                if status_data is _POLL_LOGIN_REFUSED:
+                    login_refused += 1
+                    with contextlib.suppress(Exception):
+                        await _phone_refused_login(session, phone)
                     continue
                 if status_data is _POLL_FAILED:
                     # Transient failure: only flip offline once past the grace
@@ -1717,6 +1930,7 @@ def health_check(site_id: str | None = None) -> dict:
                 "degraded": degraded,
                 "offline": offline,
                 "no_credentials": no_credentials,
+                "login_refused": login_refused,
                 "skipped": skipped,
                 "left": left,
             }
@@ -1761,98 +1975,6 @@ def check_firmware_compliance(site_id: str | None = None) -> dict:
             }
 
     return asyncio.run(run_check())
-
-
-# =============================================================================
-# Bulk Reboot
-# =============================================================================
-
-
-@shared_task(
-    bind=True,
-    name="voip.bulk_reboot",
-    time_limit=300,
-)
-def bulk_reboot(self, phone_ids: list[str]) -> dict:
-    """Reboot multiple phones in sequence with rate limiting."""
-    import asyncio
-
-    async def run_bulk():
-        from app.db.session import celery_session_factory
-
-        async with celery_session_factory() as session:
-            from app.modules.voip.service import VoIPService
-
-            service = VoIPService(session)
-            succeeded = 0
-            failed = 0
-
-            for pid in phone_ids:
-                try:
-                    phone = await service.get_phone(UUID(pid))
-                    if not phone or not phone.ip_address:
-                        failed += 1
-                        continue
-                    creds = _phone_creds(phone)
-                    if creds is None:
-                        logger.warning("Bulk reboot skipped %s: no saved admin credentials", pid)
-                        failed += 1
-                        continue
-                    uname, pwd = creds
-
-                    vendor = (phone.vendor or "grandstream").lower()
-                    adapter = _get_adapter(
-                        vendor,
-                        host=phone.ip_address,
-                        username=uname,
-                        password=pwd,
-                    )
-                    from app.core.device_slot import phone_slot_key
-                    from app.services.device_writes import audited_device_action
-
-                    async def _reboot(
-                        adapter: Any = adapter,
-                        ip: str = phone.ip_address,
-                        mac: str = phone.mac_address or "",
-                    ) -> Any:
-                        async with adapter:
-                            adapter.add_phone(ip, mac=mac)
-                            return await adapter.reboot_phone(mac)
-
-                    result = await audited_device_action(
-                        session,
-                        action="reboot_phone",
-                        target_type="device",
-                        target_id=phone.id,
-                        target_name=f"phone {phone.ip_address}",
-                        organization_id=None,
-                        site_id=getattr(phone, "site_id", None),
-                        actor_id=None,
-                        parameters={"phone_ip": phone.ip_address, "bulk": True},
-                        perform=_reboot,
-                        slot_key=phone_slot_key(phone),
-                    )
-                    if getattr(result, "success", False):
-                        succeeded += 1
-                    else:
-                        # A refusal is no reboot.
-                        logger.warning("Bulk reboot refused for %s", pid)
-                        failed += 1
-                except Exception as exc:
-                    logger.warning("Bulk reboot failed for %s: %s", pid, exc)
-                    failed += 1
-
-                # Rate limit: 500ms between reboots
-                await asyncio.sleep(0.5)
-
-            return {
-                "status": "success",
-                "total": len(phone_ids),
-                "succeeded": succeeded,
-                "failed": failed,
-            }
-
-    return asyncio.run(run_bulk())
 
 
 # ═══════════════════════════════════════════════════════════════════════════

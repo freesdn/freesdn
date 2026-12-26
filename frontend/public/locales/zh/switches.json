@@ -17,8 +17,7 @@
     },
     "menu": {
       "configureStp": "配置 STP",
-      "viewMacTable": "查看 MAC 表",
-      "portMirroring": "端口镜像"
+      "viewMacTable": "查看 MAC 表"
     },
     "capabilities": {
       "limitedTitle": "功能受限",
@@ -128,21 +127,9 @@
       "poeModeNeeded": "请同时选择 PoE 模式：它会与功率上限一起发送。",
       "portSecurityOffHint": "关闭只会移除在 FreeSDN 中设置的上限"
     },
-    "lagDialog": {
-      "editTitle": "编辑 LAG",
-      "createTitle": "创建 LAG",
-      "editDescription": "更新链路聚合组设置。",
-      "createDescription": "捆绑端口以增加带宽和冗余。",
+    "profileDialog": {
       "name": "名称",
-      "namePlaceholder": "例如 服务器上行链路",
-      "mode": "模式",
-      "modeStatic": "静态",
-      "lacpMode": "LACP 模式",
-      "lacpActive": "主动",
-      "lacpPassive": "被动",
-      "memberPorts": "成员端口",
-      "selected": "已选择：{{ports}}",
-      "none": "无"
+      "namePlaceholder": "例如 服务器上行链路"
     },
     "lagDelete": {
       "title": "删除 LAG",
@@ -162,6 +149,7 @@
       "portsUpTotal": "活动端口 / 总数",
       "poePower": "PoE 功率",
       "ofBudget": "总预算 {{budget}}W",
+      "poeAnswered_other": "已读取 {{answered}}/{{total}} 台 PoE 交换机",
       "portProfiles": "端口配置文件",
       "portsUsing": "{{count}} 个端口正在使用"
     },
@@ -206,10 +194,6 @@
       "poeDisabled": "PoE 已成功禁用",
       "poeEnableFailed": "启用 PoE 失败",
       "poeDisableFailed": "禁用 PoE 失败",
-      "lagCreated": "LAG 创建成功",
-      "lagCreateFailed": "创建 LAG 失败",
-      "lagUpdated": "LAG 更新成功",
-      "lagUpdateFailed": "更新 LAG 失败",
       "lagDeleted": "LAG 已删除",
       "lagDeleteFailed": "删除 LAG 失败",
       "vlanAssignmentsUpdated": "VLAN 分配已更新",
@@ -301,13 +285,11 @@
   "ConfigTab": {
     "common": {
       "status": "状态",
-      "direction": "方向",
       "on": "开",
       "off": "关",
       "enabled": "已启用",
       "disabled": "已禁用",
       "active": "活动",
-      "inactive": "非活动",
       "yes": "是",
       "no": "否"
     },
@@ -331,14 +313,6 @@
       "querier": "查询器",
       "queryInterval": "查询间隔",
       "loading": "正在加载 IGMP 配置…"
-    },
-    "mirror": {
-      "title": "端口镜像",
-      "description": "流量镜像会话",
-      "destinationPort": "目标端口",
-      "portValue": "端口 {{port}}",
-      "sourcePorts": "源端口",
-      "loading": "正在加载镜像配置…"
     },
     "qos": {
       "title": "QoS 配置",
@@ -406,14 +380,12 @@
   },
   "LagsTab": {
     "actions": {
-      "createLag": "创建 LAG",
-      "edit": "编辑",
       "delete": "删除"
     },
     "empty": {
-      "title": "没有链路聚合组",
-      "description": "创建 LAG 以捆绑端口，提升带宽和冗余能力。"
+      "title": "没有链路聚合组"
     },
+    "onController": "LAG 在 Omada 控制器上创建和更改。FreeSDN 会显示它们，并可删除。",
     "card": {
       "subtitle": "LAG {{lagId}} • {{mode}}"
     },
@@ -714,6 +686,8 @@
       "emptyExcluded": "空 = 排除",
       "portColumn": "端口",
       "portRow": "端口 {{index}}",
+      "cell": "端口 {{port}}，VLAN {{vlan}}：{{state}}",
+      "excluded": "已排除",
       "ports": "端口 {{ports}}",
       "cannotClear": "{{ports}}：FreeSDN 目前还不能移除端口的最后一个带标签 VLAN 或无标记 VLAN。请改为给端口分配其他 VLAN。在此之前不会发送此更改。"
     },

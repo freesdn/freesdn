@@ -339,3 +339,40 @@ async def test_a_site_that_exists_gets_all_that_the_file_says(
     assert result["failed"] == 0, result["errors"]
     await db_session.refresh(site)
     assert (site.name, site.address, site.timezone) == expected
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "169.254.169.254", "[::1]"])
+async def test_a_controller_at_an_address_the_page_refuses_is_not_stored(
+    db_session: AsyncSession, host: str
+) -> None:
+    """E1328: the page refuses such an address; from a file it was stored, and the worker
+    then asked this server's own services."""
+    org = await _org(db_session)
+    s1 = str(uuid4())
+    row = {"id": str(uuid4()), "name": "me", "controller_type": "opnsense", "port": 443}
+    data = _native(
+        sites=[{"id": s1, "name": "Depot"}], controllers=[{**row, "host": host, "site_id": s1}]
+    )
+
+    result = await DataImportExportService._import_freesdn(db_session, data, "skip", org.id)
+
+    assert (result["imported"], result["failed"]) == (1, 1)
+    assert result["errors"][0]["entity"] == "controller"
+    count = select(func.count()).select_from(Controller)
+    assert (await db_session.execute(count)).scalar_one() == 0
+
+
+async def test_a_yaml_file_is_not_read_at_all(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """E1330: nested aliases of a few lines became gigabytes in the preview."""
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    lines += [f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 9)}]" for n in range(1, 9)]
+    path = tmp_path / "bomb.yaml"
+    write_private(path, "\n".join(lines).encode())
+    import yaml
+
+    monkeypatch.setattr(yaml, "safe_load", lambda *_a: pytest.fail("the file was parsed"))
+
+    preview = await DataImportExportService.validate_import_file(str(path), "yaml")
+
+    assert preview["valid"] is False
+    assert "JSON" in preview["errors"][0]

@@ -645,11 +645,11 @@ def test_every_device_operation_is_classified_as_mutating() -> None:
 #: the same way legitimately (they run only inside apply_change) and are outside
 #: SCAN_ROOTS.
 KNOWN_DYNAMIC_DISPATCH: dict[str, int] = {
-    # _UniFiSessionAtTurn.__getattr__: the stand-in a UniFi write route holds until its
-    # turn forwards attribute reads to the pooled session once ``within`` entered it.
-    # It chooses no method: each route still calls its adapter method by name, which
-    # the main ratchet above sees.
-    "controllers.py": 1,
+    # UniFiSessionAtTurn.__getattr__ (moved here from controllers.py, E1535): the stand-in
+    # a UniFi write route holds until its turn forwards attribute reads to the pooled
+    # session once ``within`` entered it. It chooses no method: each route still calls its
+    # adapter method by name, which the main ratchet above sees.
+    "unifi_deps.py": 1,
     # bulk device actions (reboot / forget / ...) chosen by the request body
     "devices.py": 1,
     # _read_live_aggregate and _read_trust_inventory: both dispatch READS

@@ -60,6 +60,24 @@ it('marks an agent that said something is wrong with it, although it is online (
   expect((await rowOf('old-server')).queryByText('Needs attention')).toBeNull();
 });
 
+it('a filter that no agent matches does not say that there are no agents, and can be cleared', async () => {
+  const all = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig) => (
+    config.params?.status === 'offline'
+      ? { config, data: { items: [], total: 0, page: 1, per_page: 200, pages: 0 }, status: 200, statusText: '', headers: {} } as unknown as AxiosResponse
+      : all(config)
+  );
+  const user = userEvent.setup();
+  renderWithProviders(<AgentsPage />);
+  await screen.findByText('branch-east');
+  await user.click(screen.getByRole('combobox', { name: 'Status' }));
+  await user.click(await screen.findByRole('option', { name: 'Offline' }));
+  expect(await screen.findByText('No results found')).toBeInTheDocument();
+  expect(screen.queryByText(/will appear here once added/)).not.toBeInTheDocument();
+  await user.click(screen.getAllByRole('button', { name: 'Clear filters' }).pop()!);
+  expect(await screen.findByText('branch-east')).toBeInTheDocument();
+});
+
 it('asks before it disables agents, naming them; Cancel sends nothing', async () => {
   const user = userEvent.setup();
   renderWithProviders(<AgentsPage />);

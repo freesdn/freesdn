@@ -1633,13 +1633,15 @@ async def refuse_while_rules_wait(
 
 async def look_after_a_load(db: Any, record_id: UUID, client: Any) -> str:
     """After a change with which OPNsense loaded what is saved and nothing would put it back
-    (``look_due``: one to WireGuard, E1033, or a start of the packet filter or of OpenVPN):
+    (``look_due``: one to a VPN, E1033, or a start of the packet filter or of OpenVPN):
     whether FreeSDN still gets in. Empty when it does, and without such a change. Else what
     happened, which an alert says as well."""
     change = getattr(client, "look_due", None)
     if not isinstance(change, str) or not change or await client.still_gets_in():
         return ""
     or_else = ", or the routes of the WireGuard change itself" if "WireGuard" in change else ""
+    if change.endswith(("OpenVPN change", "IPsec change")):
+        or_else = ", or the tunnel of this change itself"
     out = _OUT_AFTER_A_RELOAD.format(change=change, or_else=or_else)
     await load_cut_off(db, record_id, FILTER_HISTORY, LOAD_NOT_PUT_BACK, out, [])
     return out

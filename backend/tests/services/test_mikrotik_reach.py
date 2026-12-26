@@ -193,6 +193,9 @@ class Router:
             {".id": "*4", "name": "untold"},
         ]
         self.raw: list[dict[str, Any]] = []
+        #: An exception: the read fails.
+        self.policies: Any = []
+        self.ipsec: dict[str, list[dict[str, Any]]] = {}
         self.routing_rules: list[dict[str, Any]] = []
         self.addresses: list[dict[str, Any]] = [
             {"address": "192.0.2.1/24", "interface": "ether1"},
@@ -261,6 +264,23 @@ class Router:
 
     async def get_firewall_raw_rules(self) -> list[dict[str, Any]]:
         return self.raw
+
+    async def get_ipsec_policies(self) -> list[dict[str, Any]]:
+        if isinstance(self.policies, Exception):
+            raise self.policies
+        return list(self.policies)
+
+    async def get_ipsec_peers(self) -> list[dict[str, Any]]:
+        return self.ipsec["peers"]
+
+    async def get_ipsec_identities(self) -> list[dict[str, Any]]:
+        return self.ipsec["identities"]
+
+    async def get_ipsec_profiles(self) -> list[dict[str, Any]]:
+        return self.ipsec["profiles"]
+
+    async def get_ipsec_proposals(self) -> list[dict[str, Any]]:
+        return self.ipsec["proposals"]
 
     async def get_routing_rules(self) -> list[dict[str, Any]]:
         return self.routing_rules
@@ -5073,3 +5093,97 @@ async def test_a_secret_in_a_reason_is_hidden_and_the_question_still_reads(
     words = await _refused(db_session, change)
     assert OLD_KEY not in words and "may contain a credential" in words
     assert "could cut FreeSDN off" in words and "confirmed=true" in words
+
+
+IPSEC = "mikrotik.vpn.ipsec."
+
+
+def _behind_ipsec(router: Router) -> None:
+    """FreeSDN's network is at the other end of an IPsec tunnel, ``office``; ``branch`` is
+    another one."""
+    router.policies = [
+        {".id": "*1", "src-address": "0.0.0.0/0", "dst-address": "0.0.0.0/0", "template": "true"},
+        {
+            **{".id": "*2", "src-address": "192.0.2.0/24", "dst-address": "198.51.100.0/24"},
+            **{"tunnel": "true", "action": "encrypt", "level": "require"},
+            **{"peer": "office", "proposal": "strong"},
+        },
+        {
+            **{".id": "*3", "src-address": "192.0.2.0/24", "dst-address": "203.0.113.0/24"},
+            **{"tunnel": "true", "action": "encrypt", "level": "require"},
+            **{"peer": "branch", "proposal": "default"},
+        },
+    ]
+    router.ipsec = {
+        "peers": [
+            {".id": "*1", "name": "office", "profile": "strong"},
+            {".id": "*2", "name": "branch", "profile": "default"},
+        ],
+        "identities": [{".id": "*1", "peer": "office"}, {".id": "*2", "peer": "branch"}],
+        "profiles": [{".id": "*1", "name": "strong"}, {".id": "*2", "name": "default"}],
+        "proposals": [{".id": "*1", "name": "strong"}, {".id": "*2", "name": "default"}],
+    }
+
+
+_IPSEC_EDITS: list[tuple[str, dict[str, Any], str]] = [
+    ("policy", {"disabled": True}, "which this changes"),
+    ("policy", {"dst-address": "203.0.113.128/25"}, "which this changes"),
+    ("peer", {"address": "203.0.113.9"}, "which ends at this peer"),
+    ("identity", {"secret": NEW_KEY}, "whose peer this signs in"),
+    ("profile", {"hash-algorithm": "sha512"}, "whose peer uses this profile"),
+    ("proposal", {"auth-algorithms": "sha512"}, "which uses this proposal"),
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload", "said"),
+    _IPSEC_EDITS,
+    ids=["off", "moved", *(edit[0] for edit in _IPSEC_EDITS[2:])],
+)
+async def test_an_edit_of_the_ipsec_tunnel_it_comes_in_by_asks(
+    db_session: Any, controller: Any, router: Router, kind: str, payload: Any, said: str
+) -> None:
+    """E1375: switched off or given another key, the tunnel fell and FreeSDN with it."""
+    _behind_ipsec(router)
+    own, other = ("*2", "*3") if kind == "policy" else ("*1", "*2")
+    change = await _stage(db_session, controller, IPSEC + kind, "update", payload, own)
+
+    text = await _refused(db_session, change)
+
+    assert "FreeSDN's own connection goes through the IPsec policy 192.0.2.0/24" in text
+    assert said in text and "confirmed=true" in text and router.writes == []
+    await _apply(db_session, change, confirmed=True)
+    assert [name for name, _ in router.writes] == [f"update_ipsec_{kind}"]
+
+    # The other tunnel's is nothing to ask about.
+    change = await _stage(db_session, controller, IPSEC + kind, "update", payload, other)
+    await _apply(db_session, change)
+    assert len(router.writes) == 2
+
+
+@pytest.mark.parametrize("kind", ["policy", "peer", "identity", "profile", "proposal"])
+async def test_an_ipsec_edit_is_no_question_where_freesdn_comes_another_way(
+    db_session: Any, controller: Any, router: Router, kind: str
+) -> None:
+    _behind_ipsec(router)
+    router.policies.pop(1)
+    payload = next(p for k, p, _ in _IPSEC_EDITS if k == kind)
+    target = "*3" if kind == "policy" else "*2"
+    change = await _stage(db_session, controller, IPSEC + kind, "update", payload, target)
+
+    await _apply(db_session, change)
+
+    assert len(router.writes) == 1
+
+
+async def test_ipsec_policies_that_cannot_be_read_are_asked_about(
+    db_session: Any, controller: Any, router: Router
+) -> None:
+    router.policies = MikroTikAPIError("no", error_code=500)
+    change = await _stage(
+        db_session, controller, IPSEC + "peer", "update", {"address": "203.0.113.9"}, "*1"
+    )
+
+    text = await _refused(db_session, change)
+
+    assert "could not read the IPsec policies" in text and router.writes == []

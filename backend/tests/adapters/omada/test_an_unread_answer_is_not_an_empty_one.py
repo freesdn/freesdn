@@ -173,17 +173,21 @@ async def test_an_access_points_client_has_its_band_and_its_signal(reads) -> Non
 #: The reads of one switch or access point that answered a failure as "none", each with
 #: what it still answers on a firmware that does not serve it.
 _DEVICE_READS = {
-    "get_switch_acl_rules": [],
     "get_ap_detail": {},
     "get_ap_lan_port": {},
     "get_ap_radios": [],
-    "get_ap_rf_scan": {},  # E1187
     "get_ap_ssid_overrides": [],
 }
-#: And those that say that this firmware does not serve them (E863). The sync removes a LAG
-#: that is not in the list (E1181).
+#: And those that say that this firmware does not serve them (E863, E1522, E1523). The sync
+#: removes a LAG that is not in the list (E1181).
 _SITE_READS = ("get_switch_stp_config", "get_static_routes")
-_SWITCH_READS = ("get_switch_igmp_config", "get_switch_mirror_config", "get_switch_lag_groups")
+_SWITCH_READS = (
+    "get_switch_igmp_config",
+    "get_switch_lag_groups",
+    "get_switch_acl_rules",
+    "get_ap_rf_scan",
+    "get_ap_clients",
+)
 
 
 async def test_a_failed_read_of_a_device_is_not_an_empty_answer(reads, monkeypatch) -> None:
@@ -194,7 +198,7 @@ async def test_a_failed_read_of_a_device_is_not_an_empty_answer(reads, monkeypat
     monkeypatch.setattr(reads, "route", lambda _path, _params: _err(-1, "General error."))
 
     answered = []
-    more = ("get_ap_clients", "get_switch_clients", "get_switch_mac_table")
+    more = ("get_switch_clients", "get_switch_mac_table")
     for name in (*_DEVICE_READS, *more, *_SWITCH_READS, *_SITE_READS):
         site_wide = name in _SITE_READS
         try:
@@ -221,7 +225,8 @@ async def test_the_clients_failure_is_the_served_lists_own(reads, monkeypatch) -
         await adapter.get_ap_clients("02:00:00:00:01:00")
 
     monkeypatch.setattr(reads, "route", lambda *_a: _err(-1600, "Unsupported request path."))
-    assert await adapter.get_ap_clients("02:00:00:00:01:00") == []
+    with pytest.raises(NotImplementedError):  # E1522: it was "nobody is connected"
+        await adapter.get_ap_clients("02:00:00:00:01:00")
 
 
 async def test_what_a_firmware_does_not_serve_is_still_empty(reads) -> None:
@@ -234,9 +239,14 @@ async def test_what_a_firmware_does_not_serve_is_still_empty(reads) -> None:
 
 
 @pytest.mark.parametrize("name", [*_SITE_READS, *_SWITCH_READS])
-async def test_a_setting_a_firmware_does_not_serve_is_not_an_empty_one(reads, name: str) -> None:
-    """E863: the page showed a card without a single value, or "no routes"."""
+async def test_a_setting_a_firmware_does_not_serve_is_not_an_empty_one(
+    reads, monkeypatch, name: str
+) -> None:
+    """E863: the page showed a card without a single value, or "no routes". E1522, E1523:
+    or a switch without rules or addresses, a scan that found nothing, an access point
+    without clients."""
     adapter = await _adapter()
+    monkeypatch.setattr(reads, "route", lambda *_a: _err(-1600, "Unsupported request path."))
 
     with pytest.raises(NotImplementedError):
         await getattr(adapter, name)(*([] if name in _SITE_READS else ["02:00:00:00:02:00"]))
@@ -333,7 +343,8 @@ async def test_port_profiles_without_a_list_are_not_no_profiles(
 
 async def test_a_mac_table_is_made_of_the_clients_where_there_is_none(reads, monkeypatch) -> None:
     """E863: a firmware without the table is answered from the client list; when nobody is on
-    this switch it is empty. One whose table could not be read is not."""
+    this switch it says that it has no table (E1523), and one whose table could not be read
+    that it was not."""
     adapter = await _adapter()
     switch, table = "02:00:00:00:02:00", {"answer": _err(-1600, "Unsupported request path.")}
     clients = [{**WIRED_ROW, "switchMac": "02-00-00-00-02-00", "port": 7}]
@@ -354,7 +365,8 @@ async def test_a_mac_table_is_made_of_the_clients_where_there_is_none(reads, mon
         reader = await _adapter()  # without what the first one keeps for 15 s
         return await reader.get_switch_mac_table(switch)
 
-    assert await _of_an_empty_switch() == []
+    with pytest.raises(NotImplementedError):
+        await _of_an_empty_switch()
     table["answer"] = _err(-1, "General error.")
     with pytest.raises(OmadaApiError, match="General error"):
         await _of_an_empty_switch()
@@ -399,19 +411,21 @@ async def test_a_mac_table_that_was_not_read_does_not_say_that_nobody_is_connect
         await adapter.get_switch_clients("02:00:00:00:02:00")
 
 
-@pytest.mark.parametrize("read", ["get_switch_clients", "get_switch_mac_table"])
 @pytest.mark.parametrize(
     "table", [lambda: _NOT_SERVED, _page_of_the_controller], ids=["-1600", "its page"]
 )
 async def test_a_firmware_without_a_mac_table_still_lists_nobody(
-    reads, monkeypatch, table: Any, read: str
+    reads, monkeypatch, table: Any
 ) -> None:
     """Review of E863: some versions answer a path they do not have with their web page. Where
-    the controller says that the session is logged in, that is no failed read."""
+    the controller says that the session is logged in, that is no failed read. The table
+    itself is one this firmware does not have, not an empty one (E1523)."""
     adapter = await _adapter()
     _a_wired_client_without_its_switch(reads, monkeypatch, table)
 
-    assert await getattr(adapter, read)("02:00:00:00:02:00") == []
+    assert await adapter.get_switch_clients("02:00:00:00:02:00") == []
+    with pytest.raises(NotImplementedError):
+        await adapter.get_switch_mac_table("02:00:00:00:02:00")
 
 
 @pytest.mark.parametrize("why", ["session not known", "no page"])

@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.base import already_existed
+from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import raise_for_adapter_result
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.dependencies import (
@@ -56,7 +57,13 @@ from app.modules.network.service import client_is_listed
 from app.services import vlan_records
 from app.services.adapter_factory import enter_record_site, get_adapter, sites_of_records
 from app.services.controller_records import of_live_controller
-from app.services.device_writes import controller_scope, write_through_staging, yes_answers
+from app.services.device_writes import (
+    adapter_implements,
+    controller_scope,
+    those_that_take,
+    write_through_staging,
+    yes_answers,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -371,8 +378,9 @@ class NetworkClientOut(BaseModel):
     connected_device_id: str | None = None
     ssid: str | None = None
     signal_strength: int | None = None
-    rx_bytes: int = 0
-    tx_bytes: int = 0
+    #: None: the controller did not say. It was shown as 0 (E1521).
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
     first_seen: str | None = None
     last_seen: str | None = None
 
@@ -521,7 +529,7 @@ def _decrypt_if_needed(value: str | None) -> str:
         raise ValueError("Stored controller credential could not be decrypted") from None
 
 
-async def _get_adapter_for_controller(ctrl: Controller) -> dict[str, Any]:
+async def _get_adapter_for_controller(ctrl: Controller) -> Any:
     # A page's live read waits briefly for the controller's turn, or is answered
     # with its last response (app/services/device_live_read.py).
     from app.core.device_slot import controller_slot_key
@@ -529,6 +537,8 @@ async def _get_adapter_for_controller(ctrl: Controller) -> dict[str, Any]:
     from app.services.device_live_read import take_device_turn
 
     await take_device_turn(controller_slot_key(ctrl))
+    if (shared := session_at_turn(ctrl)) is not None:
+        return shared
 
     cloud_kwargs: dict[str, Any] = {}
     if ctrl.connection_mode == "cloud":
@@ -626,9 +636,10 @@ async def get_vlan_alignment(
         select(Controller).where(
             Controller.site_id == site_id,
             Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
         )
     )
-    controllers = ctrl_result.scalars().all()
+    at_site = ctrl_result.scalars().all()
 
     # Get all VLANs at this site
     vlan_result = await session.execute(
@@ -641,6 +652,12 @@ async def get_vlan_alignment(
         .order_by(Network.vlan_id)
     )
     vlans = vlan_result.scalars().all()
+
+    # One that takes no VLAN and has none was "missing" every VLAN, so no site with a
+    # Proxmox host or a storage box was ever aligned (E1519).
+    counted = {c.id for c in those_that_take(at_site, _TAKEN_WITH["VLAN"])}
+    counted |= {v.controller_id for v in vlans}
+    controllers = [c for c in at_site if c.id in counted]
 
     # Group VLANs by vlan_id
     vlan_map: dict[int, dict] = {}
@@ -752,6 +769,7 @@ async def distribute_vlan(
             Controller.site_id == source.site_id,
             Controller.site_id.in_(_org_site_filter(org_id)),
             Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
         )
     )
     targets = ctrl_result.scalars().all()
@@ -799,7 +817,7 @@ async def distribute_vlan(
         ) -> Any:
             if adapter is None:
                 return f"the controller could not be reached ({build_error})"
-            if not _overrides(adapter, "create_vlan"):
+            if not adapter_implements(adapter, "create_vlan"):
                 return "this controller's adapter cannot create a VLAN"
             try:
                 async with adapter:
@@ -1099,23 +1117,38 @@ _VLAN_FIELDS_NOT_SENT = {
 }
 
 
+#: The same of a new SSID (an edit of them is refused, ``_WIFI_FIELDS_NOT_SENT``).
+_NEW_SSID_FIELDS_NOT_SENT = {
+    "client_isolation": "client isolation",
+    "band_steering": "band steering",
+    "fast_roaming": "fast roaming",
+    "rate_limit_enabled": "rate limit",
+}
+
+
 def _name_what_was_not_sent(
-    sync: dict[str, Any], net: Network, fields: list[str]
+    sync: dict[str, Any],
+    record: Network | WifiNetwork,
+    fields: list[str],
+    *,
+    words: dict[str, str] = _VLAN_FIELDS_NOT_SENT,
+    what: str = "VLAN",
 ) -> dict[str, Any]:
-    """The answer of a pushed VLAN write whose ``fields`` stayed in FreeSDN's record.
+    """The answer of a pushed write whose ``fields`` stayed in FreeSDN's record.
 
     The controller took the VLAN itself, and the answer said it was synced: an operator
-    who set a DHCP range there believed the controller hands out addresses.
+    who set a DHCP range there believed the controller hands out addresses. A new SSID
+    was "synced" with a client isolation that nothing had sent (E1541).
     """
-    names = list(dict.fromkeys(_VLAN_FIELDS_NOT_SENT[f] for f in fields))
-    if not names or not sync["controller_synced"] or net.controller_id is None:
+    names = list(dict.fromkeys(words[f] for f in fields))
+    if not names or not sync["controller_synced"] or record.controller_id is None:
         return sync
     listed = " and ".join([", ".join(names[:-1]), names[-1]] if names[1:] else names)
     return {
         **sync,
         "controller_synced": False,
         "controller_warning": (
-            f"The controller has the VLAN, but not its {listed}: FreeSDN does not send "
+            f"The controller has the {what}, but not its {listed}: FreeSDN does not send "
             "that to a controller. Set it on the controller; the next sync shows what "
             "the controller has."
         ),
@@ -1331,23 +1364,35 @@ class ControllerRefusedError(Exception):
         self.record_only = record_only
 
 
-async def _site_controller(session: AsyncSession, site_id: Any, what: str) -> Controller | None:
-    """The one controller at ``site_id``, or None when it has none: its own, or else the
-    one of another site that has a site of its own mapped to this one.
+#: What a vendor must have for a record of this kind to belong to its controller.
+_TAKEN_WITH = {"VLAN": "create_vlan", "SSID": "get_ssids"}
 
-    A site with two or more controllers is refused: FreeSDN cannot tell which
+
+async def _site_controller(session: AsyncSession, site_id: Any, what: str) -> Controller | None:
+    """The one controller at ``site_id`` that takes a ``what`` ("VLAN", "SSID"), or None when
+    it has none: its own, or else the one of another site that has a site of its own mapped
+    to this one.
+
+    A site with two or more of them is refused: FreeSDN cannot tell which
     one the record belongs to. This was ``scalar_one_or_none()`` outside the
     caller's ``try``, so such a site answered 500 on every VLAN/WiFi write.
+    The row that ties a PBX's changes to it is none: once a change of the site's PBX
+    had been staged, every VLAN and WiFi write there was refused (E1514).
     """
     controllers = list(
         (
             await session.execute(
                 select(Controller)
                 .join(Site, Controller.site_id == Site.id)
-                .where(Site.id == site_id, Controller.deleted_at.is_(None))
+                .where(
+                    Site.id == site_id,
+                    Controller.deleted_at.is_(None),
+                    Controller.no_pbx_pair(),
+                )
             )
         ).scalars()
     )
+    controllers = those_that_take(controllers, _TAKEN_WITH[what])
     of_site = select(Site.organization_id).where(Site.id == site_id)
     if not controllers and (organization_id := await session.scalar(of_site)):
         # Not found, the write went nowhere and was answered as synced.
@@ -1359,14 +1404,14 @@ async def _site_controller(session: AsyncSession, site_id: Any, what: str) -> Co
         )
         controllers = [
             ctrl
-            for ctrl in mapping.scalars()
+            for ctrl in those_that_take(mapping.scalars(), _TAKEN_WITH[what])
             if str(site_id) in map(str, ctrl.site_mappings.values())
         ]
     if len(controllers) > 1:
         raise ControllerRefusedError(
             409,
-            f"This site has {len(controllers)} controllers, so FreeSDN cannot tell which one "
-            f"this {what} belongs to; nothing was sent to a controller",
+            f"This site has {len(controllers)} controllers that take a {what}, so FreeSDN "
+            f"cannot tell which one this {what} belongs to; nothing was sent to a controller",
         )
     return controllers[0] if controllers else None
 
@@ -1428,6 +1473,15 @@ NOT_CREATED_DELETE = (
 #: A write whose controller was removed from FreeSDN: its login is still stored, and was
 #: used (E395).
 _CONTROLLER_REMOVED = "Its controller was removed from FreeSDN; nothing was changed or sent"
+#: Of a client on a device without a controller, which nothing can be sent to (E1520).
+_CLIENT_NOT_BLOCKED = (
+    "No controller manages the device this client is connected to, so nothing was sent and "
+    "the client was not blocked"
+)
+_CLIENT_NOT_UNBLOCKED = (
+    "No controller manages the device this client is connected to, so nothing was sent and "
+    "nothing changed for the client"
+)
 
 #: The same for a VLAN or SSID, whose record in FreeSDN is saved first (E394).
 _CONTROLLER_REMOVED_RECORD_ONLY = (
@@ -1589,14 +1643,6 @@ async def _delete_on_controller(
     return True, {"success": True, "controller_synced": True, "controller_warning": None}
 
 
-def _overrides(adapter: Any, name: str) -> bool:
-    """True when the adapter implements ``name`` (BaseAdapter's is a NOT_SUPPORTED stub)."""
-    from app.adapters.base import BaseAdapter
-
-    method = getattr(type(adapter), name, None)
-    return method is not None and method is not getattr(BaseAdapter, name, None)
-
-
 def _listed_tag(row: dict[str, Any]) -> int | None:
     """A VLAN list row's tag, read as the controller sync reads it."""
     try:
@@ -1618,7 +1664,7 @@ async def _listed_vlan_id(adapter: Any, tag: Any, created: Any) -> str | None:
     """
     if not getattr(created, "success", False) or _was_there_before(created):
         return None
-    if not _overrides(adapter, "get_vlans"):
+    if not adapter_implements(adapter, "get_vlans"):
         return None
     try:
         wanted = int(tag)
@@ -1870,15 +1916,15 @@ async def _vlan_writer_elsewhere(
     ``external_id``, as ``_push_vlan_to_controller`` sends them: by that id, or by the
     tag when it has none (a record FreeSDN created whose id was not read back); with
     this controller, or with none when this is its site's one controller."""
-    live_here = (
-        await session.execute(
-            select(func.count())
-            .select_from(Controller)
-            .where(Controller.site_id == ctrl.site_id, Controller.deleted_at.is_(None))
+    here = await session.execute(
+        select(Controller).where(
+            Controller.site_id == ctrl.site_id,
+            Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
         )
-    ).scalar_one()
+    )
     owned = Network.controller_id == ctrl.id
-    if live_here == 1:
+    if [c.id for c in those_that_take(here.scalars(), _TAKEN_WITH["VLAN"])] == [ctrl.id]:
         owned = or_(owned, and_(Network.controller_id.is_(None), Network.site_id == ctrl.site_id))
     by_tag = and_(
         or_(Network.external_id.is_(None), Network.external_id == ""),
@@ -1952,12 +1998,12 @@ async def _controller_vlans_with_tag(
         return [], _NoneToManage(
             "controller_unreachable", "FreeSDN could not open this controller; check its settings"
         )
-    if not all(_overrides(adapter, name) for name in ("update_vlan", "delete_vlan")):
+    if not all(adapter_implements(adapter, name) for name in ("update_vlan", "delete_vlan")):
         # UniFi changes networks another way: a managed record's edits would still fail.
         return [], _NoneToManage(
             "type_not_managed", "FreeSDN does not send VLAN edits to this controller type"
         )
-    if not _overrides(adapter, "get_vlans"):
+    if not adapter_implements(adapter, "get_vlans"):
         return [], _NoneToManage(
             "type_not_listing",
             "This controller type does not list its VLANs, so FreeSDN cannot show "
@@ -2244,6 +2290,8 @@ async def create_wifi(
         session, wifi, action="create", password=data.password, actor_id=_user.id
     )
     await _answer_outcome_unknown(session, sync)
+    asked = [field for field in _NEW_SSID_FIELDS_NOT_SENT if getattr(data, field)]
+    sync = _name_what_was_not_sent(sync, wifi, asked, words=_NEW_SSID_FIELDS_NOT_SENT, what="SSID")
     out = _wifi_to_out(wifi)
     out.controller_synced = sync["controller_synced"]
     out.controller_warning = sync["controller_warning"]
@@ -2962,8 +3010,8 @@ async def list_clients(
             connected_device_id=str(c.device_id),
             ssid=c.ssid,
             signal_strength=c.signal_dbm,
-            rx_bytes=c.rx_bytes or 0,
-            tx_bytes=c.tx_bytes or 0,
+            rx_bytes=c.rx_bytes,
+            tx_bytes=c.tx_bytes,
             first_seen=c.connected_at.isoformat() if c.connected_at else None,
             last_seen=c.last_seen.isoformat() if c.last_seen else None,
         )
@@ -3008,8 +3056,8 @@ async def get_client(
         connected_device_id=str(c.device_id),
         ssid=c.ssid,
         signal_strength=c.signal_dbm,
-        rx_bytes=c.rx_bytes or 0,
-        tx_bytes=c.tx_bytes or 0,
+        rx_bytes=c.rx_bytes,
+        tx_bytes=c.tx_bytes,
         first_seen=c.connected_at.isoformat() if c.connected_at else None,
         last_seen=c.last_seen.isoformat() if c.last_seen else None,
     )
@@ -3097,6 +3145,9 @@ async def block_client(
                     status_code=502,
                     detail="Could not block client on the controller; the client was NOT blocked",
                 ) from e
+    else:
+        # Nothing can carry it out, and it was stored and answered as done (E1520).
+        raise HTTPException(409, detail=_CLIENT_NOT_BLOCKED)
     # CONV2-001: adapters also return AdapterResult(success=False) WITHOUT raising;
     # surface that before recording the blocked state (no-op when result is None).
     raise_for_adapter_result(block_result)
@@ -3190,6 +3241,9 @@ async def unblock_client(
                     status_code=502,
                     detail="Could not unblock client on the controller; the client is still blocked",
                 ) from e
+    else:
+        # Nothing can carry it out, and it was stored and answered as done (E1520).
+        raise HTTPException(409, detail=_CLIENT_NOT_UNBLOCKED)
     # CONV2-001: surface a non-throwing AdapterResult(success=False) too.
     raise_for_adapter_result(unblock_result)
 

@@ -95,6 +95,18 @@ const buildStateConfig = (
     icon: Loader2,
     description: t('TailscaleSetupWizard.states.awaiting_auth.description'),
   },
+  needs_approval: {
+    label: t('TailscaleSetupWizard.states.needs_approval.label'),
+    color: 'text-warning bg-warning/10 border-warning/20',
+    icon: Key,
+    description: t('TailscaleSetupWizard.states.needs_approval.description'),
+  },
+  starting: {
+    label: t('TailscaleSetupWizard.states.starting.label'),
+    color: 'text-info bg-info/10 border-info/20',
+    icon: Loader2,
+    description: t('TailscaleSetupWizard.states.starting.description'),
+  },
   connected: {
     label: t('TailscaleSetupWizard.states.connected.label'),
     color: 'text-success bg-success/10 border-success/20',
@@ -1005,6 +1017,27 @@ export default function TailscaleSetupWizard() {
                 ? t('TailscaleSetupWizard.disconnected.reconnecting')
                 : t('TailscaleSetupWizard.actions.reconnect')}
             </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  // ── Waits for an administrator of the tailnet, or for Tailscale itself: nothing to do here ──
+  if (state === 'needs_approval' || state === 'starting') {
+    return (
+      <div className="space-y-4">
+        {stale}
+        <SetupStatusBanner status={setupStatus} />
+        <Card className="p-8">
+          <div className="flex flex-col items-center justify-center text-center">
+            {state === 'starting' ? (
+              <Loader2 className="h-12 w-12 animate-spin text-info/50 mb-4" />
+            ) : (
+              <Key className="h-12 w-12 text-warning/50 mb-4" />
+            )}
+            <h3 className="text-lg font-semibold mb-2">{t(`TailscaleSetupWizard.waiting.${state}.title`)}</h3>
+            <p className="text-muted-foreground max-w-md">{t(`TailscaleSetupWizard.waiting.${state}.description`)}</p>
           </div>
         </Card>
       </div>

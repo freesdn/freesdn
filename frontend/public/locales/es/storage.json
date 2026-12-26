@@ -25,6 +25,7 @@
     "poolsOk": "Pools correctos"
   },
   "writes": {
+    "viewOnlyHere": "Tu acceso te permite ver este equipo, pero no cambiar nada en él.",
     "needWs": "Los cambios necesitan la API WebSocket JSON-RPC (TrueNAS SCALE 25.04 o posterior). Este dispositivo respondió con la API REST anterior.",
     "needPermission": "Los cambios aquí necesitan el permiso storage.write, que tienen los administradores de sitio y superiores."
   },
@@ -32,11 +33,13 @@
     "readFailed": "no se pudo leer",
     "pools": "Pools",
     "poolsHealthy": "{{healthy}}/{{total}} correctos",
+    "poolsNone": "ninguno todavía",
+    "poolsNoneYet": "Este dispositivo todavía no tiene pools.",
     "disks": "Discos",
     "disksHottest": "máx. {{temp}}°C · {{raw}} sin formato",
     "disksRaw": "{{raw}} sin formato",
     "dataProtection": "Protección de datos",
-    "dataProtectionSummary": "{{snap}} instantánea · {{repl}} replicación · {{cloud}} nube",
+    "dataProtectionSummary": "Instantáneas: {{snap}} · Replicación: {{repl}} · Nube: {{cloud}}",
     "dataProtectionNone": "sin tareas informadas",
     "alerts": "Alertas",
     "alertsCritical": "{{n}} críticas",

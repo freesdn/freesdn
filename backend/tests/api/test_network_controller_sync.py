@@ -905,7 +905,12 @@ async def _create_wifi(monkeypatch, *, goes_to_a_controller=True, **fields):
     monkeypatch.setattr(
         net, "_wifi_goes_to_a_controller", AsyncMock(return_value=goes_to_a_controller)
     )
-    push = AsyncMock(return_value={"controller_synced": True, "controller_warning": None})
+    async def pushed(_session, wifi, **_):
+        if goes_to_a_controller:
+            wifi.controller_id = uuid4()  # as the push stores the site's controller
+        return {"controller_synced": True, "controller_warning": None}
+
+    push = AsyncMock(side_effect=pushed)
     monkeypatch.setattr(net, "_push_wifi_to_controller", push)
     monkeypatch.setattr(net, "_refuse_a_second_ssid", AsyncMock(), raising=False)
     session = MagicMock()
@@ -950,6 +955,30 @@ async def test_a_new_ssid_is_saved_and_pushed_when_the_controller_can_take_it(mo
     session.commit.assert_awaited()
     push.assert_awaited()
     assert out.controller_synced is True
+
+
+@pytest.mark.parametrize(
+    ("asked", "named"),
+    [
+        ({"client_isolation": True}, "client isolation"),
+        (
+            {"client_isolation": True, "band_steering": True, "rate_limit_enabled": True},
+            "client isolation, band steering and rate limit",
+        ),
+        ({}, None),
+    ],
+    ids=["isolation", "three", "none"],
+)
+async def test_a_new_ssid_names_the_settings_that_were_not_sent(monkeypatch, asked, named):
+    """E1541: it was answered as synced, and the clients could reach each other."""
+    fields = {"security": "wpa2_personal", "password": "test-key-1", **asked}
+    out, _session, _push = await _create_wifi(monkeypatch, **fields)
+
+    assert out.controller_synced is (named is None)
+    if named:
+        assert f"has the SSID, but not its {named}: FreeSDN does not" in out.controller_warning
+    else:
+        assert out.controller_warning is None
 
 
 async def test_a_new_ssid_kept_only_in_freesdn_is_saved_as_asked(monkeypatch):

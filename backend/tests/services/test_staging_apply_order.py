@@ -201,7 +201,7 @@ async def test_the_same_target_elsewhere_is_another_object(
         ("pbx.inbound_route.update", "15551234", {"old_cidnum": "100"}, {"cidnum": "100"}),
         # The Omada client takes a MAC address in both spellings.
         (
-            "switch.mirror_session",
+            "switch.port.vlan",
             "1",
             {"mac": "AA-BB-CC-00-00-01"},
             {"mac": "aa:bb:cc:00:00:01"},

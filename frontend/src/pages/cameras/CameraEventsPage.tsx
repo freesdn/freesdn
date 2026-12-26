@@ -12,7 +12,7 @@ import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { BellRing, BellOff, Bell, Check, CheckCheck, ShieldAlert, Activity, Loader2, PlayCircle } from 'lucide-react';
 import { camerasApi } from '@/lib/api';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { SearchBar } from '@/components/ui/search-bar';
 import { enablePush, disablePush, getPushStatus, type PushStatus } from '@/lib/push';
 import { useSiteStore } from '@/stores/siteStore';
@@ -79,6 +79,7 @@ export default function CameraEventsPage() {
   const { t } = useTranslation('cameras');
   // The server's own rule for a change here (modules/cameras/api.py).
   const mayManage = useMayWrite('cameras.manage');
+  const mayWriteAt = useMayWriteAt();
   const { toast } = useToast();
   const qc = useQueryClient();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -146,10 +147,10 @@ export default function CameraEventsPage() {
 
   const bulkAckMut = useMutation({
     mutationFn: (ids: string[]) => camerasApi.bulkAcknowledgeEvents(ids),
-    onSuccess: (_res, ids) => {
+    onSuccess: (res, ids) => {
       qc.invalidateQueries({ queryKey: ['camera-events'] });
       qc.invalidateQueries({ queryKey: ['camera-events-unack-count'] });
-      toast({ title: t('CameraEventsPage.toasts.bulkAcked', { count: ids.length }) });
+      toast({ title: t('CameraEventsPage.toasts.bulkAcked', { count: res.data?.acknowledged_count ?? ids.length }) });
     },
     onError: (err: unknown) =>
       toast({ title: t('CameraEventsPage.toasts.ackFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
@@ -178,7 +179,9 @@ export default function CameraEventsPage() {
     return m;
   }, [events]);
 
-  const unackIds = filteredEvents.filter((e) => !e.is_acknowledged).map((e) => e.id);
+  // An account may have another level at each site: the server leaves out the events of a view-only one.
+  const mayReview = (ev: CameraEvent) => mayWriteAt('cameras.manage', findCamera(ev.camera_id)?.site_id);
+  const unackIds = filteredEvents.filter((e) => !e.is_acknowledged && mayReview(e)).map((e) => e.id);
 
   // ── Browser push notifications (PWA) ──
   const [pushStatus, setPushStatus] = useState<PushStatus>('unsupported');
@@ -415,7 +418,7 @@ export default function CameraEventsPage() {
                         <Check className="h-3.5 w-3.5" /> {t('CameraEventsPage.reviewed')}
                       </span>
                     ) : (
-                      <Button size="sm" variant="ghost" disabled={!mayManage || ackMut.isPending} onClick={() => ackMut.mutate(ev.id)}>
+                      <Button size="sm" variant="ghost" disabled={!mayReview(ev) || ackMut.isPending} onClick={() => ackMut.mutate(ev.id)}>
                         {ackMut.isPending && ackMut.variables === ev.id ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Check className="h-4 w-4 mr-1" />} {t('CameraEventsPage.review')}
                       </Button>
                     )}

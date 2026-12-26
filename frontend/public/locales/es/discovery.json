@@ -23,7 +23,9 @@
       "discovering": "Descubriendo {{target}}…",
       "devices": "dispositivos",
       "inProgress": "En curso…",
-      "discoveryFailed": "Error en el descubrimiento"
+      "discoveryFailed": "Error en el descubrimiento",
+      "failedOn": "Error en el descubrimiento de {{names}}",
+      "noNews": "Sin noticias de {{names}} desde hace un minuto. Puede que el controlador esté ocupado con otra lectura. Mira su última sincronización o inténtalo de nuevo."
     },
     "networkScan": {
       "title": "Escaneo de red",
@@ -42,6 +44,7 @@
     },
     "results": {
       "adoptsTo": "Los dispositivos adoptados se añaden a {{site}}",
+      "adoptNeeds": "Tu acceso te permite ver lo que encuentra un escaneo aquí, pero no adoptarlo.",
       "discovered": "Descubiertos",
       "manageable": "Administrables",
       "status": "Estado",
@@ -148,7 +151,7 @@
         "description": "Los hosts descubiertos están disponibles en la pestaña Descubiertos"
       },
       "bulkAdoptComplete": {
-        "title": "Adopción en lote completada",
+        "title": "Adopción en lote terminada",
         "description": "{{succeeded}} adoptados, {{failed}} fallidos"
       },
       "bulkAdoptFailed": {

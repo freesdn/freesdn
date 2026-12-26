@@ -971,6 +971,11 @@ class MikroTikClient:
             force=force,
         )
 
+    async def update_ip_address(
+        self, aid: str, data: dict[str, Any], *, force: bool = False
+    ) -> Any:
+        return await self.patch(f"/ip/address/{aid}", data, force=force)
+
     async def delete_ip_address(self, aid: str, *, force: bool = False) -> Any:
         return await self.delete("/ip/address", aid, force=force)
 

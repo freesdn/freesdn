@@ -4,9 +4,10 @@
  * The Extensions page, until 2026-12-21: a bulk "Enable VM" FreePBX always refuses (it needs a PIN per extension), a
  * failed bulk change without its reason, "All registered" about extensions nobody had asked, a search count that
  * stayed with the extensions on the Ring groups tab, and a ring group dialog titled "Ring groups / Configured" with
- * two fields named "Ring group" and a strategy FreePBX does not have.
+ * two fields named "Ring group" and a strategy FreePBX does not have. Until 2026-12-26 every extension read "SIP"
+ * though FreePBX's API does not send the technology, and Export on the Ring groups tab saved the extensions.
  */
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import { renderWithProviders } from '@/test-utils';
@@ -85,4 +86,20 @@ it('asks for a ring group\'s number and name, with FreePBX\'s own strategies', a
   await waitFor(() => expect(writes()).toHaveLength(1));
   expect(writes()[0].body).toMatchObject({ pbx_id: 'p1', group_number: '601', name: 'Sales', ring_strategy: 'hunt' });
   expect(await screen.findByText('Ring group created')).toBeInTheDocument();
+});
+
+it('does not make up the technology of an extension the PBX did not name', async () => {
+  open();
+  const row = (await screen.findByText('Desk 1')).closest('tr')!;
+  expect(within(row).queryByText('SIP')).not.toBeInTheDocument();
+});
+
+it('offers Export where it exports what is on screen', async () => {
+  open('/voip/extensions/ringgroups');
+  await screen.findByText('Desk team');
+  expect(screen.queryByRole('button', { name: 'Export' })).not.toBeInTheDocument();
+  cleanup();
+  open();
+  await screen.findByText('Desk 1');
+  expect(await screen.findByRole('button', { name: 'Export' })).toBeEnabled();
 });

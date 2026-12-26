@@ -110,14 +110,14 @@ async def test_an_edit_cannot_name_such_an_event_or_turn_the_rule_on(fleet) -> N
 
 
 async def test_a_stored_one_is_shown_as_paused_and_can_still_be_edited(fleet) -> None:
-    """E548: the page showed it as active. The page prints the text; there is no code."""
+    """E548: the page showed it as active. It has a code of its own (E1531)."""
     rule = await _stored(fleet, "device.offline")
 
     shown = await _edit(fleet, rule, name="renamed")
 
     assert shown.name == "renamed"
     assert '"device.offline"' in shown.paused_reason and CAN_COUNT[0] in shown.paused_reason
-    assert shown.paused_reason_code is None and shown.paused_site_name is None
+    assert (shown.paused_reason_code, shown.paused_site_name) == ("event_never_recorded", None)
 
     mended = await _edit(
         fleet, rule, conditions={"event_type": "device.status.changed", "min_count": 1}

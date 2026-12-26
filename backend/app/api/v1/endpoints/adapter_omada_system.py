@@ -24,6 +24,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.endpoints.staging_guards import assert_may_stage_firmware
 from app.core.dependencies import CurrentUser, require_min_role, require_permissions
 from app.db.session import get_session
 from app.schemas.gateway_vpn import PendingChangeRequest, PendingChangeResponse
@@ -175,6 +176,7 @@ async def stage_controller_change(
             400,
             detail=("controller-scoped staging only accepts system.* features"),
         )
+    assert_may_stage_firmware(user, feature)
     svc = GatewaySystemService(session)
     change = await svc.stage_change(
         feature=feature,
@@ -224,6 +226,9 @@ async def stage_site_system_change(
             403,
             detail=f"feature {feature!r} requires controller:write permission to stage",
         )
+    # As for the restart of several devices at once, and as applying it does (E1369).
+    if feature == "site.reboot_schedule" and not user.has_min_role("site_admin"):
+        raise HTTPException(403, detail=f"feature {feature!r} requires minimum role site_admin")
     svc = GatewaySystemService(session)
     change = await svc.stage_change(
         feature=feature,

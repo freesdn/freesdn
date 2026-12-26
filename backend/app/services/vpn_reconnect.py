@@ -113,6 +113,11 @@ class VPNReconnectService:
             if state.next_retry_at and state.next_retry_at > now:
                 continue
 
+            # The attempts before this one took up to 30 s each, and the list is older still:
+            # who disconnected meanwhile was connected again (E1383).
+            await self._session.refresh(conn, ["status"])
+            if conn.status != VPNStatus.ERROR:
+                continue
             attempted += 1
 
             # Fire alert service event
@@ -130,6 +135,8 @@ class VPNReconnectService:
             # The attempt takes up to 30 s. What the user did meanwhile wins.
             await self._session.refresh(conn, with_for_update=True)
             if conn.status != VPNStatus.ERROR:
+                if success and conn.status == VPNStatus.DISCONNECTED:
+                    await self._down_again(conn)
                 continue
 
             if success:
@@ -388,6 +395,15 @@ class VPNReconnectService:
         except Exception as exc:
             logger.warning("Reconnect attempt failed for %s: %s", connection.name, exc)
             return False, str(exc)[:500]
+
+    async def _down_again(self, connection: VPNConnectionRecord) -> None:
+        """Its user disconnected it while an attempt ran, which may have undone that (E1383)."""
+        try:
+            code, error = await self._run_cmd("tailscale", "down", timeout=30)
+        except Exception as exc:
+            code, error = -1, str(exc)
+        if code != 0:
+            logger.warning("%s was not taken down again: %s", connection.name, error[:200])
 
     async def _get_alert_service(self) -> Any:
         try:

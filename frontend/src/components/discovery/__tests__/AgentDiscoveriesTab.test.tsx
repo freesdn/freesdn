@@ -195,6 +195,7 @@ it('does not offer adopting to an account that may only scan', async () => {
     expect(screen.getByRole('checkbox', { name: /192\.168\.1\.150/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Adopt selected' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Deep probe this host' })).toBeDisabled();
+    expect(screen.getByText('Your access lets you see what a scan finds here, but not adopt it.')).toBeInTheDocument();
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }
@@ -250,4 +251,34 @@ describe('a found host that is a device already', () => {
     expect(await screen.findByText('Known · printer')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /This host is/ })).not.toBeInTheDocument();
   });
+});
+
+const found = (id: string, ip: string, over: Record<string, unknown> = {}) => ({
+  id, site_id: SITE_ID, ip_address: ip, mac_address: null, hostname: null, vendor: null, device_type: null,
+  discovered_via: [], is_adopted: false, adopted_device_id: null, discovered_by_agent_id: null, ...over,
+});
+
+it('says why hosts were not adopted', async () => {
+  const why = 'This host may be Lobby switch at a new address';
+  (discoveryApi.listDiscoveredHosts as Mock).mockResolvedValue({ data: [found('h1', '192.0.2.10'), found('h2', '192.0.2.11'), found('h3', '192.0.2.12')] });
+  (discoveryApi.bulkAdoptDevices as Mock).mockResolvedValue({ data: { total: 3, succeeded: 1, failed: 2, results: [
+    { ip_address: '192.0.2.10', status: 'adopted' },
+    { ip_address: '192.0.2.11', status: 'failed', error: why },
+    { ip_address: '192.0.2.12', status: 'failed', error: why },
+  ] } });
+  const user = userEvent.setup();
+  renderWithProviders(<AgentDiscoveriesTab siteId={SITE_ID} />);
+  await user.click(await screen.findByRole('checkbox', { name: 'Select all adoptable' }));
+  await user.click(screen.getByRole('button', { name: /^Adopt/ }));
+  expect(await screen.findByText(new RegExp(`192\\.0\\.2\\.11, 192\\.0\\.2\\.12: ${why}`))).toBeInTheDocument();
+});
+
+it('finds a host by its MAC address in any spelling, with a space too many', async () => {
+  (discoveryApi.listDiscoveredHosts as Mock).mockResolvedValue({ data: [found('h1', '192.0.2.10', { mac_address: '02:00:00:aa:bb:cc' }), found('h2', '192.0.2.11')] });
+  const user = userEvent.setup();
+  renderWithProviders(<AgentDiscoveriesTab siteId={SITE_ID} />);
+  await screen.findByText('192.0.2.11');
+  await user.type(screen.getByRole('textbox'), '02-00-00-AA-BB-CC ');
+  await waitFor(() => expect(screen.queryByText('192.0.2.11')).not.toBeInTheDocument());
+  expect(screen.getByText('192.0.2.10')).toBeInTheDocument();
 });

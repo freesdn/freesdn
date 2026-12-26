@@ -592,3 +592,54 @@ def test_native_wireguard_secrets_never_leave_a_template_or_tunnel() -> None:
     assert template["server"]["pubkey"] == "public-ok"
     assert template["tunnel_address"] == "10.9.0.1/30"
     assert tunnel.config_b["servers"][0]["peer"]["pubkey"] == "peer-public"
+
+
+@pytest.mark.parametrize(("level", "refused"), [("read", True), ("write", False)])
+async def test_a_template_of_everyone_is_not_changed_with_grants_that_only_read(
+    level: str, refused: bool, db_session
+) -> None:
+    """E1342: every tunnel made from a template takes its settings, on any site. A site
+    administrator with read access everywhere changed one; a connection was refused them."""
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import vpn_orchestration as vo
+    from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, CurrentUser
+    from app.models.core import Organization, Site, User
+
+    org = Organization(name="vpn", slug=uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    site = Site(name="s", slug=uuid4().hex, organization_id=org.id)
+    user = User(
+        email=f"{uuid4().hex}@example.invalid",
+        username=uuid4().hex,
+        hashed_password="x",
+        organization_id=org.id,
+        role="site_admin",
+        is_active=True,
+    )
+    db_session.add_all([site, user])
+    await db_session.commit()
+    who = CurrentUser(
+        user,
+        permissions=DEFAULT_ROLE_PERMISSIONS["site_admin"],
+        accessible_site_ids={site.id},
+        site_access_levels={site.id: level},
+    )
+    body = vo.VPNTunnelTemplateCreate(name="t", vpn_type="wireguard", config_template={})
+    if refused:
+        for call in (
+            vo.create_template(body, db_session, who),
+            vo.update_template(uuid4(), vo.VPNTunnelTemplateUpdate(name="x"), db_session, who),
+        ):
+            with pytest.raises(HTTPException) as answer:
+                await call
+            assert answer.value.status_code == 403
+        return
+    made = await vo.create_template(body, db_session, who)
+    changed = await vo.update_template(
+        made.id, vo.VPNTunnelTemplateUpdate(name="x"), db_session, who
+    )
+    assert changed.name == "x"

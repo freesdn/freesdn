@@ -6,7 +6,8 @@ With VPN mode "off" (the shipped default, where Tailscale runs in a container of
 overlay discovery and its monitor did nothing, connected or not (E310). In the other modes
 a stopped daemon read as a mesh without peers: every peer was reported offline and the
 overlay itself never unreachable (E309). The monitor announced devices FreeSDN manages
-already, and every restart of a process announced every peer again (E317).
+already, and every restart of a process announced every peer again (E317). The page was not
+told of a mesh this node is off (E1525).
 
 No database: the organization and the managed devices are given, Valkey is in memory.
 """
@@ -393,3 +394,40 @@ async def test_the_page_is_told_what_was_not_read(
     )
 
     assert (reply["count"], reply["mode"], reply["unread"]) == expected
+    assert reply["disconnected"] == []
+
+
+@pytest.mark.parametrize(
+    ("tailscale", "netbird", "saved", "disconnected", "unread"),
+    [
+        ("Stopped", "", (), ["tailscale"], []),
+        ("NeedsMachineAuth", "Idle", ("netbird",), ["netbird", "tailscale"], []),
+        # Nobody set NetBird up: its daemon is simply not there, or idle in the image.
+        ("Stopped", "Idle", (), ["tailscale"], []),
+        ("Error", "NeedsLogin", ("netbird",), ["netbird"], ["tailscale"]),
+    ],
+)
+async def test_the_page_is_told_which_mesh_this_node_is_off(
+    overlay: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+    tailscale: str, netbird: str, saved: tuple[str, ...],
+    disconnected: list[str], unread: list[str],
+) -> None:  # fmt: skip
+    """E1525: the list was empty, or without that mesh's peers, and nothing said why."""
+
+    async def _count(_session: Any, _org: Any, vpn_type: str) -> int:
+        return int(vpn_type in saved)
+
+    async def _answers() -> bool:
+        return True
+
+    monkeypatch.setattr(vpn_ep, "_tailscaled_answers", _answers)
+    monkeypatch.setattr(vpn_ep, "_org_vpn_type_count", _count)
+    overlay.mesh.tailscale_up, overlay.mesh.tailscale_state = False, tailscale
+    overlay.mesh.netbird_says = netbird
+    session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=list)))
+
+    reply = await vpn_ep.discover_overlay(
+        session=session, user=SimpleNamespace(organization_id=uuid4())
+    )
+
+    assert (reply["disconnected"], reply["unread"]) == (disconnected, unread)

@@ -150,6 +150,7 @@ class _ProxmoxProvider:
 
         adapter = await build_proxmox_adapter(controller)
         pools: list[Any] = []
+        limited: dict[str, set[str]] | None = None
         try:
             nodes_result = await adapter.get_nodes()
             # The adapter reports timeouts, transport errors and an open breaker
@@ -180,7 +181,18 @@ class _ProxmoxProvider:
                     )
                     continue
                 for row in getattr(result, "data", None) or []:
-                    pools.append(self._to_pool(str(node_name), row))
+                    pool = self._to_pool(str(node_name), row)
+                    if pool.status == "OFFLINE":
+                        # Proxmox also lists a storage as not enabled on the nodes it is not
+                        # meant for: a local disk of one node made the health of a cluster
+                        # "error" for good (E1423). Not read: it stays offline.
+                        if limited is None:
+                            meant = await adapter.get_storage_nodes()
+                            limited = (meant.data if meant.success else None) or {}
+                        storage = pool.name.removeprefix(f"{node_name}/")
+                        if str(node_name) not in limited.get(storage, {str(node_name)}):
+                            continue
+                    pools.append(pool)
         finally:
             import contextlib
 

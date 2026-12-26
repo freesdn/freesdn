@@ -175,9 +175,10 @@
       "sftp": "SFTP",
       "ftp": "FTP/FTPS",
       "nfs": "NFS",
-      "googleDrive": "Google drive",
+      "googleDrive": "Google Drive",
       "dropbox": "Dropbox",
-      "webdav": "WebDAV"
+      "webdav": "WebDAV",
+      "truenas": "TrueNAS"
     },
     "deleteDialog": {
       "title": "Delete backup",
@@ -690,6 +691,7 @@
       "noControllers": "FreeSDN manages no such controller yet. Add it under Controllers first."
     },
     "dynamicField": {
+      "kept": "Keeps its stored setting until you change it here.",
       "leaveEmptyPlaceholder": "Leave empty to keep existing",
       "enabled": "Enabled",
       "disabled": "Disabled"

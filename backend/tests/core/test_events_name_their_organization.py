@@ -63,6 +63,7 @@ async def test_sla_breach_events_name_their_organization(db_session, published):
         )
         await service._evaluate_policy(policy, datetime.now(UTC))
         await db_session.flush()
+        await service._tell()
 
     assert [(e.event_type, e.organization_id) for e in published] == [
         ("sla.breach.created", str(org.id)),

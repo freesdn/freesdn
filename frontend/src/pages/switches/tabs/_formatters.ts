@@ -13,9 +13,18 @@ import { relativeTime } from '@/lib/relativeTime';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatDecimal, formatMeasure } from '@/lib/number';
 
-export const formatUptime = (seconds?: number) => {
+export const formatUptime = (seconds?: number | null) => {
   if (seconds == null) return '-';
   return formatSpan(seconds);
+};
+
+/** Watts, or "-" when the switch did not report them: "0.0W" would be a reading. */
+export const formatWatts = (watts?: number | null) => (watts == null ? '-' : `${formatDecimal(watts, 1)}W`);
+
+/** The use as a percentage of the budget; null when the switch did not report both. */
+export const poeShare = (s: { poe_used: number | null; poe_budget: number | null }): number | null => {
+  if (s.poe_used == null || s.poe_budget == null) return null;
+  return s.poe_budget > 0 ? (s.poe_used / s.poe_budget) * 100 : 0;
 };
 
 export const formatBytes = (bytes: number) => {

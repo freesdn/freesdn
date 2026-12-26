@@ -4,7 +4,10 @@ import type { AlertRule } from '@/lib/api/types';
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
-const KNOWN_CODES = new Set(['author_cannot_edit', 'author_lacks_all_sites', 'author_lacks_site']);
+const KNOWN_CODES = new Set([
+  'author_cannot_edit', 'author_lacks_all_sites', 'author_lacks_site',
+  'conditions_unreadable', 'comparison_unreadable', 'targets_gone', 'event_never_recorded',
+]);
 
 /**
  * Why the worker no longer evaluates a rule, in the reader's language; null while the rule runs.
@@ -24,9 +27,11 @@ export function pausedReasonText(
 }
 
 /**
- * Whether the rule itself is the reason, not its author: a reason without a code, for a pattern rule that counts an
- * event nobody records. Saving it unchanged does not make it run.
+ * Whether the rule itself is the reason, not its author: a reason without a code, or with one that is not about the
+ * author. It counts an event nobody records,
+ * its comparison or its conditions cannot be read, or everything it names is deleted (its alerts ended with that).
+ * The reason says what to change; saving the rule unchanged does not make it run.
  */
 export function pausedByItsConditions(rule: Pick<AlertRule, 'paused_reason' | 'paused_reason_code'>): boolean {
-  return !!rule.paused_reason && !rule.paused_reason_code;
+  return !!rule.paused_reason && !rule.paused_reason_code?.startsWith('author_');
 }

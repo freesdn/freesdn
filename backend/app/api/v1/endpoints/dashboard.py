@@ -135,7 +135,10 @@ async def get_dashboard_stats(
             func.count(Controller.id).label("controllers"),
         )
         .select_from(Site)
-        .outerjoin(Controller, and_(Controller.site_id == Site.id, Controller.alive()))
+        .outerjoin(
+            Controller,
+            and_(Controller.site_id == Site.id, Controller.alive(), Controller.no_pbx_pair()),
+        )
         .where(*site_filters)
     )
     infra = infra_result.one()
@@ -210,8 +213,8 @@ async def get_dashboard_stats(
         Alert.status.in_([AlertStatus.FIRING.value, AlertStatus.ACKNOWLEDGED.value]),
     ]
     if granted is not None:
-        # Site-limited: granted-site alerts + org-level (NULL site_id) alerts.
-        alert_scope.append(Alert.site_id.in_(list(granted)) | Alert.site_id.is_(None))
+        # As the Alerts page, which shows such a person no alert without a site (E1459).
+        alert_scope.append(Alert.site_id.in_(list(granted)))
     if site_id:
         alert_scope.append(Alert.site_id == site_id)
 

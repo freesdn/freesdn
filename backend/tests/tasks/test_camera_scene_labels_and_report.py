@@ -7,22 +7,28 @@ E177: the scene labels' task signed in to every camera for a snapshot although n
 address was set to send it to, also those of an organization with Cameras switched off.
 E178: the daily report counted a camera as online when it was seen in the last 5 minutes,
 although the health poll may run every 15.
+E1476: a picture without a plate was stored as the plate "None", one read with too little
+confidence like any other, and the database connection was held while the service answered.
+E1511: neither named reading service was asked or read in its own format.
 
 Real PostgreSQL. No camera and no AI service is contacted.
 """
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.core.crypto import encrypt_credential
 from app.models.core import Organization, Site
 from app.modules.ai.governance import LLMOrgPolicy
 from app.modules.ai.models import OrgLLMPolicy
@@ -226,6 +232,7 @@ async def test_a_plate_that_was_read_is_stored_for_its_organization(
 
     async def reader(_method: str, _url: str, **_kw: Any) -> Any:
         return SimpleNamespace(
+            status_code=200,
             raise_for_status=lambda: None,
             json=lambda: {"plate": "AB123", "confidence": 0.9, "vehicle_type": "car"},
         )
@@ -244,3 +251,216 @@ async def test_a_plate_that_was_read_is_stored_for_its_organization(
     ).scalar_one()
     assert event.organization_id == org.org.id
     assert event.metadata_json["plate"] == "AB123"
+
+
+# ── E1476 ──
+
+
+async def _read_plate(
+    db: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Any,
+    held: list[bool] | None = None,
+    *,
+    sent: list[httpx.Request] | None = None,
+    status: int = 200,
+    **provider: Any,
+) -> tuple[Any, list[Any]]:
+    """The reply for a camera whose threshold is 0.7, and the plates stored for it."""
+
+    async def snapshot(
+        _self: Any, _camera: Any, *, free_connection: bool = False, **_kw: Any
+    ) -> Any:
+        if free_connection:
+            await db.commit()
+        return b"jpeg"
+
+    async def reader(method: str, url: str, *, timeout: float, **kw: Any) -> Any:
+        request = httpx.Request(method, url, **kw)
+        request.read()
+        if sent is not None:
+            sent.append(request)
+        if held is not None:
+            held.append(db.in_transaction())
+        return httpx.Response(status, json=answer, request=request)
+
+    monkeypatch.setattr(StreamService, "get_snapshot", snapshot)
+    monkeypatch.setattr("app.core.security_utils.safe_http_request", reader)
+    org = await _org(db)
+    config = {"enabled": True, "api_url": "https://plates.example.com", "confidence_threshold": 0.7}
+    config |= provider
+    camera = await org.camera("gate", settings={"lpr_config": config})
+    try:
+        reply: Any = await LPRService(db).recognize_plate(camera.id, org.org.id)
+    except CameraError as exc:
+        reply = exc
+    rows = await db.execute(select(CameraEvent).where(CameraEvent.camera_id == camera.id))
+    return reply, [row.metadata_json["plate"] for row in rows.scalars()]
+
+
+@pytest.mark.parametrize(
+    ("answer", "plate"),
+    [
+        ({"plate": None, "confidence": 0.0}, ""),
+        ({"plate": "  ", "confidence": 0.9}, ""),
+        ({"results": []}, ""),
+        ({"plate": "AB123", "confidence": 0.41}, "AB123"),
+    ],
+    ids=["null", "blank", "not named", "not sure enough"],
+)
+async def test_only_a_plate_that_was_read_is_stored(
+    db_session, asked: list[Any], monkeypatch: pytest.MonkeyPatch, answer: Any, plate: str
+) -> None:
+    reply, stored = await _read_plate(db_session, monkeypatch, answer)
+    assert (reply["plate"], reply["event_id"], stored) == (plate, None, [])
+
+
+async def test_a_plate_without_a_confidence_is_stored(
+    db_session, asked: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that names none did not say that it is unsure. And no database connection is
+    held while the reader, up to half a minute, looks at the picture."""
+    held: list[bool] = []
+    _reply, stored = await _read_plate(db_session, monkeypatch, {"plate": 1234567}, held)
+    assert (stored, held) == (["1234567"], [False])
+
+
+async def test_an_answer_of_another_kind_is_said(
+    db_session, asked: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reply, stored = await _read_plate(db_session, monkeypatch, ["AB123"])
+    assert "did not answer with a plate" in str(reply)
+    assert stored == []
+
+
+# ── E1511 ──
+
+_KEY = "made-up-key-of-this-test"
+
+
+def _snapshot_answer(*plates: tuple[str, float]) -> dict[str, Any]:
+    """As Plate Recognizer's Snapshot documentation shows it."""
+    rows = [{"plate": p, "score": s, "vehicle": {"type": "Sedan", "score": 0.8}} for p, s in plates]
+    return {"usage": {"calls": 1, "max_calls": 2500}, "results": rows, "filename": "snapshot.jpg"}
+
+
+def _cloud_answer(*plates: tuple[str, float]) -> dict[str, Any]:
+    """As the code samples of Rekor (OpenALPR) show it."""
+    body = [{"name": "sedan-compact", "confidence": 99.85}, {"name": "suv", "confidence": 0.1}]
+    rows = [{"plate": p, "confidence": c, "vehicle": {"body_type": body}} for p, c in plates]
+    return {"data_type": "alpr_results", "credit_cost": 1, "results": rows}
+
+
+async def test_plate_recognizer_is_asked_as_it_wants_it(
+    db_session, asked: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picture went out bare with a "Bearer" key, and the plate was looked for where only
+    a "custom" reader puts it: the default provider never read one."""
+    sent: list[httpx.Request] = []
+    reply, stored = await _read_plate(
+        db_session,
+        monkeypatch,
+        _snapshot_answer(("xx000x", 0.55), ("ab123cd", 0.91)),
+        sent=sent,
+        provider="plate_recognizer",
+        api_key_encrypted=encrypt_credential(_KEY),
+        regions=["us-ca", "MX"],
+    )
+    assert (reply["plate"], reply["confidence"]) == ("ab123cd", 0.91)
+    assert reply["vehicle_type"] == "Sedan"
+    assert stored == ["ab123cd"]
+    request = sent[0]
+    assert request.headers["Authorization"] == f"Token {_KEY}"
+    assert request.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+    assert b'name="upload"; filename="snapshot.jpg"' in request.content
+    assert b"jpeg" in request.content
+    for region in (b"us-ca", b"mx"):
+        assert b'name="regions"\r\n\r\n' + region + b"\r\n" in request.content
+
+
+async def test_openalpr_is_asked_as_it_wants_it(
+    db_session, asked: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[httpx.Request] = []
+    reply, stored = await _read_plate(
+        db_session,
+        monkeypatch,
+        _cloud_answer(("627WWI", 94.09)),
+        sent=sent,
+        provider="openalpr",
+        api_url="https://plates.example.com/v3/recognize_bytes?topn=3",
+        api_key_encrypted=encrypt_credential(_KEY),
+        regions=["eu"],
+    )
+    assert reply["plate"] == "627WWI"
+    assert reply["confidence"] == pytest.approx(0.9409)
+    assert reply["vehicle_type"] == "sedan-compact"
+    assert stored == ["627WWI"]
+    request = sent[0]
+    assert request.url.path == "/v3/recognize_bytes"
+    assert dict(request.url.params) == {
+        "topn": "3",
+        "recognize_vehicle": "1",
+        "country": "eu",
+        "secret_key": _KEY,
+    }
+    assert base64.b64decode(request.content) == b"jpeg"
+    assert "Authorization" not in request.headers
+
+
+@pytest.mark.parametrize(
+    ("provider", "answer"),
+    [
+        ("plate_recognizer", _snapshot_answer()),
+        ("plate_recognizer", _snapshot_answer(("ab123cd", 0.41))),
+        ("openalpr", _cloud_answer()),
+        ("openalpr", _cloud_answer(("627WWI", 41.0))),
+    ],
+)
+async def test_no_plate_or_an_unsure_one_of_a_provider_is_not_stored(
+    db_session,
+    asked: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    answer: dict[str, Any],
+) -> None:
+    reply, stored = await _read_plate(db_session, monkeypatch, answer, provider=provider)
+    assert (reply["event_id"], stored) == (None, [])
+
+
+async def test_a_refusal_says_its_status_and_keeps_the_key_to_itself(
+    db_session,
+    asked: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """OpenALPR takes the key in the address, and the error text of a refused request names
+    the address."""
+    reply, stored = await _read_plate(
+        db_session,
+        monkeypatch,
+        {"error": "no"},
+        status=403,
+        provider="openalpr",
+        api_key_encrypted=encrypt_credential(_KEY),
+    )
+    assert str(reply) == "The LPR API answered with HTTP 403"
+    assert stored == []
+    assert _KEY not in caplog.text
+
+
+async def test_a_custom_reader_is_asked_as_before(
+    db_session, asked: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[httpx.Request] = []
+    _reply, stored = await _read_plate(
+        db_session,
+        monkeypatch,
+        {"plate": "AB123", "confidence": 0.9},
+        sent=sent,
+        provider="custom",
+        api_key_encrypted=encrypt_credential(_KEY),
+    )
+    assert stored == ["AB123"]
+    assert sent[0].content == b"jpeg"
+    assert sent[0].headers["Authorization"] == f"Bearer {_KEY}"

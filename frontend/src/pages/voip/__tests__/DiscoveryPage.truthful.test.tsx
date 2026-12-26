@@ -4,6 +4,8 @@
  * Phone discovery, until 2026-12-21: a scan ignored the selected site and was filled in with 192.168.1.0/24; a failed
  * scan never said why and listed a blank "Known" device; a result that could not be read said "No devices in this
  * scan"; and "Onboard" on a new device opened an empty Add phone dialog instead of the phone the scan had recorded.
+ * Until 2026-12-26 the results of a scan that still ran read "5 devices found" above "No devices in this scan": the
+ * server stores the list at the end; and the count stayed the one of the click.
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -121,3 +123,29 @@ it('shows what a scan found by its end, when its results were opened while it ra
   detail = () => scan({ results: [found(77), found(78)] });
   expect(await within(dialog).findByText('10.10.30.78', undefined, { timeout: 9_000 })).toBeInTheDocument();
 }, 30_000);
+
+it('does not say a scan that still runs found no devices, and counts what the scan says now', async () => {
+  const user = userEvent.setup();
+  list = [scan({ status: 'running', completed_at: null, devices_found: 5 })];
+  detail = () => scan({ status: 'running', completed_at: null, devices_found: 7, results: null });
+  renderWithProviders(<DiscoveryPage />);
+  await user.click(await screen.findByRole('button', { name: 'Results' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText('The scan is still running. Its devices are listed here when it ends.')).toBeInTheDocument();
+  expect(within(dialog).queryByText('No devices in this scan')).not.toBeInTheDocument();
+  expect(within(dialog).getByText(/7 devices found/)).toBeInTheDocument();
+});
+
+it('says that a finished scan is not complete, as a note and not as a failure', async () => {
+  const user = userEvent.setup();
+  const note = '2 device(s) could not be stored';
+  list = [scan({ error_message: note })];
+  detail = () => scan({ error_message: note, results: [{ ip: '10.10.30.77', mac: '02:0b:82:00:00:77', vendor: 'grandstream', methods: ['http'], phone_id: PHONE_ID, is_new: true }] });
+  renderWithProviders(<DiscoveryPage />);
+  expect(await screen.findByText(note)).not.toHaveClass('text-destructive');
+  await user.click(screen.getByRole('button', { name: 'Results' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByRole('note')).toHaveTextContent(`Not everything was scanned or stored: ${note}`);
+  expect(within(dialog).getByText('10.10.30.77')).toBeInTheDocument();
+  expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+});

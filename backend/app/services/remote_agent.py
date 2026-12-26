@@ -48,6 +48,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Hosts of one scan report that are kept, as the HTTP route takes them.
+_MAX_HOSTS = 5000
+
 
 # =============================================================================
 # Enums
@@ -1499,7 +1502,6 @@ class AgentRegistryService:
             # Bound the batch to the SAME cap the HTTP ingestion enforces
             # (DiscoveryResultsRequest max_length=5000) so the WS path can't be a
             # cap bypass for per-host DB-write amplification.
-            _MAX_HOSTS = 5000
             #
             # The cap used to be guarded by ``isinstance(hosts, list)``, which
             # meant a non-list slipped past it AND straight into upsert_batch,
@@ -2011,6 +2013,9 @@ class AgentRegistryService:
             if task.status == "completed":
                 return True
             devices = payload.get("devices") or []
+            # As for the hosts it saves (``_persist_scan_result``): the agent, or a device
+            # it asked, decides how long these are, and they are stored in one row (E1349).
+            devices = devices[:_MAX_HOSTS] if isinstance(devices, list) else []
             # A scan that did not finish (its time ran out, a scanner failed) reports the
             # hosts it found with the reason, as a scheduled run does (E355, E371).
             unfinished = payload.get("status") == "failed"
@@ -2018,7 +2023,7 @@ class AgentRegistryService:
                 await self._count_finished_task(session, task, failed=unfinished)
             task.status = "failed" if unfinished else "completed"
             if unfinished:
-                task.error_message = str(payload.get("error") or "The scan did not finish")
+                task.error_message = str(payload.get("error") or "The scan did not finish")[:4000]
             task.progress = 100
             task.completed_at = datetime.now(UTC)
             note = (task.result or {}).get("note")  # The server's own, from the dispatch

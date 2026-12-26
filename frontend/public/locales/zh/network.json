@@ -210,6 +210,7 @@
         "uploadLimit": "上传限制 (Mbps)"
       },
       "controllerFieldsReadOnly": "此 SSID 位于控制器上。FreeSDN 暂时无法在控制器上设置客户端隔离、频段引导、快速漫游或速率限制；请在控制器本身上更改。",
+      "controllerFieldsNotSent": "控制器暂时不会从 FreeSDN 收到客户端隔离、频段引导、快速漫游或速率限制。请在控制器本身上设置。",
       "enabledOnController": "此 SSID 位于控制器上，控制器按接入点启用或停用 SSID。请您在控制器上启用或停用。",
       "problems": {
         "ssid": "请您输入网络名称。",
@@ -320,7 +321,6 @@
       "uploaded": "上传"
     },
     "timeAgo": {
-      "never": "从不",
       "justNow": "刚刚",
       "minutes": "{{value}} 分钟前",
       "hours": "{{value}} 小时前",
@@ -531,7 +531,11 @@
       "copy": "复制",
       "noSiteTitle": "请选择站点",
       "noSiteDescription": "对齐功能比较同一站点内各控制器的 VLAN。请您在顶部栏中选择一个站点。",
-      "nothingToCopy": "没有可复制的 VLAN。“全部同步”只会添加控制器缺少的 VLAN；设置不同的 VLAN 保持不变。"
+      "nothingToCopy": "没有可复制的 VLAN。“全部同步”只会添加控制器缺少的 VLAN；设置不同的 VLAN 保持不变。",
+      "noVlansTitle": "此站点没有 VLAN",
+      "noVlansDescription": "暂时没有可比较的内容。",
+      "aligned": "在所有控制器上一致",
+      "notAligned": "在某个控制器上缺失或不同"
     },
     "deleteDialog": {
       "title": "删除 VLAN？",

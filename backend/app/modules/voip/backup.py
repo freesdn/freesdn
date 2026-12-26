@@ -120,6 +120,8 @@ _SECRET_SETTINGS_KEYS = frozenset(
         "access_token",
         "refresh_token",
         "private_key",
+        # A trunk's "user:secret@host", in the copy an earlier sync kept (E1506)
+        "register",
     }
 )
 

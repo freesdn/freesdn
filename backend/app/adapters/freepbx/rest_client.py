@@ -854,6 +854,17 @@ class FreePBXRestClient:
                 # Bad creds — surface to the caller, don't silently fall back.
                 raise
             except (TimeoutError, FreePBXConnectionError, FreePBXApiError, OSError) as exc:
+                if not self.password:
+                    # Nothing to log in to the web pages with. An empty password was sent
+                    # all the same, and a PBX whose API was down for a moment read
+                    # "invalid credentials" (E1504).
+                    logger.warning(
+                        "FreePBX OAuth2 failed (%s); adapter will run in AMI/ARI-only mode", exc
+                    )
+                    self._connected = True
+                    self._api_available = False
+                    self.last_connect_error = exc
+                    return
                 logger.warning(
                     "FreePBX OAuth2 reachable but failed (%s); falling back to session auth",
                     exc,
@@ -2565,6 +2576,11 @@ class FreePBXRestClient:
             ordered = sorted(codecs.items(), key=lambda kv: kv[1])
             settings["codecs"] = ", ".join(c[0] for c in ordered)
             settings["codec_priorities"] = codecs
+
+        # "user:secret@host" on chan_sip and IAX2 trunks. Nothing reads it, so the login at
+        # the provider goes no further than here (E1506).
+        if "register" in settings:
+            settings["register"] = "***"
 
         # ── clean up noise ──
         skip = {

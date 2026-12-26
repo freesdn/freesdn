@@ -72,6 +72,7 @@ import {
   type AgentSummary,
   getApiErrorMessage,
 } from '@/lib/api';
+import { isNotFoundError } from '@/lib/api/errors';
 import { everyController } from '@/lib/api/everyRow';
 import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { useWebSocket } from '@/hooks/useWebSocket';
@@ -83,7 +84,7 @@ import { PageHeader } from '@/components/layout';
 import { useMayWrite, useMayWriteAt, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
-import { TypeBadge, typeTone } from '@/components/ui/type-badge';
+import { TypeBadge, typeLabel, typeTone, vendorLabel } from '@/components/ui/type-badge';
 import { useSiteStore } from '@/stores/siteStore';
 
 // Sub-components
@@ -100,6 +101,8 @@ import type { DiscoveredDevice } from '@/components/discovery/DiscoveredDeviceCa
 import { isKnownHost, knownDevicesQuery } from '@/components/discovery/knownDevices';
 import { SCAN_HISTORY_KEY } from '@/components/discovery/useScanHistory';
 import { deviceTypeText } from '@/components/discovery/driverText';
+import { adoptFailures } from '@/components/discovery/adoptFailures';
+import { isPbxPair } from '@/lib/pbxPair';
 import { AgentDiscoveriesTab } from '@/components/discovery/AgentDiscoveriesTab';
 import { TopologyDiscoveryTab } from '@/components/discovery/TopologyDiscoveryTab';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -124,7 +127,12 @@ interface ControllerItem {
   site_id: string;
   site_name?: string;
   last_sync: string | null;
+  is_active?: boolean;
+  config?: Record<string, unknown> | null;
 }
+
+/** The server starts nothing on a disabled one, and says so to nobody: the page waited for good. */
+const canDiscover = (c: ControllerItem) => c.is_active !== false;
 
 function controllerStatusVariant(status: string): StatusVariant {
   switch (status) {
@@ -210,7 +218,7 @@ export default function DiscoveryPage() {
   // The site the running or finished scan was started for: the wizard may pick another one than the header's.
   const [scanSiteId, setScanSiteId] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgressType | null>(null);
-  const [scanResults, setScanResults] = useState<ScanResults | null>(null);
+  const [scanResults, setScanResults] = useState<(ScanResults & { errors?: string[] }) | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const progressPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -230,6 +238,10 @@ export default function DiscoveryPage() {
     'idle' | 'running' | 'completed' | 'failed'
   >('idle');
   const [controllerProgressMsg, setControllerProgressMsg] = useState('');
+  // The discovery that was started here: the controllers that have not answered yet, and the names of those that failed.
+  const ownRun = useRef<{ waiting: Map<string, string>; failed: string[] } | null>(null);
+  // The controller that is being read now.
+  const [readingController, setReadingController] = useState<string | null>(null);
   const [controllerStats, setControllerStats] = useState<{
     totalDevices: number;
     newDevices: number;
@@ -271,12 +283,16 @@ export default function DiscoveryPage() {
     data: controllersData,
     isLoading: controllersLoading,
     isError: isErrorControllers,
+    error: controllersError,
     refetch: refetchControllers,
   } = useQuery({
-    queryKey: ['controllers', { siteId: selectedSiteId }],
-    queryFn: () => everyController<ControllerItem>(selectedSiteId ?? undefined),
+    // Those of every site: the wizard may choose another one than the header's.
+    queryKey: ['controllers', { siteId: null }],
+    queryFn: () => everyController<ControllerItem>(),
   });
-  const controllers: ControllerItem[] = controllersData?.items || [];
+  // The entry of a PBX has no login, so there is nothing to discover from it.
+  const allControllers: ControllerItem[] = (controllersData?.items || []).filter((c) => !isPbxPair(c));
+  const controllers = selectedSiteId ? allControllers.filter((c) => c.site_id === selectedSiteId) : allControllers;
 
   const { data: driversData, isError: isErrorDrivers } = useQuery({
     queryKey: ['discovery-drivers', { siteId: selectedSiteId }],
@@ -334,8 +350,13 @@ export default function DiscoveryPage() {
       const eventType: string = inner?.event_type ?? inner?.type ?? '';
       const payload = inner?.payload ?? {};
 
+      const id: string = payload?.controller_id ?? '';
+      const own = ownRun.current;
       if (eventType === 'discovery.started') {
+        // While an own one runs, a scheduled one of another controller is not a part of it.
+        if (own && !own.waiting.has(id)) return;
         setControllerDiscoveryStatus('running');
+        setReadingController(id);
         setControllerProgressMsg(
           t('DiscoveryPage.ws.discovering', {
             target: payload?.controller_name || t('DiscoveryPage.ws.devices'),
@@ -346,25 +367,29 @@ export default function DiscoveryPage() {
         // and per-scan progress arrives as 'discovery.scan_progress', handled
         // below. The old branch read payload.message from an event that could
         // not arrive, so the interim message was always the started text.
-      } else if (eventType === 'discovery.completed') {
-        setControllerDiscoveryStatus('completed');
-        // Backend stats use snake_case per-controller keys (DiscoveryService
-        // ._process_devices → {total, new, updated, ...}); map them to the
-        // camelCase the cards render. failedControllers isn't carried on a
-        // per-controller completed event, so default it to 0.
+      } else if (eventType === 'discovery.completed' || eventType === 'discovery.failed') {
+        const failed = eventType === 'discovery.failed';
+        if (!failed) {
+          queryClient.invalidateQueries({ queryKey: ['controllers'] });
+          queryClient.invalidateQueries({ queryKey: ['devices'] });
+        }
+        if (own && !own.waiting.delete(id)) return;
+        // One event for each controller, with the counts of `_discover_devices_for_controller_impl` (tasks/discovery.py).
         const s = payload?.stats ?? {};
-        setControllerStats({
-          totalDevices: s.total ?? 0,
-          newDevices: s.new ?? 0,
-          updatedDevices: s.updated ?? 0,
-          failedControllers: s.failed_controllers ?? 0,
-        });
-        setControllerProgressMsg('');
-        queryClient.invalidateQueries({ queryKey: ['controllers'] });
-        queryClient.invalidateQueries({ queryKey: ['devices'] });
-      } else if (eventType === 'discovery.failed') {
-        setControllerDiscoveryStatus('failed');
-        setControllerProgressMsg(payload?.error || t('DiscoveryPage.ws.discoveryFailed'));
+        setControllerStats((sum) => ({
+          totalDevices: ((own && sum?.totalDevices) || 0) + (s.devices_discovered ?? 0),
+          newDevices: ((own && sum?.newDevices) || 0) + (s.devices_created ?? 0),
+          updatedDevices: ((own && sum?.updatedDevices) || 0) + (s.devices_updated ?? 0),
+          failedControllers: ((own && sum?.failedControllers) || 0) + (failed ? 1 : 0),
+        }));
+        // By name: the error of the event is a code. The reason is on the controller's page.
+        const names = [...(own?.failed ?? []), ...(failed ? [payload?.controller_name || id] : [])];
+        if (own) own.failed = names;
+        setControllerProgressMsg(names.length > 0 ? t('DiscoveryPage.ws.failedOn', { names: names.join(', ') }) : '');
+        setReadingController(null);
+        if (own && own.waiting.size > 0) return;
+        ownRun.current = null;
+        setControllerDiscoveryStatus(names.length > 0 ? 'failed' : 'completed');
       } else if (eventType === 'discovery.scan_progress') {
         const d = payload;
         if (d?.scan_id && d.scan_id === activeScanId) {
@@ -387,10 +412,12 @@ export default function DiscoveryPage() {
   const startProgressPolling = useCallback(
     (scanId: string) => {
       if (progressPollRef.current) clearInterval(progressPollRef.current);
+      let missing = 0;
       progressPollRef.current = setInterval(async () => {
         try {
           const res = await discoveryApi.getScanProgress(scanId);
           const p = res.data;
+          missing = 0;
           setScanProgress(p);
 
           if (p.status === 'completed' || p.status === 'failed' || p.status === 'cancelled') {
@@ -411,8 +438,14 @@ export default function DiscoveryPage() {
               });
             }
           }
-        } catch {
-          // Scan may not be ready yet, continue polling
+        } catch (err) {
+          // Not there yet, or for a moment. A scan that stays away ended with the server's process: say so.
+          missing = isNotFoundError(err) ? missing + 1 : 0;
+          if (missing < 5 || !progressPollRef.current) return;
+          clearInterval(progressPollRef.current);
+          progressPollRef.current = null;
+          setIsScanning(false);
+          toast({ title: t('DiscoveryPage.toast.scanFailed.title'), description: getApiErrorMessage(err), variant: 'destructive' });
         }
       }, 1500);
     },
@@ -455,8 +488,8 @@ export default function DiscoveryPage() {
       await discoveryApi.cancelScan(activeScanId);
     },
     onSuccess: () => {
+      // The poll goes on to the scan's end: it fetches the hosts found so far and reads the history again.
       setIsScanning(false);
-      if (progressPollRef.current) clearInterval(progressPollRef.current);
       toast({ title: t('DiscoveryPage.toast.scanCancelled.title') });
     },
     onError: (err: any) => {
@@ -473,20 +506,20 @@ export default function DiscoveryPage() {
       const response = await discoveryApi.discoverController(controllerId, { sync: false });
       return response.data;
     },
-    onSuccess: () => setControllerDiscoveryStatus('running'),
     onError: (error: any) => {
+      ownRun.current = null;
       setControllerDiscoveryStatus('failed');
       setControllerProgressMsg(getApiErrorMessage(error, t('DiscoveryPage.errors.startDiscovery')));
     },
   });
 
   const discoverAllMutation = useMutation({
-    mutationFn: async () => {
-      const response = await discoveryApi.discoverAll();
+    mutationFn: async (siteId: string | null) => {
+      const response = await (siteId ? discoveryApi.discoverSite(siteId) : discoveryApi.discoverAll());
       return response.data;
     },
-    onSuccess: () => setControllerDiscoveryStatus('running'),
     onError: (error: any) => {
+      ownRun.current = null;
       setControllerDiscoveryStatus('failed');
       setControllerProgressMsg(getApiErrorMessage(error, t('DiscoveryPage.errors.startDiscovery')));
     },
@@ -585,10 +618,11 @@ export default function DiscoveryPage() {
     onSuccess: (data) => {
       toast({
         title: t('DiscoveryPage.toast.bulkAdoptComplete.title'),
-        description: t('DiscoveryPage.toast.bulkAdoptComplete.description', {
+        description: [t('DiscoveryPage.toast.bulkAdoptComplete.description', {
           succeeded: data.succeeded,
           failed: data.failed,
-        }),
+        }), adoptFailures(data.results)].filter(Boolean).join('\n'),
+        ...(data.failed > 0 && { variant: 'destructive', duration: 10_000 }),
       });
       setSelectionMode(false);
       setSelectedDevices(new Set());
@@ -651,26 +685,47 @@ export default function DiscoveryPage() {
   // Controller-type wizard scans don't hit /discovery/scan (no IP targets).
   // They trigger adapter-based discovery on a registered controller and the
   // live status surfaces on the Controllers tab, so route there.
-  const handleWizardControllerScan = useCallback(
-    (controllerId: string) => {
-      setControllerStats(null);
-      discoverControllerMutation.mutate(controllerId);
-      setWizardOpen(false);
-      // Route to the Controllers tab so live discovery status is visible
-      // (setActiveTab is unmemoized; navigate is stable from react-router).
-      navigate('/discovery/controllers', { replace: true });
-    },
-    [discoverControllerMutation, navigate],
-  );
+  const handleWizardControllerScan = (controllerId: string) => {
+    discoverOne(controllerId);
+    setWizardOpen(false);
+    // Route to the Controllers tab so live discovery status is visible
+    // (setActiveTab is unmemoized; navigate is stable from react-router).
+    navigate('/discovery/controllers', { replace: true });
+  };
 
-  const handleControllerDiscover = useCallback(() => {
+  // The answers come over the socket, one for each controller.
+  const awaitAnswers = (asked: ControllerItem[]) => {
+    ownRun.current = { waiting: new Map(asked.map((c) => [c.id, c.name])), failed: [] };
+    setReadingController(null);
     setControllerStats(null);
+    setControllerProgressMsg('');
+    setControllerDiscoveryStatus('running');
+  };
+  const discoverOne = (controllerId: string) => {
+    awaitAnswers(allControllers.filter((c) => c.id === controllerId));
+    discoverControllerMutation.mutate(controllerId);
+  };
+  const discoverable = controllers.filter(canDiscover);
+  const handleControllerDiscover = () => {
     if (selectedController !== 'all') {
-      discoverControllerMutation.mutate(selectedController);
+      discoverOne(selectedController);
     } else {
-      discoverAllMutation.mutate();
+      awaitAnswers(discoverable);
+      discoverAllMutation.mutate(selectedSiteId);
     }
-  }, [selectedController, discoverControllerMutation, discoverAllMutation]);
+  };
+
+  // A controller that is busy with another read is left out, and no event says so.
+  useEffect(() => {
+    if (controllerDiscoveryStatus !== 'running' || readingController) return;
+    const timer = setTimeout(() => {
+      const names = [...(ownRun.current?.waiting.values() ?? [])].join(', ');
+      ownRun.current = null;
+      setControllerDiscoveryStatus('failed');
+      setControllerProgressMsg(t('DiscoveryPage.ws.noNews', { names }));
+    }, 60_000);
+    return () => clearTimeout(timer);
+  }, [controllerDiscoveryStatus, readingController, t]);
 
   const handleFillFromSite = useCallback(
     (siteId: string) => {
@@ -715,7 +770,10 @@ export default function DiscoveryPage() {
       d.ip?.toLowerCase().includes(q) ||
       d.hostname?.toLowerCase().includes(q) ||
       d.vendor?.toLowerCase().includes(q) ||
+      textMatches(d.vendor && vendorLabel(d.vendor), q) ||
       d.device_type?.toLowerCase().includes(q) ||
+      // As the card shows it: "Access point", not access_point.
+      textMatches(d.device_type && typeLabel(d.device_type), q) ||
       textMatches(d.mac, q)
     );
   });
@@ -735,12 +793,13 @@ export default function DiscoveryPage() {
   }, [controllerDiscoveryStatus]);
 
   const filteredControllers = controllers.filter((c) => {
-    if (!controllerSearch) return true;
-    const q = controllerSearch.toLowerCase();
+    const q = controllerSearch.trim().toLowerCase();
+    if (!q) return true;
     return (
       (c.name ?? '').toLowerCase().includes(q) ||
       (c.host ?? '').toLowerCase().includes(q) ||
-      (c.controller_type ?? '').toLowerCase().includes(q)
+      (c.controller_type ?? '').toLowerCase().includes(q) ||
+      textMatches(c.controller_type && typeLabel(c.controller_type), q)
     );
   });
 
@@ -823,7 +882,7 @@ export default function DiscoveryPage() {
           {wizardOpen ? (
             <ScanWizard
               sites={writableSites}
-              controllers={controllers}
+              controllers={allControllers.filter(canDiscover)}
               onStartScan={handleWizardScan}
               onStartControllerScan={handleWizardControllerScan}
               onCancel={() => setWizardOpen(false)}
@@ -901,7 +960,7 @@ export default function DiscoveryPage() {
                   </Button>
                 </div>
 
-                <div className="flex items-center gap-6 text-sm">
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <Checkbox
                       checked={probeServices}
@@ -935,7 +994,7 @@ export default function DiscoveryPage() {
                 total_hosts: scanProgress.total_hosts,
                 scanned_hosts: scanProgress.scanned_hosts,
                 devices_found: scanProgress.devices_found ?? scanProgress.discovered_hosts ?? 0,
-                current_activity: scanProgress.current_phase || t('DiscoveryPage.scanProgress.scanning'),
+                current_activity: scanProgress.current_activity || t('DiscoveryPage.scanProgress.scanning'),
                 current_phase: scanProgress.current_phase,
                 errors: scanProgress.errors,
               }}
@@ -966,6 +1025,12 @@ export default function DiscoveryPage() {
                 ]}
               />
 
+              {!!scanResults.errors?.length && (
+                <div role="status" className="space-y-1 rounded-lg border border-warning/20 bg-warning/10 p-3 text-sm text-warning">
+                  {scanResults.errors.map((note) => <p key={note} className="break-words">{note}</p>)}
+                </div>
+              )}
+
               {/* Device results with toolbar */}
               <Card>
                 <CardHeader className="pb-4">
@@ -974,7 +1039,9 @@ export default function DiscoveryPage() {
                       <CardTitle>
                         {t('DiscoveryPage.results.devicesTitle', { count: filteredDevices.length })}
                       </CardTitle>
-                      {adoptSiteName && (
+                      {!mayAdoptFound ? (
+                        <CardDescription>{t('DiscoveryPage.results.adoptNeeds')}</CardDescription>
+                      ) : adoptSiteName && (
                         <CardDescription>{t('DiscoveryPage.results.adoptsTo', { site: adoptSiteName })}</CardDescription>
                       )}
                     </div>
@@ -1218,7 +1285,7 @@ export default function DiscoveryPage() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">{t('DiscoveryPage.controllerDiscovery.allControllers')}</SelectItem>
-                      {controllers.map((c) => (
+                      {discoverable.map((c) => (
                         <SelectItem key={c.id} value={c.id}>
                           {c.name}
                         </SelectItem>
@@ -1236,7 +1303,7 @@ export default function DiscoveryPage() {
 
                 <Button
                   onClick={handleControllerDiscover}
-                  disabled={!mayScan || controllerDiscoveryStatus === 'running'}
+                  disabled={!mayScan || controllerDiscoveryStatus === 'running' || discoverable.length === 0}
                   className="gap-2"
                 >
                   {controllerDiscoveryStatus === 'running' ? (
@@ -1294,6 +1361,8 @@ export default function DiscoveryPage() {
                     </div>
                   ))}
                 </div>
+              ) : isErrorControllers && !controllersData ? (
+                <ErrorState variant="compact" error={controllersError} onRetry={() => void refetchControllers()} />
               ) : filteredControllers.length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground">
                   {t('DiscoveryPage.controllersTable.empty')}
@@ -1338,8 +1407,8 @@ export default function DiscoveryPage() {
                             <Button aria-label={t('DiscoveryPage.controllerDiscovery.startDiscovery')}
                               size="sm"
                               variant="ghost"
-                              onClick={() => discoverControllerMutation.mutate(controller.id)}
-                              disabled={!mayScan || controllerDiscoveryStatus === 'running'}
+                              onClick={() => discoverOne(controller.id)}
+                              disabled={!mayScan || !canDiscover(controller) || controllerDiscoveryStatus === 'running'}
                             >
                               <Radar className="h-4 w-4" />
                             </Button>

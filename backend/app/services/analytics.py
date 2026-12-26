@@ -952,7 +952,7 @@ class PersistentAnalyticsService:
         metric_name: str,
         data: dict[str, Any],
     ) -> "MetricDefinitionRecord | None":
-        from sqlalchemy import select
+        from sqlalchemy import null, select
 
         from app.models.analytics import MetricDefinitionRecord
 
@@ -962,9 +962,12 @@ class PersistentAnalyticsService:
         record = result.scalar_one_or_none()
         if not record:
             return None
+        # Null clears what may be empty, a threshold too: one could be set and not taken back,
+        # and went on alerting (E1409).
+        may_be_empty = {"description", "unit", "warning_threshold", "critical_threshold"}
         for key, value in data.items():
-            if value is not None:
-                setattr(record, key, value)
+            if value is not None or key in may_be_empty:
+                setattr(record, key, null() if value is None else value)
         await session.flush()
         # The flush expires the onupdate updated_at; the endpoint builds its
         # response after commit, where that lazy load answers 500 (lab, 2026-12-10).
@@ -1059,6 +1062,75 @@ class PersistentAnalyticsService:
         return len(written.all())
 
     @staticmethod
+    def _metric_filter(filters: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+        """What a metric query is narrowed to, as SQL and its parameters."""
+        extra_where = ""
+        params: dict[str, Any] = {}
+
+        if filters:
+            if "site_id" in filters:
+                extra_where += " AND site_id = :site_id"
+                params["site_id"] = filters["site_id"]
+            # SITE-GRANT: callers pass ``site_id_in`` (a list of
+            # the request's granted site IDs) so a site-limited operator who
+            # did NOT pin a single site is still constrained to sites they own,
+            # rather than reading org-wide time-series across sibling sites.
+            # Bound the IN list and parameterise each id (no SQL injection).
+            site_id_in = filters.get("site_id_in")
+            if site_id_in is not None:
+                ids = [str(s) for s in site_id_in][:500]
+                if ids:
+                    placeholders = ", ".join(f":site_in_{i}" for i in range(len(ids)))
+                    extra_where += f" AND site_id IN ({placeholders})"
+                    for i, sid in enumerate(ids):
+                        params[f"site_in_{i}"] = sid
+                else:
+                    # An explicit empty access ceiling grants no sites. It must
+                    # remain narrower than an absent (unrestricted) filter,
+                    # including when the caller also pins a site or device.
+                    extra_where += " AND 1 = 0"
+            if "device_id" in filters:
+                extra_where += " AND device_id = :device_id"
+                params["device_id"] = filters["device_id"]
+            if "organization_id" in filters:
+                extra_where += " AND organization_id = :organization_id"
+                params["organization_id"] = filters["organization_id"]
+        return extra_where, params
+
+    @staticmethod
+    async def metric_window_totals(
+        session: "AsyncSession",
+        metric_name: str,
+        start_time: "datetime | None" = None,
+        end_time: "datetime | None" = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, float] | None:
+        """Lowest, highest, average, number, sum and last of the readings in the window; None
+        without one. They were taken of the points of the chart: the average of a step's
+        averages, and the number of steps (E1407)."""
+        from sqlalchemy import text
+
+        end_time = end_time or datetime.now(UTC)
+        extra_where, params = PersistentAnalyticsService._metric_filter(filters)
+        sql = f"""
+            SELECT MIN(value) AS min, MAX(value) AS max, AVG(value) AS avg,
+                   COUNT(value) AS count, SUM(value) AS sum,
+                   (ARRAY_AGG(value ORDER BY time DESC))[1] AS last
+            FROM analytics.metric_data
+            WHERE metric_name = :metric_name
+              AND time >= :start_time
+              AND time < :end_time
+              {extra_where}
+        """
+        params |= {
+            "metric_name": metric_name,
+            "start_time": start_time or (end_time - timedelta(hours=1)),
+            "end_time": end_time,
+        }
+        row = (await session.execute(text(sql), params)).one()
+        return dict(row._mapping) if row.count else None
+
+    @staticmethod
     async def query_metrics(
         session: "AsyncSession",
         metric_name: str,
@@ -1102,7 +1174,8 @@ class PersistentAnalyticsService:
             "min": "MIN(value)",
             "max": "MAX(value)",
             "count": "COUNT(value)",
-            "last": "last",
+            # The newest reading of each step: it answered every raw one (E1407).
+            "last": "(ARRAY_AGG(value ORDER BY time DESC))[1]",
             # Offered by /analytics/aggregations and answered with the average (E1162).
             "p50": "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY value)",
             "p90": "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY value)",
@@ -1111,45 +1184,15 @@ class PersistentAnalyticsService:
         }
         agg_func = agg_map.get(aggregation, "AVG(value)")
 
-        # Build filter clauses
-        extra_where = ""
-        params: dict[str, Any] = {
+        extra_where, params = PersistentAnalyticsService._metric_filter(filters)
+        params |= {
             "metric_name": metric_name,
             "start_time": start_time,
             "end_time": end_time,
             "limit": limit,
         }
 
-        if filters:
-            if "site_id" in filters:
-                extra_where += " AND site_id = :site_id"
-                params["site_id"] = filters["site_id"]
-            # SITE-GRANT: callers pass ``site_id_in`` (a list of
-            # the request's granted site IDs) so a site-limited operator who
-            # did NOT pin a single site is still constrained to sites they own,
-            # rather than reading org-wide time-series across sibling sites.
-            # Bound the IN list and parameterise each id (no SQL injection).
-            site_id_in = filters.get("site_id_in")
-            if site_id_in is not None:
-                ids = [str(s) for s in site_id_in][:500]
-                if ids:
-                    placeholders = ", ".join(f":site_in_{i}" for i in range(len(ids)))
-                    extra_where += f" AND site_id IN ({placeholders})"
-                    for i, sid in enumerate(ids):
-                        params[f"site_in_{i}"] = sid
-                else:
-                    # An explicit empty access ceiling grants no sites. It must
-                    # remain narrower than an absent (unrestricted) filter,
-                    # including when the caller also pins a site or device.
-                    extra_where += " AND 1 = 0"
-            if "device_id" in filters:
-                extra_where += " AND device_id = :device_id"
-                params["device_id"] = filters["device_id"]
-            if "organization_id" in filters:
-                extra_where += " AND organization_id = :organization_id"
-                params["organization_id"] = filters["organization_id"]
-
-        if interval and agg_func != "last":
+        if interval:
             sql = f"""
                 SELECT
                     time_bucket(:interval, time) AS bucket,
@@ -1397,10 +1440,10 @@ class PersistentAnalyticsService:
         sibling-site counts. ``None`` = unrestricted (super/org admin).
         """
         from sqlalchemy import case, func, select
-        from sqlalchemy.exc import SQLAlchemyError
 
         from app.models.core import Site
-        from app.models.devices import Device, DeviceStatus
+        from app.models.devices import Device, DeviceClient, DeviceStatus
+        from app.models.enterprise import DeviceHealth
 
         now = datetime.now(UTC)
         grant_ids = list(accessible_site_ids) if accessible_site_ids is not None else None
@@ -1442,181 +1485,138 @@ class PersistentAnalyticsService:
             site_q = site_q.where(Site.id.in_(grant_ids))
         total_sites = (await session.execute(site_q)).scalar() or 0
 
-        # Alert counts
+        # A figure that cannot be read fails the whole answer. Each was passed over, and after
+        # the first one the database refused, all the later ones read 0 (E1460).
+        #
+        # Alert counts: the metric alerts and the alerts of rules. Only the metric alerts were
+        # counted and listed, which no page can set up: "Recent activity" said that there was
+        # nothing beside six firing rules (E1402).
+        from app.models.alert_rules import Alert as RuleAlert
+        from app.models.alert_rules import AlertStatus as RuleAlertStatus
+        from app.models.analytics import AlertStatus, AnalyticsAlert
+
+        def _own_alerts(q: Any, alert: Any) -> Any:
+            """The caller's organization, granted sites and chosen site."""
+            if organization_id:
+                q = q.where(alert.organization_id == organization_id)
+            if grant_ids is not None:
+                granted = alert.site_id.in_(grant_ids)
+                # As the list of the alerts of rules: one without a site is not shown to a
+                # person limited to sites.
+                shown = granted if alert is RuleAlert else granted | alert.site_id.is_(None)
+                q = q.where(shown)
+            if site_id:
+                q = q.where(alert.site_id == site_id)
+            return q
+
+        firing = (RuleAlert.status == RuleAlertStatus.FIRING, RuleAlert.suppressed.is_(False))
+        metric = (AnalyticsAlert.status == AlertStatus.ACTIVE,)
+        kinds: tuple[tuple[Any, Any, Any], ...] = (
+            (AnalyticsAlert, metric, AnalyticsAlert.triggered_at),
+            (RuleAlert, firing, RuleAlert.fired_at),
+        )
+
         alert_active = 0
         alert_critical = 0
-        try:
-            from app.models.analytics import AlertSeverity as ASev
-            from app.models.analytics import AlertStatus as AS
-            from app.models.analytics import AnalyticsAlert
-
-            alert_q = select(
+        for alert, open_now, _since in kinds:
+            counted = select(
                 func.count().label("active"),
-                func.count().filter(AnalyticsAlert.severity == ASev.CRITICAL).label("critical"),
-            ).where(AnalyticsAlert.status == AS.ACTIVE)
-            if organization_id:
-                alert_q = alert_q.where(AnalyticsAlert.organization_id == organization_id)
-            if grant_ids is not None:
-                alert_q = alert_q.where(
-                    AnalyticsAlert.site_id.in_(grant_ids) | AnalyticsAlert.site_id.is_(None)
-                )
-            if site_id:
-                alert_q = alert_q.where(AnalyticsAlert.site_id == site_id)
-            alert_row = (await session.execute(alert_q)).one()
-            alert_active = alert_row.active
-            alert_critical = alert_row.critical
-        except (ImportError, SQLAlchemyError):
-            pass
+                func.count().filter(alert.severity == "critical").label("critical"),
+            ).where(*open_now)
+            alert_row = (await session.execute(_own_alerts(counted, alert))).one()
+            alert_active += alert_row.active
+            alert_critical += alert_row.critical
 
         # Device warning count (devices with status not ONLINE or OFFLINE, e.g. degraded/error).
         # Unknown is no warning: nobody looked at the device for a while.
-        devices_warning = 0
-        try:
-            warn_q = _live_devices(
-                select(func.count())
-                .select_from(Device)
-                .where(
-                    Device.status.notin_(
-                        [DeviceStatus.ONLINE, DeviceStatus.OFFLINE, DeviceStatus.UNKNOWN]
-                    )
+        warn_q = _live_devices(
+            select(func.count())
+            .select_from(Device)
+            .where(
+                Device.status.notin_(
+                    [DeviceStatus.ONLINE, DeviceStatus.OFFLINE, DeviceStatus.UNKNOWN]
                 )
             )
-            devices_warning = (await session.execute(warn_q)).scalar() or 0
-        except SQLAlchemyError:
-            pass
+        )
+        devices_warning = (await session.execute(warn_q)).scalar() or 0
 
         # Client counts from DeviceClient table
-        total_clients = 0
-        try:
-            from app.models.devices import DeviceClient
-
-            client_q = _live_devices(
-                select(func.count())
-                .select_from(DeviceClient)
-                .join(Device, DeviceClient.device_id == Device.id)
-                .where(DeviceClient.is_online.is_(True))
-            )
-            total_clients = (await session.execute(client_q)).scalar() or 0
-        except (ImportError, SQLAlchemyError):
-            pass
+        client_q = _live_devices(
+            select(func.count())
+            .select_from(DeviceClient)
+            .join(Device, DeviceClient.device_id == Device.id)
+            .where(DeviceClient.is_online.is_(True))
+        )
+        total_clients = (await session.execute(client_q)).scalar() or 0
 
         # Traffic bytes in last 24h from DeviceClient aggregates
-        total_rx_bytes_24h = 0
-        total_tx_bytes_24h = 0
-        try:
-            from app.models.devices import DeviceClient
-
-            cutoff = now - timedelta(hours=24)
-            traffic_q = _live_devices(
-                select(
-                    func.coalesce(func.sum(DeviceClient.rx_bytes), 0).label("rx"),
-                    func.coalesce(func.sum(DeviceClient.tx_bytes), 0).label("tx"),
-                )
-                .select_from(DeviceClient)
-                .join(Device, DeviceClient.device_id == Device.id)
-                .where(DeviceClient.last_seen >= cutoff)
+        cutoff = now - timedelta(hours=24)
+        traffic_q = _live_devices(
+            select(
+                func.coalesce(func.sum(DeviceClient.rx_bytes), 0).label("rx"),
+                func.coalesce(func.sum(DeviceClient.tx_bytes), 0).label("tx"),
             )
-            traffic_row = (await session.execute(traffic_q)).one()
-            total_rx_bytes_24h = int(traffic_row.rx)
-            total_tx_bytes_24h = int(traffic_row.tx)
-        except (ImportError, SQLAlchemyError):
-            pass
+            .select_from(DeviceClient)
+            .join(Device, DeviceClient.device_id == Device.id)
+            .where(DeviceClient.last_seen >= cutoff)
+        )
+        traffic_row = (await session.execute(traffic_q)).one()
+        total_rx_bytes_24h = int(traffic_row.rx)
+        total_tx_bytes_24h = int(traffic_row.tx)
 
         # Health score average: the measured health of the live devices, as the
         # Health page shows it. It read a device metadata key nothing writes, so the
         # Dashboard always showed 0.0 (lab, 2026-12-10).
-        health_score_avg = 0.0
-        try:
-            from app.models.enterprise import DeviceHealth
+        health_q = _live_devices(
+            select(func.avg(DeviceHealth.measured_score))
+            .select_from(DeviceHealth)
+            .join(Device, DeviceHealth.device_id == Device.id)
+            .where(DeviceHealth.measured_score.is_not(None))
+        )
+        health_result = (await session.execute(health_q)).scalar()
+        health_score_avg = round(float(health_result or 0), 1)
 
-            health_q = _live_devices(
-                select(func.avg(DeviceHealth.measured_score))
-                .select_from(DeviceHealth)
-                .join(Device, DeviceHealth.device_id == Device.id)
-                .where(DeviceHealth.measured_score.is_not(None))
-            )
-            health_result = (await session.execute(health_q)).scalar()
-            if health_result is not None:
-                health_score_avg = round(float(health_result), 1)
-        except SQLAlchemyError:
-            pass
-
-        # Recent alerts
+        # The five newest alerts, and the five worst: by rank, as text "warning" came first and
+        # "critical" last, so five warnings hid a critical one (E1163).
         recent_alerts: list[dict[str, Any]] = []
-        try:
-            from app.models.analytics import AnalyticsAlert
-
-            ra_q = (
-                select(AnalyticsAlert)
-                .where(AnalyticsAlert.status == "active")
-                .order_by(AnalyticsAlert.triggered_at.desc())
-                .limit(5)
-            )
-            if organization_id:
-                ra_q = ra_q.where(AnalyticsAlert.organization_id == organization_id)
-            if grant_ids is not None:
-                ra_q = ra_q.where(
-                    AnalyticsAlert.site_id.in_(grant_ids) | AnalyticsAlert.site_id.is_(None)
-                )
-            # the Activity Feed (recent_alerts) stayed org-wide
-            # in site mode while active_alerts/top_issues narrowed by site.
-            if site_id:
-                ra_q = ra_q.where(AnalyticsAlert.site_id == site_id)
-            ra_result = await session.execute(ra_q)
-            for a in ra_result.scalars().all():
-                recent_alerts.append(
-                    {
-                        "id": str(a.id),
-                        "severity": a.severity,
-                        "status": a.status,
-                        "title": a.title,
-                        "triggered_at": a.triggered_at.isoformat(),
-                    }
-                )
-        except (ImportError, SQLAlchemyError):
-            pass
-
-        # Top issues from critical/warning alerts
         top_issues: list[dict[str, Any]] = []
-        try:
-            from app.models.analytics import AlertStatus as _AS
-            from app.models.analytics import AnalyticsAlert
-
-            issues_q = (
-                select(AnalyticsAlert)
-                .where(AnalyticsAlert.status == _AS.ACTIVE)
-                # By rank: as text "warning" came first and "critical" last, so five
-                # warnings hid a critical one (E1163).
-                .order_by(
-                    case(
-                        (AnalyticsAlert.severity == "critical", 0),
-                        (AnalyticsAlert.severity == "warning", 1),
-                        else_=2,
-                    ),
-                    AnalyticsAlert.triggered_at.desc(),
-                )
-                .limit(5)
+        ranks = {"critical": 0, "warning": 1}
+        for alert, open_now, since in kinds:
+            shown = _own_alerts(
+                select(alert.id, alert.severity, alert.status, alert.title, since).where(*open_now),
+                alert,
             )
-            if organization_id:
-                issues_q = issues_q.where(AnalyticsAlert.organization_id == organization_id)
-            if grant_ids is not None:
-                issues_q = issues_q.where(
-                    AnalyticsAlert.site_id.in_(grant_ids) | AnalyticsAlert.site_id.is_(None)
-                )
-            if site_id:
-                issues_q = issues_q.where(AnalyticsAlert.site_id == site_id)
-            issues_result = await session.execute(issues_q)
-            for issue in issues_result.scalars().all():
-                top_issues.append(
+            rank = case(ranks, value=alert.severity, else_=2)
+            for order, rows in (
+                ((since.desc(),), recent_alerts),
+                ((rank, since.desc()), top_issues),
+            ):
+                found = await session.execute(shown.order_by(*order).limit(5))
+                rows.extend(
                     {
-                        "id": str(issue.id),
-                        "title": issue.title,
-                        "severity": issue.severity,
-                        "triggered_at": issue.triggered_at.isoformat(),
+                        "id": str(alert_id),
+                        "severity": severity,
+                        "status": status,
+                        "title": title,
+                        "triggered_at": at,
                     }
+                    for alert_id, severity, status, title, at in found
                 )
-        except (ImportError, SQLAlchemyError):
-            pass
+        for rows in (recent_alerts, top_issues):
+            rows.sort(key=lambda row: row["triggered_at"], reverse=True)
+        top_issues.sort(key=lambda row: ranks.get(row["severity"], 2))
+        recent_alerts = [
+            row | {"triggered_at": row["triggered_at"].isoformat()} for row in recent_alerts[:5]
+        ]
+        top_issues = [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "severity": row["severity"],
+                "triggered_at": row["triggered_at"].isoformat(),
+            }
+            for row in top_issues[:5]
+        ]
 
         return {
             "total_devices": device_row.total,
@@ -2002,7 +2002,11 @@ class PersistentAnalyticsService:
         retention, at most :data:`METRIC_RETENTION_MAX_HOURS`; every other metric
         ``retention_hours``. One 7-day cutoff applied to every metric: a definition's
         30 days lost everything before day eight, and a shorter one was never applied
-        (baseline review B30)."""
+        (baseline review B30).
+
+        Each delete starts at the oldest point it takes: TimescaleDB decompresses every
+        reading in the delete's time range, those it keeps too, so a night without a lower
+        end unpacked all the weeks a metric with a long retention is kept for (E1412)."""
         from sqlalchemy import text
 
         from app.schemas.analytics import METRIC_RETENTION_MAX_HOURS
@@ -2012,26 +2016,28 @@ class PersistentAnalyticsService:
             name: max(1, min(int(hours), METRIC_RETENTION_MAX_HOURS))
             for name, hours in (kept_for or {}).items()
         }
-        result = await session.execute(
-            text(
-                "DELETE FROM analytics.metric_data "
-                "WHERE time < :cutoff AND metric_name <> ALL(:named)"
-            ),
-            {"cutoff": now - timedelta(hours=retention_hours), "named": sorted(own)},
-        )
-        deleted = int(result.rowcount or 0)
+
+        async def purge(which: str, hours: int, names: list[str]) -> int:
+            params: dict[str, Any] = {"cutoff": now - timedelta(hours=hours), "names": names}
+            where = f"time < :cutoff AND metric_name {which}"
+            found = await session.execute(
+                text(f"SELECT min(time) FROM analytics.metric_data WHERE {where}"), params
+            )
+            oldest = found.scalar()
+            if oldest is None:
+                return 0
+            result = await session.execute(
+                text(f"DELETE FROM analytics.metric_data WHERE time >= :oldest AND {where}"),
+                {**params, "oldest": oldest},
+            )
+            return int(result.rowcount or 0)
+
+        deleted = await purge("<> ALL(:names)", retention_hours, sorted(own))
         by_hours: dict[int, list[str]] = {}
         for name, hours in own.items():
             by_hours.setdefault(hours, []).append(name)
         for hours, names in sorted(by_hours.items()):
-            result = await session.execute(
-                text(
-                    "DELETE FROM analytics.metric_data "
-                    "WHERE time < :cutoff AND metric_name = ANY(:names)"
-                ),
-                {"cutoff": now - timedelta(hours=hours), "names": sorted(names)},
-            )
-            deleted += int(result.rowcount or 0)
+            deleted += await purge("= ANY(:names)", hours, sorted(names))
         return deleted
 
     @staticmethod

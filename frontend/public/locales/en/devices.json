@@ -95,7 +95,8 @@
       "exportCsv": "Export CSV",
       "actionsFor": "Actions for {{name}}",
       "viewDetails": "View details",
-      "reboot": "Reboot"
+      "reboot": "Reboot",
+      "restartNeedsAdmin": "Needs an administrator"
     },
     "badges": {
       "unmanaged": "Unmanaged"
@@ -181,7 +182,7 @@
     "toasts": {
       "noRebootEligible": {
         "title": "No reboot-eligible devices",
-        "description": "Reboot only applies to online devices."
+        "description": "Reboot only applies to devices that are online or degraded."
       },
       "rebootInitiated": {
         "title": "Reboot initiated",
@@ -189,9 +190,9 @@
         "description_other": "Rebooting {{count}} devices."
       },
       "exportQueued": {
-        "title": "Export queued",
-        "description_one": "Exporting {{count}} device record.",
-        "description_other": "Exporting {{count}} device records."
+        "title": "List exported",
+        "description_one": "The file holds {{count}} device.",
+        "description_other": "The file holds {{count}} devices."
       },
       "bulkDelete": {
         "title": "Bulk delete",
@@ -204,8 +205,8 @@
       "delete": "Delete"
     },
     "bulkReboot": {
-      "confirm": "Reboot {{n}} online devices? Each one drops its clients and links until it is back up.",
-      "confirm_one": "Reboot {{n}} online device? It drops its clients and links until it is back up."
+      "confirm": "Reboot {{n}} devices? Each one drops its clients and links until it is back up.",
+      "confirm_one": "Reboot {{n}} device? It drops its clients and links until it is back up."
     },
     "bulkDelete": {
       "confirmTitle": "Remove {{n}} devices?",
@@ -419,6 +420,7 @@
       "noCredentials": "No credentials found. Create one on the Credentials page first.",
       "cancel": "Cancel",
       "save": "Save"
-    }
+    },
+    "restartNeedsAdmin": "Restarting a firewall takes its site off the network, so it needs an administrator."
   }
 }

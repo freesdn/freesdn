@@ -163,7 +163,7 @@ async def test_line_crossings_are_not_merged_and_are_dispatched(dispatched) -> N
 
 
 async def test_a_repeat_of_a_stored_post_is_not_stored_again(dispatched) -> None:
-    session = _Session(stored=[(CAM, "line_cross", T0)])
+    session = _Session(stored=[(CAM, "line_cross", T0, None)])
     assert await _store(session, [_post("linedetection", at=T0)]) == 0
     assert session.added == []
 

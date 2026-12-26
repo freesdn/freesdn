@@ -561,8 +561,8 @@ async def test_cloud_expired_access_token_refreshes_and_replays():
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
 async def test_a_cloud_write_answered_with_a_session_suspect_is_not_sent_again(monkeypatch, method):
     """-1002 is a cloud token code as well as a local session suspect. Answered to a
-    write, it does not say the write was refused: no token refresh and replay, no
-    other path, an unknown outcome."""
+    write, it does not say the write was refused: no token refresh and replay, an
+    unknown outcome."""
     from app.services.adapter_staging import outcome_is_unknown
 
     monkeypatch.setattr(client_mod, "_is_adapter_read_only", lambda: False)
@@ -574,7 +574,7 @@ async def test_a_cloud_write_answered_with_a_session_suspect_is_not_sent_again(m
     ]
 
     with pytest.raises(Exception) as wrote:
-        await client._request_with_fallback(method, ["/sites/a", "/sites/b"], json_data={})
+        await client._request(method, "/sites/a", json_data={})
 
     assert outcome_is_unknown(wrote.value)
     assert http.request.await_count == 1

@@ -112,3 +112,13 @@ it('names the site, and names a run result for a screen reader', async () => {
   expect(await screen.findByRole('img', { name: 'Completed' })).toBeInTheDocument();
   expect(screen.getByRole('img', { name: 'Failed' })).toBeInTheDocument();
 });
+
+it('an agent that could not be read says why', async () => {
+  const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+    if (!/\/agents\/agent-hq$/.test(String(config.url))) return answer(config);
+    throw Object.assign(new Error('failed'), { isAxiosError: true, config, response: { status: 403, data: { detail: 'No access to this site' } } });
+  };
+  open();
+  expect(await screen.findByText('No access to this site')).toBeInTheDocument();
+});

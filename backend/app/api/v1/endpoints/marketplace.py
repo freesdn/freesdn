@@ -799,6 +799,15 @@ async def list_reviews(
     if not plugin_id:
         raise HTTPException(status_code=404, detail="Plugin not found")
 
+    # A page of ten was all a reader was told of (E1530): counted as browse_plugins does.
+    total = (
+        await session.scalar(
+            select(func.count())
+            .select_from(PluginReview)
+            .where(PluginReview.marketplace_plugin_id == plugin_id)
+        )
+        or 0
+    )
     result = await session.execute(
         select(PluginReview)
         .where(PluginReview.marketplace_plugin_id == plugin_id)
@@ -816,7 +825,13 @@ async def list_reviews(
         }
         for r in result.scalars().all()
     ]
-    return {"reviews": reviews, "page": page}
+    return {
+        "reviews": reviews,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "pages": (total + per_page - 1) // per_page,
+    }
 
 
 @router.post("/{slug}/reviews", status_code=status.HTTP_201_CREATED)

@@ -37,7 +37,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState, FailedRead, type ReadState, StaleReadBanner } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, NoResultsState, type ReadState, StaleReadBanner } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -59,6 +59,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -540,6 +541,10 @@ export default function AgentsPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {/* The page's note is about the account; here it is about the site of this one agent. */}
+              {mayWrite && !mayWriteAt('agent:write', agent.site_id) && (
+                <DropdownMenuLabel className="max-w-56 text-xs font-normal text-muted-foreground">{t('AgentsPage.viewOnlyAgent')}</DropdownMenuLabel>
+              )}
               {!agent.is_approved && (
                 <DropdownMenuItem disabled={!mayWriteAt('agent:admin', agent.site_id) || approveMutation.isPending} onClick={() => approveMutation.mutate(agent.id)}>
                   <ShieldCheck className="h-4 w-4 mr-2" />
@@ -629,6 +634,7 @@ export default function AgentsPage() {
       <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
       <ViewOnlyNote show={!mayCreate && !mayWrite && !mayApprove && !mayDelete} />
+      {(mayCreate || mayWrite) && !mayApprove && !mayDelete && <p className="text-sm text-muted-foreground">{t('AgentsPage.adminOnly')}</p>}
 
       {/* Stats, top row: agent connection state. These come from the
           org-scoped /agents/stats endpoint (site filter does not apply). */}
@@ -771,6 +777,7 @@ export default function AgentsPage() {
         searchable={false}
         itemName={t('AgentsPage.itemNamePlural')}
         getRowId={(a) => a.id}
+        emptyState={hasActiveFilters ? <NoResultsState searchQuery={searchQuery || undefined} onClear={handleClearFilters} /> : undefined}
       />
 
       {/* Recent activity across the fleet, surfaces scheduled-scan

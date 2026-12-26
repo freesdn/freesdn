@@ -30,6 +30,7 @@ from sqlalchemy.orm import selectinload
 
 from app.adapters.base import OUTCOME_UNKNOWN, UNSETTLED_RESULT_CODES, AdapterResult
 from app.adapters.exceptions import AdapterError, AdapterOutcomeUnknownError
+from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import (
     adapter_read_data,
     controller_error,
@@ -73,7 +74,12 @@ from app.services.device_writes import (
     write_device_config,
     write_switch_ports,
 )
-from app.services.poe_metadata import is_poe_port, poe_value, refuse_unwritable_poe
+from app.services.poe_metadata import (
+    is_poe_port,
+    poe_power_used,
+    poe_value,
+    refuse_unwritable_poe,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -101,16 +107,18 @@ class SwitchSummaryOut(BaseModel):
     poe_ports: int = 0
     sfp_ports: int = 0
     status: str = "unknown"
-    uptime: int = 0
-    cpu_usage: float = 0.0
-    memory_usage: float = 0.0
+    #: These, and the PoE watts below, are None when the switch did not say. They were
+    #: shown as 0 (E1521).
+    uptime: int | None = None
+    cpu_usage: float | None = None
+    memory_usage: float | None = None
     temperature: float | None = None
     fan_status: str | None = None
     ports_up: int = 0
     ports_down: int = 0
     ports_disabled: int = 0
-    poe_budget: float = 0.0
-    poe_used: float = 0.0
+    poe_budget: float | None = None
+    poe_used: float | None = None
     firmware_version: str | None = None
     hardware_version: str | None = None
     update_available: bool = False
@@ -671,7 +679,7 @@ def _port_to_out(port: DevicePort) -> SwitchPortOut:
 
 
 # Upper bound on free-form passthrough config dicts forwarded verbatim to a
-# live controller (STP/ACL/IGMP/mirror/QoS/DHCP-snooping/PoE-schedule/port-
+# live controller (STP/ACL/IGMP/QoS/DHCP-snooping/PoE-schedule/port-
 # profile). These bodies are intentionally unschematized so each vendor adapter
 # keeps its own keys, but an *unbounded* dict is a DoS vector (the whole body is
 # relayed to the device). The caps below are generous — orders of magnitude
@@ -1197,6 +1205,8 @@ async def _get_adapter_for_device(device: Device) -> Any:
     from app.services.device_live_read import take_device_turn
 
     await take_device_turn(controller_slot_key(ctrl))
+    if (shared := session_at_turn(ctrl)) is not None:
+        return shared
 
     # The shared builder: a copy of it here left out the site a UniFi controller is
     # configured for, and Omada's site of this device.
@@ -1284,7 +1294,6 @@ async def list_switches(
         poe_ports = [p for p in ports if is_poe_port(p)]
         sfp_ports = [p for p in ports if p.port_type in ("sfp", "sfp+", "qsfp")]
         meta = d.device_metadata or {}
-        poe_budget = poe_value(meta, "budget") or 0
         vlans_count = vlans_by_ctrl.get(str(d.controller_id), 0) if d.controller_id else 0
         if not vlans_count:
             vlans_count = len({p.vlan_id for p in ports if p.vlan_id})
@@ -1307,15 +1316,15 @@ async def list_switches(
                 poe_ports=len(poe_ports),
                 sfp_ports=len(sfp_ports),
                 status=d.status or "unknown",
-                uptime=d.uptime_seconds or 0,
-                cpu_usage=d.cpu_usage_percent or 0,
-                memory_usage=d.memory_usage_percent or 0,
+                uptime=d.uptime_seconds,
+                cpu_usage=d.cpu_usage_percent,
+                memory_usage=d.memory_usage_percent,
                 temperature=d.temperature_celsius,
                 ports_up=sum(1 for p in ports if p.status == PortStatus.UP),
                 ports_down=sum(1 for p in ports if p.status == PortStatus.DOWN),
                 ports_disabled=sum(1 for p in ports if p.status == PortStatus.DISABLED),
-                poe_budget=poe_budget,
-                poe_used=sum(p.poe_power_watts or 0 for p in poe_ports),
+                poe_budget=poe_value(meta, "budget"),
+                poe_used=poe_power_used(poe_ports),
                 firmware_version=d.firmware_version,
                 hardware_version=meta.get("hardware_version"),
                 update_available=firmware_update_known(meta),
@@ -1741,16 +1750,16 @@ async def get_switch(
         poe_ports=len(poe_ports),
         sfp_ports=len(sfp_ports),
         status=device.status or "unknown",
-        uptime=device.uptime_seconds or 0,
-        cpu_usage=device.cpu_usage_percent or 0,
-        memory_usage=device.memory_usage_percent or 0,
+        uptime=device.uptime_seconds,
+        cpu_usage=device.cpu_usage_percent,
+        memory_usage=device.memory_usage_percent,
         temperature=device.temperature_celsius,
         fan_status=fan_status,
         ports_up=sum(1 for p in ports if p.status == PortStatus.UP),
         ports_down=sum(1 for p in ports if p.status == PortStatus.DOWN),
         ports_disabled=sum(1 for p in ports if p.status == PortStatus.DISABLED),
-        poe_budget=poe_value(meta, "budget") or 0,
-        poe_used=sum(p.poe_power_watts or 0 for p in poe_ports),
+        poe_budget=poe_value(meta, "budget"),
+        poe_used=poe_power_used(poe_ports),
         firmware_version=device.firmware_version,
         hardware_version=meta.get("hardware_version"),
         update_available=firmware_update_known(meta),
@@ -1789,7 +1798,7 @@ async def refresh_switch(
             failure = e
 
     def _data(result: Any) -> Any:
-        # Omada's adapter answers a failed read with an empty list or dict, so only an
+        # An adapter may answer a failed read with an empty list or dict, so only an
         # answer with something in it, or one that says it succeeded, is an answer.
         nonlocal answered
         data = adapter_read_data(result)
@@ -2786,7 +2795,8 @@ async def update_stp_config(
         raise
     except Exception as e:
         logger.error("STP config update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -2807,7 +2817,7 @@ async def get_acl_rules(
             rules = await adapter.get_switch_acl_rules(device.mac_address)
     except Exception as e:
         logger.error("ACL rules fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
     return adapter_read_data(rules)
 
 
@@ -2838,7 +2848,8 @@ async def create_acl_rule(
         raise
     except Exception as e:
         logger.error("ACL rule create error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message), "data": result.data}
 
 
@@ -2870,7 +2881,8 @@ async def update_acl_rule(
         raise
     except Exception as e:
         logger.error("ACL rule update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -2900,7 +2912,8 @@ async def delete_acl_rule(
         raise
     except Exception as e:
         logger.error("ACL rule delete error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -2954,7 +2967,8 @@ async def update_igmp_config(
         raise
     except Exception as e:
         logger.error("IGMP config update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -3000,60 +3014,6 @@ async def set_port_isolation(
     return {"success": result.success, "enabled": data.enabled}
 
 
-# ---------- Port Mirroring ----------
-
-
-@router.get("/{switch_id}/mirror")
-async def get_mirror_config(
-    switch_id: str,
-    session: AsyncSession = Depends(get_session),
-    _user: Any = Depends(require_permissions("network:read")),
-) -> Any:
-    """Get port mirror config for a switch."""
-    device = await _get_switch(session, switch_id, _org_id(_user), _user)
-    adapter = await _get_adapter_for_device(device)
-    try:
-        async with adapter:
-            data = await adapter.get_switch_mirror_config(device.mac_address)
-    except NotImplementedError:
-        raise HTTPException(501, detail="This controller does not serve this read")
-    except Exception as e:
-        logger.error("Mirror config fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
-    return adapter_read_data(data)
-
-
-@router.put("/{switch_id}/mirror")
-async def update_mirror_config(
-    switch_id: str,
-    config: dict[str, Any],
-    session: AsyncSession = Depends(get_session),
-    _user: Any = Depends(require_permissions("network:write")),
-) -> Any:
-    """Update port mirror config (session/source/dest)."""
-    config = _validate_passthrough_config(config)
-    device = await _get_switch(session, switch_id, _org_id(_user), _user)
-    adapter = await _get_adapter_for_device(device)
-    try:
-        result = await write_device_config(
-            session,
-            device,
-            actor_id=_user.id,
-            feature="switch.mirror",
-            operation="update",
-            payload={"config": config},
-            perform=lambda: within(
-                adapter, lambda: adapter.update_switch_mirror_config(device.mac_address, config)
-            ),
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Mirror config update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": reply_text(result.message)}
-
-
 # ---------- Static Routes ----------
 
 
@@ -3094,7 +3054,7 @@ async def get_dhcp_config(
             data = await adapter.get_dhcp_config()
     except Exception as e:
         logger.error("DHCP config fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
     return adapter_read_data(data)
 
 
@@ -3143,7 +3103,8 @@ async def update_dhcp_snooping_config(
         raise
     except Exception as e:
         logger.error("DHCP snooping update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -3195,7 +3156,8 @@ async def update_qos_config(
         raise
     except Exception as e:
         logger.error("QoS config update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -3218,7 +3180,7 @@ async def get_mac_table(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("MAC table fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
     entries = adapter_read_data(entries) or []
     logger.info("MAC table for %s returned %d entries", device.name, len(entries))
     return entries
@@ -3528,7 +3490,7 @@ async def get_switch_clients(
             raise
         except Exception as e:
             logger.error("Switch clients fetch error: %s", e, exc_info=True)
-            raise HTTPException(502, detail="Controller error")
+            raise controller_error(e) from e
         try:
             return adapter_read_data(answer) or []
         except HTTPException as e:
@@ -3717,6 +3679,8 @@ async def get_switch_poe_schedules(
     try:
         async with adapter:
             schedules = await adapter.get_poe_schedules()
+    except (AdapterError, HTTPException):
+        raise
     except Exception as e:
         logger.error("PoE schedules fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
@@ -3748,7 +3712,8 @@ async def create_switch_poe_schedule(
         raise
     except Exception as e:
         logger.error("PoE schedule create error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message), "data": result.data}
 
 
@@ -3779,7 +3744,8 @@ async def update_switch_poe_schedule(
         raise
     except Exception as e:
         logger.error("PoE schedule update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -3807,7 +3773,8 @@ async def delete_switch_poe_schedule(
         raise
     except Exception as e:
         logger.error("PoE schedule delete error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
     return {"success": result.success, "message": reply_text(result.message)}
 
 
@@ -4154,6 +4121,16 @@ async def get_port_profiles(
         raise HTTPException(502, detail="Controller communication error")
 
 
+def _refuse_failed_profile(result: Any) -> None:
+    """501 for a vendor without this write, which was a 502 as a controller that failed is
+    (E1522); a 502 with the controller's reason for any other failure."""
+    if getattr(result, "success", True):
+        return
+    if getattr(result, "error_code", None) == "NOT_SUPPORTED":
+        raise_for_adapter_result(result)
+    raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+
+
 @router.post("/{switch_id}/port-profiles", status_code=201)
 async def create_port_profile(
     switch_id: str,
@@ -4175,8 +4152,7 @@ async def create_port_profile(
             payload={"config": config},
             perform=lambda: within(adapter, lambda: adapter.create_port_profile(config)),
         )
-        if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+        _refuse_failed_profile(result)
         return getattr(result, "value", result) or {"success": True}
     except HTTPException:
         raise
@@ -4209,8 +4185,7 @@ async def update_port_profile(
                 adapter, lambda: adapter.update_port_profile(profile_id, config)
             ),
         )
-        if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+        _refuse_failed_profile(result)
         return getattr(result, "value", result) or {"success": True}
     except HTTPException:
         raise
@@ -4239,8 +4214,7 @@ async def delete_port_profile(
             payload={"profile_id": profile_id},
             perform=lambda: within(adapter, lambda: adapter.delete_port_profile(profile_id)),
         )
-        if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+        _refuse_failed_profile(result)
         return {"success": True}
     except HTTPException:
         raise

@@ -227,7 +227,7 @@ export function UniFiSwitchTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Network className="h-4 w-4" /> {t('UniFiSwitchTab.title')}
-            <Badge variant="default">{switches.length}</Badge>
+            {query.data && <Badge variant="default">{switches.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiSwitchTab.siteLabel')}{' '}
@@ -419,7 +419,7 @@ export function UniFiSwitchTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiSwitchTab.loading')}
           </div>
-        ) : switches.length === 0 ? (
+        ) : !query.data ? null : switches.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiSwitchTab.empty')}
           </div>

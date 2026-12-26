@@ -13,7 +13,9 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 
+from app.adapters.apply_context import apply_window
 from app.adapters.proxmox.adapter import HA_GROUPS_REPLACED, HA_RULES_ABSENT
+from app.adapters.proxmox.client import ProxmoxApiError
 from app.core.dependencies import CurrentUser, get_current_active_user
 from app.core.site_access import current_user_var
 from app.models.core import User
@@ -260,6 +262,45 @@ async def test_claim_receipt_replay_and_honest_completion(system, action):
         "node.shutdown": ("running", "node_shutdown_awaiting_report"),
     }.get(action, ("succeeded", "ha_configuration_verified"))
     assert len(c.state.writes) == 1
+
+
+@pytest.mark.parametrize("has_rules", [False, True], ids=["VE 8", "VE 9"])
+async def test_ha_membership_can_be_removed_on_an_older_proxmox(system, has_rules):
+    """E1388: ``purge`` came with the HA rules of VE 9. An older one refuses the whole request
+    for it, so a guest could never be taken out of HA; one with rules is not asked again
+    without it, as that removes the guest from its rules."""
+    c = system
+    c.state.resources = [{"sid": "vm:101", "state": "started"}]
+    if not has_rules:
+        c.state.answers["/cluster/ha/rules"] = httpx.Response(501, json={"data": None})
+    adapter, asked = await cluster.build_proxmox_adapter(None), []
+    original = adapter._client.delete
+
+    async def delete(path, *, force=False, params=None):
+        asked.append(params)
+        if params:
+            raise ProxmoxApiError("Parameter verification failed", status_code=400)
+        return await original(path, force=force, params=params)
+
+    adapter._client.delete = delete
+    with apply_window():
+        result = await adapter.delete_ha_resource("vm:101", force=True)
+    assert result.success is not has_rules
+    assert asked == ([{"purge": 0}] if has_rules else [{"purge": 0}, None])
+    assert c.state.resources == ([{"sid": "vm:101", "state": "started"}] if has_rules else [])
+
+
+@pytest.mark.parametrize("state", ["io-error", "internal-error", "suspended", "guest-panicked"])
+async def test_a_guest_in_trouble_does_not_block_the_cluster(system, state):
+    """E1389: one guest whose disk is full refused the restart of every node, and HA."""
+    c = system
+    c.state.guests[1]["status"] = state
+    async with c.sessions() as db:
+        review = await cluster.HypervisorClusterOperationService(db, c.user).review(
+            c.controller, "node.reboot", "pve1", ""
+        )
+    shown = {g["vmid"]: g["status"] for g in review["snapshot"]["guests"]}
+    assert shown == {101: "running", 102: state}
 
 
 def _shown(saved):

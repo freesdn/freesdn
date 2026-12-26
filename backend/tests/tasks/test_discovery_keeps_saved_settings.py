@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from app.api.v1.endpoints import controllers
+from app.core.controller_diagnostics import DETAILS_NOT_READ, public_controller_error
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller, ControllerStatus
 from app.models.devices import Device
@@ -128,7 +129,8 @@ async def test_the_runtime_status_does_not_undo_a_saved_setting(inventory) -> No
 
 async def test_a_failed_deep_sync_leaves_a_good_discovery(inventory, monkeypatch) -> None:
     """E417: the rollback expired the controller, the next read of it raised, and the
-    discovery that had stored its devices was marked failed."""
+    discovery that had stored its devices was marked failed. E1453: that the rest was not
+    read is said on the controller."""
     f = inventory
 
     async def _deep(session: Any, *_a: Any, **_k: Any) -> dict[str, Any]:
@@ -141,7 +143,9 @@ async def test_a_failed_deep_sync_leaves_a_good_discovery(inventory, monkeypatch
     result = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert result["success"] is True, result
     row = await _stored(f.controller)
-    assert (row.status, row.last_error) == (ControllerStatus.CONNECTED, None)
+    assert (row.status, row.last_error) == (ControllerStatus.CONNECTED, DETAILS_NOT_READ)
+    # E1512: the pages got the general "Controller operation failed" in its place.
+    assert public_controller_error(row.last_error) == DETAILS_NOT_READ
 
 
 # ── E416 ─────────────────────────────────────────────────────────────────────
@@ -231,6 +235,7 @@ async def test_a_second_sync_now_waits_for_the_first(inventory, lock, monkeypatc
     [
         (13, None, ControllerStatus.UNKNOWN),
         (13, "Discovery failed", ControllerStatus.ERROR),
+        (13, DETAILS_NOT_READ, ControllerStatus.UNKNOWN),
         (11, None, ControllerStatus.SYNCING),
     ],
 )

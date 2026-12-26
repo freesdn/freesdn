@@ -68,14 +68,15 @@
       "driftCheckFound_other": "Drift check finished: {{count}} new drift events",
       "distributionPartial": {
         "title": "Distribution incomplete",
-        "description": "{{distributed}} limb devices took the VLANs and keep them; {{failed}} did not: {{reasons}}",
-        "noneTook": "No limb device took the VLANs ({{failed}} failed): {{reasons}}",
+        "description": "VLAN writes that landed and stay: {{distributed}}. Not landed: {{failed}}. Reasons: {{reasons}}",
+        "noneTook": "No limb device took the VLANs: {{reasons}}",
         "noReason": "no reason given",
         "retry": "Retry failed devices",
         "unresolved_one": "{{count}} write's answer was lost, so its limb may have the VLAN: check that limb and discard its pending change before retrying it.",
         "unresolved_other": "{{count}} writes' answers were lost, so their limbs may have the VLAN: check those limbs and discard their pending changes before retrying them.",
         "withErrors": "{{distributed}} VLAN writes landed, with these problems: {{reasons}}"
       },
+      "importNotOnBrain": "Not on the brain: VLAN {{vlans}}. A distribution still sends them to the limbs; remove them here if they are gone.",
       "importPartial": {
         "title": "Import incomplete",
         "description": "{{created}} created, {{updated}} updated, {{unchanged}} unchanged. Problems: {{reasons}}"
@@ -379,7 +380,7 @@
       },
       "resolution": {
         "pending": "Pending",
-        "auto_fixed": "Auto-fixed",
+        "auto_fixed": "Cleared by a later check",
         "manually_fixed": "Manually fixed",
         "accepted": "Accepted",
         "ignored": "Ignored",
@@ -570,7 +571,9 @@
       "cancelledDescription": "This import session was cancelled. No changes were made.",
       "failedDescription": "An error occurred during the import. Please try again.",
       "retry": "Retry",
-      "cancelledRolesSaved": "This import session was cancelled. Nothing was imported or distributed. The device roles you assigned stay saved for this site."
+      "cancelledRolesSaved": "This import session was cancelled. Nothing was imported or distributed. The device roles you assigned stay saved for this site.",
+      "cancelledPartly": "The import was cancelled while it was being applied. What was imported before that stays:",
+      "cancelledApplying": "The import was cancelled while it was being applied. VLANs imported or sent before that stay: see the canonical VLANs and the distribution log."
     },
     "cancelDialog": {
       "title": "Cancel import?",
@@ -987,55 +990,6 @@
       "target": "Target",
       "created": "Created",
       "status": "Status"
-    }
-  },
-  "GatewaySwitchAdvancedPage": {
-    "header": {
-      "title": "Advanced Switching",
-      "description": "Inspect per-switch sFlow, mirror sessions and MSTP. All edits are staged, apply explicitly via Pending Changes."
-    },
-    "target": {
-      "title": "Target",
-      "description": "Switch-advanced features are scoped to a specific switch by MAC.",
-      "switchMacLabel": "Switch MAC",
-      "load": "Load",
-      "loadedFor": "Loaded for"
-    },
-    "empty": {
-      "pickController": {
-        "title": "Pick a controller and site",
-        "description": "Switch advanced data is per-site. Select both, then enter a switch MAC."
-      },
-      "enterMac": {
-        "title": "Enter a switch MAC",
-        "description": "Provide the MAC of the switch you want to inspect."
-      }
-    },
-    "tabs": {
-      "sflow": "sFlow",
-      "mirror": "Mirror sessions",
-      "mstp": "MSTP",
-      "pending": "Pending"
-    },
-    "config": {
-      "title": "{{label}} configuration",
-      "loadError": "Could not load {{label}} config"
-    },
-    "mirror": {
-      "title": "Mirror sessions",
-      "loadError": "Could not load mirror sessions",
-      "empty": "No mirror sessions",
-      "columns": {
-        "session": "Session",
-        "source": "Source",
-        "destination": "Destination",
-        "direction": "Direction",
-        "status": "Status"
-      }
-    },
-    "pending": {
-      "title": "Pending switch-advanced changes",
-      "empty": "No pending switch-advanced changes"
     }
   },
   "GatewaySystemPage": {

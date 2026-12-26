@@ -24,6 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.v1.deps import get_current_active_user, get_session
+from app.api.v1.endpoints.enterprise import (
+    _contains_redaction_sentinel,
+    _redact_template_config,
+    _unredact_config,
+)
+from app.core.dependencies import require_permissions
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.core.url_secrets import reply_text
 from app.models import UserRole
@@ -62,6 +68,17 @@ def _require_admin(user: Any) -> None:
         raise HTTPException(403, detail="Scoped API keys cannot satisfy role-based gates")
     if getattr(user, "role", None) not in (UserRole.ORG_ADMIN, UserRole.SUPER_ADMIN):
         raise HTTPException(403, detail="Admin access required")
+
+
+def _refuse_the_mark(config: Any) -> None:
+    """A profile holds what a device is set up with, its Wi-Fi keys too: the mark a reply
+    shows for one is never stored in its place."""
+    if _contains_redaction_sentinel(config):
+        raise HTTPException(
+            422,
+            detail="config_payload contains the placeholder '***REDACTED***' where no "
+            "stored value belongs; send the value itself",
+        )
 
 
 def _validate_site_grant(user: Any, site_id: UUID | None, *, detail: str = "Not found") -> None:
@@ -248,9 +265,9 @@ async def create_rule(
         if not prof_result.scalar_one_or_none():
             raise HTTPException(404, detail="Provisioning profile not found")
 
-    if data.target_site_id:
-        from app.models.core import Site
+    from app.models.core import Controller, Site
 
+    if data.target_site_id:
         site_result = await session.execute(
             select(Site).where(
                 Site.id == data.target_site_id,
@@ -263,8 +280,6 @@ async def create_rule(
         _validate_site_grant(user, data.target_site_id, detail="Target site not found")
 
     if data.match_controller_id:
-        from app.models.core import Controller
-
         ctrl_res = await session.execute(
             select(Controller)
             .join(Site, Controller.site_id == Site.id)
@@ -791,9 +806,9 @@ async def list_profiles(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
-    user: Any = Depends(get_current_active_user),
+    user: Any = Depends(require_permissions("config:read")),
 ) -> dict[str, Any]:
-    """List provisioning profiles."""
+    """List provisioning profiles. A secret in ``config_payload`` reads ``***REDACTED***``."""
     org_id = _org_id(user)
     query = (
         select(ProvisioningProfile)
@@ -831,6 +846,7 @@ async def create_profile(
     """Create a provisioning profile."""
     _require_admin(user)
     org_id = _org_id(user)
+    _refuse_the_mark(data.config_payload)
 
     if data.config_template_id:
         from app.models.enterprise import ConfigTemplate
@@ -892,7 +908,14 @@ async def update_profile(
                 400, detail="Config template not found or does not belong to this organization"
             )
 
-    for field, value in data.model_dump(exclude_unset=True).items():
+    changes = data.model_dump(exclude_unset=True)
+    if changes.get("config_payload") is not None:
+        # An edit sends the hidden values back as they were shown.
+        changes["config_payload"] = _unredact_config(
+            changes["config_payload"], profile.config_payload or {}
+        )
+        _refuse_the_mark(changes["config_payload"])
+    for field, value in changes.items():
         setattr(profile, field, value)
 
     await session.commit()
@@ -1105,7 +1128,7 @@ def _profile_to_dict(p: ProvisioningProfile) -> dict:
         "description": p.description,
         "device_type": p.device_type,
         "manufacturer": p.manufacturer,
-        "config_payload": p.config_payload,
+        "config_payload": _redact_template_config(p.config_payload),
         "config_template_id": str(p.config_template_id) if p.config_template_id else None,
         "auto_firmware_update": p.auto_firmware_update,
         "target_firmware_version": p.target_firmware_version,

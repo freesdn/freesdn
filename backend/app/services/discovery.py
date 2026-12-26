@@ -106,6 +106,7 @@ class DiscoveryService:
         query = select(Controller).where(
             Controller.is_active.is_(True),
             Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
         )
         if organization_id is not None:
             # Scope to the caller's org via the controller's Site, so a
@@ -123,6 +124,9 @@ class DiscoveryService:
 
         result = await self.db.execute(query)
         controllers = result.scalars().all()
+        # Each run opens its own session. This one kept its transaction open while every
+        # controller answered, and PostgreSQL ends such a one after ten minutes (E1518).
+        await self.db.commit()
 
         total_stats: dict[str, Any] = {
             "controllers": len(controllers),

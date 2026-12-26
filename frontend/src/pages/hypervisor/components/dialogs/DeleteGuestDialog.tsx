@@ -29,25 +29,41 @@ export function DeleteGuestDialog({ controllerId, targets, onClose }: {
     node: target.node, vm_type: target.vm_type, vmid: target.vmid, request_id: newHypervisorRequestId(),
   })) }));
   const [review, setReview] = useState<ReviewedTarget[] | null>(null);
-  const [reviewFailed, setReviewFailed] = useState(false);
+  /** Why a guest cannot be deleted, by its request id. */
+  const [problems, setProblems] = useState<Record<string, string>>({});
+  const reviewFailed = Object.keys(problems).length > 0;
   const [typed, setTyped] = useState('');
   const [receipts, setReceipts] = useState<DeleteReceipt[] | null>(null);
   const controllerChanged = controllerId !== intent.controllerId;
   useEffect(() => {
     let cancelled = false;
-    Promise.all(intent.targets.map(async (target) => {
-      const response = await hypervisorApi.getVMConfig(intent.controllerId, target.node, target.vm_type, target.vmid);
-      const config = response.data;
-      const digest = reviewedGuestDigest(config);
-      if (!digest || config.lock || ![undefined, 0, false, '0'].some((value) => value === config.protection)) throw new Error('Review unavailable');
-      // Show relevant identity and disks without copying password/cloud-init fields.
-      const identity = String(config.name ?? config.hostname ?? target.vmid);
-      const disks = Object.entries(config).filter(([key]) => /^(scsi|virtio|ide|sata|mp)\d+$|^rootfs$/.test(key))
-        .map(([key, value]) => `${key}: ${String(value)}`).join('\n');
-      return { ...target, expected_digest: digest, summary: `${identity}\n${disks}` };
-    })).then((value) => { if (!cancelled) setReview(value); })
-      .catch(() => { if (!cancelled) setReviewFailed(true); });
+    const found: Record<string, string> = {};
+    void Promise.all(intent.targets.map(async (target) => {
+      const refuse = (why: string) => { found[target.request_id] = why; return null; };
+      try {
+        const { data: config } = await hypervisorApi.getVMConfig(intent.controllerId, target.node, target.vm_type, target.vmid);
+        const digest = reviewedGuestDigest(config);
+        if (config.lock) return refuse(t('DeleteGuestDialog.locked', { lock: String(config.lock) }));
+        if (![undefined, 0, false, '0'].some((value) => value === config.protection)) return refuse(t('DeleteGuestDialog.protected'));
+        if (!digest) return refuse(t('DeleteGuestDialog.unverified'));
+        // Show relevant identity and disks without copying password/cloud-init fields.
+        const identity = String(config.name ?? config.hostname ?? target.vmid);
+        const disks = Object.entries(config).filter(([key]) => /^(scsi|virtio|ide|sata|mp)\d+$|^rootfs$/.test(key))
+          .map(([key, value]) => `${key}: ${String(value)}`).join('\n');
+        return { ...target, expected_digest: digest, summary: `${identity}\n${disks}` };
+      } catch (error) {
+        return refuse(getApiErrorMessage(error, t('DeleteGuestDialog.unverified')));
+      }
+    })).then((value) => {
+      if (cancelled) return;
+      const reviewed = value.filter((target) => target !== null);
+      // All or nothing: one guest that cannot be deleted stops the whole request.
+      if (reviewed.length === intent.targets.length) setReview(reviewed);
+      else setProblems(found);
+    });
     return () => { cancelled = true; };
+    // The words of the reasons are those of the language the review ran in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent]);
   const mutation = useMutation({
     retry: false,
@@ -76,6 +92,7 @@ export function DeleteGuestDialog({ controllerId, targets, onClose }: {
         {(review ?? intent.targets).map((target) => <div key={target.request_id} className="rounded border p-2 text-sm">
           <p>{target.vm_type === 'lxc' ? 'CT' : 'VM'} {target.vmid} · {target.node}</p>
           {'summary' in target && typeof target.summary === 'string' && <pre className="whitespace-pre-wrap break-all text-xs">{target.summary}</pre>}
+          {problems[target.request_id] && <p className="break-words text-destructive">{problems[target.request_id]}</p>}
           <p className="font-mono text-xs">{target.request_id}</p>
         </div>)}
       </div>

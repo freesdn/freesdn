@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { demoIds } from '@/demo/fixtures';
+import { vpnApi } from '@/lib/api';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 import SiteDetailPage from '../SiteDetailPage';
@@ -156,4 +157,26 @@ it('tests any configuration of the site, and reads the list again', async () => 
   await user.click(screen.getByRole('button', { name: 'Test' }));
   await waitFor(() => expect(post).toHaveBeenLastCalledWith(`/vpn/sites/${demoIds.hq}/test`, undefined, undefined));
   vi.restoreAllMocks();
+});
+
+it('shows the saved endpoint in the list of configurations too', async () => {
+  const user = userEvent.setup();
+  stored = { ...savedByHand, configs: [savedByHand] };
+  const save = vi.spyOn(vpnApi, 'updateSiteConfig').mockImplementation(async (_site, data) => {
+    const now = { ...savedByHand, vpn_endpoint: data.vpn_endpoint };
+    stored = { ...now, configs: [now] };
+    return { data: now } as never;
+  });
+  open('vpn');
+  const line = async (text: RegExp) => expect(await screen.findByText(text)).toBeInTheDocument();
+  await line(/^vpn\.example\.test/);
+  await user.click(screen.getAllByRole('button', { name: 'Edit' }).slice(-1)[0]);
+  const endpoint = await screen.findByRole('textbox', { name: 'Endpoint' });
+  await user.clear(endpoint);
+  await user.type(endpoint, 'new.example.test');
+  await user.click(screen.getByRole('button', { name: 'Save VPN config' }));
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByText(/^vpn\.example\.test/)).not.toBeInTheDocument());
+  expect(screen.getAllByText(/^new\.example\.test/)).toHaveLength(2);
+  save.mockRestore();
 });

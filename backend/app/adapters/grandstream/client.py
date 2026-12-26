@@ -60,6 +60,7 @@ from app.adapters.apply_context import (
     count_device_read,
     count_device_write,
 )
+from app.adapters.base import answer_lost
 from app.core.http_client import build_aiohttp_session, checked_connector
 from app.core.url_host import url_host
 
@@ -93,6 +94,7 @@ from .exceptions import (
     GrandstreamApiError,
     GrandstreamAuthError,
     GrandstreamConnectionError,
+    GrandstreamLoginRefusedError,
     GrandstreamUnsettledWriteError,
 )
 from .models import (
@@ -421,7 +423,7 @@ class GrandstreamPhoneClient:
             ) from exc
 
         if challenge.get("response") != "success" or not challenge.get("body"):
-            raise GrandstreamAuthError(
+            raise GrandstreamLoginRefusedError(
                 f"Grandstream phone at {self.host} rejected access challenge: {challenge!r}"
             )
         token = str(challenge["body"])
@@ -456,11 +458,11 @@ class GrandstreamPhoneClient:
         if login.get("response") != "success" or not isinstance(body, dict):
             err = body if isinstance(body, str) else "unknown"
             if err == "locked":
-                raise GrandstreamAuthError(
+                raise GrandstreamLoginRefusedError(
                     f"Phone {self.host} is locked out (5+ failed logins). "
                     "Wait for timeout or factory-reset."
                 )
-            raise GrandstreamAuthError(f"Phone {self.host} rejected credentials: {err}")
+            raise GrandstreamLoginRefusedError(f"Phone {self.host} rejected credentials: {err}")
 
         self._sid = body.get("sid")
         self._role = body.get("role")
@@ -941,13 +943,37 @@ class GrandstreamPhoneClient:
         ``PROV`` (provision now), ``KILLGUI`` (restart UI process).
         Content-Type is ``application/x-www-form-urlencoded`` —
         JSON body returns 501 on this firmware.
+
+        True when the phone took it, False when it says no: whatever it answered counted
+        as taken (E1505). An answer that says neither leaves it unknown.
         """
-        await self._request(
-            "POST",
-            PHONE_API_SYS_OPERATION,
-            data={"request": op, "sid": self._sid or ""},
+        resp: Any = None
+        with contextlib.suppress(json.JSONDecodeError):  # called JSON, and is none
+            resp = await self._request(
+                "POST",
+                PHONE_API_SYS_OPERATION,
+                data={"request": op, "sid": self._sid or ""},
+            )
+        if isinstance(resp, dict):
+            if resp.get("response") == "success":
+                return True
+            # The phone's own answer: it does nothing (as ``save_line_keys``).
+            answered_as_refused()
+            logger.warning("Phone %s refused %s", self.host, op)
+            return False
+        raise GrandstreamUnsettledWriteError(
+            f"Phone {self.host} answered {op} in words FreeSDN does not read; "
+            "it may be carrying it out"
         )
-        return True
+
+    def _no_answer_to(self, op: str, exc: Exception) -> None:
+        """No answer to a system operation came: raises when the phone may have got it, for
+        that is neither done nor refused (E1505). Returns when it was never sent."""
+        if answer_lost(exc):
+            raise GrandstreamUnsettledWriteError(
+                f"Phone {self.host} did not answer {op}; it may be carrying it out"
+            ) from exc
+        logger.warning("%s was not sent to %s: %s", op, self.host, exc)
 
     async def reboot(self) -> bool:
         """Reboot the phone.
@@ -957,23 +983,20 @@ class GrandstreamPhoneClient:
         the connection as it goes down. A rejection (expired sid, auth
         failure) is NOT a reboot, and the blanket ``except Exception:
         return True`` this used to end with reported one as a success.
+        Raises ``GrandstreamUnsettledWriteError`` when the phone may have got it and
+        said nothing: a phone that hangs times out as one that restarts does (E1505).
         """
         try:
-            await self._sys_operation("REBOOT")
-            logger.info("Reboot command sent to %s", self.host)
-            return True
-        except (aiohttp.ServerDisconnectedError, aiohttp.ClientPayloadError, TimeoutError):
+            taken = await self._sys_operation("REBOOT")
+            if taken:
+                logger.info("Reboot command sent to %s", self.host)
+            return taken
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientPayloadError):
             # Connection went away mid-response — phone is rebooting.
             logger.info("Reboot acknowledged via dropped connection at %s", self.host)
             return True
-        except GrandstreamConnectionError as exc:
-            logger.warning("Reboot transport error at %s: %s", self.host, exc)
-            return False
-        except (ConnectionError, OSError) as exc:
-            logger.warning("Reboot failed at %s (transport): %s", self.host, exc)
-            return False
-        except aiohttp.ClientError as exc:
-            logger.warning("Reboot failed at %s (client): %s", self.host, exc)
+        except (GrandstreamConnectionError, aiohttp.ClientError, OSError) as exc:
+            self._no_answer_to("REBOOT", exc)
             return False
 
     async def factory_reset(self) -> bool:
@@ -981,22 +1004,16 @@ class GrandstreamPhoneClient:
 
         Returns True ONLY when the phone acknowledged the reset (either
         with a JSON response or by dropping the connection while the
-        reset begins). Bare network errors return False.
+        reset begins). False when it refused or was never sent; raises
+        ``GrandstreamUnsettledWriteError`` when no answer came (E1505).
         """
         try:
-            await self._sys_operation("RESET")
-            return True
-        except (aiohttp.ServerDisconnectedError, aiohttp.ClientPayloadError, TimeoutError):
+            return await self._sys_operation("RESET")
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientPayloadError):
             logger.info("Factory reset acknowledged via dropped connection at %s", self.host)
             return True
-        except GrandstreamConnectionError as exc:
-            logger.warning("Factory reset transport error at %s: %s", self.host, exc)
-            return False
-        except (ConnectionError, OSError) as exc:
-            logger.warning("Factory reset failed at %s (transport): %s", self.host, exc)
-            return False
-        except aiohttp.ClientError as exc:
-            logger.warning("Factory reset failed at %s (client): %s", self.host, exc)
+        except (GrandstreamConnectionError, aiohttp.ClientError, OSError) as exc:
+            self._no_answer_to("RESET", exc)
             return False
 
     async def provision_now(self) -> bool:
@@ -1007,9 +1024,10 @@ class GrandstreamPhoneClient:
         server without waiting for the next scheduled check-in.
         """
         try:
-            await self._sys_operation("PROV")
-            logger.info("Provision command sent to %s", self.host)
-            return True
+            taken = await self._sys_operation("PROV")
+            if taken:
+                logger.info("Provision command sent to %s", self.host)
+            return taken
         except Exception as exc:
             logger.warning("provision_now failed for %s: %s", self.host, exc)
             return False

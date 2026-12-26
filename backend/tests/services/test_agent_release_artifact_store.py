@@ -8,6 +8,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -364,3 +365,38 @@ def test_receipt_parser_rejects_duplicate_keys_even_with_equivalent_decoded_obje
         with pytest.raises(storage.ArtifactUnavailable):
             lease.verify_prepared()
     assert path.read_bytes() == b'{"format":1,' + data[1:]
+
+
+def test_the_time_for_a_file_grows_with_its_size():
+    """Two minutes for every size: a 60 MB agent over a 2 Mbit/s line never arrived (E1372)."""
+    mib = 1024 * 1024
+    small, usual, largest = (storage.transfer_seconds(n * mib) for n in (0, 60, 500))
+    assert small == 120 and usual > 60 * mib * 8 / 2_000_000 and largest > usual
+    assert storage.transfer_seconds(10 * 1024**4) == largest
+
+
+@pytest.mark.parametrize("change", ["none", "bytes", "size", "marker"])
+def test_a_volume_brought_back_from_a_backup_still_serves_its_releases(root, change):
+    """E1379: the same bytes under other file numbers and times. All releases on it were
+    refused, and every agent stayed on its version. Other bytes are refused as before."""
+    intent = _intent()
+    _prepared(root, intent)
+    restored = root.with_name("restored")
+    shutil.copytree(root, restored, copy_function=shutil.copyfile)
+    restored.chmod(0o700)
+    for path in restored.rglob("*"):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+    held = restored / str(intent.artifact_id)
+    if change == "bytes":
+        (held / "payload").write_bytes(b"RELEASE BYTES")
+    elif change == "size":
+        (held / "payload").write_bytes(b"release bytes and more")
+    elif change == "marker":
+        (held / "allocation.json").write_bytes((held / "allocation.json").read_bytes()[:-2] + b"9}")
+    with storage.ArtifactLease.acquire(str(restored), intent, mode="shared") as lease:
+        if change == "none":
+            lease.verify_prepared()
+            assert lease.read(0, 1024) == b"release bytes"
+        else:
+            with pytest.raises(storage.ArtifactUnavailable):
+                lease.verify_prepared()

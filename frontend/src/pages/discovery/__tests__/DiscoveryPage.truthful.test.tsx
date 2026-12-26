@@ -108,6 +108,29 @@ it('runs a scan in the demo to its result', async () => {
   expect(await screen.findByText(/^Discovered devices/, undefined, { timeout: 12_000 })).toBeInTheDocument();
 }, 30_000);
 
+it('shows what a cancelled scan had found, and finds it by the type on its card', async () => {
+  let cancelled = false;
+  const found = (ip: string, device_type: string) => ({ ip_address: ip, hostname: null, vendor: null, device_type, open_ports: [], adopted: false, is_manageable: false });
+  answer = (path, method) => {
+    if (method === 'post' && path.endsWith('/discovery/scan')) return { scan_id: 's9', status: 'running', message: '' };
+    if (path.endsWith('/s9/cancel')) { cancelled = true; return { message: '' }; }
+    if (path.endsWith('/s9/progress')) return { scan_id: 's9', status: cancelled ? 'cancelled' : 'running', progress_pct: 40, total_hosts: 254, scanned_hosts: 100, discovered_hosts: 2 };
+    if (path.endsWith('/s9/results')) return { scan_id: 's9', status: 'cancelled', total_discovered: 2, devices: [found('192.0.2.10', 'access_point'), found('192.0.2.11', 'camera')] };
+    return undefined;
+  };
+  vi.spyOn(discoveryApi, 'cancelScan').mockImplementation(async () => { cancelled = true; return { data: { message: '' } } as never; });
+  const user = userEvent.setup();
+  render();
+  await user.type(await screen.findByPlaceholderText(/^e\.g\. 192/), '192.0.2.0/24');
+  await user.click(screen.getByRole('button', { name: 'Scan' }));
+  await screen.findByText('Discovery scan', undefined, { timeout: 8000 });
+  await user.click(screen.getByRole('button', { name: 'Cancel scan' }));
+  expect(await screen.findByText('Discovered devices (2)', undefined, { timeout: 8000 })).toBeInTheDocument();
+  await user.type(screen.getByPlaceholderText('Search results…'), 'access point');
+  expect(await screen.findByText('Discovered devices (1)')).toBeInTheDocument();
+  expect(screen.getByText('192.0.2.10')).toBeInTheDocument();
+}, 30_000);
+
 it('adopts only the ticked devices the search leaves showing', async () => {
   const found = (ip: string) => ({ ip_address: ip, hostname: null, vendor: null, open_ports: [], adopted: false, is_manageable: false });
   answer = (path) => (path.endsWith('/results')
@@ -251,6 +274,25 @@ async function scanBranchFromTheWizard(user: ReturnType<typeof userEvent.setup>)
   await user.click(screen.getByRole('button', { name: 'Start scan' }));
   await screen.findByText(/^Discovered devices/, undefined, { timeout: 12_000 });
 }
+
+it('says why what a scan found cannot be adopted', async () => {
+  const user = userEvent.setup();
+  const before = useAuthStore.getState().user;
+  useSiteStore.setState({ selectedSiteId: demoIds.hq });
+  useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['device:read', 'site:read', 'discovery:run'] }) });
+  try {
+    render();
+    await scanBranchFromTheWizard(user);
+    expect(screen.getByRole('button', { name: 'Select' })).toBeDisabled();
+    expect(screen.getByText('Your access lets you see what a scan finds here, but not adopt it.')).toBeInTheDocument();
+    expect(screen.queryByText('Adopted devices are added to Branch Office')).toBeNull();
+  } finally {
+    act(() => {
+      useAuthStore.setState({ user: before });
+      useSiteStore.setState({ selectedSiteId: null });
+    });
+  }
+}, 30_000);
 
 it('adds what a scan found to the site it was started for, and says which', async () => {
   const user = userEvent.setup();

@@ -5,6 +5,8 @@
 import asyncio
 import hashlib
 import io
+import os
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -896,3 +898,35 @@ def test_other_names_with_a_colon_stay_refused(volume):
     with pytest.raises(HTTPException) as refused:
         storage.target("pve1", "local", {"action": "delete", "volume": volume})
     assert refused.value.status_code == 400
+
+
+async def test_files_no_change_names_go_after_a_day(system):
+    """E1430: the database failed once the file was complete, or the worker stopped: up to
+    4 GiB stayed on the volume until a person removed it."""
+    c = system
+    body = await reviewed(c, "upload")
+    named = await _waiting_upload(c, body)
+    root = blobs._root()
+    unnamed = root / f"{uuid4().hex}-{'a' * 64}.blob"
+    fresh = root / f"{uuid4().hex}-{'b' * 64}.blob"
+    half = root / "incoming-left"
+    for path in (unnamed, fresh, half):
+        path.write_bytes(b"x")
+    long_ago = time.time() - blobs.ABANDONED_SECONDS - 60
+    for path in (named, unnamed, half):
+        os.utime(path, (long_ago, long_ago))
+
+    async with c.sessions() as db:
+        await storage.HypervisorStorageOperationService(db, c.user)._remove_unnamed_sources()
+
+    assert set(root.iterdir()) == {named, fresh}
+
+
+async def test_an_upload_removes_them(system, monkeypatch):
+    c = system
+    body = await reviewed(c, "upload")
+    left = blobs._root() / f"{uuid4().hex}-{'a' * 64}.blob"
+    left.write_bytes(b"x")
+    os.utime(left, (0, 0))
+    await submit(c, body)
+    assert not left.exists() and len(c.state.writes) == 1

@@ -3,7 +3,7 @@
 /**
  * LAGs, port profiles and the port actions of the switch page.
  *
- * Editing a LAG always sent LACP active / long, whatever the group had. A cleared profile description was left out
+ * No adapter makes or changes a LAG, and only Omada's are read, yet the page offered both for any switch. A cleared profile description was left out
  * and every edit moved the profile to the selected site. "Profile applied" named a change that is only recorded in
  * FreeSDN, the profile messages read "Save" and "Delete", and a refused port action gave no reason.
  */
@@ -16,7 +16,7 @@ import { renderWithProviders } from '@/test-utils';
 import { makeUser } from '@/test-utils/factories';
 import { useAuthStore } from '@/stores/authStore';
 import SwitchesPage from '../SwitchesPage';
-import { apiPort, fakeSwitchApi, refused, type Routes } from './fakeSwitchApi';
+import { SWITCH, apiPort, fakeSwitchApi, refused, type Routes } from './fakeSwitchApi';
 
 // A whole page with dialogs: a busy machine needs more than the usual 5 s.
 vi.setConfig({ testTimeout: 20_000 });
@@ -49,20 +49,30 @@ function open(tab: string, routes: Routes = {}) {
 }
 
 describe('switch page actions', { timeout: 20_000 }, () => {
-  it('sends only the changed part of a LAG and keeps its LACP mode and timeout', async () => {
-    const { writes, user } = open('lags');
-    const card = (await screen.findByText('Uplink')).closest('.rounded-lg, [class*="card"]') ?? document.body;
-    await user.click(within(card as HTMLElement).getAllByRole('button').pop()!);
-    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('combobox', { name: 'LACP mode' })).toHaveTextContent('Passive');
-    expect(within(dialog).getByRole('button', { name: 'Update' })).toBeDisabled();
-    const name = within(dialog).getByRole('textbox', { name: 'Name' });
-    await user.clear(name);
-    await user.type(name, 'Core uplink');
-    await user.click(within(dialog).getByRole('button', { name: 'Update' }));
-    await screen.findByText('LAG updated successfully');
-    expect(writes).toEqual([{ method: 'PUT', path: `${SW}/lags/1`, body: { name: 'Core uplink' } }]);
+  it('shows and deletes a LAG, and offers neither to make nor to change one', async () => {
+    const { writes, user } = open('lags', { [`DELETE ${SW}/lags/1`]: { data: { success: true } } });
+    await screen.findByText('Uplink');
+    expect(screen.getByText(/created and changed on the Omada controller/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /create/i })).toBeNull();
+    const card = screen.getByText('Uplink').closest('.rounded-lg, [class*="card"]') as HTMLElement;
+    await user.click(within(card).getAllByRole('button').pop()!);
+    expect((await screen.findAllByRole('menuitem')).map((m) => m.textContent)).toEqual(['Delete']);
+    await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    await screen.findByText('LAG deleted');
+    expect(writes.map((w) => [w.method, w.path])).toEqual([['DELETE', `${SW}/lags/1`]]);
+  });
+
+  it.each(['mikrotik', 'ubiquiti'])('has no LAG tab for %s, whose LAGs nothing reads, and opens the overview instead', async (vendor) => {
+    const asked: string[] = [];
+    const seen = { ...SWITCH, vendor };
+    open('lags', {
+      'GET /switches': { data: { items: [seen], total: 1 } }, [`GET ${SW}`]: { data: seen },
+      [`GET ${SW}/lags`]: () => { asked.push('lags'); return { data: [] }; },
+    });
+    expect(await screen.findByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: 'LAGs' })).toBeNull();
+    expect(asked).toEqual([]);
   });
 
   const editProfile = async (user: ReturnType<typeof userEvent.setup>, item = 'Edit') => {
@@ -215,9 +225,6 @@ it('offers no change to an account that may only look', async () => {
     cleanup();
     open('overview');
     expect(await screen.findByRole('button', { name: 'Flash LED' })).toBeDisabled();
-    cleanup();
-    open('lags');
-    expect(await screen.findByRole('button', { name: 'Create LAG' })).toBeDisabled();
     cleanup();
     open('profiles');
     expect(await screen.findByRole('button', { name: 'Create profile' })).toBeDisabled();

@@ -59,7 +59,7 @@ from app.services.enterprise import (
     left_out_count,
     run_state,
 )
-from app.services.managed_devices import why_not_managed
+from app.services.managed_devices import restart_permission, why_not_managed
 
 logger = logging.getLogger("freesdn.tasks.bulk_operations")
 
@@ -138,6 +138,8 @@ async def bulk_target_devices(
 
     stmt = (
         select(Device)
+        # What a restart of it asks depends on its controller (``restart_permission``).
+        .options(selectinload(Device.controller))
         .join(Site, Device.site_id == Site.id)
         .where(Site.organization_id == org_id, Device.deleted_at.is_(None))
     )
@@ -590,7 +592,10 @@ async def _execute_on_device(
         # the triggering user's permissions or site access changed between
         # queueing and execution.
         if authz_user is not None and required_permission:
-            if not authz_user.has_site_permission(required_permission, site_id=device.site_id):
+            needed = {required_permission}
+            if job.operation == "reboot":
+                needed.add(restart_permission(device))
+            if not all(authz_user.has_site_permission(p, site_id=device.site_id) for p in needed):
                 logger.warning(
                     "Bulk op %s: permission %s revoked for user %s on site %s — skipping device %s",
                     job.id,

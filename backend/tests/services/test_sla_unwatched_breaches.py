@@ -22,6 +22,7 @@ import pytest
 import pytest_asyncio
 
 from app.models.core import Organization, Site
+from app.models.enterprise import DeviceGroup
 from app.models.sla import SLABreach, SLAPolicy
 from app.modules.cameras.models import NVR, Camera
 from app.services.sla import SLAMonitoringService
@@ -170,3 +171,54 @@ async def test_a_sites_camera_and_recorder_policies_are_listed_with_it(db_sessio
     assert {b.policy_id for b in breaches} == expected["here"] and open_breaches == 3
     assert (summary["total_policies"], summary["active_policies"]) == (4, 4)
     assert (summary["active_breaches"], summary["breaches_last_24h"]) == (3, 3)
+
+
+@pytest.mark.parametrize("scope", ["site", "camera", "nvr", "device_group"])
+async def test_a_breach_of_what_was_deleted_is_closed(db_session, org, published, scope):
+    """E1403: a camera's breach stood as active for ever once the camera was deleted, and
+    the last readings of it could still open one."""
+    site = Site(name="s", slug="s-" + uuid4().hex, organization_id=org.id)
+    db_session.add(site)
+    await db_session.flush()
+    where = {"site_id": site.id, "organization_id": org.id}
+    subjects = {
+        "site": [site],
+        "camera": [Camera(name=n, ip_address="192.0.2.20", **where) for n in ("gone", "kept")],
+        "nvr": [NVR(name=n, ip_address="192.0.2.21", **where) for n in ("gone", "kept")],
+        "device_group": [DeviceGroup(name=n, **where) for n in ("gone", "kept")],
+    }[scope]
+    db_session.add_all(subjects)
+    await db_session.flush()
+    policies = [
+        await _policy(
+            db_session,
+            org,
+            scope=scope,
+            scope_id=subject.id,
+            thresholds={"uptime_percent_min": 99},
+            current_compliance_percent=40.0,
+        )
+        for subject in subjects
+    ]
+    uptime = {"violated_metric": "uptime_percent_min"}
+    breaches = [await _breach(db_session, policy, **uptime) for policy in policies]
+    if scope == "device_group":
+        await db_session.delete(subjects[0])
+    else:
+        subjects[0].deleted_at = datetime.now(UTC)
+    await db_session.flush()
+    service = SLAMonitoringService(db_session)
+    # The readings of its last hour are still there, and bad.
+    service._gather_health_data = AsyncMock(  # type: ignore[method-assign]
+        return_value={"uptime_percent": 10.0}
+    )
+
+    done = await service.evaluate_all_policies(org.id)
+
+    assert (done["breaches_resolved"], done["breaches_created"]) == (1, 0)
+    for breach in breaches:
+        await db_session.refresh(breach)
+    assert [b.status for b in breaches] == ["resolved", "active"][: len(breaches)]
+    assert "was deleted" in breaches[0].notes
+    await db_session.refresh(policies[0])
+    assert policies[0].current_compliance_percent is None

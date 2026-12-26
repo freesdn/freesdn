@@ -113,6 +113,7 @@
       "assignToSite": "Assign to a site…",
       "noSite": "No site",
       "siteBindHint": "Bind this gateway to a site for cross-device referencing",
+      "siteNeeded": "Your account is limited to certain sites. Choose the site of this gateway to add it.",
       "siteBindHintOmada": "Bind to a site for cross-device referencing with Omada and other controllers",
       "cannotBeChanged": "(cannot be changed)",
       "verifySsl": "Verify SSL certificate",
@@ -382,6 +383,12 @@
     }
   },
   "GatewayDetailPage": {
+    "lastSyncFailed": "The last sync failed. {{reason}}",
+    "roleNotes": {
+      "reboot": "Only an organization administrator can reboot or halt this gateway.",
+      "export": "Only a super administrator can download the configuration, because it holds the secrets of the gateway.",
+      "update": "Only an organization administrator can download or install an update."
+    },
     "header": {
       "subtitle": "{{vendor}} at {{host}}:{{port}}"
     },
@@ -772,7 +779,7 @@
     },
     "confirm": {
       "title": "{{action}} {{name}}?",
-      "description": "{{action}} {{name}}? Connected clients may be disconnected.",
+      "description": "Connected clients may be disconnected.",
       "vpnStop": "FreeSDN itself may reach this gateway through this VPN. If so, stopping it also cuts FreeSDN off, and you must start it again on the gateway itself.",
       "vpnRestart": "FreeSDN itself may reach this gateway through this VPN. If so, FreeSDN loses the connection until the VPN is back."
     },
@@ -2238,6 +2245,7 @@
       "title": "IDS alerts ({{count}})",
       "description": "Recent intrusion detection alerts",
       "searchPlaceholder": "Search alerts…",
+      "titleUnread": "IDS alerts",
       "titleFirst": "IDS alerts (first {{count}})",
       "descriptionFirst": "Recent intrusion detection alerts. FreeSDN reads this many at most; there may be more on the firewall."
     },
@@ -2292,7 +2300,7 @@
     "dialogs": {
       "clearAlerts": {
         "title": "Clear all IDS alerts?",
-        "description": "Clear all IDS alerts? This is irreversible."
+        "description": "This is irreversible."
       },
       "updateRules": {
         "title": "Update IDS rules?",
@@ -2618,7 +2626,7 @@
   "OpenWrtTab": {
     "common": {
       "loading": "Loading…",
-      "disabled": "disabled",
+      "disabled": "Disabled",
       "cancel": "Cancel"
     },
     "tabs": {
@@ -3187,7 +3195,8 @@
       "running": "Running",
       "stopped": "Stopped",
       "online": "Online",
-      "offline": "Offline"
+      "offline": "Offline",
+      "unknown": "Unknown"
     },
     "common": {
       "yes": "Yes",
@@ -3382,7 +3391,7 @@
     },
     "flushArpDialog": {
       "title": "Flush ARP table?",
-      "description": "Flush ARP table? This will briefly disrupt every L2 conversation on the LAN."
+      "description": "This will briefly disrupt every L2 conversation on the LAN."
     },
     "actions": {
       "flushArp": "Flush ARP",

@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { FileBox, Server, Cpu, MemoryStick, HardDrive, Rocket, Loader2 } from 'lucide-react';
 import { useMayOperate } from '../useMayOperate';
+import { useUIStore } from '@/stores';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -34,6 +35,7 @@ import { isRefusedReceipt, RefusedReceipt } from './RefusedReceipt';
 export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTabProps) {
   const { t } = useTranslation('hypervisor');
   const mayOperate = useMayOperate();
+  const readOnly = useUIStore((s) => s.readOnlyMode);
   const { toast } = useToast();
 
   // Fetch all VMs + CTs to find templates
@@ -145,6 +147,7 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
   return (
     <>
       {stale}
+      {readOnly && <p className="mb-4 text-sm text-muted-foreground">{t('DeleteGuestDialog.readOnly')}</p>}
       <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
         {templates.map((tpl) => (
           <Card key={`${tpl.node}-${tpl.vmid}`} className="group">
@@ -184,7 +187,7 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
                 </div>
               )}
               <Button
-                disabled={!mayOperate}
+                disabled={!mayOperate || readOnly}
                 size="sm"
                 className="w-full"
                 onClick={() => {

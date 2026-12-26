@@ -52,6 +52,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import type { TopologyNode as APITopologyNode, TopologyGraph } from '@/lib/api';
 import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { deviceAnswers } from '@/pages/devices/deviceAnswers';
 import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { formatLocale } from '@/lib/formatLocale';
@@ -850,7 +851,7 @@ export function DeviceDetailPanel({
           {node.layer && (
             <div>
               <p className="text-[11px] text-muted-foreground">{t('TopologyPage.detail.networkLayer')}</p>
-              <p>{humanizeValue(String(node.layer))}</p>
+              <p>{t(`TopologyPage.layers.${node.layer}`, { defaultValue: humanizeValue(String(node.layer)) })}</p>
             </div>
           )}
           {node.site_name && (
@@ -935,7 +936,7 @@ export function DeviceDetailPanel({
             <Button
               size="sm"
               variant="outline"
-              disabled={!mayReboot || node.status !== 'online' || rebootMutation.isPending}
+              disabled={!mayReboot || !deviceAnswers(node.status) || rebootMutation.isPending}
               onClick={async () => {
                 // Confirm, one click was previously a live reboot with no undo.
                 const ok = await confirm({

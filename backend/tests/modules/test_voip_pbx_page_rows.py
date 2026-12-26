@@ -168,7 +168,7 @@ async def page(db_session, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     await db_session.commit()
     rows: list[dict[str, Any]] = []
     monkeypatch.setattr(VoIPService, "_adapter_from_pbx", lambda *_a: _Pbx(rows))
-    monkeypatch.setattr(voip_api, "_set_org", lambda service, _user: service)
+    monkeypatch.setattr(voip_api, "_set_org", lambda service, _user, **_k: service)
     svc = VoIPService(db_session, organization_id=org.id)
 
     async def _get(name: str, *args: Any) -> Any:
@@ -194,6 +194,28 @@ async def test_an_active_call_has_the_pages_names(page, sent, seconds) -> None:
     reply = await page.get("get_pbx_active_calls")
 
     assert reply == {"items": [{**SHOWN_CALL, "duration": seconds}] * 2, "total": 2}
+
+
+async def test_the_dashboard_counts_calls_not_channels(page, monkeypatch) -> None:
+    """E1509: a call between two phones has a channel for each and counted as two."""
+
+    async def _states() -> list[Any]:
+        return []
+
+    async def _version() -> str:
+        return "22.0.0"
+
+    ami = SimpleNamespace(connected=True, get_extension_states=_states, get_version=_version)
+    monkeypatch.setattr(_Pbx, "ami", ami)
+    monkeypatch.setattr(_Pbx, "ari", SimpleNamespace(connected=False), raising=False)
+    monkeypatch.setattr(_Pbx, "rest", SimpleNamespace(api_available=False), raising=False)
+    await page.synced(trunks=[])
+    first = [{**CALL, "Channel": f"PJSIP/{n}-1", "Linkedid": "1766.1"} for n in (7920, 7921)]
+    page.rows += [*first, _lower({**CALL, "Linkedid": "1766.9"}), CALL]
+
+    assert (await page.get("get_pbx_dashboard"))["active_calls"] == 3
+    page.rows.clear()
+    assert (await page.get("get_pbx_dashboard"))["active_calls"] == 0
 
 
 async def test_an_inbound_route_shows_where_it_goes(page) -> None:
@@ -353,7 +375,7 @@ def test_the_box_names_match_the_reply_schema() -> None:
     assert VoicemailBoxResponse(**SHOWN_BOX).model_dump() == SHOWN_BOX
 
 
-# ── E438: a trunk's state ────────────────────────────────────────────────────
+# ── E438: a trunk's state ──────────────────────
 
 
 @pytest.mark.parametrize(
@@ -396,7 +418,51 @@ async def test_a_trunk_synced_before_loses_the_made_up_state(page) -> None:
     assert (await page.get("get_pbx_trunk_detail", "0"))["status"] == "configured"
 
 
-# ── E439: the outbound caller ID of an edited extension ──────────────────────
+# ── E1506: a trunk's login at its provider ─────────────────
+
+_REGISTER = "4930123:pr0vider-secret@sip.example.com/4930123"
+_TRUNK_PAGE = f"""
+<input type="text" name="trunk_name" value="carrier">
+<input type="text" class="form-control" name="register" id="register" value="{_REGISTER}">
+"""
+
+
+def test_a_trunks_registration_is_not_read_off_its_page() -> None:
+    """The login of a chan_sip or IAX2 trunk is one text, "user:secret@host"."""
+    settings = FreePBXRestClient._parse_trunk_html(_TRUNK_PAGE)
+    assert settings == {"trunk_name": "carrier", "register": "***"}
+    assert "register" not in FreePBXRestClient._parse_trunk_html('<input name="x" value="1">')
+
+
+async def test_a_registration_synced_before_is_shown_nowhere(page) -> None:
+    """The copy an earlier sync kept has it in clear: every reply, a backup, a remembered
+    answer and the next sync's copy leave it out."""
+    from app.modules.voip.backup import _redact
+    from app.modules.voip.service import _scrub_cache_entries
+    from app.services.adapter_redaction import redact_list
+    from app.services.device_live_read import _for_cache
+
+    trunk = {"trunkid": "0", "name": "t0", "tech": "iax2", "register": _REGISTER}
+    await page.synced(trunks=[trunk])
+
+    replies = [
+        await page.get("list_pbx_trunks"),
+        await page.get("get_pbx_trunk_detail", "0"),
+        await page.get("get_pbx_full_config"),
+        await page.get("get_pbx"),
+        redact_list([trunk]),
+        _redact({"synced_cache": {"trunks": [trunk]}}),
+        _for_cache({"items": [trunk]}),
+        _scrub_cache_entries([trunk]),
+    ]
+
+    for number, reply in enumerate(replies):
+        assert "pr0vider-secret" not in repr(reply), number
+        # A PBX reply may leave the whole cache out.
+        assert number == 3 or "t0" in repr(reply), number
+
+
+# ── E439: the outbound caller ID of an edited extension ────────────
 
 
 async def _extension(db: Any, pbx: PBX, **fields: Any) -> Extension:
@@ -497,7 +563,7 @@ async def test_a_direct_update_stores_what_the_pbx_was_told(
     assert stored["outboundcid"] == shown
 
 
-# ── E539: the controller entry made for a PBX ────────────────────────────────
+# ── E539: the controller entry made for a PBX ────────────────
 
 
 async def test_a_pbx_can_be_changed_after_its_controller_entry_was_deleted(

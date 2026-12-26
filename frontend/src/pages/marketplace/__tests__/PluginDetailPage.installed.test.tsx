@@ -74,3 +74,46 @@ it('one that runs offers the update', async () => {
   show('installed');
   expect(await screen.findByRole('button', { name: /update to/i })).toBeEnabled();
 });
+
+it('forgets a failed install once installing it again went well', async () => {
+  let status: string | null = null;
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: url === '/plugins' ? (status ? [{ plugin_id: 'p', version: '1.0.1', status }] : [])
+      : url.includes('/reviews') ? { reviews: [], total: 0 } : url.includes('/versions') ? { versions: [] } : plugin,
+  } as Awaited<ReturnType<typeof api.get>>));
+  vi.mocked(api.post).mockImplementationOnce(async () => {
+    status = 'error';
+    throw { response: { status: 500, data: { error: { message: 'The plugin did not start.' } } } };
+  }).mockImplementationOnce(async () => {
+    status = 'installed';
+    return { data: {} } as never;
+  });
+  renderWithProviders(<PluginDetailPage />, { initialPath: '/marketplace/p', routePath: '/marketplace/:slug' });
+  const user = userEvent.setup();
+  const confirm = async (open: RegExp) => {
+    await user.click(await screen.findByRole('button', { name: open }));
+    await user.click(within(await screen.findByRole('alertdialog')).getAllByRole('button').pop()!);
+  };
+  await confirm(/^Install/);
+  expect(await screen.findByText('The plugin did not start.')).toBeInTheDocument();
+  await confirm(/again$/);
+  expect(await screen.findByRole('button', { name: /^Installed/ })).toBeInTheDocument();
+  expect(screen.queryByText('The plugin did not start.')).not.toBeInTheDocument();
+});
+
+it('shows the new average once a review was sent', async () => {
+  let sent = false;
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: url === '/plugins' ? [{ plugin_id: 'p', version: '1.0.1', status: 'installed' }]
+      : url.includes('/reviews') ? { reviews: [], total: 0 } : url.includes('/versions') ? { versions: [] }
+        : { ...plugin, ...(sent ? { rating: 4.5, rating_count: 2 } : { rating: 4, rating_count: 1 }) },
+  } as Awaited<ReturnType<typeof api.get>>));
+  vi.mocked(api.post).mockImplementation(async () => {
+    sent = true;
+    return { data: {} } as never;
+  });
+  renderWithProviders(<PluginDetailPage />, { initialPath: '/marketplace/p', routePath: '/marketplace/:slug' });
+  expect(await screen.findByText(/\(1 review\)/)).toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Submit review' }));
+  expect(await screen.findByText(/4\.5 \(2 reviews\)/)).toBeInTheDocument();
+});

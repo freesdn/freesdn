@@ -71,6 +71,7 @@ import {
 } from '@/components/ui/select';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { restartPermission } from '@/lib/restartPermission';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import {
@@ -93,6 +94,7 @@ import { keyLabel } from '@/lib/statusText';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
 import { readAllPages } from '@/lib/api/readAllPages';
+import { deviceAnswers } from './deviceAnswers';
 
 
 /* ============================================================
@@ -266,6 +268,10 @@ export default function DevicesPage() {
   const mayDelete = useMayWrite('device:delete');
   // A row goes by its own site.
   const mayWriteAt = useMayWriteAt();
+  const mayRestart = useCallback((d: Device) => {
+    const { permission, need } = restartPermission(d);
+    return mayWriteAt(permission, d.site_id, need);
+  }, [mayWriteAt]);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -334,8 +340,8 @@ export default function DevicesPage() {
 
   // ── Bulk action handlers ──
   const handleBulkReboot = useCallback(() => {
-    const onlineSelected = selectedDevices.filter((d) => d.status === 'online');
-    if (onlineSelected.length === 0) {
+    const answering = selectedDevices.filter((d) => deviceAnswers(d.status));
+    if (answering.length === 0) {
       toast({
         title: t('DevicesPage.toasts.noRebootEligible.title'),
         description: t('DevicesPage.toasts.noRebootEligible.description'),
@@ -343,7 +349,7 @@ export default function DevicesPage() {
       });
       return;
     }
-    void reboot(onlineSelected);
+    void reboot(answering);
   }, [selectedDevices, reboot, toast, t]);
 
   const handleBulkDelete = useCallback(async () => {
@@ -403,6 +409,7 @@ export default function DevicesPage() {
         offline: aggStats.offline_devices,
         degraded: byStatus.degraded ?? 0,
         pending: (byStatus.adopting ?? 0) + (byStatus.provisioning ?? 0),
+        adoptionFailed: byStatus.adoption_failed ?? 0,
         managed,
         unmanaged: devices.length - managed,
         avgCpu: cpuCount > 0 ? Math.round(totalCpu / cpuCount) : null,
@@ -410,12 +417,13 @@ export default function DevicesPage() {
       };
     }
 
-    let online = 0, offline = 0, degraded = 0, pending = 0;
+    let online = 0, offline = 0, degraded = 0, pending = 0, adoptionFailed = 0;
     for (const d of devices) {
       if (d.status === 'online') online++;
       else if (d.status === 'offline') offline++;
       else if (d.status === 'degraded') degraded++;
       else if (d.status === 'adopting' || d.status === 'provisioning') pending++;
+      else if (d.status === 'adoption_failed') adoptionFailed++;
     }
     return {
       total: devices.length,
@@ -423,12 +431,15 @@ export default function DevicesPage() {
       offline,
       degraded,
       pending,
+      adoptionFailed,
       managed,
       unmanaged: devices.length - managed,
       avgCpu: cpuCount > 0 ? Math.round(totalCpu / cpuCount) : null,
       avgMem: memCount > 0 ? Math.round(totalMem / memCount) : null,
     };
   }, [devices, aggStats]);
+  // The devices of no other row: nobody could tell their state.
+  const unknown = Math.max(0, stats.total - stats.online - stats.offline - stats.degraded - stats.pending - stats.adoptionFailed);
 
   const breakdowns = useMemo(() => {
     const vendorCounts: Record<string, number> = {};
@@ -714,16 +725,19 @@ export default function DevicesPage() {
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => void reboot([d])}
-                disabled={!mayWriteAt('device:reboot', d.site_id) || d.status !== 'online'}
+                disabled={!mayRestart(d) || !deviceAnswers(d.status)}
               >
                 <Power className="mr-2 h-4 w-4" /> {t('DevicesPage.actions.reboot')}
               </DropdownMenuItem>
+              {mayWriteAt('device:reboot', d.site_id) && !mayRestart(d) && (
+                <p className="px-2 pb-1.5 text-xs text-muted-foreground">{t('DevicesPage.actions.restartNeedsAdmin')}</p>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       ),
     },
-  ], [navigate, reboot, mayWriteAt, t]);
+  ], [navigate, reboot, mayWriteAt, mayRestart, t]);
 
 
   // ---- Error ----
@@ -873,6 +887,10 @@ export default function DevicesPage() {
                   { label: t('DevicesPage.metrics.offline'), value: stats.offline, total: stats.total, tone: 'destructive' },
                   { label: t('DevicesPage.metrics.degraded'), value: stats.degraded, total: stats.total, tone: 'warning' },
                   { label: t('DevicesPage.metrics.pending'), value: stats.pending, total: stats.total, tone: 'info' },
+                  ...(stats.adoptionFailed > 0
+                    ? [{ label: statusLabel('adoption_failed', t), value: stats.adoptionFailed, total: stats.total, tone: 'destructive' as const }]
+                    : []),
+                  ...(unknown > 0 ? [{ label: statusLabel('unknown', t), value: unknown, total: stats.total, tone: 'neutral' as const }] : []),
                 ]}
               />
               {(stats.avgCpu != null || stats.avgMem != null) && (
@@ -1060,7 +1078,7 @@ export default function DevicesPage() {
         itemName={t('DevicesPage.itemName')}
         onClear={() => setSelectedDevices([])}
         actions={[
-          { label: t('DevicesPage.bulkActions.reboot'), icon: RefreshCw, onClick: handleBulkReboot, disabled: !selectedDevices.every((d) => mayWriteAt('device:reboot', d.site_id)) },
+          { label: t('DevicesPage.bulkActions.reboot'), icon: RefreshCw, onClick: handleBulkReboot, disabled: !selectedDevices.every(mayRestart) },
           { label: t('DevicesPage.bulkActions.export'), icon: Download, onClick: handleBulkExport },
           { label: t('DevicesPage.bulkActions.delete'), icon: Trash2, variant: 'destructive', onClick: () => setBulkDeleteOpen(true), disabled: !selectedDevices.every((d) => mayWriteAt('device:delete', d.site_id)) },
         ]}

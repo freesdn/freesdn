@@ -166,7 +166,8 @@
     },
     "done": {
       "heading": "Setup complete!",
-      "subtitle": "FreeSDN is ready to use"
+      "subtitle": "FreeSDN is ready to use",
+      "sampleDataFailed": "The sample data was not installed. Look in the server log for the reason."
     },
     "summary": {
       "title": "Setup summary",

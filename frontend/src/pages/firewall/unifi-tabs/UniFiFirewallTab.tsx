@@ -243,7 +243,7 @@ export function UniFiFirewallTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Shield className="h-4 w-4" /> {t('UniFiFirewallTab.title')}
-            <Badge variant="default">{count}</Badge>
+            {activeQuery.data && <Badge variant="default">{count}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiFirewallTab.siteLabel')}{' '}
@@ -370,7 +370,7 @@ export function UniFiFirewallTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiFirewallTab.loading')}
           </div>
-        ) : isMatrix ? (
+        ) : !activeQuery.data ? null : isMatrix ? (
           matrixRows.length === 0 ? (
             <div className="text-center py-8 text-sm text-muted-foreground">
               {t('UniFiFirewallTab.matrixEmpty')}

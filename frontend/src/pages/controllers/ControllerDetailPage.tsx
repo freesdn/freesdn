@@ -51,6 +51,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTranslation } from 'react-i18next';
 import { controllersApi, type TestConnectionResult, type ControllerMetadata } from '@/lib/api';
 import { forgetControllerLists } from '@/lib/api/deviceLists';
+import { everySite } from '@/lib/api/everyRow';
 import { cn, formatRelativeTime, formatUptime, formatWatts } from '@/lib/utils';
 import { deviceCounts } from '@/lib/deviceCounts';
 import { EmptyState, ErrorState, StaleReadBanner, ReadProblem } from '@/components/ui/empty-state';
@@ -70,6 +71,7 @@ import { typeLabel } from '@/components/ui/type-badge';
 import { ListCapNote } from '@/components/ui/list-cap-note';
 import { firmwareState } from '@/components/controllers/firmwareState';
 import { SiteMappingDialog } from '@/components/controllers/SiteMappingDialog';
+import { isPbxPair } from '@/lib/pbxPair';
 import { DisabledReason } from '@/components/ui/disabled-reason';
 import { useAuthStore } from '@/stores/authStore';
 import { useSyncFloor } from '@/hooks/useSyncFloor';
@@ -85,7 +87,7 @@ const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle; labelKey: string
   // The backend reports `unreachable` when the controller stops answering; it
   // was missing here and fell through to an amber "Unknown".
   unreachable: { icon: WifiOff, labelKey: 'status.unreachable', className: 'bg-destructive/10 text-destructive' },
-  unknown: { icon: Clock, labelKey: 'status.unknown', className: 'bg-warning/10 text-warning' },
+  unknown: { icon: Clock, labelKey: 'status.unknown', className: 'bg-muted-foreground/10 text-muted-foreground' },
 };
 
 // ─── Helper components ────────────────────────────────────
@@ -152,6 +154,7 @@ interface Controller {
   verify_ssl: boolean;
   sync_enabled: boolean;
   sync_interval_seconds: number;
+  config?: Record<string, unknown>;
   connection_mode?: string;
   site_id: string;
   device_count?: number;
@@ -206,6 +209,14 @@ export default function ControllerDetailPage() {
     refetchInterval: pollUntilFinal(30_000),
   });
   const { data: meta, isLoading: metaLoading, isError: metaError } = metaRead;
+
+  // The mapping holds the id of the FreeSDN site: the list names it, as the dialog does.
+  const { data: siteNames } = useQuery({
+    queryKey: ['sites', 'names'],
+    queryFn: everySite,
+    enabled: activeTab === 'settings' && Object.keys(meta?.site_mappings ?? {}).length > 0,
+    staleTime: 60_000,
+  });
 
   // Mutations
   const syncMutation = useMutation({
@@ -304,6 +315,7 @@ export default function ControllerDetailPage() {
   const fwCurrent = fwStates.filter((s) => s === 'current').length;
   const fwUnknown = fwStates.filter((s) => s === 'unknown').length;
   const sync = meta?.sync;
+  const pbxPair = isPbxPair(controller);
 
   return (
     <div className="space-y-6">
@@ -324,6 +336,7 @@ export default function ControllerDetailPage() {
               <StatusIcon className={cn('h-3 w-3', controller.status === 'syncing' && 'animate-spin')} />
               {t(`ControllerDetailPage.${statusConfig.labelKey}`)}
             </Badge>
+            {!pbxPair && <>
             <Button
               variant="outline"
               onClick={() => { syncMutation.mutate(controller.id); }}
@@ -348,6 +361,7 @@ export default function ControllerDetailPage() {
               )}
               {t('ControllerDetailPage.actions.testConnection')}
             </Button>
+            </>}
             {/* The UniFi page (15 tabs) is a route of the firewall module; this is the only way to it. */}
             {controller.controller_type === 'unifi' && firewallOn && (
               <Button variant="outline" asChild>
@@ -374,6 +388,7 @@ export default function ControllerDetailPage() {
       <StaleReadBanner show={!isError && metaError && !!meta} updatedAt={metaRead.dataUpdatedAt} onRetry={() => void metaRead.refetch()} />
 
       <ViewOnlyNote show={!mayUpdate && !mayDelete} />
+      {pbxPair && <p className="text-sm text-muted-foreground">{t('ControllerDetailPage.pbxPair')}</p>}
 
       {/* Test Result Banner */}
       {testResult && (
@@ -492,8 +507,8 @@ export default function ControllerDetailPage() {
         {/* ── Overview Tab ── */}
         <TabsContent value="overview" className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Controller Health */}
-            <Card>
+            {/* Controller Health; nobody asks the entry of a PBX, so there is nothing to say about it. */}
+            {!pbxPair && <Card>
               <CardHeader>
                 <CardTitle className="text-base">{t('ControllerDetailPage.health.title')}</CardTitle>
               </CardHeader>
@@ -526,7 +541,7 @@ export default function ControllerDetailPage() {
                   <p className="text-sm text-muted-foreground">{t('ControllerDetailPage.health.unavailable')}</p>
                 )}
               </CardContent>
-            </Card>
+            </Card>}
 
             {/* Device Breakdown */}
             <Card>
@@ -629,7 +644,8 @@ export default function ControllerDetailPage() {
                   <InfoRow label={t('ControllerDetailPage.sync.duration')} value={formatUnit(sync.last_sync_duration_seconds, 'second', 1)} />
                 )}
                 {controller.last_error && (
-                  <div className="mt-2 rounded-md bg-destructive/10 p-2.5 text-xs text-destructive">
+                  // A connected controller answers; its last sync did not read everything.
+                  <div className={cn('mt-2 rounded-md p-2.5 text-xs', controller.status === 'connected' ? 'bg-warning/10 text-warning' : 'bg-destructive/10 text-destructive')}>
                     {controller.last_error}
                   </div>
                 )}
@@ -733,7 +749,7 @@ export default function ControllerDetailPage() {
                   icon={Search}
                   title={t('ControllerDetailPage.devices.empty.title')}
                   description={t('ControllerDetailPage.devices.empty.description')}
-                  action={mayUpdate ? {
+                  action={mayUpdate && !pbxPair ? {
                     label: t('ControllerDetailPage.devices.empty.action'),
                     onClick: () => syncMutation.mutate(controller.id),
                     icon: RefreshCw,
@@ -852,9 +868,10 @@ export default function ControllerDetailPage() {
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="space-y-1">
-                    {Object.entries(meta?.site_mappings ?? {}).map(([k, v]) => (
-                      <InfoRow key={k} label={k} value={v as string} copyable />
-                    ))}
+                    {Object.entries(meta?.site_mappings ?? {}).map(([k, v]) => {
+                      const name = siteNames?.items.find((site) => site.id === v)?.name;
+                      return <InfoRow key={k} label={k} value={name ?? v} copyable={!name} />;
+                    })}
                     {/* "None" only after a read that says so. */}
                     {!metaLoading && Object.keys(meta?.site_mappings ?? {}).length === 0 && (
                       <p className="text-sm text-muted-foreground">

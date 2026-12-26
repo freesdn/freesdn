@@ -66,6 +66,8 @@ interface ScanWizardProps {
 
 type ScanType = 'subnet' | 'controller';
 
+const subnetsOf = (site?: SiteItem) => site?.subnets?.map((s) => s.cidr).join('\n') ?? '';
+
 type TFunc = (key: string, options?: Record<string, unknown>) => string;
 
 // The options go with an IP scan; a controller scan takes none, so it has no such step.
@@ -83,7 +85,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
   const headerSiteId = useSiteStore((s) => s.selectedSiteId);
   const headerSite = sites.find((s) => s.id === headerSiteId);
   const [selectedSite, setSelectedSite] = useState(headerSite?.id ?? '');
-  const [subnet, setSubnet] = useState(headerSite?.subnets?.map((s) => s.cidr).join('\n') ?? '');
+  const [subnet, setSubnet] = useState(subnetsOf(headerSite));
   const [selectedController, setSelectedController] = useState('');
   const [fingerprintDevices, setFingerprintDevices] = useState(true);
   const [timeout, setTimeout_] = useState(5);
@@ -129,7 +131,10 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
     setSelectedController('');
     const site = sites.find(s => s.id === siteId);
     if (site?.subnets?.length) {
-      setSubnet(site.subnets.map(s => s.cidr).join('\n'));
+      setSubnet(subnetsOf(site));
+    } else if (subnet === subnetsOf(sites.find(s => s.id === selectedSite))) {
+      // Those of the site before, filled in here: what they find would be added to this one.
+      setSubnet('');
     }
   };
 

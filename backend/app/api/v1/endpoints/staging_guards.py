@@ -42,6 +42,8 @@ FIRMWARE_FEATURES = frozenset(
         "opnsense.system.firmware_upgrade",
         "pfsense.system.firmware_update",
         "pfsense.system.firmware_upgrade",
+        # Omada's maintenance window: its ``actions`` may name the firmware (E1366).
+        "system.maintenance",
         "unifi.devices.upgrade",
     }
 )

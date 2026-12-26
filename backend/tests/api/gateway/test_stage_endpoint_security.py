@@ -94,11 +94,6 @@ PREFIX_CASES: list[tuple[str, str, str]] = [
         "system.smtp",
     ),
     (
-        "/api/v1/gateway-switch-advanced/{ctrl}/sites/{site}/changes/{feature}",
-        "switch.sflow",
-        "firewall.dmz",
-    ),
-    (
         "/api/v1/gateway-wifi/{ctrl}/sites/{site}/changes/{feature}",
         "wifi.wlan_group.advanced",
         "system.admin",

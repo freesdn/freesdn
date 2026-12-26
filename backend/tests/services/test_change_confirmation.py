@@ -207,6 +207,10 @@ async def test_no_proxmox_applier_asks_for_more(monkeypatch):
         ("firmware.upgrade.batch", {}, None, True),
         ("system.backup.restore", {}, None, True),
         ("system.backup", {}, None, False),
+        # E1390: it erases every disk of the pool.
+        ("storage.pool", {}, None, True),
+        ("truenas.storage.pool", {}, None, True),
+        ("storage.dataset", {}, None, False),
     ],
 )
 async def test_the_reply_says_it(power, feature, payload, target, expected):

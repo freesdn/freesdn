@@ -16,6 +16,7 @@ from uuid import UUID
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Index,
@@ -382,6 +383,18 @@ class Controller(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
             if is_encrypted(raw):
                 return decrypt_credential(raw)
         return raw
+
+    @property
+    def is_pbx_pair(self) -> bool:
+        """Whether this row only ties a PBX's pending changes to it: it has the PBX's id and
+        address and no login (that is in the PBX's own row, under VoIP)."""
+        return (self.config or {}).get("paired_from") == "voip.pbx"
+
+    @classmethod
+    def no_pbx_pair(cls) -> ColumnElement[bool]:
+        """``not is_pbx_pair`` for a query."""
+        other: ColumnElement[bool] = cls.config["paired_from"].astext.is_distinct_from("voip.pbx")
+        return other
 
     @property
     def connection_mode(self) -> str:

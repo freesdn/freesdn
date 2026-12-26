@@ -47,7 +47,7 @@ beforeEach(() => {
   api.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
     const path = (config.url ?? '').replace(/\/$/, '');
     const reply = (data: unknown) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
-    if (path.endsWith('/test')) return reply({ status: testStatus, error: 'refused' });
+    if (path.endsWith('/test')) return reply({ status: testStatus, error: 'refused', response_code: 200, response_time_ms: 143.28399999882095 });
     if (path.endsWith('/apply')) applied = JSON.parse(String(config.data));
     if (path === '/integrations') return reply({ items: [{ ...row('a', 'On-call flow'), ...lastDelivery }, row('b', 'Change board')], total: 2 });
     if (path === '/integrations/types') return reply({ types: TYPES });
@@ -90,7 +90,7 @@ describe('wizard', () => {
 
   it('says what no ticked event means: every event for a generic webhook', async () => {
     const { dialog } = await toEvents(/^Generic webhook/);
-    expect(await within(dialog).findByText('With none ticked, every event except progress updates is sent.')).toBeInTheDocument();
+    expect(await within(dialog).findByText('With none ticked, every event except progress updates and personal notifications is sent.')).toBeInTheDocument();
   });
 
   it('says what no ticked event means: the defaults for n8n', async () => {
@@ -120,18 +120,35 @@ it('a template that cannot work is not offered, and one without events says it s
   const user = userEvent.setup();
   renderWithProviders(<IntegrationsPage />);
   await screen.findByText('On-call flow');
-  await user.click(screen.getByRole('button', { name: 'Choose type' }));
-  const dialog = await screen.findByRole('dialog');
+  await user.click(screen.getByRole('button', { name: 'Use a template' }));
+  const dialog = await screen.findByRole('dialog', { name: 'New integration from a template' });
   const slack = await within(dialog).findByRole('button', { name: /Slack Critical Alerts/ });
   expect(slack).toBeDisabled();
   expect(within(slack).getByText('Use notifications')).toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: /PagerDuty Incident Bridge/ })).toBeDisabled();
   expect(within(dialog).getByRole('button', { name: /n8n device monitor/ })).toBeEnabled();
   // The server calls it "Security Event Stream", but a webhook without events receives all of them.
-  await user.click(within(dialog).getByRole('button', { name: /All events.*Sends every event except progress updates/ }));
+  await user.click(within(dialog).getByRole('button', { name: /All events.*Sends every event except progress updates and personal notifications/ }));
   await fillIn(user, within(dialog).getByRole('textbox', { name: 'Webhook URL' }), 'https://x.example.invalid/h');
   await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
   await waitFor(() => expect(applied).toMatchObject({ name: 'All events', url: 'https://x.example.invalid/h' }));
+});
+
+it('a test says how long it took in whole milliseconds', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<IntegrationsPage />);
+  await user.click(await screen.findByRole('button', { name: 'Actions for On-call flow' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Send test event' }));
+  expect(await screen.findByText(/143\s?ms/)).toBeInTheDocument();
+});
+
+it('an address without https is refused with the reason', async () => {
+  const { user, dialog } = await openWizard();
+  await user.click(await within(dialog).findByRole('button', { name: /^n8n/ }));
+  await user.click(within(dialog).getByRole('button', { name: 'Next' }));
+  await fillIn(user, await within(dialog).findByRole('textbox', { name: 'Webhook URL' }), 'http://x.example.invalid/h');
+  await user.click(within(dialog).getByRole('button', { name: 'Next' }));
+  expect(await within(dialog).findByText('Must be a valid URL that starts with https://')).toBeInTheDocument();
 });
 
 it('a bulk test counts a delivery that failed as failed', async () => {

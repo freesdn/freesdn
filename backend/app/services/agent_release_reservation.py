@@ -30,7 +30,7 @@ from app.db import session as sessions
 from app.models.agent_release_operations import AgentReleaseOperation
 from app.models.agents import AgentRelease
 from app.models.core import Organization
-from app.services.agent_release_artifact_store import ArtifactUnavailable
+from app.services.agent_release_artifact_store import ArtifactUnavailable, transfer_seconds
 from app.services.agent_release_authority import ReleaseMutationAuthority
 from app.services.agent_release_capacity import charged_owned_publications
 from app.services.agent_release_cleanup import ReleaseOperationRecord, _record
@@ -85,7 +85,10 @@ class _OperationOwner[Q: ReleasePublicationRequest | ReleaseDeletionRequest]:
         self.connection, self.db = connection, db
         self.authority, self.request = authority, request
         self.keys, self.pid = keys, pid
-        self.deadline = anyio.current_time() + 120
+        # An upload takes the time its size needs, as a download does (E1372).
+        self.deadline = anyio.current_time() + transfer_seconds(
+            request.metadata()["file_size"] or 0
+        )
         self.active, self.poisoned, self.busy = True, False, False
 
     async def _assert_owner(self) -> None:

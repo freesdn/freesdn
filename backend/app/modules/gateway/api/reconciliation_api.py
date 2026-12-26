@@ -63,12 +63,23 @@ class ImportRequest(BaseModel):
     dry_run: bool = False
 
 
+class OrphanedVlanResponse(BaseModel):
+    canonical_vlan_uuid: str
+    vlan_id: int
+    name: str
+    subnet: str | None = None
+    reason: str
+
+
 class ImportResponse(BaseModel):
     created: int
     updated: int
     unchanged: int
     errors: list[str]
     vlans: list[dict[str, Any]]
+    # VLANs of the site that the brain does not have: the next distribution would send
+    # them to the limbs all the same.
+    orphaned: list[OrphanedVlanResponse] = Field(default_factory=list)
 
 
 class AlignmentItemResponse(BaseModel):
@@ -102,9 +113,9 @@ class DistributeRequest(BaseModel):
     # 512 covers any realistic site (802.1Q caps at 4094 VLAN IDs and
     # most sites use a small fraction); rejects 10 000-element
     # payloads that would otherwise drive an O(limbs × vlans) loop.
-    vlan_ids: list[int] | None = Field(default=None, max_length=512)
-    # A retry of the limbs a partial failure named (``failed_devices``). An empty
-    # list is refused: it would have meant every limb.
+    # An empty list is refused, here and below: it would have meant every one.
+    vlan_ids: list[int] | None = Field(default=None, min_length=1, max_length=512)
+    # A retry of the limbs a partial failure named (``failed_devices``).
     device_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=512)
     dry_run: bool = False
 

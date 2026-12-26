@@ -45,7 +45,7 @@ import {
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, SearchEmptyState, NoResultsState, ErrorState } from '@/components/ui/empty-state';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { Button } from '@/components/ui/button';
 import { SearchBar } from '@/components/ui/search-bar';
@@ -416,6 +416,7 @@ const STORAGE_TYPE_LABEL_KEYS: Record<string, string> = {
   google_drive: 'googleDrive',
   dropbox: 'dropbox',
   webdav: 'webdav',
+  truenas: 'truenas',
 };
 /** A module of a backup by its name: the archive holds its id ("vpn"), which read "Vpn". */
 function backupModuleName(t: TFn, id: string): string {
@@ -612,10 +613,10 @@ export default function BackupsPage() {
       setSelectedBackupIds(new Set());
     }
   }, [searchQuery, statusFilter, selectedSiteId, setListPage, setHistoryPage]);
-  const { data: backupsData, isLoading: backupsLoading, isError: backupsError, refetch: refetchBackups } =
+  const { data: backupsData, isLoading: backupsLoading, isError: backupsError, error: backupsFailure, refetch: refetchBackups } =
     useQuery(backupListQuery(searchQuery, statusFilter, selectedSiteId, listPage));
   // History and the timeline show every backup, whatever the Backups tab is filtered on.
-  const { data: historyData, isLoading: historyLoading, isError: historyError, refetch: refetchHistory } =
+  const { data: historyData, isLoading: historyLoading, isError: historyError, error: historyFailure, refetch: refetchHistory } =
     useQuery(backupListQuery('', 'all', selectedSiteId, historyPage));
   const { data: recentData } = useQuery(backupListQuery('', 'all', selectedSiteId, 1));
   useWhenFinished(underWay(recentData), useCallback(() => {
@@ -625,7 +626,7 @@ export default function BackupsPage() {
   useStepBack(historyPage, historyData?.pages, setHistoryPage);
 
   // Fetch schedules
-  const { data: schedulesData, isLoading: schedulesLoading, isError: schedulesError, refetch: refetchSchedules } = useQuery({
+  const { data: schedulesData, isLoading: schedulesLoading, isError: schedulesError, error: schedulesFailure, refetch: refetchSchedules } = useQuery({
     queryKey: ['backup-schedules', { siteId: selectedSiteId }],
     queryFn: async () => {
       const params = new URLSearchParams();
@@ -636,7 +637,7 @@ export default function BackupsPage() {
   });
 
   // Fetch backup stats
-  const { data: statsData, isError: statsError } = useQuery({
+  const { data: statsData, isLoading: statsLoading, isError: statsError } = useQuery({
     queryKey: ['backup-stats', { siteId: selectedSiteId }],
     queryFn: async () => {
       const params = new URLSearchParams();
@@ -1425,6 +1426,7 @@ export default function BackupsPage() {
         {/* Stats Cards */}
         <StatsGrid
           columns={4}
+          isLoading={statsLoading}
           // A failed read with nothing cached has no count to give (error-state sweep, 2026-12-19).
           stats={[
             { title: t('BackupsPage.stats.totalBackups'), value: stats.total_backups || 0, icon: Archive, variant: 'primary', unavailable: statsError && !statsData },
@@ -1436,7 +1438,7 @@ export default function BackupsPage() {
               value: formatBytes(totalStorageUsed),
               icon: HardDrive,
               variant: 'primary',
-              description: t('BackupsPage.stats.activeSchedules', {
+              description: schedulesData && t('BackupsPage.stats.activeSchedules', {
                 count: schedules.filter((s: BackupSchedule) => s.is_enabled).length,
               }),
             },
@@ -1466,7 +1468,7 @@ export default function BackupsPage() {
           <Card>
             <CardContent noOffset className="flex items-center justify-between p-4">
               <div className="flex items-center gap-3">
-                <FolderSync className="h-5 w-5 text-primary" />
+                <FolderSync className="h-5 w-5 shrink-0 text-primary" />
                 <div>
                   <span className="text-sm font-medium text-foreground">
                     {storageLocations.length === 1
@@ -1490,7 +1492,7 @@ export default function BackupsPage() {
             <CardContent noOffset className="p-4">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2">
-                  <Database className="h-5 w-5 text-primary" />
+                  <Database className="h-5 w-5 shrink-0 text-primary" />
                   <h3 className="font-medium text-foreground">{t('BackupsPage.timeline.title')}</h3>
                 </div>
                 <Badge variant="outline" className="text-xs">
@@ -1559,7 +1561,7 @@ export default function BackupsPage() {
               content: (
                 <div className="space-y-4">
             {/* Filters */}
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-4 max-sm:flex-col max-sm:items-stretch max-sm:gap-2">
               <SearchBar
                 className="flex-1 max-w-md"
                 value={searchQuery}
@@ -1569,7 +1571,7 @@ export default function BackupsPage() {
                 resultsPending={backupsLoading}
               />
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-auto min-w-[180px] max-w-[280px]">
+                <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-auto min-w-[180px] max-w-[280px] max-sm:w-full max-sm:max-w-none">
                   <Filter className="h-4 w-4 mr-2" />
                   <SelectValue placeholder={t('BackupsPage.filters.statusPlaceholder')} />
                 </SelectTrigger>
@@ -1594,7 +1596,12 @@ export default function BackupsPage() {
                 ))}
               </div>
             ) : backups.length === 0 && backupsError ? (
-              <ErrorState onRetry={() => void refetchBackups()} variant="card" />
+              <ErrorState error={backupsFailure} onRetry={() => void refetchBackups()} variant="card" />
+            ) : backups.length === 0 && searchQuery.trim() ? (
+              <SearchEmptyState query={searchQuery} onClear={() => setSearchQuery('')} variant="card" />
+            ) : backups.length === 0 && statusFilter !== 'all' ? (
+              // The status filter hides them; it is remembered between visits.
+              <NoResultsState onClear={() => setStatusFilter('all')} />
             ) : backups.length === 0 ? (
               <EmptyState
                 icon={Archive}
@@ -1741,7 +1748,7 @@ export default function BackupsPage() {
               content: (
                 <div className="space-y-4">
             {/* Schedule Header with Create Button */}
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-lg font-medium text-foreground">{t('BackupsPage.schedules.heading')}</h3>
                 <p className="text-sm text-muted-foreground">{t('BackupsPage.schedules.subheading')}</p>
@@ -1770,7 +1777,7 @@ export default function BackupsPage() {
                 ))}
               </div>
             ) : schedules.length === 0 && schedulesError ? (
-              <ErrorState onRetry={() => void refetchSchedules()} variant="card" />
+              <ErrorState error={schedulesFailure} onRetry={() => void refetchSchedules()} variant="card" />
             ) : schedules.length === 0 ? (
               <EmptyState
                 icon={Calendar}
@@ -1795,11 +1802,11 @@ export default function BackupsPage() {
                         : "border-dashed border-border bg-muted/30 hover:border-border/80"
                     )}
                   >
-                    <div className="flex items-start justify-between">
+                    <div className="flex items-start justify-between max-sm:flex-col max-sm:gap-3">
                       <div className="flex items-start gap-4">
                         <div
                           className={cn(
-                            'h-12 w-12 rounded-lg flex items-center justify-center',
+                            'h-12 w-12 shrink-0 rounded-lg flex items-center justify-center',
                             schedule.is_enabled
                               ? 'bg-primary/20 text-primary'
                               : 'bg-muted text-muted-foreground'
@@ -1825,7 +1832,7 @@ export default function BackupsPage() {
                             {schedule.cron_expression && (
                               <div className="flex items-center gap-1">
                                 <Clock className="h-3.5 w-3.5" />
-                                <code className="px-1.5 py-0.5 bg-muted rounded text-xs">
+                                <code className="whitespace-nowrap px-1.5 py-0.5 bg-muted rounded text-xs">
                                   {schedule.cron_expression}
                                 </code>
                                 <span className="text-xs">({cronText(t, schedule.cron_expression)}, {schedule.timezone})</span>
@@ -1853,8 +1860,8 @@ export default function BackupsPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
-                        <div className="text-right">
+                      <div className="flex items-center gap-3 max-sm:w-full max-sm:justify-between">
+                        <div className="text-right max-sm:text-left">
                           <div className="text-xs text-muted-foreground">{t('BackupsPage.schedules.lastRun')}</div>
                           <div className="text-sm font-medium text-foreground">
                             {formatRelativeTime(t, schedule.last_run_at)}
@@ -1871,7 +1878,7 @@ export default function BackupsPage() {
                         </div>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
+                            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
                               <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -1960,7 +1967,7 @@ export default function BackupsPage() {
                 ))}
               </div>
             ) : history.length === 0 && historyError ? (
-              <ErrorState onRetry={() => void refetchHistory()} variant="card" />
+              <ErrorState error={historyFailure} onRetry={() => void refetchHistory()} variant="card" />
             ) : history.length === 0 ? (
               <EmptyState
                 icon={History}
@@ -1990,8 +1997,8 @@ export default function BackupsPage() {
 
                       {/* Backup info */}
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span title={backup.name} className="font-medium text-foreground truncate">{backup.name}</span>
+                        <div className="flex items-center gap-2 max-sm:flex-wrap">
+                          <span title={backup.name} className="font-medium text-foreground truncate max-sm:whitespace-normal max-sm:break-words">{backup.name}</span>
                           <StatusBadge variant={BACKUP_STATUS_VARIANT[backup.status] || 'neutral'} size="sm">
                             {statusLabel(backup.status)}
                           </StatusBadge>
@@ -2002,7 +2009,7 @@ export default function BackupsPage() {
                             </Badge>
                           )}
                         </div>
-                        <div className="flex items-center gap-3 text-sm text-muted-foreground mt-1">
+                        <div className="flex items-center gap-3 text-sm text-muted-foreground mt-1 max-sm:flex-wrap max-sm:gap-x-2 max-sm:gap-y-0">
                           <span>{formatDate(backup.created_at)}</span>
                           {backup.file_size && (
                             <>
@@ -2156,7 +2163,7 @@ export default function BackupsPage() {
                 control={form.control}
                 name="site_id"
                 render={({ field }) => (
-                  <FormItem>
+                  <FormItem className="max-sm:col-span-2">
                     <FormLabel>{t('BackupsPage.createDialog.siteLabel')}</FormLabel>
                     <Select value={field.value} onValueChange={field.onChange}>
                       <FormControl>
@@ -2182,7 +2189,7 @@ export default function BackupsPage() {
                 control={form.control}
                 name="storage_type"
                 render={({ field }) => (
-                  <FormItem>
+                  <FormItem className="max-sm:col-span-2">
                     <FormLabel>{t('BackupsPage.createDialog.storageLabel')}</FormLabel>
                     <Select value={field.value} onValueChange={field.onChange}>
                       <FormControl>
@@ -2836,7 +2843,7 @@ export default function BackupsPage() {
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
-                <Calendar className="h-5 w-5" />
+                <Calendar className="h-5 w-5 shrink-0" />
                 {editingSchedule ? t('BackupsPage.scheduleDialog.editTitle') : t('BackupsPage.scheduleDialog.createTitle')}
               </DialogTitle>
               <DialogDescription>
@@ -2847,7 +2854,7 @@ export default function BackupsPage() {
 
             <div className="space-y-6 py-4">
               {/* Basic Info */}
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="schedule-name">{t('BackupsPage.scheduleDialog.nameLabel')}</Label>
                   <Input
@@ -2977,7 +2984,7 @@ export default function BackupsPage() {
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <Label htmlFor="max-backups" className="flex items-center gap-2">
-                        <Database className="h-4 w-4" />
+                        <Database className="h-4 w-4 shrink-0" />
                         {t('BackupsPage.scheduleDialog.maxBackupsLabel')}
                       </Label>
                       <IntegerInput
@@ -2996,7 +3003,7 @@ export default function BackupsPage() {
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="retention-days" className="flex items-center gap-2">
-                        <Calendar className="h-4 w-4" />
+                        <Calendar className="h-4 w-4 shrink-0" />
                         {t('BackupsPage.scheduleDialog.retentionDaysLabel')}
                       </Label>
                       <IntegerInput
@@ -3018,7 +3025,7 @@ export default function BackupsPage() {
               </div>
 
               {/* Storage & Security */}
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label>{t('BackupsPage.createDialog.storageLabel')}</Label>
                   <Select

@@ -175,3 +175,22 @@ def test_the_types_found_match_the_drivers() -> None:
             vendor=vendor, device_type=kind, open_ports=ports, fingerprint_data={}
         )
         assert best and best[0]["driver_id"] == driver, (vendor, best[:2])
+
+
+@pytest.mark.parametrize(
+    ("title", "found"),
+    [
+        ("Unified Network Management Platform", False),
+        ("Red unificada", False),
+        ("Ubiquiti airOS", False),
+        ("UniFi Network", True),
+    ],
+)
+def test_a_title_with_the_word_unified_is_no_unifi_controller(title, found) -> None:
+    """E1304."""
+    host = DiscoveredHost(
+        ip_address="192.0.2.8", open_tcp_ports=[443], services={443: {"title": title}}
+    )
+    assert ("unifi_controller" in NetworkScanner(
+        ScanConfig(targets=[host.ip_address])
+    )._classify_device(host)) is found

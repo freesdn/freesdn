@@ -72,7 +72,7 @@ const PLATFORM_META: Record<string, { display_name: string; icon: string; instal
     install_commands: [
       '# Download win64-freesdn-agent.exe, then in its folder:',
       '# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)',
-      '.\\win64-freesdn-agent.exe register --server https://your-freesdn.com --site-id <SITE-UUID> --name "Office Agent"',
+      '.\\win64-freesdn-agent.exe register --server https://freesdn.example.com --site-id <SITE-UUID> --name "Office Agent"',
       '# Approve the agent in FreeSDN UI → Agents',
       '.\\win64-freesdn-agent.exe daemon',
     ],
@@ -84,7 +84,7 @@ const PLATFORM_META: Record<string, { display_name: string; icon: string; instal
       'sudo dpkg -i freesdn-agent_*.deb',
       "# Register as the service's account; what root registers it cannot read",
       '# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)',
-      'sudo -u freesdn-agent env XDG_CONFIG_HOME=/opt/freesdn-agent/config /opt/freesdn-agent/bin/freesdn-agent register --server https://your-freesdn.com --site-id <SITE-UUID> --name "DC Agent"',
+      'sudo -u freesdn-agent env XDG_CONFIG_HOME=/opt/freesdn-agent/config /opt/freesdn-agent/bin/freesdn-agent register --server https://freesdn.example.com --site-id <SITE-UUID> --name "DC Agent"',
       '# Approve in FreeSDN UI → Agents',
       'sudo systemctl enable --now freesdn-agent',
     ],
@@ -95,7 +95,7 @@ const PLATFORM_META: Record<string, { display_name: string; icon: string; instal
     install_commands: [
       'chmod +x macos-freesdn-agent',
       '# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)',
-      './macos-freesdn-agent register --server https://your-freesdn.com --site-id <SITE-UUID> --name "Mac Agent"',
+      './macos-freesdn-agent register --server https://freesdn.example.com --site-id <SITE-UUID> --name "Mac Agent"',
       '# Approve in FreeSDN UI → Agents',
       './macos-freesdn-agent daemon',
     ],

@@ -23,12 +23,26 @@ import logging
 import os as _os
 import re
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from app.core.security_utils import _METADATA_IPS as _METADATA_IP_STRINGS
+
+
+def _status_not_null(value: str | None) -> str | None:
+    if value is None:
+        raise ValueError("leave the status out to keep it; it cannot be null")
+    return value
+
+
+#: What the status column of a camera and of a recorder takes (their check constraints).
+#: Any other text, or null, was taken and answered 500 (E1479).
+StoredStatus = Annotated[
+    Literal["online", "offline", "recording", "error", "unknown", "maintenance"] | None,
+    AfterValidator(_status_not_null),
+]
 
 _BLOCKED_NETWORKS = [
     ipaddress.ip_network("127.0.0.0/8"),  # loopback
@@ -132,6 +146,10 @@ def _validate_url_not_ssrf(url: str | None, *, resolve: bool = True) -> str | No
     _validate_host_not_ssrf(host, resolve=resolve)
     return s
 
+
+#: What the address of a stored camera or recorder may hold (``ip_address`` in the
+#: database): a longer name was a database error, answered 500 (E1528).
+_STORED_ADDRESS_MAX = 45
 
 # A DNS name (labels of letters, digits, hyphen; underscore tolerated because LAN
 # names use it), at most 253 characters, optional trailing dot.
@@ -353,7 +371,7 @@ class NVRDiscoveryResponse(BaseModel):
 class NVRImportRequest(BaseModel):
     """Request to import an NVR and its cameras."""
 
-    host: str = Field(..., min_length=1, max_length=255)
+    host: str = Field(..., min_length=1, max_length=_STORED_ADDRESS_MAX)
     port: int = Field(80, ge=1, le=65535)
     username: str = Field(..., min_length=1, max_length=100)
     password: str = Field(..., min_length=1, max_length=200)
@@ -412,7 +430,7 @@ class NVRImportResponse(BaseModel):
 class StandaloneCameraImportRequest(BaseModel):
     """Request to import a standalone camera (not attached to an NVR)."""
 
-    host: str = Field(..., min_length=1, max_length=255)
+    host: str = Field(..., min_length=1, max_length=_STORED_ADDRESS_MAX)
     port: int = Field(80, ge=1, le=65535)
     username: str = Field(..., min_length=1, max_length=100)
     password: str = Field(..., min_length=1, max_length=200)
@@ -458,7 +476,7 @@ class CameraCreateRequest(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=255)
     site_id: UUID
-    ip_address: str
+    ip_address: str = Field(..., max_length=_STORED_ADDRESS_MAX)
     port: int = Field(554, ge=1, le=65535)
     web_port: int | None = Field(
         None,
@@ -501,7 +519,7 @@ class CameraUpdateRequest(BaseModel):
     """Partial camera update."""
 
     name: str | None = Field(None, min_length=1, max_length=255)
-    ip_address: str | None = None
+    ip_address: str | None = Field(None, max_length=_STORED_ADDRESS_MAX)
     port: int | None = Field(None, ge=1, le=65535)
     web_port: int | None = Field(
         None,
@@ -510,6 +528,13 @@ class CameraUpdateRequest(BaseModel):
         description="The camera's web API port (Hikvision ISAPI, ONVIF); `port` is its RTSP port.",
     )
     camera_type: str | None = Field(None, max_length=50)
+    username: str | None = Field(None, max_length=100)
+    password: str | None = Field(
+        None,
+        max_length=200,
+        description="Needed again in the same request when the address or port changes; "
+        "empty or left out keeps the stored one.",
+    )
 
     @field_validator("ip_address")
     @classmethod
@@ -530,7 +555,7 @@ class CameraUpdateRequest(BaseModel):
     has_audio: bool | None = None
     location: str | None = Field(None, max_length=255)
     floor: str | None = Field(None, max_length=100)
-    status: str | None = Field(None, max_length=50)
+    status: StoredStatus = None
     stream_encryption_key: str | None = Field(
         None,
         description="Hikvision stream encryption key (hex). "
@@ -736,7 +761,7 @@ class NVRCreateRequest(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=255)
     site_id: UUID
-    ip_address: str
+    ip_address: str = Field(..., max_length=_STORED_ADDRESS_MAX)
     port: int = Field(80, ge=1, le=65535)
     device_type: str = Field("hikvision", max_length=50)
     vendor: str | None = Field(None, max_length=100)
@@ -756,9 +781,9 @@ class NVRUpdateRequest(BaseModel):
 
     name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, description='null or "" clears it.')
-    ip_address: str | None = None
+    ip_address: str | None = Field(None, max_length=_STORED_ADDRESS_MAX)
     port: int | None = Field(None, ge=1, le=65535)
-    status: str | None = Field(None, max_length=50)
+    status: StoredStatus = None
     channel_count: int | None = Field(None, ge=0, le=256)
     username: str | None = Field(None, min_length=1, max_length=100)
     password: str | None = Field(None, min_length=1, max_length=200)
@@ -813,6 +838,8 @@ class NVRResponse(BaseModel):
             "credentials",
             "private_key",
             "auth_token",
+            # Not a secret, but the health poll's own record (E1467), not a setting.
+            "cameras_offline_with_recorder",
         }
     )
 
@@ -2360,3 +2387,5 @@ class TimeDriftSummaryResponse(BaseModel):
     total_nvrs: int = 0
     drifted_count: int = 0
     drifted: list[TimeDriftEntry] = Field(default_factory=list)
+    #: Not known to be right: a recorder left out of both counted as one in time (E1477).
+    unread: list[NVRRef] = Field(default_factory=list)

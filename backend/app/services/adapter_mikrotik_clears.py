@@ -106,6 +106,34 @@ def refuse_odd_names(feature: str, payload: dict[str, Any], *, staged: bool) -> 
     raise HTTPException(400, detail=f"{why}; {advice}")
 
 
+def refuse_scripts(feature: str, payload: dict[str, Any], *, staged: bool) -> None:
+    """Refuse a MikroTik change that gives the router a script to run (400).
+
+    A DHCP server's ``lease-script``, a PPP profile's ``on-up`` and a hotspot profile's
+    ``on-login`` are run by the router at the next lease or sign-in. Such a change asked for
+    no more than another line of its menu, while a restart of the same router asks for an
+    administrator and a yes (E1365). RouterOS takes these names in full and in small letters
+    only (7.25.3, lab CHR). An empty value is a clear, judged with the others there.
+    """
+    if not feature.startswith("mikrotik."):
+        return
+    names = sorted(
+        key
+        for key, value in payload.items()
+        if (name := key.lower().replace("_", "-")).startswith("on-") or name.endswith("script")
+        if value not in (None, "")
+    )
+    if names:
+        advice = "nothing was staged" if staged else "nothing was written: discard this change"
+        raise HTTPException(
+            400,
+            detail=(
+                f"{', '.join(repr(name[:64]) for name in names[:5])} holds a script that the "
+                "router runs by itself, and FreeSDN sets none. Set it on the router; " + advice
+            ),
+        )
+
+
 #: The two ports RouterOS does not check.
 _WIREGUARD_PORTS = {
     "mikrotik.vpn.wireguard.interface": "listen-port",

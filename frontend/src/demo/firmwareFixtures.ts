@@ -124,7 +124,7 @@ const pick = (pred: (s: S['DeviceFirmwareStatusResponse']) => boolean, n: number
   deviceFirmwareStatus.filter(pred).slice(0, n);
 
 const jobDevices = (rows: S['DeviceFirmwareStatusResponse'][], states: string[]) =>
-  rows.map((r, i) => ({ device_id: r.device_id, device_name: r.device_name, from_version: r.current_version, to_version: r.latest_version, status: states[i % states.length] }));
+  rows.map((r, i) => ({ device_id: r.device_id, from_version: r.current_version, to_version: r.latest_version, status: states[i % states.length] }));
 
 const switchesDone = pick((s) => s.vendor === 'mikrotik', 6);
 const accessPoints = pick((s) => s.device_type === 'access_point', 5);
@@ -159,7 +159,7 @@ const job = (
     notify_on_failure: true,
     celery_task_id: null,
     error_message: null,
-    created_by: demoUser.email,
+    created_by: demoUser.id,
     scheduled_at: null,
     started_at: null,
     completed_at: null,
@@ -198,7 +198,7 @@ const scheduleBase = {
   tags: null,
   device_ids: null,
   model: null,
-  created_by: demoUser.email,
+  created_by: demoUser.id,
   created_at: iso(60 * 24 * 40),
   updated_at: iso(60 * 24 * 3),
 };

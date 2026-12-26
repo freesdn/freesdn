@@ -149,6 +149,10 @@ class TopologyService:
                 "ip_address": device.ip_address,
                 "mac_address": device.mac_address,
                 "model": device.model,
+                # As the device list shows them, to the same reader (E1532).
+                "manufacturer": device.manufacturer,
+                "controller_id": device.controller_id,
+                "external_id": device.external_id,
                 "site_id": device.site_id,
                 "site_name": site_name_map.get(device.site_id),
                 "health_score": device_health.get("score"),

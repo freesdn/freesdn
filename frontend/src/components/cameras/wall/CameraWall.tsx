@@ -612,7 +612,8 @@ export function CameraWall({
     <div
       className={cn(
         'flex flex-col',
-        state.isFullscreen && 'on-dark bg-black fixed inset-0 z-50 p-2',
+        // Black in both themes, so the toolbar takes the dark colours too.
+        state.isFullscreen && 'dark on-dark text-foreground bg-black fixed inset-0 z-50 p-2',
         className,
       )}
     >

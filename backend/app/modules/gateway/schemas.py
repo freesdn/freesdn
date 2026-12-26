@@ -696,7 +696,7 @@ def _stored_side(value: Any) -> Any:
 
 class ImportedRuleResponse(BaseModel):
     id: UUID
-    site_id: UUID
+    site_id: UUID | None
     device_id: UUID
     external_id: str
     name: str
@@ -726,7 +726,7 @@ class ImportedRuleListResponse(PaginatedResponse):
 
 class ImportedNATResponse(BaseModel):
     id: UUID
-    site_id: UUID
+    site_id: UUID | None
     device_id: UUID
     external_id: str
     name: str
@@ -752,7 +752,7 @@ class ImportedNATListResponse(PaginatedResponse):
 
 class ImportedVPNResponse(BaseModel):
     id: UUID
-    site_id: UUID
+    site_id: UUID | None
     device_id: UUID
     external_id: str
     name: str
@@ -798,7 +798,7 @@ class ImportedIDSListResponse(PaginatedResponse):
 
 class ImportedInterfaceResponse(BaseModel):
     id: UUID
-    site_id: UUID
+    site_id: UUID | None
     device_id: UUID
     external_id: str
     name: str
@@ -827,7 +827,7 @@ class ImportedInterfaceListResponse(PaginatedResponse):
 class ImportedDHCPLeaseResponse(BaseModel):
     id: UUID
     organization_id: UUID
-    site_id: UUID
+    site_id: UUID | None
     device_id: UUID
     ip_address: str
     mac_address: str

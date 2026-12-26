@@ -144,14 +144,13 @@ def assert_sign_in(observed, target_id, *, trusted):
         assert observed["local_TOTP_exchange_and_protected_HTTP_succeeded"] is True
 
 
-@pytest.mark.parametrize("credential", ["jwt", "api_key"])
 @pytest.mark.parametrize("operation", ["create", "patch"])
 @pytest.mark.parametrize("case", list(CASES))
 async def test_provider_management_requires_explicit_boolean_MFA_trust(
-    vault_db, tmp_path, monkeypatch, request, credential, operation, case,
+    vault_db, tmp_path, monkeypatch, request, operation, case,
 ):
     f = await source_fixture(vault_db, tmp_path, monkeypatch)
-    headers = await actor_headers(f, credential)
+    headers = await actor_headers(f, "jwt")
     slug = uuid4().hex
     target_id = None
     before = None

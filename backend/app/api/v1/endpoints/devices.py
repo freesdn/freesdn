@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.exceptions import AdapterError
+from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import raise_for_adapter_result
 from app.core.dependencies import (
     CurrentUser,
@@ -62,6 +63,7 @@ from app.services.device_writes import (
     yes_answers,
 )
 from app.services.discovered_hosts import free_hosts_of, hold_device, move_device
+from app.services.managed_devices import restart_permission
 from app.services.site_contents import hold_live_sites
 from app.services.ztp import (
     NOT_ADOPTED_AGAIN,
@@ -515,7 +517,7 @@ async def _get_adapter_for_device(device: Device) -> Any:
 
     await take_device_turn(controller_slot_key(ctrl))
     try:
-        return build_adapter_for_controller(ctrl, device)
+        return session_at_turn(ctrl) or build_adapter_for_controller(ctrl, device)
     except AdapterError:
         # Preserve established adapter policy/error handling at the app boundary.
         raise
@@ -918,6 +920,12 @@ async def reboot_device(
             detail="Rebooting disrupts the device; pass confirm=true to proceed.",
         )
     device = await _load_device(device_id, current_user, session, permission="device:reboot")
+    if not current_user.has_site_permission(restart_permission(device), device.site_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Restarting a firewall takes its site off the network: it needs an "
+            "administrator",
+        )
 
     if not device.controller_id:
         raise HTTPException(

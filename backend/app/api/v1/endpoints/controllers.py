@@ -30,7 +30,12 @@ from fastapi import (
     status,
 )
 
-from app.adapters.exceptions import AdapterConnectionError, AdapterOutcomeUnknownError
+from app.adapters.exceptions import (
+    AdapterConnectionError,
+    AdapterOutcomeUnknownError,
+    CapabilityNotSupportedError,
+)
+from app.api.v1.endpoints.unifi_deps import UniFiSessionAtTurn
 from app.core.tls_errors import tls_verify_failure
 from app.core.url_secrets import exception_text, reply_text
 
@@ -64,8 +69,8 @@ from app.core.device_address import (
     saved_address,
 )
 from app.core.device_slot import controller_slot_key
-from app.core.login_backoff import operator_login_test
-from app.core.redaction import holds_redaction_mark, redact_secrets
+from app.core.login_backoff import login_limit_words_in, operator_login_test
+from app.core.redaction import holds_redaction_mark, key_is_sensitive, redact_secrets
 from app.core.site_access import (
     assert_can_access_site,
     assert_can_probe_unsaved,
@@ -91,6 +96,7 @@ from app.services.audit import ResourceType, log_request_change
 from app.services.controller_records import delete_with_controller
 from app.services.device_live_read import SITE_HEADER, take_device_turn
 from app.services.device_writes import (
+    adapter_kind,
     controller_action,
     limit_page_writes,
     within,
@@ -187,6 +193,22 @@ def _scope_site_mappings(
         return mappings
     granted = {str(sid) for sid in (current_user.accessible_site_ids or set())}
     return {k: v for k, v in mappings.items() if str(v) in granted}
+
+
+def _shown_controller[ReplyT: ControllerResponse](
+    reply: type[ReplyT], controller: Controller, current_user: CurrentUser
+) -> ReplyT:
+    """``controller`` as this person may see it: without the sites it maps to that they have no
+    grant for, at the top and in ``config`` (E1427). Read from its attributes: from its
+    columns, the connection mode was always "local" and the mappings empty (E1425)."""
+    shown = reply.model_validate(controller, from_attributes=True)
+    shown.site_mappings = _scope_site_mappings(current_user, shown.site_mappings)
+    if isinstance(shown.config.get("site_mappings"), dict):
+        shown.config = {
+            **shown.config,
+            "site_mappings": _scope_site_mappings(current_user, shown.config["site_mappings"]),
+        }
+    return shown
 
 
 def _keep_unseen_mappings(
@@ -367,7 +389,7 @@ def _refuse_pbx_pair(controller: Controller) -> None:
     built an adapter from the pairing row, tried the PBX with an empty login and
     answered 502 "Authentication failed" after the attempt (lab sweep 2026-12-10).
     """
-    if (controller.config or {}).get("paired_from") == "voip.pbx":
+    if controller.is_pbx_pair:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -401,44 +423,6 @@ async def _refuse_pair_of_a_live_parent(session: AsyncSession, controller: Contr
             )
 
 
-class _UniFiSessionAtTurn:
-    """A UniFi console's shared session, taken when a write's exclusive turn begins.
-
-    ``within`` enters it inside the turn; only then is the session taken from the
-    pool (``shared_unifi_adapter``), logging in if none is pooled. A write route that
-    took it when it loaded the controller logged in before its turn: a cold login
-    reached a console busy with another write, even for a write then refused (tracked
-    Medium, UniFi piece).
-    """
-
-    def __init__(self, controller: Controller) -> None:
-        from app.adapters.unifi.adapter import UniFiAdapter
-
-        self._controller = controller
-        self._adapter: Any = None
-        self.adapter_class: type[Any] = UniFiAdapter
-
-    async def __aenter__(self) -> Any:
-        from app.adapters.apply_context import count_device_read
-        from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
-
-        # A login is no write: one that fails before the apply sent any leaves nothing
-        # of the change unknown (``count_device_read``). A login that timed out made it
-        # one left for reconciliation (12-17 evening logic review, Medium).
-        if self._adapter is None:
-            self._adapter = await count_device_read(shared_unifi_adapter(self._controller))
-        return await count_device_read(self._adapter.__aenter__())
-
-    async def __aexit__(self, *exc: Any) -> Any:
-        return await self._adapter.__aexit__(*exc)
-
-    def __getattr__(self, name: str) -> Any:
-        adapter = self.__dict__.get("_adapter")
-        if adapter is None or name.startswith("__"):
-            raise AttributeError(name)
-        return getattr(adapter, name)
-
-
 async def _get_controller_and_adapter(
     controller_id: UUID,
     session: AsyncSession,
@@ -450,7 +434,7 @@ async def _get_controller_and_adapter(
     """Load a controller, check access, and create an adapter for it.
 
     ``at_write_turn``: a write route's UniFi session is taken when the write's turn
-    begins (``_UniFiSessionAtTurn``), not here. ``one_site``: the route shows or changes a
+    begins (``UniFiSessionAtTurn``), not here. ``one_site``: the route shows or changes a
     setting that each of an Omada controller's sites has for itself (``choose_site``)."""
     from app.adapters.registry import adapter_registry
     from app.services.adapter_base import GatewayServiceBase
@@ -531,7 +515,7 @@ async def _get_controller_and_adapter(
     if one_site and not unifi:
         await choose_site(session, adapter, controller)
     if unifi and at_write_turn:
-        adapter = _UniFiSessionAtTurn(controller)
+        adapter = UniFiSessionAtTurn(controller)
     elif unifi:
         from app.api.v1.endpoints.unifi_deps import shared_unifi_adapter
 
@@ -796,7 +780,7 @@ async def list_controllers(
     # Build response items with device counts attached
     items = []
     for controller, dev_count, online_count, unknown_count in rows:
-        resp = ControllerResponse.model_validate(controller, from_attributes=True)
+        resp = _shown_controller(ControllerResponse, controller, current_user)
         resp.device_count = dev_count
         resp.online_device_count = online_count
         resp.unknown_device_count = unknown_count
@@ -867,12 +851,11 @@ async def get_controller(
         or 0
     )
 
-    return ControllerWithStats(
-        **controller.__dict__,
-        device_count=dev_count,
-        online_device_count=online_count,
-        unknown_device_count=unknown_count,
-    )
+    shown = _shown_controller(ControllerWithStats, controller, current_user)
+    shown.device_count = dev_count
+    shown.online_device_count = online_count
+    shown.unknown_device_count = unknown_count
+    return shown
 
 
 async def _record_controller_change(
@@ -1067,6 +1050,21 @@ async def create_controller(
             encrypt_credential(controller_data.password) if controller_data.password else None
         )
 
+    # Whatever else came in ``config`` is stored as it was sent: a login under another name, or
+    # a token's secret without its id, would lie there unencrypted (E1426).
+    plain = sorted(
+        key
+        for key, value in controller_data.config.items()
+        if value and config.get(key) == value and key != "token_id" and key_is_sensitive(key)
+    )
+    if plain:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"config holds a login that FreeSDN would not use: {', '.join(plain)}. Send "
+                "username and password beside config, or for Proxmox token_id with token_secret."
+            ),
+        )
     controller.config = config
 
     session.add(controller)
@@ -1227,7 +1225,7 @@ async def create_controller(
         _t = asyncio.ensure_future(_initial_connection_test(controller.id))
         _t.add_done_callback(_on_done)
 
-    return controller
+    return _shown_controller(ControllerResponse, controller, current_user)
 
 
 # ===========================================
@@ -1529,7 +1527,7 @@ async def update_controller(
     except Exception:
         pass
 
-    return controller
+    return _shown_controller(ControllerResponse, controller, current_user)
 
 
 # ===========================================
@@ -1663,6 +1661,8 @@ def _build_error_hint(exc: Exception, mode: str | None = "local") -> str:
     certificate = tls_verify_failure(exc)
     if certificate:
         return f"{CONNECTION_FAILED}. {certificate}"
+    if limited := login_limit_words_in(exc):
+        return f"{CONNECTION_FAILED}. {limited}"
     if isinstance(exc, (AdapterAuthenticationError, OmadaAuthError)):
         if mode == "cloud":
             return (
@@ -1880,6 +1880,10 @@ async def sync_controller(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied to this controller",
             )
+
+    # "Sync started" was the answer, then the PBX was tried without a login and the entry
+    # showed "Discovery failed" (E1422).
+    _refuse_pbx_pair(controller)
 
     if not controller.is_active:
         # Its discovery refuses a disabled controller: "Sync started" was not true, and
@@ -2814,10 +2818,11 @@ async def get_hotspot_config(
             result = await adapter.get_hotspot_config()
         _name_site(response, controller, adapter)
         _raise_for_adapter_result(result, controller.type)
-        return getattr(result, "value", result) or {}
+        # As the 802.1X read: a portal's RADIUS or simple password went to every reader (E1431).
+        return redact_secrets(getattr(result, "value", result) or {})  # type: ignore[no-any-return]
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -2838,6 +2843,7 @@ async def update_hotspot_config(
     _, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True, one_site=True
     )
+    _refuse_masked_secret(config)
     _audit_config_write("hotspot.update", controller_id, current_user)
     try:
         result = await write_controller_config(
@@ -2875,10 +2881,11 @@ async def get_captive_portal_config(
             result = await adapter.get_captive_portal_config()
         _name_site(response, controller, adapter)
         _raise_for_adapter_result(result, controller.type)
-        return getattr(result, "value", result) or {}
+        # As the 802.1X read: a portal's RADIUS or simple password went to every reader (E1431).
+        return redact_secrets(getattr(result, "value", result) or {})  # type: ignore[no-any-return]
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -2899,6 +2906,7 @@ async def update_captive_portal_config(
     _, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True, one_site=True
     )
+    _refuse_masked_secret(config)
     _audit_config_write("captive_portal.update", controller_id, current_user)
     try:
         result = await write_controller_config(
@@ -2948,7 +2956,7 @@ async def get_vouchers(
         return _voucher_codes_hidden(rows)  # type: ignore[no-any-return]
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3085,7 +3093,7 @@ def _hidden(value: Any) -> Any:
 
 def _refuse_masked_secret(body: Any) -> None:
     """422 for a body that sends back the ``***`` a read showed for a secret: it would
-    become the RADIUS server's shared secret."""
+    become the secret itself (a RADIUS server's, a portal's password)."""
     if holds_redaction_mark(body):
         raise HTTPException(
             status_code=422,
@@ -3110,7 +3118,7 @@ def _require_dot1x(controller: Controller, adapter: Any) -> None:
     """
     from app.adapters.base import BaseAdapter
 
-    kind = adapter.adapter_class if isinstance(adapter, _UniFiSessionAtTurn) else type(adapter)
+    kind = adapter_kind(adapter)
     if getattr(kind, "get_dot1x_config", None) is BaseAdapter.get_dot1x_config:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -3385,7 +3393,7 @@ async def get_site_radio_settings(
         return getattr(result, "value", result) or {}
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3430,7 +3438,7 @@ async def update_site_radio_settings(
         return _write_answer(result)
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3455,7 +3463,7 @@ async def get_channel_utilization(
         return getattr(result, "value", result) or []
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3480,7 +3488,7 @@ async def get_rogue_aps(
         return getattr(result, "value", result) or []
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3666,7 +3674,7 @@ async def get_firmware_list(
         return getattr(result, "value", result) or []
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3691,7 +3699,7 @@ async def get_firmware_overview(
         return getattr(result, "value", result) or {}
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3716,7 +3724,7 @@ async def get_firmware_upgrade_log(
         return getattr(result, "value", result) or []
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3746,7 +3754,7 @@ async def get_controller_health(
         return getattr(result, "value", result) or {}
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3772,7 +3780,7 @@ async def get_controller_logs(
         return getattr(result, "value", result) or []
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",
@@ -3829,7 +3837,7 @@ async def get_controller_topology(
         return {key: value for key, value in topology.items() if key != "not_read"}
     except HTTPException:
         raise
-    except (AttributeError, NotImplementedError):
+    except (AttributeError, NotImplementedError, CapabilityNotSupportedError):
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"Operation not supported by {controller.type} controller",

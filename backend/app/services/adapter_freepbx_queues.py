@@ -83,8 +83,8 @@ class FreePBXQueuesService(FreePBXServiceBase):
     async def list_queues(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         """List call queues from the PBX."""
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        result = await client.list_queues()
+        async with self._pbx_client(ctrl) as client:
+            result = await client.list_queues()
         if isinstance(result, AdapterResult):
             if not result.success:
                 raise HTTPException(502, detail=reply_text(result.error) or "list_queues failed")
@@ -108,8 +108,8 @@ class FreePBXQueuesService(FreePBXServiceBase):
         validate_id(queue_ext, label="queue_ext")
 
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        data = self._one(await client.get_queue(queue_ext), f"queue {queue_ext!r}")
+        async with self._pbx_client(ctrl) as client:
+            data = self._one(await client.get_queue(queue_ext), f"queue {queue_ext!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes ────────────────────────────────────────────────────
@@ -169,31 +169,31 @@ class FreePBXQueuesService(FreePBXServiceBase):
                 raise HTTPException(400, detail=f"no applier for feature={c.feature!r}")
 
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
-            client = await self._get_client(ctrl)
-            method = getattr(client, method_name, None)
-            if method is None:
-                raise HTTPException(
-                    501,
-                    detail=(
-                        f"FreePBX adapter does not yet implement "
-                        f"{method_name!r}; staged intent preserved"
-                    ),
-                )
+            async with self._pbx_client(ctrl) as client:
+                method = getattr(client, method_name, None)
+                if method is None:
+                    raise HTTPException(
+                        501,
+                        detail=(
+                            f"FreePBX adapter does not yet implement "
+                            f"{method_name!r}; staged intent preserved"
+                        ),
+                    )
 
-            payload = c.payload or {}
-            target_id = c.target_id
+                payload = c.payload or {}
+                target_id = c.target_id
 
-            # force=True: runs only inside apply_change, post env-lock gate.
-            if c.feature == "pbx.queue.create":
-                result = await method(payload, force=True)
-            elif c.feature == "pbx.queue.update":
-                if not target_id:
-                    raise HTTPException(400, detail="queue update requires target_id")
-                result = await method(target_id, payload, force=True)
-            else:  # delete
-                if not target_id:
-                    raise HTTPException(400, detail="queue delete requires target_id")
-                result = await method(target_id, force=True)
+                # force=True: runs only inside apply_change, post env-lock gate.
+                if c.feature == "pbx.queue.create":
+                    result = await method(payload, force=True)
+                elif c.feature == "pbx.queue.update":
+                    if not target_id:
+                        raise HTTPException(400, detail="queue update requires target_id")
+                    result = await method(target_id, payload, force=True)
+                else:  # delete
+                    if not target_id:
+                        raise HTTPException(400, detail="queue delete requires target_id")
+                    result = await method(target_id, force=True)
 
             if isinstance(result, AdapterResult):
                 if not result.success:

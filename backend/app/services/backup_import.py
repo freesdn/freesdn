@@ -43,6 +43,8 @@ _SYSTEM_FIELDS = {
     "deleted_at",
     # Counted by the controller's own saves (US-2): an import never sets it.
     "reach_revision",
+    # Only the audited VoIP endpoint turns it on (``backup._NOT_EXPORTED``).
+    "voip_zero_touch_provisioning",
 }
 _USER_PROFILE_FIELDS = {"full_name", "language", "preferences"}
 _USER_CREATE_FIELDS = _USER_PROFILE_FIELDS | {"email", "username"}

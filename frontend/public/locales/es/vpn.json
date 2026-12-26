@@ -22,6 +22,14 @@
         "label": "Esperando autorización",
         "description": "Abre la URL de autorización en tu navegador para completar el inicio de sesión."
       },
+      "needs_approval": {
+        "label": "Esperando aprobación",
+        "description": "Este nodo tiene la sesión iniciada y espera a un administrador de la tailnet."
+      },
+      "starting": {
+        "label": "Iniciando",
+        "description": "Tailscale aún no ha terminado de iniciarse."
+      },
       "connected": {
         "label": "Conectado",
         "description": "Tailscale está conectado y listo para la red de malla."
@@ -149,6 +157,16 @@
       "title": "Tailscale está desconectado",
       "description": "Este nodo se desconectó de la tailnet. Vuelve a conectarlo para recuperarlo con su nombre, rutas y ajustes guardados. No hace falta iniciar sesión de nuevo.",
       "reconnecting": "Reconectando…"
+    },
+    "waiting": {
+      "needs_approval": {
+        "title": "Esperando aprobación",
+        "description": "Este nodo tiene la sesión iniciada, pero la tailnet solo admite dispositivos nuevos tras una aprobación. Un administrador de la tailnet debe aprobarlo en la página Machines de la consola de administración de Tailscale. Esta página lo comprueba de nuevo por sí sola."
+      },
+      "starting": {
+        "title": "Tailscale se está iniciando",
+        "description": "Suele tardar unos segundos. Esta página lo comprueba de nuevo por sí sola."
+      }
     },
     "unexpectedState": {
       "title": "Estado inesperado",
@@ -505,6 +523,7 @@
       "certificates": "Certificados"
     },
     "overlayDiscovery": {
+      "disconnected": "Sin conexión: {{names}}. En esta lista faltan los dispositivos que solo están ahí.",
       "unread": "Sin respuesta de {{names}}. En esta lista faltan los dispositivos que solo están ahí.",
       "heading": "Descubiertos en tu malla",
       "subtitle": "Dispositivos encontrados en tu superposición conectada (Tailscale / NetBird). Adopta uno para gestionarlo o ignóralo.",
@@ -530,6 +549,7 @@
       "getNetbird": "Obtener NetBird"
     },
     "sitesTab": {
+      "viewOnlySite": "Solo puedes ver este sitio.",
       "heading": "Configuración de VPN del sitio",
       "subtitle": "Configura el acceso VPN para cada sitio a fin de habilitar el descubrimiento y la gestión de dispositivos remotos.",
       "noAddress": "Sin dirección configurada",
@@ -592,6 +612,7 @@
       "teardownConfirm": "¿Desmantelar el túnel entre {{siteA}} y {{siteB}}?",
       "siteA": "Sitio A",
       "siteB": "Sitio B",
+      "needsBothSites": "Para cambiar este túnel necesitas acceso de escritura en ambos sitios.",
       "teardownAria": "Desmantelar túnel",
       "provisioned": "Aprovisionado el {{date}}",
       "lastCheck": "Última comprobación {{date}}",

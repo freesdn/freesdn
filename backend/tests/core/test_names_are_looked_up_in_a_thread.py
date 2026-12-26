@@ -70,7 +70,7 @@ async def _router_fetch() -> None:
         organization_id=uuid4(),
         feature="mikrotik.system.tool_fetch",
         operation="create",
-        payload={"url": "https://files.lan.test/a.rsc"},
+        payload={"url": "https://files.lan.test/a.dat"},
         target_id=None,
     )
     await service.build_applier(change)(change)

@@ -42,10 +42,19 @@ _LIMIT = 500 * 1024 * 1024
 _CHUNK = 1024 * 1024
 _MARKER_LIMIT = 4096
 _LEASE_SECONDS = 120.0
+#: The slowest line a release is still sent or taken over, in bytes a second (256 kbit/s).
+_SLOWEST_LINE = 32 * 1024
 _SLOTS = threading.BoundedSemaphore(8)
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _NEW_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def transfer_seconds(size: int) -> float:
+    """How long a file of ``size`` bytes may take on its way. It was two minutes for each: an
+    agent on a slow line began again from nothing at every check, and was never updated
+    (E1372)."""
+    return _LEASE_SECONDS + min(max(0, size), _LIMIT) / _SLOWEST_LINE
 
 
 class ArtifactUnavailable(RuntimeError):
@@ -215,6 +224,7 @@ class ArtifactLease:
         *,
         mode: Literal["shared", "exclusive"],
         create: bool = False,
+        seconds: float = _LEASE_SECONDS,
     ) -> ArtifactLease:
         encoded = intent.encoded()
         if (
@@ -242,7 +252,7 @@ class ArtifactLease:
         self._intent = intent
         self._encoded_intent = encoded
         self._exclusive = mode == "exclusive"
-        self._deadline = time.monotonic() + _LEASE_SECONDS
+        self._deadline = time.monotonic() + seconds
         self._written = 0
         self._digest = hashlib.sha256()
         self._write_state = None
@@ -492,14 +502,17 @@ class ArtifactLease:
             if self._reader < 0:
                 self._reader = os.open("payload", _READ_FLAGS, dir_fd=self._object)
             before = self._file_check(self._reader, "payload")
-            if before != tuple(state) or before[6] != self._intent.size:
-                raise ArtifactUnavailable("Prepared artifact identity changed")
+            # The bytes are what counts, and all of them are read below. A volume that was
+            # moved or brought back from a backup holds them under other file numbers and
+            # times, and every release on it was refused for that (E1379).
+            if before[6] != self._intent.size or state[6] != self._intent.size:
+                raise ArtifactUnavailable("Prepared artifact has another size")
             allocation = _encode(
                 {
                     "format": 1,
                     "intent_sha256": hashlib.sha256(self._encoded_intent).hexdigest(),
-                    "device": before[0],
-                    "inode": before[1],
+                    "device": state[0],
+                    "inode": state[1],
                 }
             )
             if not hmac.compare_digest(self._read_marker("allocation.json"), allocation):

@@ -37,8 +37,12 @@ from app.modules.gateway.models import (
     ImportStatus,
 )
 from app.modules.gateway.services.drift_service import (
+    _BUSY,
     _answers_dhcp,
+    _contact,
+    _may_contact,
     _scope_names,
+    _why_not_contacted,
     _why_unread,
 )
 from app.modules.gateway.services.sync_service import _as_int, _first, _rows
@@ -246,10 +250,14 @@ class ImportService:
         session_id: UUID,
         *,
         org_id: UUID | None = None,
+        lock: bool = False,
     ) -> ImportSession:
         q = select(ImportSession).where(ImportSession.id == session_id)
         if org_id is not None:
             q = q.where(ImportSession.organization_id == org_id)
+        if lock:
+            # As it is stored now, held until this transaction ends.
+            q = q.with_for_update().execution_options(populate_existing=True)
         result = await self.db.execute(q)
         sess = result.scalar_one_or_none()
         if sess is None:
@@ -263,6 +271,18 @@ class ImportService:
         org_id: UUID | None = None,
     ) -> ImportSession:
         return await self._get_session(session_id, org_id=org_id)
+
+    async def _at_step(
+        self, session_id: UUID, step: int, *, org_id: UUID | None = None
+    ) -> ImportSession:
+        """The session, locked, if it is on ``step`` and still open. Only the step was
+        looked at: a cancelled import could be applied all the same (E1493)."""
+        session = await self._get_session(session_id, org_id=org_id, lock=True)
+        if session.status != ImportStatus.IN_PROGRESS:
+            raise ImportWizardError(f"This import is {session.status}: start a new one")
+        if session.current_step != step:
+            raise ImportWizardError(f"Expected step {step}, got step {session.current_step}")
+        return session
 
     # ── Step 1: Discover ─────────────────────────────────────────────────
 
@@ -336,10 +356,7 @@ class ImportService:
         site's role map, so a site without one (the lab's sites, 2026-12-10) had nothing
         distributed while the session still ended "completed, verified".
         """
-        session = await self._get_session(session_id, org_id=org_id)
-        if session.current_step != 2:
-            raise ImportWizardError(f"Expected step 2, got step {session.current_step}")
-
+        session = await self._at_step(session_id, 2, org_id=org_id)
         found = {str(k) for k in (session.discovered_devices or {})}
         for a in assignments:
             if str(a.get("gateway_id")) not in found:
@@ -358,6 +375,8 @@ class ImportService:
 
         # Step 3 — scan devices
         scan = await self._scan_devices(session)
+        # The scan takes its time: the import may have been cancelled meanwhile.
+        session = await self._at_step(session_id, 2, org_id=org_id)
         session.scan_results = scan["results"]
         session.conflicts = scan["conflicts"]
         session.current_step = 4
@@ -447,6 +466,9 @@ class ImportService:
                 )
             )
             gw_map = {str(gw.id): gw for gw in gw_result.scalars().all()}
+        # The roles are stored: their rows were locked, and the transaction open, for as
+        # long as the slowest device took to answer (E1490).
+        await self.db.commit()
 
         # What each limb's own DHCP servers answer on, by every name of the interface.
         limb_dhcp: dict[str, set[str]] = {}
@@ -475,11 +497,16 @@ class ImportService:
             gw = gw_map.get(str(gw_id))
             if gw is None:
                 continue
+            if not _may_contact(gw):
+                scan_error(gw_id, _why_not_contacted(gw))
+                continue
 
             adapter = build_adapter(gw)
             try:
-                async with adapter:
-                    if role == "brain":
+                async with _contact(gw, adapter, "import wizard scan", by_user=True) as adapter:
+                    if adapter is None:
+                        scan_error(gw_id, _BUSY)
+                    elif role == "brain":
                         iface_res = await adapter.get_interfaces()
                         interfaces = (
                             _rows(iface_res.data, "interfaces") if iface_res.success else []
@@ -599,21 +626,32 @@ class ImportService:
         org_id: UUID | None = None,
     ) -> ImportSession:
         """Apply reconciliation decisions (Step 5)."""
-        session = await self._get_session(session_id, org_id=org_id)
-        if session.current_step != 4:
-            raise ImportWizardError(f"Expected step 4, got step {session.current_step}")
-
+        session = await self._at_step(session_id, 4, org_id=org_id)
         session.reconciliation_decisions = decisions
+        # Stored before anything is sent: a second click finds the import on its way, and
+        # a cancel is not held up until the last device answered (E1493).
+        session.current_step = 5
+        await self.db.commit()
 
-        # Step 5 — apply via Distribution Engine
-        distributions, issues, imported = await self._apply_decisions(session, decisions)
+        try:
+            # Step 5: apply via Distribution Engine
+            distributions, issues, imported = await self._apply_decisions(session, decisions)
+            # Step 6: verify
+            verification = await self._verify(session, imported, issues)
+        except Exception:
+            # Back to the step it can be sent again from.
+            await self.db.rollback()
+            session = await self._get_session(session_id, org_id=org_id, lock=True)
+            session.current_step = 4
+            await self.db.commit()
+            raise
+
+        session = await self._get_session(session_id, org_id=org_id, lock=True)
         session.distribution_ids = [str(d) for d in distributions]
-
-        # Step 6 — verify
-        verification = await self._verify(session, imported, issues)
         session.verification_report = verification
-        session.current_step = 6
-        session.status = ImportStatus.COMPLETED
+        if session.status == ImportStatus.IN_PROGRESS:
+            session.current_step = 6
+            session.status = ImportStatus.COMPLETED
         await self.db.flush()
         await self.db.refresh(session)
         return session
@@ -640,9 +678,8 @@ class ImportService:
         issues: list[dict[str, Any]] = []
         imported: list[int] = []
         dist_svc = DistributionService(self.db)
-        role_map = await RoleMapService(self.db).get_role_map(
-            session.site_id, org_id=session.organization_id
-        )
+        session_id, org_id, site_id = session.id, session.organization_id, session.site_id
+        role_map = await RoleMapService(self.db).get_role_map(site_id, org_id=org_id)
         brain_vlans = {v.get("tag"): v for v in (session.scan_results or {}).get("brain_vlans", [])}
 
         def issue(tag: int, kind: str, text: str) -> None:
@@ -662,14 +699,20 @@ class ImportService:
                 continue
             if action not in IMPORT_DECISIONS:
                 continue
+            status = await self.db.scalar(
+                select(ImportSession.status).where(ImportSession.id == session_id)
+            )
+            if status != ImportStatus.IN_PROGRESS:
+                issue(tag, "not_applied", "Not applied: the import was cancelled before that.")
+                continue
             match = brain_vlans.get(tag)
             if match is None:
                 issue(tag, "not_found", "The scan did not find this VLAN on the brain.")
                 continue
             managed = await self.db.scalar(
                 select(CanonicalVLAN.id).where(
-                    CanonicalVLAN.organization_id == session.organization_id,
-                    CanonicalVLAN.site_id == session.site_id,
+                    CanonicalVLAN.organization_id == org_id,
+                    CanonicalVLAN.site_id == site_id,
                     CanonicalVLAN.vlan_id == tag,
                     CanonicalVLAN.deleted_at.is_(None),
                 )
@@ -683,8 +726,8 @@ class ImportService:
                 continue
 
             vlan = CanonicalVLAN(
-                organization_id=session.organization_id,
-                site_id=session.site_id,
+                organization_id=org_id,
+                site_id=site_id,
                 vlan_id=tag,
                 name=(match.get("description") or f"VLAN {tag}")[:64],
                 subnet=match.get("subnet") or "",
@@ -693,7 +736,9 @@ class ImportService:
                 management_state="adopted",
             )
             self.db.add(vlan)
-            await self.db.flush()
+            # Kept whatever comes of its distribution: one that finds the site busy with
+            # another rolls back, and took every VLAN made so far with it (E1490).
+            await self.db.commit()
             imported.append(tag)
 
             if role_map is None:
@@ -703,8 +748,13 @@ class ImportService:
                 record = await dist_svc.distribute_vlan(
                     vlan, role_map, triggered_by=session.initiated_by
                 )
+                await self.db.commit()
             except DistributionError as exc:
                 issue(tag, "not_distributed", f"Not distributed: {exc}")
+                # What was read before that rollback has to be read again.
+                await self.db.commit()
+                await self.db.refresh(session)
+                role_map = await RoleMapService(self.db).get_role_map(site_id, org_id=org_id)
                 continue
             distribution_ids.append(record.id)
             if str(record.status) != "completed":
@@ -717,7 +767,7 @@ class ImportService:
         logger.info(
             "Applied %d distributions for import session %s",
             len(distribution_ids),
-            session.id,
+            session_id,
         )
         return distribution_ids, issues, imported
 
@@ -744,11 +794,18 @@ class ImportService:
             )
             gw = gw_result.scalar_one_or_none()
         live: set[int] | None = None
-        if gw is not None:
+        why = ""
+        await self.db.commit()  # nothing is held while the brain is read (E1490)
+        if gw is not None and not _may_contact(gw):
+            why = f": {_why_not_contacted(gw)}"
+        elif gw is not None:
+            adapter = build_adapter(gw)
             try:
-                async with build_adapter(gw) as adapter:
-                    vlan_res = await adapter.get_vlan_devices()
-                    if vlan_res.success:
+                async with _contact(gw, adapter, "import wizard check", by_user=True) as adapter:
+                    vlan_res = await adapter.get_vlan_devices() if adapter else None
+                    if vlan_res is None:
+                        why = f": {_BUSY}"
+                    elif vlan_res.success:
                         live = {v["tag"] for v in _wizard_vlans(vlan_res.data, [])}
             except Exception as exc:
                 logger.warning("Verification scan failed: %s", exc)
@@ -757,7 +814,7 @@ class ImportService:
                 {
                     "vlan_tag": None,
                     "type": "verify_failed",
-                    "issue": "The brain's VLANs could not be read back.",
+                    "issue": f"The brain's VLANs could not be read back{why or '.'}",
                 }
             )
         for tag in imported:
@@ -789,7 +846,11 @@ class ImportService:
         *,
         org_id: UUID | None = None,
     ) -> ImportSession:
-        session = await self._get_session(session_id, org_id=org_id)
+        """Stop an import: what it has not done yet is not done. One that is over stays as
+        it ended (E1493: it was called cancelled, with its VLANs distributed)."""
+        session = await self._get_session(session_id, org_id=org_id, lock=True)
+        if session.status not in (ImportStatus.IN_PROGRESS, ImportStatus.CANCELLED):
+            raise ImportWizardError(f"This import is {session.status}: there is nothing to cancel")
         session.status = ImportStatus.CANCELLED
         await self.db.flush()
         await self.db.refresh(session)

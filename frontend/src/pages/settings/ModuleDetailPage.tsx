@@ -36,7 +36,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { PageHeader, PageTabs } from '@/components/layout';
 import {
   Tooltip,
@@ -54,6 +54,7 @@ import {
 } from '@/components/ui/dialog';
 import { Breadcrumb } from '@/components/ui/breadcrumb';
 import { cn, safeExternalUrl } from '@/lib/utils';
+import { statusText } from '@/lib/statusText';
 import { useModuleStore } from '@/stores/moduleStore';
 import { useAuthStore } from '@/stores/authStore';
 import { LockedNote } from './LockedNote';
@@ -200,6 +201,8 @@ export default function ModuleDetailPage() {
   );
 
   const isEnabled = enabledModules.includes(moduleId || '');
+  // Until the server said which modules are on, a missing entry does not mean "disabled".
+  const stateKnown = !orgId || !!fetchedOrgModules || storeOrgModules.length > 0;
 
   // Dependent modules (modules that require this one)
   const dependents = useMemo(() => {
@@ -281,11 +284,15 @@ export default function ModuleDetailPage() {
           {t('ModuleDetailPage.backToModules')}
         </Link></Button>
         <Card>
-          <EmptyState
-            icon={Puzzle}
-            title={t('ModuleDetailPage.notFound.title')}
-            description={t('ModuleDetailPage.notFound.description', { moduleId })}
-          />
+          {modulesError ? (
+            <ErrorState onRetry={handleRefresh} />
+          ) : (
+            <EmptyState
+              icon={Puzzle}
+              title={t('ModuleDetailPage.notFound.title')}
+              description={t('ModuleDetailPage.notFound.description', { moduleId })}
+            />
+          )}
         </Card>
       </div>
     );
@@ -294,6 +301,9 @@ export default function ModuleDetailPage() {
   const catClasses = getCategoryClasses(module.category);
   const ModuleIcon = resolveIcon(module.icon);
   const comingSoon = !!module.coming_soon;
+  const stateText = !stateKnown
+    ? statusText(t, 'unknown')
+    : isEnabled ? t('ModuleDetailPage.status.enabled') : t('ModuleDetailPage.status.disabled');
 
   // ──────────────────────────────────────────────────────────
   // Render
@@ -326,10 +336,10 @@ export default function ModuleDetailPage() {
             )}>
               {isEnabled ? (
                 <CheckCircle2 className="h-3.5 w-3.5" />
-              ) : (
+              ) : stateKnown ? (
                 <XCircle className="h-3.5 w-3.5" />
-              )}
-              {isEnabled ? t('ModuleDetailPage.status.enabled') : t('ModuleDetailPage.status.disabled')}
+              ) : null}
+              {stateText}
             </div>
 
             <TooltipProvider>
@@ -361,7 +371,7 @@ export default function ModuleDetailPage() {
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
-            ) : (
+            ) : stateKnown ? (
               <Button
                 variant={isEnabled ? 'destructive' : 'default'}
                 size="sm"
@@ -376,7 +386,7 @@ export default function ModuleDetailPage() {
                 )}
                 {isEnabled ? t('ModuleDetailPage.actions.disable') : t('ModuleDetailPage.actions.enable')}
               </Button>
-            )}
+            ) : null}
           </>
         }
       />
@@ -449,7 +459,7 @@ export default function ModuleDetailPage() {
         </div>
       )}
 
-      {missingDeps.length > 0 && !isEnabled && (
+      {stateKnown && missingDeps.length > 0 && !isEnabled && (
         <div className="flex items-start gap-2 p-3 rounded-lg border border-warning/30 bg-warning/5 text-sm">
           <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
           <div>
@@ -546,7 +556,7 @@ export default function ModuleDetailPage() {
                   label={t('ModuleDetailPage.fields.state')}
                   value={
                     <Badge variant={isEnabled ? 'default' : 'secondary'} className="text-xs">
-                      {isEnabled ? t('ModuleDetailPage.status.enabled') : t('ModuleDetailPage.status.disabled')}
+                      {stateText}
                     </Badge>
                   }
                 />

@@ -149,14 +149,20 @@ async def test_a_rule_whose_auto_resolve_fails_leaves_the_others_resolved(
         for _ in range(3)
     ]
     resolved = [uuid4(), uuid4()]
+
+    def _ended(alert_id: Any) -> Any:  # as the resolving statement returns it
+        return SimpleNamespace(
+            id=alert_id, fingerprint="one", fired_at=datetime.now(UTC), suppressed=False
+        )
+
     db = _Db(
         [
             _Rows(rules),
             _Rows([rules[0]]),
-            _Rows([resolved[0]]),
+            _Rows([_ended(resolved[0])]),
             _Rows([rules[1]]),
             _Rows([rules[2]]),
-            _Rows([resolved[1]]),
+            _Rows([_ended(resolved[1])]),
         ]
     )
 

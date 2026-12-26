@@ -10,9 +10,21 @@ a brain's VLAN interface ``vlan<tag>`` while on RouterOS it carries the VLAN's o
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 _ENGINE_PREFIX = "FreeSdn_"
+
+#: An interface that was removed, as RouterOS names it in the rows that were on it.
+_GONE = re.compile(r"\*[0-9A-Fa-f]+")
+
+
+def interface_is_gone(interface: Any) -> bool:
+    """Whether a DHCP server or an address names an interface that was removed. RouterOS
+    keeps such a row and shows the old interface's id (``*A``) where its name was (lab CHR,
+    2026-12-26). The row does nothing, and an interface made again with the old name does
+    not get it back."""
+    return bool(_GONE.fullmatch(str(interface or "")))
 
 
 def _true(value: Any) -> bool:
@@ -34,7 +46,8 @@ def scopes(
     vlan_interfaces: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """``/ip/dhcp-server`` rows with their pool's range and the names their interface
-    goes by. ``enabled`` is false for a disabled server only. ``invalid`` is RouterOS's
+    goes by. ``enabled`` is false for a disabled server, and for one whose interface was
+    removed: it serves nobody, and it hid a scope that is missing. ``invalid`` is RouterOS's
     own flag, which it also sets on a server it cannot run right now: the lab CHR marked
     the engine's new server invalid on a VLAN of an empty bridge (2026-12-10). Treating
     that as off would call a scope that is there missing."""
@@ -62,7 +75,7 @@ def scopes(
                 "name": name,
                 "interface": interface,
                 "names": sorted(names),
-                "enabled": not _true(server.get("disabled")),
+                "enabled": not (_true(server.get("disabled")) or interface_is_gone(interface)),
                 "invalid": _true(server.get("invalid")),
                 "pool": pool_name or None,
                 "range_start": start,

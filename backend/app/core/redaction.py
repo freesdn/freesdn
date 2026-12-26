@@ -58,6 +58,13 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "encryption_key",
         "passphrase",
         "passwd",
+        # Written as one word, or as a hash: names the Omada settings read hid by a list of
+        # its own (E1364).
+        "password_hash",
+        "passwordhash",
+        "accesstoken",
+        "refreshtoken",
+        "sshkey",
         "pin",
         # Cryptographic material — VPN / certificates / SSH.
         "private_key",
@@ -82,6 +89,9 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "auth_key",  # RouterOS OSPF/BGP authentication-key
         "key_passphrase",  # RouterOS certificate sign
         "private_key_passphrase",  # RouterOS cert import passphrase
+        # Omada's TLS certificate upload: the PEM of the private key (E1364).
+        "key_pem",
+        "keypem",
         # Certificate / chain material — redacted because
         # certificate bodies frequently include the issuer's full
         # PEM (and OPNsense / pfSense ship them inline on read);
@@ -110,6 +120,10 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "community",  # RouterOS /snmp/community 'name' field is
         # the actual community string — redact via this alias rather
         # than walking 'name' globally
+        # Omada 6.3's SNMP settings (``communityString``): the settings read hid it, the
+        # list of changes showed it (E1364).
+        "community_string",
+        "communitystring",
         "trap_community",  # RouterOS /snmp 'trap-community': the community the
         # router's traps carry. The community list masked it and the SNMP
         # settings read showed it in clear (lab, 2026-12-10).
@@ -209,6 +223,9 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "presharedkey",
         # FreePBX trunk secret (HTML-scraped ``sipSecret`` -> ``sip_secret``).
         "sip_secret",
+        # The registration of a chan_sip or IAX2 trunk, "user:secret@host": the login at
+        # the provider, under a name that does not say so (E1506).
+        "register",
         "client_key",  # TLS client key
         "owner_password",  # generic owner credential pattern
         # Proxmox backup pre/post scripts leak operator filesystem
@@ -257,6 +274,9 @@ _SENSITIVE_SUFFIXES: tuple[str, ...] = (
     # ``radiusPwd`` and ``accountingServerPwd`` (radius_pwd, accounting_server_pwd).
     "pwd",
     "secret",
+    # RouterOS names what a CAPsMAN configuration sets inline by its menu:
+    # ``security.passphrase`` (E1370).
+    "passphrase",
     # A token that lets somebody in. Not every ``_token``: ONVIF's profile, source and
     # recording tokens only name something.
     "auth_token",
@@ -281,7 +301,7 @@ def _norm_key(key: str) -> str:
     """Normalise a JSON key for sensitive-key matching.
 
     Splits camelCase/PascalCase boundaries, then lower-cases and converts
-    hyphens to underscores — so RouterOS ``private-key``, Proxmox
+    hyphens and dots to underscores, so RouterOS ``private-key``, Proxmox
     ``private_key``, and Omada ``privateKey`` all collapse to the same
     strip-list entry. Without the camelCase split, camelCase
     vendor secret keys like ``preSharedKey`` / ``securityKey`` / ``apiSecret``
@@ -290,7 +310,7 @@ def _norm_key(key: str) -> str:
     NOTE: ``publicKey`` -> ``public_key`` which is intentionally absent from
     the strip-list, so the WireGuard public-key carve-out is preserved.
     """
-    return _CAMEL_BOUNDARY_RE.sub("_", key).lower().replace("-", "_")
+    return _CAMEL_BOUNDARY_RE.sub("_", key).lower().replace("-", "_").replace(".", "_")
 
 
 # Maximum depth the recursive walk will descend. Bounded so a
@@ -330,6 +350,18 @@ def key_is_sensitive(key: str) -> bool:
     return _key_is_sensitive(key)
 
 
+def hidden_beside(payload: dict[Any, Any]) -> frozenset[str]:
+    """The keys whose values are hidden for what stands beside them, not for their name:
+    the input of a command and the content of a file that a staged change writes into a
+    guest. A password for ``chpasswd`` or a key file is what they are used for (E1393)."""
+    names = set()
+    if "command" in payload:
+        names.add("input_data")
+    if "file" in payload:
+        names.add("content")
+    return frozenset(names)
+
+
 def redact_secrets(payload: Any, *, depth: int = 0) -> Any:
     """Return ``payload`` with sensitive keys masked as ``"***"``.
 
@@ -357,10 +389,13 @@ def redact_secrets(payload: Any, *, depth: int = 0) -> Any:
         # carry no nested secret and are safe to pass through.
         return _REDACTED if isinstance(payload, (dict, list, tuple)) else payload
     if isinstance(payload, dict):
+        beside = hidden_beside(payload)
         return {
             k: (
                 _REDACTED
-                if isinstance(k, str) and not isinstance(v, bool) and _key_is_sensitive(k)
+                if isinstance(k, str)
+                and not isinstance(v, bool)
+                and (_key_is_sensitive(k) or (k in beside and v not in (None, "")))
                 else redact_secrets(v, depth=depth + 1)
             )
             for k, v in payload.items()

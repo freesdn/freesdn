@@ -1,5 +1,6 @@
 {
   "AlertRulesPage": {
+    "limitedNote": "A new rule covers the whole organization, so an account limited to some sites cannot create one. You can change the rules of your own sites.",
     "header": {
       "title": "Alert Rules Engine",
       "description": "Configure alert rules, manage firing alerts, and set up notification channels"
@@ -64,9 +65,9 @@
       "deleteRule": "Delete rule \"{{name}}\"?",
       "deleteRules_one": "Delete {{count}} rule?",
       "deleteRules_other": "Delete {{count}} rules?",
-      "deleteRuleDescription": "It stops raising new alerts. Alerts it already raised stay in the Alerts list.",
+      "deleteRuleDescription": "It stops raising new alerts. Its open alerts are resolved; they stay in the Alerts list.",
       "deleteRuleAction": "Delete rule",
-      "deleteRulesDescription": "They stop raising new alerts. Alerts they already raised stay in the Alerts list.",
+      "deleteRulesDescription": "They stop raising new alerts. Their open alerts are resolved; they stay in the Alerts list.",
       "deleteRulesAction": "Delete rules"
     },
     "emptyRules": {
@@ -217,12 +218,16 @@
       "details": "Details"
     },
     "paused": {
-      "bannerConditions": "Paused: {{reason}}. Its alerts stay open. Change what it counts and save it to run it again.",
+      "bannerConditions": "Paused: {{reason}}. Saving it unchanged does not run it again.",
       "badge": "Paused",
       "reasons": {
         "author_cannot_edit": "its author can no longer edit alert rules",
         "author_lacks_all_sites": "its author can no longer edit rules for every site",
-        "author_lacks_site": "its author can no longer edit rules for site {{site}}"
+        "author_lacks_site": "its author can no longer edit rules for site {{site}}",
+        "conditions_unreadable": "its conditions cannot be read, so it raises no alert. A threshold or anomaly rule needs a metric: enter one and save the rule",
+        "comparison_unreadable": "its comparison cannot be read, so it raises no alert. Choose >, >=, <, <=, == or != and a number, and save the rule",
+        "targets_gone": "every site, device or group it names is deleted, so it raises no alert. Choose another one and save the rule, or delete it",
+        "event_never_recorded": "it counts an event that FreeSDN never records, so it raises no alert. Choose another event and save the rule, or delete it"
       },
       "banner": "Paused: {{reason}}. Its alerts stay open until it runs again. Save it to run it again."
     }
@@ -471,7 +476,10 @@
     "systemStatus": "System {{status}}",
     "uptime": "Uptime: {{hours}}h {{minutes}}m",
     "latencyLabel": "Latency:",
-    "latencyValue": "{{ms}}ms"
+    "latencyValue": "{{ms}}ms",
+    "components": {
+      "database": "Database"
+    }
   },
   "ModuleHealthGrid": {
     "title": "Module health",
@@ -622,6 +630,7 @@
     "unmeasuredLink": "See lifecycle states"
   },
   "IncidentsPage": {
+    "limitedNote": "Correlation rules cover the whole organization, so an account limited to some sites cannot create, change or run them. You can change the incidents of your own sites.",
     "header": {
       "title": "Event Correlation & Incidents",
       "description": "Correlated events grouped into actionable incidents"
@@ -859,6 +868,15 @@
       "failed_other": "{{count}} failed",
       "skipped_one": "{{count}} skipped: not possible from its current state",
       "skipped_other": "{{count}} skipped: not possible from their current state"
+    },
+    "triggers": {
+      "user_action": "User action",
+      "auto_discovery": "Automatic discovery",
+      "auto_reconcile": "Automatic reconciliation",
+      "health_check": "Health check",
+      "firmware_update": "Firmware update",
+      "system": "System",
+      "agent": "Agent"
     }
   },
   "NotificationProvidersPage": {
@@ -1714,6 +1732,12 @@
       "iot": "IoT",
       "sensor": "Sensor",
       "other": "Other"
+    },
+    "layers": {
+      "core": "Core",
+      "distribution": "Distribution",
+      "access": "Access",
+      "edge": "Edge"
     }
   },
   "SLAReportsPanel": {

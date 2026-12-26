@@ -173,7 +173,8 @@
       "nfs": "NFS",
       "googleDrive": "Google Drive",
       "dropbox": "Dropbox",
-      "webdav": "WebDAV"
+      "webdav": "WebDAV",
+      "truenas": "TrueNAS"
     },
     "deleteDialog": {
       "title": "删除备份",
@@ -674,6 +675,7 @@
       "noControllers": "FreeSDN 尚未管理此类控制器。请先在“控制器”中添加。"
     },
     "dynamicField": {
+      "kept": "在此处更改之前，保留已保存的设置。",
       "leaveEmptyPlaceholder": "留空以保留现有值",
       "enabled": "已启用",
       "disabled": "已禁用"

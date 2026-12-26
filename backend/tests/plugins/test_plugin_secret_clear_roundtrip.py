@@ -26,7 +26,7 @@ from app.plugins.sdk import PluginSettingsSDK
 @pytest.mark.parametrize("credential", ["jwt", "api_key"])
 @pytest.mark.parametrize("declaration", ["secret", "password"])
 @pytest.mark.parametrize("storage", ["encrypted", "legacy_and_encrypted", "legacy_only"])
-@pytest.mark.parametrize("action", ["clear", "mask", "omit", "replace"])
+@pytest.mark.parametrize("action", ["clear", "mask", "omit", "replace", "number"])
 async def test_plugin_secret_roundtrip_preserves_operator_intent(
     record_property, credential, declaration, storage, action,
 ):
@@ -130,12 +130,20 @@ async def test_plugin_secret_roundtrip_preserves_operator_intent(
         before = await snapshot()
         headers = {"Authorization": f"Bearer {token}"} if credential == "jwt" else {"X-API-Key": raw_key}
         submitted = {"clear": {"api_token": ""}, "mask": {"api_token": plugins.SECRET_MASK},
-                     "omit": {"region": "unchanged-region"}, "replace": {"api_token": replacement_secret}}[action]
+                     "omit": {"region": "unchanged-region"},
+                     "replace": {"api_token": replacement_secret},
+                     # E1324: stored as it was, beside the encrypted one, and sent back.
+                     "number": {"region": "changed", "api_token": 90210773}}[action]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://owned.test") as client:
             initial = await client.get(f"/api/v1/plugins/{slug}/settings", headers=headers)
             response = await client.put(f"/api/v1/plugins/{slug}/settings", headers=headers, json={"settings": submitted})
             reread = await client.get(f"/api/v1/plugins/{slug}/settings", headers=headers)
         after = await snapshot()
+        if action == "number":
+            assert response.status_code == 422 and "has to be text" in response.text
+            assert "90210773" not in response.text + reread.text
+            assert before == after
+            return
         observation = {
             "credential": credential, "declaration": declaration, "storage": storage, "action": action,
             "initial_status": initial.status_code, "put_status": response.status_code, "reread_status": reread.status_code,

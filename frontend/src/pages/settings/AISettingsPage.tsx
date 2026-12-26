@@ -47,6 +47,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { cn } from '@/lib/utils';
+import { statusText } from '@/lib/statusText';
 import { PageHeader } from '@/components/layout';
 import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { useTestResult } from '@/hooks/useTestResult';
@@ -666,12 +667,16 @@ function GovernancePanel() {
                         {log.prompt_tokens + log.completion_tokens}
                       </td>
                       <td className="py-1.5 pr-3 font-mono text-xs">{formatLatency(log.latency_ms)}</td>
-                      <td className="py-1.5">
-                        {log.success ? (
-                          <CheckCircle className="h-3.5 w-3.5 text-success" />
-                        ) : (
-                          <XCircle className="h-3.5 w-3.5 text-destructive" />
-                        )}
+                      <td className="py-1.5 text-xs">
+                        <span className="flex items-center gap-1.5">
+                          {log.success ? (
+                            <CheckCircle className="h-3.5 w-3.5 shrink-0 text-success" />
+                          ) : (
+                            <XCircle className="h-3.5 w-3.5 shrink-0 text-destructive" />
+                          )}
+                          {statusText(t, log.success ? 'succeeded' : 'failed')}
+                        </span>
+                        {log.error && <p className="mt-0.5 min-w-48 max-w-md text-muted-foreground wrap-break-word">{log.error}</p>}
                       </td>
                     </tr>
                   ))}

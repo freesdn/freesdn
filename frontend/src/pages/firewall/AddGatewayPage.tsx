@@ -28,12 +28,13 @@ import {
   RefreshCw,
   Circle,
 } from 'lucide-react';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useSiteLimited, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
@@ -123,6 +124,12 @@ export default function AddGatewayPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const sites = useWritableSites(useSiteStore((s) => s.sites));
+  // The server takes no gateway without a site from an account limited to sites.
+  const siteLimited = useSiteLimited();
+  const [pickedSite, setPickedSite] = useState<string | null>(null);
+  const siteId = pickedSite ?? selectedSiteId ?? '';
+  const siteLabel = siteLimited ? t('FirewallPage.fields.siteLocation') : t('FirewallPage.fields.siteLocationOptional');
 
   // Wizard state
   const [step, setStep] = useState<Step>('vendor');
@@ -230,7 +237,7 @@ export default function AddGatewayPage() {
       verify_ssl: verifySsl,
       sync_enabled: syncEnabled,
       sync_interval_seconds: syncInterval,
-      site_id: selectedSiteId || undefined,
+      site_id: siteId || undefined,
       ...gatewayCredentialPayload(authMode, credentialFields),
     };
     createMutation.mutate(data);
@@ -635,6 +642,26 @@ export default function AddGatewayPage() {
               />
             </div>
 
+            {(sites.length > 0 || siteLimited) && (
+              <div className="space-y-2">
+                <Label htmlFor="gateway-site">{siteLabel}</Label>
+                <Select value={siteId} onValueChange={(v) => setPickedSite(v === '__none__' ? '' : v)}>
+                  <SelectTrigger id="gateway-site" aria-label={siteLabel}>
+                    <SelectValue placeholder={t('FirewallPage.fields.assignToSite')} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {!siteLimited && <SelectItem value="__none__">{t('FirewallPage.fields.noSite')}</SelectItem>}
+                    {sites.map((s) => (
+                      <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  {t(siteLimited && !siteId ? 'FirewallPage.fields.siteNeeded' : 'FirewallPage.fields.siteBindHint')}
+                </p>
+              </div>
+            )}
+
             <div className="border rounded-lg p-4 space-y-4">
               <h4 className="font-medium text-sm">{t('AddGatewayPage.configure.sync.heading')}</h4>
               <div className="flex items-center justify-between">
@@ -666,7 +693,7 @@ export default function AddGatewayPage() {
             {/* Summary */}
             <div className="border rounded-lg p-4 bg-muted/50 space-y-2">
               <h4 className="font-medium text-sm">{t('AddGatewayPage.configure.summary.heading')}</h4>
-              <div className="grid grid-cols-2 gap-2 text-sm">
+              <div className="grid grid-cols-2 gap-2 text-sm wrap-anywhere">
                 <span className="text-muted-foreground">{t('AddGatewayPage.configure.summary.platform')}</span>
                 <span>{selectedVendor.name}</span>
                 <span className="text-muted-foreground">{t('AddGatewayPage.configure.summary.host')}</span>
@@ -692,7 +719,7 @@ export default function AddGatewayPage() {
             <Button variant="outline" onClick={goBack}>
               <ArrowLeft className="h-4 w-4 mr-2" /> {t('AddGatewayPage.actions.back')}
             </Button>
-            <Button onClick={handleCreate} disabled={!mayWrite || createMutation.isPending}>
+            <Button onClick={handleCreate} disabled={!mayWrite || createMutation.isPending || (siteLimited && !siteId)}>
               {createMutation.isPending ? (
                 <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t('AddGatewayPage.actions.saving')}</>
               ) : (

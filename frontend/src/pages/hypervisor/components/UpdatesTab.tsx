@@ -20,6 +20,7 @@ import { NodesWithoutAnswer, nodeAnswers } from './NodesWithoutAnswer';
 import { RefreshCw, Download, Package } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useUIStore } from '@/stores';
 import type { HypervisorNode } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 
@@ -41,6 +42,7 @@ interface AptUpdate {
 export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
   const { t } = useTranslation('hypervisor');
   const mayOperate = useMayOperate();
+  const readOnly = useUIStore((s) => s.readOnlyMode);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [refreshingNode, setRefreshingNode] = useState<string | null>(null);
@@ -129,13 +131,14 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
             key={n.node}
             variant="outline"
             size="sm"
-            disabled={!mayOperate || refreshingNode === n.node || refreshMutation.isPending}
+            disabled={!mayOperate || readOnly || refreshingNode === n.node || refreshMutation.isPending}
             onClick={() => refreshMutation.mutate(n.node)}
           >
             <RefreshCw className={`h-3 w-3 mr-1 ${refreshingNode === n.node ? 'animate-spin' : ''}`} />
             {t('UpdatesTab.actions.refreshNode', { node: n.node })}
           </Button>
         ))}
+        {readOnly && <p className="text-sm text-muted-foreground">{t('DeleteGuestDialog.readOnly')}</p>}
       </div>
 
       {/* Updates table */}

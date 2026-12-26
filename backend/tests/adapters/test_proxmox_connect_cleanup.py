@@ -228,3 +228,13 @@ async def test_already_authenticated_connection_keeps_its_existing_pool(peer):
     await f.client.connect()
     await f.client.connect()
     assert f.client.is_connected and len(f.clients) == len(f.requests) == 1
+
+
+async def test_an_account_with_a_second_factor_says_so(peer):
+    """E1392: Proxmox answers the password with half a ticket and ``NeedTFA``. It was taken
+    for a sign-in and kept, and every read after it failed as "not authenticated"."""
+    peer.body = {"data": {"ticket": "PVE:!tfa!owned", "CSRFPreventionToken": "c", "NeedTFA": 1}}
+    with pytest.raises(module.ProxmoxApiError, match="second factor.*Use an API token"):
+        await peer.client.connect()
+    assert_reset(peer)
+    assert module._ticket_cache._cache == {}

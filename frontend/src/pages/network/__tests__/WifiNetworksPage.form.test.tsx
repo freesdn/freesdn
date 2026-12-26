@@ -139,3 +139,45 @@ describe('WiFi dialog', { timeout: 20_000 }, () => {
     expect(await openEdit(user, { ...GUEST, security: 'wpa2_enterprise' })).not.toHaveAttribute('data-disabled');
   });
 });
+
+describe('WiFi list', { timeout: 20_000 }, () => {
+  it('keeps the networks that were read when a refresh fails, and says that they are old', async () => {
+    wifi.list.mockResolvedValue({ data: { items: [GUEST], total: 1 } } as never);
+    const { queryClient } = renderWithProviders(<WifiNetworksPage />, { initialPath: '/wifi' });
+    await screen.findByRole('button', { name: 'Actions for Guest' });
+    wifi.list.mockRejectedValue(new Error('Request failed'));
+    await queryClient.invalidateQueries({ queryKey: ['wifi-networks'] });
+    expect(await screen.findByText(/^Could not refresh/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actions for Guest' })).toBeInTheDocument();
+  });
+
+  it('shows the error in place of the list when nothing was read', async () => {
+    wifi.list.mockRejectedValue(new Error('Request failed'));
+    renderWithProviders(<WifiNetworksPage />, { initialPath: '/wifi' });
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('Total networks')).toBeNull();
+  });
+
+  it('names the box of a row after its network', async () => {
+    wifi.list.mockResolvedValue({ data: { items: [GUEST], total: 1 } } as never);
+    renderWithProviders(<WifiNetworksPage />, { initialPath: '/wifi' });
+    expect(await screen.findByRole('checkbox', { name: 'Select Guest' })).toBeInTheDocument();
+  });
+
+  it('has the network as the heading of its own view', async () => {
+    wifi.list.mockResolvedValue({ data: { items: [GUEST], total: 1 } } as never);
+    renderWithProviders(<WifiNetworksPage />, { initialPath: '/wifi' });
+    await userEvent.setup().click(await screen.findByRole('button', { name: /^Guest/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: /^Guest/ })).toBeInTheDocument();
+  });
+
+  // The server's own list of security modes has two the form does not offer (network.py, _WIFI_SECURITY).
+  it.each([['wep', 'WEP'], ['wpa_personal', 'WPA PERSONAL']])('shows the security a network has that the form does not offer (%s)', async (security, label) => {
+    const user = userEvent.setup();
+    await user.click(await openEdit(user, { ...GUEST, security }));
+    expect(within(screen.getByRole('table', { hidden: true })).getByText(label)).toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog');
+    await tab(user, dialog, 'Security');
+    expect(within(dialog).getByRole('combobox', { name: 'Security mode' })).toHaveTextContent(label);
+  });
+});

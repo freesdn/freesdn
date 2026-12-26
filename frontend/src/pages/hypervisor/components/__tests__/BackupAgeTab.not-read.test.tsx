@@ -41,3 +41,12 @@ it('says nothing of it when everything was read', async () => {
   expect(await screen.findByText('web')).toBeInTheDocument();
   expect(screen.queryByText(/could not be read/i)).not.toBeInTheDocument();
 });
+
+it('an age of 47.6 hours is two days, not "1d 24h"', async () => {
+  api.getBackupAgeReport.mockResolvedValue(report({
+    complete: true, read_failures: [],
+    vms: [{ vmid: 101, name: 'web', node: 'pve1', last_backup_time: null, age_hours: 47.6, is_stale: true, status: 'stale' }],
+  }));
+  page();
+  expect(await screen.findByText('2d 0h')).toBeInTheDocument();
+});

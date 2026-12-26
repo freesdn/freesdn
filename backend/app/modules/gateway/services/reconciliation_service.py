@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -41,6 +43,13 @@ from app.modules.gateway.models import (
     VLANPurpose,
 )
 from app.modules.gateway.services.canonical_service import CanonicalService, in_subnet
+from app.modules.gateway.services.drift_service import (
+    _BUSY,
+    _contact,
+    _end_read_transaction,
+    _may_contact,
+    _why_not_contacted,
+)
 from app.modules.gateway.services.import_service import (
     _known_as,
     _one_per_port,
@@ -196,15 +205,18 @@ class ReconciliationService:
 
         # Get the adapter for the brain device
         try:
-            adapter = await self._get_gateway_adapter(brain.gateway_id)
+            gw, adapter = await self._reach(brain.gateway_id)
         except Exception as exc:
             result.errors.append(f"Cannot connect to brain: {exception_text(exc)}")
             return result
+        # Up to half a minute of a slow brain, and the transaction was open for all of it
+        # (E1490).
+        await _end_read_transaction(self.db)
 
         # Fetch VLAN interfaces from brain, and the interfaces: on pfSense and OPNsense
         # a VLAN's address is on the interface, not on the VLAN row.
         try:
-            async with _DEVICE_SEMAPHORE, asyncio.timeout(2 * _DEVICE_TIMEOUT), adapter:
+            async with self._ask(gw, adapter, "VLAN import", limit=2 * _DEVICE_TIMEOUT):
                 adapter_result = await adapter.get_vlan_devices()
                 iface_result = await adapter.get_interfaces()
             if not adapter_result.success:
@@ -398,17 +410,28 @@ class ReconciliationService:
             report.score = 100.0
             return report
 
-        # Check each device in parallel
-        tasks = []
+        # What the database has on each device is read first and the transaction closed:
+        # the devices are then asked in parallel, for as long as the slowest takes (E1490).
+        sources: list[tuple[SiteRoleAssignment, Any]] = []
         for assign in role_map.assignments:
             if assign.role in (NetworkRole.BRAIN, NetworkRole.LIMB):
-                tasks.append(self._check_device_alignment(assign, canon_by_id, report.errors))
+                try:
+                    sources.append((assign, await self._source(assign)))
+                except Exception as exc:  # noqa: BLE001 - the device's row says it
+                    sources.append((assign, exc))
 
-        if not tasks:
+        if not sources:
             report.errors.append("No brain or limb devices to check")
             return report
+        await _end_read_transaction(self.db)
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(
+            *(
+                self._check_device_alignment(assign, canon_by_id, report.errors, source)
+                for assign, source in sources
+            ),
+            return_exceptions=True,
+        )
 
         for r in results:
             if isinstance(r, Exception):
@@ -470,24 +493,37 @@ class ReconciliationService:
         )
         return [said[tag] for tag in sorted(twice - {vlan["tag"] for vlan in chosen})]
 
+    async def _source(self, assign: SiteRoleAssignment) -> Any:
+        """What the database has to compare a device: the gateway and its adapter, or the
+        VLANs the network module holds of a controller."""
+        if assign.device_type == "gateway":
+            return await self._reach(assign.gateway_id)
+        return await self._get_controller_vlans(assign.controller_id)
+
     async def _check_device_alignment(
         self,
         assign: SiteRoleAssignment,
         canon_by_id: dict[int, CanonicalVLAN],
         said: list[str],
+        source: Any = None,
     ) -> list[AlignmentItem]:
         """Check a single device's VLANs against canonical state. ``said``: the report's
         ``errors``, for a brain's VLAN an import leaves alone (the page shows them, and reads
-        the report again after each import, whose own reply it does not show)."""
+        the report again after each import, whose own reply it does not show). ``source``:
+        its ``_source``, or why there is none."""
         items: list[AlignmentItem] = []
 
         try:
+            if source is None:
+                source = await self._source(assign)
+            if isinstance(source, Exception):
+                raise source
             if assign.device_type == "gateway":
-                adapter = await self._get_gateway_adapter(assign.gateway_id)
+                gw, adapter = source
                 brain = assign.role == NetworkRole.BRAIN
                 # A brain with a tag twice is read twice, as in the import.
                 limit = (2 if brain else 1) * _DEVICE_TIMEOUT
-                async with _DEVICE_SEMAPHORE, asyncio.timeout(limit), adapter:
+                async with self._ask(gw, adapter, "VLAN alignment check", limit=limit):
                     ar = await adapter.get_vlan_devices()
                     if ar.success and brain:
                         said.extend(await self._not_told_apart(assign, adapter, ar, canon_by_id))
@@ -497,8 +533,8 @@ class ReconciliationService:
                 # OPNsense answers {"vlans": [...]}, the others a list.
                 device_vlans = _rows(ar.data, "vlans", "rows")
             else:
-                # Controller — get VLANs via network module
-                device_vlans = await self._get_controller_vlans(assign.controller_id)
+                # Controller: its VLANs as the network module has them
+                device_vlans = source
         except Exception as exc:
             # Was ``status="missing"`` with ``vlan_id=0`` — inflated the
             # ``missing`` counter for every offline device and hid the
@@ -637,7 +673,7 @@ class ReconciliationService:
             CanonicalVLAN.organization_id == org_id,
             CanonicalVLAN.deleted_at.is_(None),
         )
-        if vlan_ids:
+        if vlan_ids is not None:
             canon_stmt = canon_stmt.where(CanonicalVLAN.vlan_id.in_(vlan_ids))
         canon_vlans = (await self.db.execute(canon_stmt)).scalars().all()
 
@@ -784,9 +820,8 @@ class ReconciliationService:
 
     # ── Adapter helpers ──────────────────────────────────────────────────
 
-    async def _get_gateway_adapter(self, gateway_id: UUID):
-        """Load the appropriate adapter for a gateway device."""
-        from app.modules.firewall.gateway_service import GatewayService
+    async def _gateway(self, gateway_id: UUID) -> Any:
+        """The gateway's row."""
         from app.modules.firewall.models import GatewayConnection
 
         gw = (
@@ -802,9 +837,34 @@ class ReconciliationService:
             # with db.get, which ignores deleted_at, so a distribution pushed to
             # a gateway the operator had removed.
             raise ReconciliationError(f"Gateway {gateway_id} not found")
+        return gw
 
-        gw_svc = GatewayService(self.db)
-        return gw_svc._build_adapter(gw)
+    async def _get_gateway_adapter(self, gateway_id: UUID):
+        """Load the appropriate adapter for a gateway device."""
+        from app.modules.firewall.gateway_service import GatewayService
+
+        return GatewayService(self.db)._build_adapter(await self._gateway(gateway_id))
+
+    async def _reach(self, gateway_id: UUID) -> tuple[Any, Any]:
+        """A gateway to read and its adapter. One whose sync is switched off, or that did
+        not answer lately, is left alone as by every other check: it was contacted all the
+        same (E1490)."""
+        gw = await self._gateway(gateway_id)
+        if not _may_contact(gw):
+            raise ReconciliationError(_why_not_contacted(gw))
+        return gw, await self._get_gateway_adapter(gateway_id)
+
+    @asynccontextmanager
+    async def _ask(self, gw: Any, adapter: Any, holder: str, *, limit: float) -> AsyncIterator[Any]:
+        """``adapter`` connected for ``limit`` seconds at most, once it is its turn at the
+        device: these reads landed on a gateway a poll was talking to (E1490)."""
+        async with (
+            _DEVICE_SEMAPHORE,
+            _contact(gw, adapter, holder, by_user=True, limit=limit) as connected,
+        ):
+            if connected is None:
+                raise ReconciliationError(_BUSY)
+            yield connected
 
     async def _get_controller_vlans(self, controller_id: UUID) -> list[dict]:
         """Get VLANs from a controller via the network module."""

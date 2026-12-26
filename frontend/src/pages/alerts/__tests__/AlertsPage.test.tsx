@@ -199,3 +199,24 @@ describe('an account that may only look', () => {
     expect(screen.getByRole('button', { name: 'Resolve' })).toBeDisabled();
   });
 });
+
+describe('what an account may not do', () => {
+  it('is said on the page when that is every change', async () => {
+    signIn({ is_org_admin: false, permissions: ['alert:read', 'event:read'] });
+    renderPage();
+    await screen.findByText('CPU above 90');
+    expect(screen.getByRole('button', { name: 'Evaluate rules' })).toBeDisabled();
+    expect(screen.getByText(/^Your access lets you read alerts and mark them as read/)).toBeInTheDocument();
+  });
+
+  it('is said on the button when it is only the correlation', async () => {
+    signIn({ is_org_admin: false, permissions: ['alert:*', 'event:read'] });
+    const user = renderPage();
+    await screen.findByText('CPU above 90');
+    expect(screen.queryByText(/^Your access lets you read alerts/)).not.toBeInTheDocument();
+    const correlate = screen.getByRole('button', { name: 'Correlate' });
+    expect(correlate).toBeDisabled();
+    await user.click(correlate.parentElement as HTMLElement);
+    expect((await screen.findAllByText(/^Correlation runs over the whole organization/)).length).toBeGreaterThan(0);
+  });
+});

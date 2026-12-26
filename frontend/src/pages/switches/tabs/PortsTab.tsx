@@ -106,8 +106,11 @@ export interface PortsTabPort {
 /** The state a row shows: a port that is switched off is "disabled", whatever its link says. */
 const portState = (port: PortsTabPort) => (port.enabled ? port.link_status : 'disabled');
 
+/** The slots for a module, by the server's port type (PortType in models/devices.py). Not here: a copper port. */
+const SFP_NAMES: Record<string, string | undefined> = { sfp: 'SFP', 'sfp+': 'SFP+', qsfp: 'QSFP' };
+
 /** An SFP slot without a PoE part has no PoE. A copper port without one may just not have reported it. */
-const hasNoPoe = (port: PortsTabPort) => port.poe_enabled === null && port.port_type === 'sfp';
+const hasNoPoe = (port: PortsTabPort) => port.poe_enabled === null && !!SFP_NAMES[port.port_type];
 
 // Mutation handle interface · only the bits the tab actually reads.
 export interface PortMutationHandle {
@@ -185,6 +188,8 @@ export function PortsTab({
   const { t } = useTranslation('switches');
   // The server's own rule for every change here (switches.py).
   const mayWrite = useMayWrite('network:write');
+  // As the row menu: a port opens only for who may change it, on a switch whose ports can be set.
+  const mayConfigure = mayWrite && showPortControls;
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPorts, setSelectedPorts] = useState<string[]>([]);
 
@@ -255,8 +260,8 @@ export function PortsTab({
           {/* One line per port: long port names (often the attached device)
               truncate, with the full name on hover. */}
           <span className="truncate max-w-[9rem]" title={port.port_name}>{port.port_name}</span>
-          {port.port_type === 'sfp' && (
-            <span className="text-[10px] font-semibold px-1 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 leading-none">SFP+</span>
+          {SFP_NAMES[port.port_type] && (
+            <span className="text-[10px] font-semibold px-1 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 leading-none">{SFP_NAMES[port.port_type]}</span>
           )}
         </div>
       ),
@@ -439,7 +444,7 @@ export function PortsTab({
   return (
     <>
       {/* Toolbar */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <SearchBar
             value={searchQuery}
@@ -449,7 +454,7 @@ export function PortsTab({
             className="w-64"
           />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {selectedPorts.length > 0 && (
             <>
               <Button variant="outline" size="sm" disabled={!mayWrite} onClick={() => onApplyProfile(selectedPorts)}>
@@ -473,7 +478,7 @@ export function PortsTab({
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">{t('PortsTab.portStatus.title')}</CardTitle>
-          <CardDescription>{t('PortsTab.portStatus.description')}</CardDescription>
+          {mayConfigure && <CardDescription>{t('PortsTab.portStatus.description')}</CardDescription>}
         </CardHeader>
         <CardContent>
           {/* Port visualization - Front panel style, 2 rows */}
@@ -483,7 +488,7 @@ export function PortsTab({
               {filteredPorts.filter((p) => p.port_index % 2 === 1).map((port, i, arr) => {
                 const sc = getPortSpeedColor(port);
                 const prevPort = arr[i - 1];
-                const showSfpDivider = port.port_type === 'sfp' && prevPort && prevPort.port_type !== 'sfp';
+                const showSfpDivider = SFP_NAMES[port.port_type] && prevPort && !SFP_NAMES[prevPort.port_type];
                 return (
                   <React.Fragment key={port.id}>
                     {showSfpDivider && <div className="w-px h-8 bg-border mx-1" />}
@@ -492,36 +497,36 @@ export function PortsTab({
                         <TooltipTrigger asChild>
                           <button
                             className={`
-                              relative h-10 ${port.port_type === 'sfp' ? 'w-12' : 'w-10'} rounded border-2 flex items-center justify-center text-xs font-bold
-                              transition-all hover:scale-110 hover:shadow-md
+                              relative h-10 ${SFP_NAMES[port.port_type] ? 'w-12' : 'w-10'} rounded border-2 flex items-center justify-center text-xs font-bold
+                              ${mayConfigure ? 'transition-all hover:scale-110 hover:shadow-md' : 'cursor-default'}
                               ${selectedPorts.includes(port.id) ? 'ring-2 ring-primary ring-offset-2' : ''}
                               ${sc.border} ${sc.bg}
                             `}
                             onClick={(e) => {
                               if (e.shiftKey) {
-                                setSelectedPorts((prev) =>
+                                if (mayWrite) setSelectedPorts((prev) =>
                                   prev.includes(port.id) ? prev.filter((id) => id !== port.id) : [...prev, port.id],
                                 );
-                              } else { onPortEdit(port); }
+                              } else if (mayConfigure) onPortEdit(port);
                             }}
                           >
                             {port.port_index}
                             {port.poe_enabled && port.poe_status === 'delivering' && (
                               <Zap className="absolute -top-1 -right-1 h-3 w-3 text-amber-500 fill-amber-500" /* PoE colour */ />
                             )}
-                            {port.port_type === 'sfp' && (
-                              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 text-[7px] font-semibold text-muted-foreground leading-none">SFP+</span>
+                            {SFP_NAMES[port.port_type] && (
+                              <span className="absolute bottom-px left-1/2 -translate-x-1/2 text-[7px] font-semibold text-muted-foreground leading-none">{SFP_NAMES[port.port_type]}</span>
                             )}
                           </button>
                         </TooltipTrigger>
                         <TooltipContent side="bottom" className="max-w-xs">
                           <div className="space-y-1">
-                            <div className="font-medium">{port.port_name}{port.port_type === 'sfp' ? ' (SFP+)' : ''}</div>
+                            <div className="font-medium">{port.port_name}{SFP_NAMES[port.port_type] ? ` (${SFP_NAMES[port.port_type]})` : ''}</div>
                             <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, portState(port))}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
-                            <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${port.vlan_mode})`}</div>
+                            <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${t(port.vlan_mode === 'trunk' ? 'PortsTab.table.trunk' : 'PortsTab.table.access')})`}</div>
                             <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
-                            {port.port_type === 'sfp' && (port.sfp_vendor || port.sfp_type) && (
+                            {SFP_NAMES[port.port_type] && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">
                                 {port.sfp_type && <div>{t('PortsTab.tooltip.module')}: {port.sfp_type}</div>}
                                 {port.sfp_vendor && <div>{t('PortsTab.tooltip.vendor')}: {port.sfp_vendor}{port.sfp_part_number ? ` (${port.sfp_part_number})` : ''}</div>}
@@ -545,7 +550,7 @@ export function PortsTab({
               {filteredPorts.filter((p) => p.port_index % 2 === 0).map((port, i, arr) => {
                 const sc = getPortSpeedColor(port);
                 const prevPort = arr[i - 1];
-                const showSfpDivider = port.port_type === 'sfp' && prevPort && prevPort.port_type !== 'sfp';
+                const showSfpDivider = SFP_NAMES[port.port_type] && prevPort && !SFP_NAMES[prevPort.port_type];
                 return (
                   <React.Fragment key={port.id}>
                     {showSfpDivider && <div className="w-px h-8 bg-border mx-1" />}
@@ -554,36 +559,36 @@ export function PortsTab({
                         <TooltipTrigger asChild>
                           <button
                             className={`
-                              relative h-10 ${port.port_type === 'sfp' ? 'w-12' : 'w-10'} rounded border-2 flex items-center justify-center text-xs font-bold
-                              transition-all hover:scale-110 hover:shadow-md
+                              relative h-10 ${SFP_NAMES[port.port_type] ? 'w-12' : 'w-10'} rounded border-2 flex items-center justify-center text-xs font-bold
+                              ${mayConfigure ? 'transition-all hover:scale-110 hover:shadow-md' : 'cursor-default'}
                               ${selectedPorts.includes(port.id) ? 'ring-2 ring-primary ring-offset-2' : ''}
                               ${sc.border} ${sc.bg}
                             `}
                             onClick={(e) => {
                               if (e.shiftKey) {
-                                setSelectedPorts((prev) =>
+                                if (mayWrite) setSelectedPorts((prev) =>
                                   prev.includes(port.id) ? prev.filter((id) => id !== port.id) : [...prev, port.id],
                                 );
-                              } else { onPortEdit(port); }
+                              } else if (mayConfigure) onPortEdit(port);
                             }}
                           >
                             {port.port_index}
                             {port.poe_enabled && port.poe_status === 'delivering' && (
                               <Zap className="absolute -top-1 -right-1 h-3 w-3 text-amber-500 fill-amber-500" /* PoE colour */ />
                             )}
-                            {port.port_type === 'sfp' && (
-                              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 text-[7px] font-semibold text-muted-foreground leading-none">SFP+</span>
+                            {SFP_NAMES[port.port_type] && (
+                              <span className="absolute bottom-px left-1/2 -translate-x-1/2 text-[7px] font-semibold text-muted-foreground leading-none">{SFP_NAMES[port.port_type]}</span>
                             )}
                           </button>
                         </TooltipTrigger>
                         <TooltipContent side="bottom" className="max-w-xs">
                           <div className="space-y-1">
-                            <div className="font-medium">{port.port_name}{port.port_type === 'sfp' ? ' (SFP+)' : ''}</div>
+                            <div className="font-medium">{port.port_name}{SFP_NAMES[port.port_type] ? ` (${SFP_NAMES[port.port_type]})` : ''}</div>
                             <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, portState(port))}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
-                            <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${port.vlan_mode})`}</div>
+                            <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${t(port.vlan_mode === 'trunk' ? 'PortsTab.table.trunk' : 'PortsTab.table.access')})`}</div>
                             <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
-                            {port.port_type === 'sfp' && (port.sfp_vendor || port.sfp_type) && (
+                            {SFP_NAMES[port.port_type] && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">
                                 {port.sfp_type && <div>{t('PortsTab.tooltip.module')}: {port.sfp_type}</div>}
                                 {port.sfp_vendor && <div>{t('PortsTab.tooltip.vendor')}: {port.sfp_vendor}{port.sfp_part_number ? ` (${port.sfp_part_number})` : ''}</div>}

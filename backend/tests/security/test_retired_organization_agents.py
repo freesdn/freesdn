@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.agents import RemoteAgent
 from app.models.core import Organization, Site
+from app.services.agent_release_read_authority import ReleaseAgentReadAuthority
 from app.services.remote_agent import PersistentAgentService
 
 RETIREMENTS = pytest.mark.parametrize("how", ["deleted", "deactivated"])
@@ -88,13 +89,19 @@ async def test_the_update_check_is_refused(db_session: AsyncSession, how: str) -
 
 @RETIREMENTS
 async def test_the_release_download_is_refused(db_session: AsyncSession, how: str) -> None:
-    from app.api.v1.endpoints.agent_release_upload import _authenticate_release_download
-
+    """What the route asks before and while it sends the file. The test asked a helper that
+    no route used, and stayed green while the file was handed out (E1382)."""
     org, agent, key = await _agent(db_session)
-    assert await _authenticate_release_download(db_session, str(agent.id), key) is agent
-    await _retire(db_session, org, how)
+    authority = ReleaseAgentReadAuthority(
+        agent.id, org.id, agent.site_id, hashlib.sha256(key.encode()).hexdigest()
+    )
 
+    async def look() -> None:
+        found = await db_session.execute(authority.statement())
+        authority.validate(found.mappings().one_or_none())
+
+    await look()
+    await _retire(db_session, org, how)
     with pytest.raises(HTTPException) as refused:
-        await _authenticate_release_download(db_session, str(agent.id), key)
+        await look()
     assert refused.value.status_code == 401
-    assert refused.value.detail == "Agent authentication required"

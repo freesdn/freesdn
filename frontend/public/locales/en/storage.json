@@ -25,6 +25,7 @@
     "poolsOk": "Pools healthy"
   },
   "writes": {
+    "viewOnlyHere": "Your access lets you view this appliance, but not change anything on it.",
     "needWs": "Changes need the WebSocket JSON-RPC API (TrueNAS SCALE 25.04 or later). This appliance answered on the older REST API.",
     "needPermission": "Changes here need the storage.write permission, which site admins and above have."
   },
@@ -32,6 +33,8 @@
     "readFailed": "could not be read",
     "pools": "Pools",
     "poolsHealthy": "{{healthy}}/{{total}} healthy",
+    "poolsNone": "none yet",
+    "poolsNoneYet": "No pools on this appliance yet.",
     "disks": "Disks",
     "disksHottest": "hottest {{temp}}°C · {{raw}} raw",
     "disksRaw": "{{raw}} raw",

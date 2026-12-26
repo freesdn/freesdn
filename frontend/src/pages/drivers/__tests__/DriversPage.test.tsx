@@ -5,7 +5,7 @@
  * and the details were an empty box after a failed read.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
@@ -60,3 +60,12 @@ it('says when the details could not be read', async () => {
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByRole('button', { name: 'Try again' }, { timeout: 5000 })).toBeInTheDocument();
 }, 15_000);
+
+it('finds a driver by the device type it shows', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<DriversPage />);
+  await screen.findByText('FreePBX / Asterisk');
+  await user.type(screen.getByRole('textbox'), 'voip phone ');
+  await waitFor(() => expect(screen.queryByText('FreePBX / Asterisk')).toBeNull());
+  expect(screen.getAllByText('VoIP phone').length).toBeGreaterThan(0);
+});

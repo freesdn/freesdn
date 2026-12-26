@@ -8,7 +8,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-SdnReadStatus = Literal["available", "denied", "unsupported_or_missing", "unavailable", "invalid"]
+# too_large: a good answer with more in it than an inspection takes (E1515).
+SdnReadStatus = Literal[
+    "available", "denied", "unsupported_or_missing", "unavailable", "invalid", "too_large"
+]
 
 
 class SdnCollection(BaseModel):

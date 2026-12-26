@@ -37,6 +37,7 @@ from app.schemas.sso import (
     SSOCallbackRequest,
     SSOCallbackResponse,
     SSOProviderCreate,
+    SSOProviderExtras,
     SSOProviderPublic,
     SSOProviderResponse,
     SSOProviderUpdate,
@@ -45,6 +46,7 @@ from app.schemas.sso import (
 from app.services.audit import log_request_change
 from app.services.sso import (
     PRESENTATION_COLUMNS,
+    UNREADABLE_CA,
     SSOAccountRefusedError,
     SSOAuthError,
     SSOCallbackError,
@@ -56,6 +58,7 @@ from app.services.sso import (
     SSOService,
     SSOSlugTakenError,
     SSOUnavailableError,
+    readable_ca,
 )
 
 logger = logging.getLogger(__name__)
@@ -208,6 +211,11 @@ def _require_saml_certificate(protocol: Any, saml_certificate: str | None) -> No
         )
 
 
+def _require_readable_ca(pem: str | None) -> None:
+    if pem and not readable_ca(pem):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=UNREADABLE_CA)
+
+
 # Role hierarchy from most-privileged (index 0) to least. Used to bound a
 # provider's JIT ``default_role`` and ``role_mapping`` to roles below the
 # configuring admin's own (S8; an admin may not mint a peer, as for accounts).
@@ -310,6 +318,17 @@ def _validate_role_mapping(role_mapping: Any, current_user: User | CurrentUser) 
                 status.HTTP_403_FORBIDDEN,
                 detail=f"role_mapping grants '{role_str}', which is not below your own role.",
             )
+
+
+def _refuse_an_api_key(current_user: Any, what: str) -> None:
+    """Who runs the identity provider signs in as whoever it names. Set up through an API
+    key, that is a login which outlives the key, its expiry and its revocation, as an
+    account or another key made with it would be (E504)."""
+    claims = getattr(current_user, "token_claims", None) or {}
+    if getattr(current_user, "is_scoped", False) or claims.get("auth_method") == "api_key":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, detail=f"Sign in to {what}; an API key cannot do it"
+        )
 
 
 def _role_name(role: Any) -> str:
@@ -526,6 +545,8 @@ async def oidc_authorize(
         result = await svc.oidc_authorize(provider, redirect_uri=body.redirect_uri)
         await db.commit()
         return result
+    except SSOUnavailableError as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, reply_text(e))
     except SSOConfigError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(e))
 
@@ -823,7 +844,8 @@ async def create_provider(
     current_user: User = Depends(require_roles([UserRole.SUPER_ADMIN, UserRole.ORG_ADMIN])),
     request: Request = None,  # type: ignore[assignment]
 ) -> SSOProviderResponse:
-    """Create a new SSO provider configuration."""
+    """Create a new SSO provider configuration. This needs a signed-in session."""
+    _refuse_an_api_key(current_user, "set up a sign-in provider")
     org_id = _org_id(current_user)
     body.organization_id = org_id
     _require_saml_certificate(
@@ -832,6 +854,7 @@ async def create_provider(
     )
     _validate_default_role(getattr(body, "default_role", None), current_user)
     _validate_role_mapping(getattr(body, "role_mapping", None), current_user)
+    _require_readable_ca(getattr(body, "ldap_tls_ca_cert", None))
     svc = SSOService(db)
     try:
         provider = await svc.create_provider(body, created_by=current_user.id)
@@ -946,6 +969,19 @@ async def _locked_provider_mutation(
     return provider
 
 
+def _keep_what_is_not_shown(existing: SSOProvider, body: SSOProviderUpdate) -> None:
+    """``extra_settings`` is replaced as a whole, and a reply holds only the part that has a
+    field on the page: whoever sends that back would remove the rest unseen (E1359)."""
+    if body.extra_settings is None or not isinstance(existing.extra_settings, dict):
+        return
+    unseen = {
+        key: value
+        for key, value in existing.extra_settings.items()
+        if key not in SSOProviderExtras.model_fields
+    }
+    body.extra_settings = {**unseen, **body.extra_settings}
+
+
 @router.patch(
     "/providers/{provider_id}",
     response_model=SSOProviderResponse,
@@ -958,9 +994,12 @@ async def update_provider(
     db: AsyncSession = Depends(get_session),
     current_user: CurrentUser = Depends(require_roles([UserRole.SUPER_ADMIN, UserRole.ORG_ADMIN])),
 ) -> SSOProviderResponse:
-    """Update an existing SSO provider."""
+    """Update an existing SSO provider. An API key may change how it is shown, no more."""
+    if set(body.model_dump(exclude_unset=True)) - PRESENTATION_COLUMNS:
+        _refuse_an_api_key(current_user, "change how a provider signs accounts in")
     svc = SSOService(db)
     existing = await _locked_provider_mutation(db, request, current_user, provider_id)
+    _keep_what_is_not_shown(existing, body)
     await _assert_may_change_trust(db, existing.id, body, current_user)
     _hold_secrets_to_their_address(existing, body)
     # enforce signing-certificate requirement at update time.
@@ -975,6 +1014,7 @@ async def update_provider(
     # tier (None = unchanged, skipped inside the helper).
     _validate_default_role(getattr(body, "default_role", None), current_user)
     _validate_role_mapping(getattr(body, "role_mapping", None), current_user)
+    _require_readable_ca(getattr(body, "ldap_tls_ca_cert", None))
     # A secret that is sent differs from the stored one, which is encrypted.
     changed = sorted(
         field

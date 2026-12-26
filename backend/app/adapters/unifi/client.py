@@ -45,6 +45,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from math import ceil, isfinite
 from typing import Any
 
 import httpx
@@ -73,6 +74,7 @@ from app.adapters.unifi.exceptions import (
     UniFiAPIError,
     UniFiAuthError,
     UniFiConnectionError,
+    UniFiRateLimitError,
     UniFiUnsettledAuthError,
     UniFiUnsettledWriteError,
 )
@@ -137,6 +139,15 @@ _UDM_LOGIN_PATH = "/api/auth/login"
 # call. Set to 1 so a stale session is recovered transparently but a
 # truly bad credential rotation surfaces as an error.
 _AUTH_RETRY_LIMIT = 1
+
+
+def _retry_after(header: str | None) -> float | None:
+    """The seconds a ``Retry-After`` header asks for; None without one that is a number."""
+    try:
+        seconds = float(header or "")
+    except ValueError:
+        return None
+    return seconds if isfinite(seconds) else None
 
 
 def _norm_login_response(payload: Any) -> bool:
@@ -369,14 +380,21 @@ class UniFiClient:
 
     async def _guarded_login(self, *, force: bool = False) -> bool:
         """Log in unless these credentials are backing off; record the outcome."""
-        from app.core.login_backoff import in_operator_login_test, login_backoff
+        from app.core.login_backoff import (
+            LoginLimitedError,
+            in_operator_login_test,
+            login_backoff,
+        )
 
         key = self._login_backoff_key()
         turn = False
         if not (force or in_operator_login_test()):
             # The first round too: one caller sends the credentials, the rest wait for
             # its answer (``LoginBackoff.admit_or_wait``).
-            wait, refusals, turn = await login_backoff.admit_or_wait(key)
+            try:
+                wait, refusals, turn = await login_backoff.admit_or_wait(key)
+            except LoginLimitedError as limited:
+                raise self._login_limited(limited.wait) from None
             if wait > 0 and not refusals:
                 # Another login with these credentials still has no answer: nothing is
                 # sent, and the next poll tries again.
@@ -400,10 +418,12 @@ class UniFiClient:
         except UniFiAuthError:
             await login_backoff.arefused(key)
             raise
-        except UniFiAPIError as exc:
-            if getattr(exc, "status_code", None) == 429:
-                await login_backoff.arefused(key)
-            elif turn:
+        except UniFiRateLimitError as exc:
+            # The console's limit, not a refusal: a short wait of its own (E1535).
+            wait = await login_backoff.alimited(key, exc.retry_after)
+            raise self._login_limited(wait) from exc
+        except UniFiAPIError:
+            if turn:
                 await login_backoff.arelease(key)
             raise
         except BaseException:
@@ -417,6 +437,17 @@ class UniFiClient:
         elif turn:
             await login_backoff.arelease(key)
         return ok
+
+    def _login_limited(self, wait: float) -> UniFiRateLimitError:
+        """The error of a login held back by the console's own limit, for ``wait`` seconds
+        (0: the wait could not be stored, so none is promised)."""
+        from app.core.login_backoff import LOGIN_LIMIT_WORDS
+
+        text = f"UniFi login to {self.base_url}: {LOGIN_LIMIT_WORDS}"
+        if wait > 0:
+            length = f"{ceil(wait)} s" if wait < 120 else f"{ceil(wait / 60)} min"
+            text += f" The next login is tried in {length}."
+        return UniFiRateLimitError(text, retry_after=wait or None)
 
     async def _do_login(self) -> bool:
         # Cookie-jar hygiene: the httpx client jar
@@ -521,7 +552,13 @@ class UniFiClient:
             # other path. Don't tick the breaker.
             return False
 
-        if resp.status_code >= 500 or resp.status_code == 408 or resp.status_code == 429:
+        if resp.status_code == 429:
+            self._breaker.record_failure()
+            raise UniFiRateLimitError(
+                "UniFi login HTTP 429", retry_after=_retry_after(resp.headers.get("Retry-After"))
+            )
+
+        if resp.status_code >= 500 or resp.status_code == 408:
             self._breaker.record_failure()
             raise UniFiAPIError(
                 f"UniFi login HTTP {resp.status_code}",
@@ -730,6 +767,13 @@ class UniFiClient:
                     if self._auth_generation == session_gen and self._login_tries != session_tries:
                         # A peer logged in again after this request was sent, and it
                         # did not take: its answer stands for this request as well.
+                        from app.core.login_backoff import login_backoff
+
+                        limited = await asyncio.to_thread(
+                            login_backoff.limit_left, self._login_backoff_key()
+                        )
+                        if limited:
+                            raise self._login_limited(limited)
                         raise UniFiAuthError(
                             f"UniFi session to {self.base_url} expired and the login "
                             "another request just made did not take; FreeSDN does not "

@@ -384,6 +384,25 @@ describe('PendingChangesDrawer', () => {
     expect(screen.getByText('mikrotik.ip.address')).toBeInTheDocument();
   });
 
+  // `true` as the server says it since 27.01; undefined as an older one, where the page knows it by itself.
+  it.each([true, undefined])('names the disks a new pool erases, and asks for the typed word (server says %s)', async (requires_confirmation) => {
+    mockList.mockResolvedValue([makeChange({
+      feature: 'storage.pool', target_id: null, payload: { name: 'backup', layout: 'MIRROR', disks: ['sdb', 'sdc'] }, requires_confirmation,
+    })]);
+    mockApply.mockResolvedValue(ok({}));
+    const user = userEvent.setup();
+    renderWithProviders(<PendingChangesDrawer {...baseProps} vendor="storage" />);
+    await user.click(await screen.findByRole('button', { name: /apply storage\.pool/i }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText(/all data on these disks is erased:/)).toHaveTextContent('erased: sdb, sdc');
+    const apply = within(dialog).getByRole('button', { name: 'Apply' });
+    expect(apply).toBeDisabled();
+    await user.type(within(dialog).getByRole('textbox', { name: /destructive change.*APPLY/ }), 'APPLY');
+    await user.click(apply);
+    await waitFor(() => expect(mockApply).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(mockApply.mock.calls[0])).toContain('"confirmed":true');
+  });
+
   it('catastrophic features require typed APPLY confirmation', async () => {
     const user = userEvent.setup();
     mockList.mockResolvedValue([

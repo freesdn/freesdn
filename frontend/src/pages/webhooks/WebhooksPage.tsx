@@ -236,7 +236,8 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
                       <button
                         type="button"
                         onClick={() => removeEventType(type)}
-                        className="text-primary hover:text-primary/80 ml-1"
+                        aria-label={t('WebhooksPage.fields.eventTypes.remove', { type })}
+                        className="-my-1 -mr-2 px-2 py-1 text-primary hover:text-primary/80"
                       >
                         x
                       </button>
@@ -292,6 +293,7 @@ interface DeliveriesModalProps {
 const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, webhookName, onClose }) => {
   const { t } = useTranslation('webhooks');
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -307,6 +309,7 @@ const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, webhookNam
       // crashed with "deliveries.map is not a function" as soon as
       // a webhook had any delivery rows.
       setDeliveries(response.data?.items || []);
+      setTotal(response.data?.total ?? 0);
     } catch (err) {
       // Surface the load failure as a distinct error state instead of
       // masking it as an empty "no deliveries yet" list.
@@ -367,6 +370,9 @@ const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, webhookNam
                   )}
                 </div>
               ))}
+              {total > deliveries.length && (
+                <p className="text-xs text-muted-foreground">{t('common:objectView.moreRows', { shown: deliveries.length, count: total })}</p>
+              )}
             </div>
           )}
         </div>
@@ -467,7 +473,7 @@ export default function WebhooksPage() {
       // there is no ``sent`` value. Previously the toast always showed
       // "Test webhook failed" even on success.
       if (result.status === 'delivered') {
-        toast({ title: t('WebhooksPage.toast.success'), description: t('WebhooksPage.toast.testDelivered', { status: result.response_status ?? '?', time: result.response_time_ms ?? '?' }) });
+        toast({ title: t('WebhooksPage.toast.success'), description: t('WebhooksPage.toast.testDelivered', { status: result.response_status ?? '?', time: result.response_time_ms == null ? '?' : Math.round(result.response_time_ms) }) });
       } else {
         toast({ title: t('WebhooksPage.toast.error'), description: t('WebhooksPage.toast.testFailed', { error: result.error || t('WebhooksPage.toast.unknownError') }), variant: 'destructive' });
       }

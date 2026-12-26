@@ -579,18 +579,20 @@ class FreePBXAdapter(BaseAdapter):
                     f"All interfaces failed: {tried} unreachable"
                     + (f". FreePBX web or API login: {rest_error}" if rest_error else "")
                 ) from rest_error
-        except Exception:
+
+            # Gather version info
+            try:
+                if self._ami.connected:
+                    self._asterisk_version = await self._ami.get_version()
+                    logger.info("Asterisk version: %s", self._asterisk_version)
+            except Exception:
+                pass
+        except BaseException:
+            # A request cut off here too: AMI may be up already, and its tasks would keep
+            # the session (E1496).
             with contextlib.suppress(Exception):
                 await self.disconnect()
             raise
-
-        # Gather version info
-        try:
-            if self._ami.connected:
-                self._asterisk_version = await self._ami.get_version()
-                logger.info("Asterisk version: %s", self._asterisk_version)
-        except Exception:
-            pass
 
         self._connected = True
         logger.info(

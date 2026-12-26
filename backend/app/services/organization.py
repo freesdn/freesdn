@@ -690,6 +690,7 @@ class OrganizationService:
                 .where(
                     Site.organization_id == org_id,
                     Controller.deleted_at.is_(None),
+                    Controller.no_pbx_pair(),
                     Site.deleted_at.is_(None),
                 )
             )

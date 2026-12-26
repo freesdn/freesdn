@@ -141,7 +141,9 @@ class LegacyReleaseLease:
     _name: str
 
     @classmethod
-    def acquire(cls, root: str, expected: LegacyReleaseFile) -> LegacyReleaseLease:
+    def acquire(
+        cls, root: str, expected: LegacyReleaseFile, *, seconds: float = _LIFETIME_SECONDS
+    ) -> LegacyReleaseLease:
         parts = canonical_release_storage_path(root)
         if type(expected) is not LegacyReleaseFile:
             raise LegacyReleaseUnavailable("Validated legacy file metadata required")
@@ -153,7 +155,7 @@ class LegacyReleaseLease:
         self._links = []
         self._closed = False
         self._failed = False
-        self._deadline = time.monotonic() + _LIFETIME_SECONDS
+        self._deadline = time.monotonic() + seconds
         self._expected = expected
         self._reader = -1
         self._verified = None

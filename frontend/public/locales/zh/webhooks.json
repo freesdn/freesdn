@@ -23,8 +23,9 @@
       },
       "eventTypes": {
         "label": "事件类型",
+        "remove": "移除 {{type}}",
         "add": "添加",
-        "description": "留空以接收除进度更新外的所有事件。device.* 匹配所有设备事件。"
+        "description": "留空以接收除进度更新和个人通知外的所有事件。device.* 匹配所有设备事件。"
       },
       "enabled": "已启用",
       "verifySsl": "验证 TLS"

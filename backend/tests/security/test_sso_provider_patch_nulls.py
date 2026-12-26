@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.sso import SSOProvider
 from app.services.backup import BackupRecoveryError
+from app.services.sso import PRESENTATION_COLUMNS
 from tests.security.test_sso_provider_mfa_trust_types import (
     actor_headers,
     provider_body,
@@ -88,9 +89,10 @@ async def test_provider_patch_refuses_explicit_null_required_fields(
     vault_db, tmp_path, monkeypatch, request, credential, field,
 ):
     f = await source_fixture(vault_db, tmp_path, monkeypatch)
+    owner = await actor_headers(f, "jwt")
     headers = await actor_headers(f, credential)
     async with httpx.AsyncClient(transport=transport(), base_url="http://test") as client:
-        provider_id = await owned_provider(f, client, headers)
+        provider_id = await owned_provider(f, client, owner)
         before = await provider_state(f, provider_id)
         response = await client.patch(f"/api/v1/auth/sso/providers/{provider_id}",
                                       headers=headers, json={field: None})
@@ -119,10 +121,11 @@ async def test_provider_patch_keeps_omitted_false_zero_empty_and_optional_null_u
     vault_db, tmp_path, monkeypatch, request, credential, case,
 ):
     f = await source_fixture(vault_db, tmp_path, monkeypatch)
+    owner = await actor_headers(f, "jwt")
     headers = await actor_headers(f, credential)
     patch = deepcopy(VALID_PATCHES[case])
     async with httpx.AsyncClient(transport=transport(), base_url="http://test") as client:
-        provider_id = await owned_provider(f, client, headers)
+        provider_id = await owned_provider(f, client, owner)
         before = await provider_state(f, provider_id)
         response = await client.patch(f"/api/v1/auth/sso/providers/{provider_id}",
                                       headers=headers, json=patch)
@@ -142,6 +145,11 @@ async def test_provider_patch_keeps_omitted_false_zero_empty_and_optional_null_u
             ("archived_provider_values_and_types_exact", archive_exact),
             ("collection_preserved_provider", typed_equal(after, after_collection)),
         ])
+        # A key changes how a provider is shown, never how it signs accounts in (E1314).
+        if credential == "api_key" and set(patch) - PRESENTATION_COLUMNS:
+            assert response.status_code == 403
+            assert typed_equal(before, after)
+            return
         assert response.status_code == 200
         assert requested_exact
         assert changed <= set(patch) | {"updated_at", "updated_by"}

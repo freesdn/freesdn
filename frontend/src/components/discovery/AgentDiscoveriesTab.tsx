@@ -38,6 +38,8 @@ import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { readAllPages } from '@/lib/api/readAllPages';
+import { textMatches } from '@/lib/search';
+import { adoptFailures } from './adoptFailures';
 
 interface Props {
   siteId?: string;
@@ -51,9 +53,10 @@ const movedFrom = (h: AgentDiscoveredHost): string | undefined =>
     : undefined;
 
 export function AgentDiscoveriesTab({ siteId }: Props) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'discovery']);
   // The server's own rules: discovery.py for adopting, agents.py for the probe an agent makes.
   const mayAdopt = useMayWrite('discovery:write');
+  const mayScan = useMayWrite('discovery:run');
   const mayProbe = useMayWrite('agent:write');
   const sameDevice = useSameDevice();
   const { toast } = useToast();
@@ -112,11 +115,12 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
     onSuccess: (data) => {
       toast({
         title: t('AgentDiscoveriesTab.toast.adoptComplete.title'),
-        description: t('AgentDiscoveriesTab.toast.adoptComplete.description', {
+        description: [t('AgentDiscoveriesTab.toast.adoptComplete.description', {
           succeeded: data.succeeded,
           total: data.total,
           failed: data.failed,
-        }),
+        }), adoptFailures(data.results)].filter(Boolean).join('\n'),
+        ...(data.failed > 0 && { variant: 'destructive', duration: 10_000 }),
       });
       setSelected(new Set());
       queryClient.invalidateQueries({ queryKey: ['discovered-hosts'] });
@@ -132,11 +136,11 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
   });
 
   const filtered = hosts.filter((h) => {
-    if (!filter) return true;
-    const q = filter.toLowerCase();
+    const q = filter.trim().toLowerCase();
+    if (!q) return true;
     return (
       h.ip_address.toLowerCase().includes(q) ||
-      (h.mac_address || '').toLowerCase().includes(q) ||
+      textMatches(h.mac_address, q) ||
       (h.hostname || '').toLowerCase().includes(q) ||
       (h.vendor || '').toLowerCase().includes(q)
     );
@@ -180,7 +184,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle className="flex items-center gap-2">
             {t('AgentDiscoveriesTab.title')}
             <Badge variant="secondary">{hosts.length}</Badge>
@@ -200,6 +204,8 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Who may not scan either reads it at the top of the page. */}
+        {mayScan && !mayAdopt && <p className="text-sm text-muted-foreground">{t('discovery:DiscoveryPage.results.adoptNeeds')}</p>}
         <div className="flex items-center gap-2">
           <div className="relative flex-1 max-w-sm">
             <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />

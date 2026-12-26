@@ -11,7 +11,7 @@
       "updated": "Updated {{timestamp}}",
       "default": "Real-time fleet, security, client and traffic insights"
     },
-    "timeRange": "Period for logins, security events and audit events. Everything else is current.",
+    "timeRange": "Period for logins, security events, audit events and the clients seen. Everything else is current.",
     "allSitesShort": "All sites, not only the selected one",
     "tabs": {
       "overview": "Overview",
@@ -39,8 +39,7 @@
         "device": "device",
         "devices": "devices"
       },
-      "peak": "Peak {{value}}%",
-      "peakTemp": "Peak {{value}}°C",
+      "peak": "Peak {{value}}",
       "noTelemetry": "No telemetry",
       "online": "Online",
       "offline": "Offline",
@@ -72,7 +71,7 @@
         "critical": "Critical"
       },
       "siteHealth": {
-        "noData": "No data (no devices): {{sites}}",
+        "noData": "No data (no device with a known state): {{sites}}",
         "title": "Site health",
         "description": "Per-site health score across the organization",
         "empty": "No sites configured",
@@ -180,7 +179,7 @@
       },
       "healthProfile": {
         "title": "Wi-Fi health profile",
-        "description": "Scores for signal, quality, bands and clients online",
+        "description": "Scores for signal strength, signal quality and bands",
         "empty": "No wireless clients with a signal reading",
         "radarName": "Health"
       }

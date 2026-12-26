@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { screen } from '@testing-library/react';
+import type { AxiosResponse } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
@@ -65,4 +66,16 @@ const releaseWorkflow = join(__dirname, '../../../../../.github/workflows/agent-
 it.skipIf(!existsSync(releaseWorkflow))('names the files the release workflow builds', () => {
   const workflow = readFileSync(releaseWorkflow, 'utf8');
   for (const name of ['win64-freesdn-agent.exe', 'macos-freesdn-agent']) expect(workflow).toContain(name);
+});
+
+it('a list of releases that could not be read is no "Coming soon", and the reason is shown', async () => {
+  api.defaults.adapter = async (config) => {
+    if (!String(config.url).startsWith('/agents/downloads/page')) return demoAxiosAdapter(config);
+    const response = { config, data: { detail: 'The release store is not mounted' }, status: 503, statusText: '', headers: {} } as AxiosResponse;
+    throw Object.assign(new Error('failed'), { isAxiosError: true, config, response });
+  };
+  renderWithProviders(<DownloadsPage />);
+  expect(await screen.findByText(/Failed to load agent download metadata/)).toBeInTheDocument();
+  expect(screen.queryAllByRole('button', { name: 'Coming soon' })).toHaveLength(0);
+  expect(screen.getByText(/The release store is not mounted/)).toBeInTheDocument();
 });

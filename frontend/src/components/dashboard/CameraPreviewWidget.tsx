@@ -26,7 +26,7 @@ interface CameraPreview {
   id: string;
   name: string;
   location?: string;
-  status: 'online' | 'offline' | 'recording' | 'error';
+  status: 'online' | 'offline' | 'recording' | 'error' | 'unknown';
   thumbnail?: string;
   isRecording?: boolean;
 }
@@ -48,6 +48,7 @@ const statusColors = {
   offline: 'bg-muted-foreground',
   recording: 'bg-destructive animate-pulse',
   error: 'bg-warning',
+  unknown: 'bg-muted-foreground',
 };
 
 export function CameraPreviewWidget({

@@ -68,8 +68,8 @@
       "driftCheckFound_other": "Comprobación de desviaciones terminada: {{count}} desviaciones nuevas",
       "distributionPartial": {
         "title": "Distribución incompleta",
-        "description": "{{distributed}} dispositivos extremidad recibieron las VLAN y las conservan; {{failed}} no: {{reasons}}",
-        "noneTook": "Ningún dispositivo extremidad recibió las VLAN ({{failed}} fallaron): {{reasons}}",
+        "description": "Escrituras de VLAN completadas, que se conservan: {{distributed}}. No completadas: {{failed}}. Motivos: {{reasons}}",
+        "noneTook": "Ningún dispositivo extremidad recibió las VLAN: {{reasons}}",
         "noReason": "sin motivo indicado",
         "retry": "Reintentar los dispositivos fallidos",
         "unresolved_one": "Se perdió la respuesta de {{count}} escritura, así que su dispositivo puede tener la VLAN: compruébalo y descarta su cambio pendiente antes de reintentarlo.",
@@ -77,6 +77,7 @@
         "unresolved_other": "Se perdieron las respuestas de {{count}} escrituras, así que sus dispositivos pueden tener la VLAN: compruébalos y descarta sus cambios pendientes antes de reintentarlos.",
         "withErrors": "Se completaron {{distributed}} escrituras de VLAN, con estos problemas: {{reasons}}"
       },
+      "importNotOnBrain": "No están en el cerebro: VLAN {{vlans}}. Una distribución los enviará igualmente a las extremidades; elimínalos aquí si ya no existen.",
       "importPartial": {
         "title": "Importación incompleta",
         "description": "{{created}} creadas, {{updated}} actualizadas, {{unchanged}} sin cambios. Problemas: {{reasons}}"
@@ -381,7 +382,7 @@
       },
       "resolution": {
         "pending": "Pendiente",
-        "auto_fixed": "Corregida automáticamente",
+        "auto_fixed": "Cerrada por una verificación posterior",
         "manually_fixed": "Corregida manualmente",
         "accepted": "Aceptada",
         "ignored": "Ignorada",
@@ -573,7 +574,9 @@
       "cancelledDescription": "Esta sesión de importación fue cancelada. No se realizaron cambios.",
       "failedDescription": "Ocurrió un error durante la importación. Inténtalo de nuevo.",
       "retry": "Reintentar",
-      "cancelledRolesSaved": "Esta sesión de importación fue cancelada. No se importó ni se distribuyó nada. Los roles de dispositivo que asignaste siguen guardados para este sitio."
+      "cancelledRolesSaved": "Esta sesión de importación fue cancelada. No se importó ni se distribuyó nada. Los roles de dispositivo que asignaste siguen guardados para este sitio.",
+      "cancelledPartly": "La importación se canceló mientras se aplicaba. Lo que se importó antes se mantiene:",
+      "cancelledApplying": "La importación se canceló mientras se aplicaba. Las VLAN importadas o enviadas antes se mantienen: consulta las VLAN canónicas y el registro de distribución."
     },
     "cancelDialog": {
       "title": "¿Cancelar importación?",
@@ -990,55 +993,6 @@
       "target": "Destino",
       "created": "Creado",
       "status": "Estado"
-    }
-  },
-  "GatewaySwitchAdvancedPage": {
-    "header": {
-      "title": "Conmutación avanzada",
-      "description": "Inspecciona sFlow, sesiones de duplicación y MSTP por switch. Todos los cambios se preparan; aplícalos explícitamente mediante Cambios pendientes."
-    },
-    "target": {
-      "title": "Destino",
-      "description": "Las funciones avanzadas del switch se limitan a un switch específico por MAC.",
-      "switchMacLabel": "MAC del switch",
-      "load": "Cargar",
-      "loadedFor": "Cargado para"
-    },
-    "empty": {
-      "pickController": {
-        "title": "Selecciona un controlador y un sitio",
-        "description": "Los datos avanzados del switch son por sitio. Selecciona ambos y luego ingresa una MAC de switch."
-      },
-      "enterMac": {
-        "title": "Ingresa una MAC de switch",
-        "description": "Proporciona la MAC del switch que quieres inspeccionar."
-      }
-    },
-    "tabs": {
-      "sflow": "sFlow",
-      "mirror": "Sesiones de duplicación",
-      "mstp": "MSTP",
-      "pending": "Pendientes"
-    },
-    "config": {
-      "title": "Configuración de {{label}}",
-      "loadError": "No se pudo cargar la configuración de {{label}}"
-    },
-    "mirror": {
-      "title": "Sesiones de duplicación",
-      "loadError": "No se pudieron cargar las sesiones de duplicación",
-      "empty": "Sin sesiones de duplicación",
-      "columns": {
-        "session": "Sesión",
-        "source": "Origen",
-        "destination": "Destino",
-        "direction": "Dirección",
-        "status": "Estado"
-      }
-    },
-    "pending": {
-      "title": "Cambios avanzados del switch pendientes",
-      "empty": "Sin cambios avanzados del switch pendientes"
     }
   },
   "GatewaySystemPage": {

@@ -25,8 +25,9 @@ import logging
 import re
 from datetime import datetime
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from app.adapters.exceptions import leaves_outcome_unknown
 from app.core.device_slot import normalize_host
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import exception_text, reply_text
@@ -919,7 +920,11 @@ async def provision_phone(
             except (PhoneNotFoundError, VoIPError) as exc:
                 logger.warning("Provision succeeded but reboot failed for %s: %s", phone_id, exc)
                 result["rebooted"] = False
-                result["reboot_error"] = "Phone did not accept the reboot"
+                result["reboot_error"] = (
+                    "It is not known whether the phone took the reboot"  # E1505
+                    if leaves_outcome_unknown(exc)
+                    else "Phone did not accept the reboot"
+                )
         else:
             result["rebooted"] = False
         return result
@@ -1732,7 +1737,7 @@ async def bulk_reboot_phones(
     from sqlalchemy import select
 
     from app.modules.voip.models import Phone
-    from app.modules.voip.tasks import reboot_phone
+    from app.modules.voip.tasks import PHONE_REBOOT_EXPIRES, reboot_phone
 
     _set_org(service, current_user)
     # Verify org context is present (raises 400 if not). We don't
@@ -1770,6 +1775,12 @@ async def bulk_reboot_phones(
             detail="One or more phone IDs are not in your organization",
         )
 
+    # Answered "queued" for each phone, and the worker then refused every one (E1526).
+    try:
+        await service.refuse_reboot_in_read_only()
+    except VoIPError as exc:
+        raise HTTPException(status_code=400, detail=reply_text(exception_text(exc))) from exc
+
     succeeded = 0
     failed = 0
     errors = []
@@ -1780,7 +1791,11 @@ async def bulk_reboot_phones(
     for phone_id in phone_ids:
         try:
             # Only queued here: the task records how the reboot went (E206).
-            reboot_phone.delay(str(phone_id))
+            reboot_phone.apply_async(
+                args=[str(phone_id)],
+                kwargs={"actor_id": str(current_user.id), "request_id": uuid4().hex},
+                expires=PHONE_REBOOT_EXPIRES,
+            )
             succeeded += 1
         except Exception as exc:
             failed += 1

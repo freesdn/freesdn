@@ -97,7 +97,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { firmwareDeviceOutcome, firmwareRollout } from './jobStatus';
-import { firmwareApi, FirmwareSummary, type FirmwareSchedule } from '@/lib/api';
+import { devicesApi, firmwareApi, FirmwareSummary, type FirmwareSchedule } from '@/lib/api';
+import { AssigneeName } from '@/pages/enterprise/components/AssigneeName';
 import { useSiteStore } from '@/stores/siteStore';
 import { BatchProgressDialog, BatchDeviceStatus } from '@/components/ui/batch-progress-dialog';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -111,6 +112,18 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useViewPreference } from '@/hooks/useViewPreference';
 import { formatPercent } from '@/lib/number';
+
+/** One device of a job by name. The server's rows carry its id only; a device that was removed since keeps that id. */
+function JobDeviceName({ id }: { id: string }) {
+  const { data: names, isLoading } = useQuery({
+    queryKey: ['devices', 'names'],
+    queryFn: async () => new Map((await readAllPages<{ id: string; name: string }>(500, (page) => devicesApi.getAll({ page, per_page: 500 })))
+      .map((d) => [d.id, d.name])),
+    staleTime: 30000,
+  });
+  if (isLoading) return <Skeleton className="h-4 w-24" />;
+  return <>{names?.get(id) || id}</>;
+}
 
 const DEVICES_PAGE_SIZE = 50;
 /** The most files or jobs the server sends in one page (firmware.py). */
@@ -462,8 +475,13 @@ export default function FirmwarePage() {
 
   const retryJobMut = useMutation({
     mutationFn: (jobId: string) => firmwareApi.retryJob(jobId, true),
-    onSuccess: () => {
+    onSuccess: ({ data }) => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'jobs'] });
+      // The new job can be over already: a catalog job is ended as failed, with the reason.
+      if (data?.status === 'failed') {
+        toast({ title: t('FirmwarePage.toasts.operationFailed'), description: data.error_message, variant: 'destructive' });
+        return;
+      }
       toast({ title: t('common:success'), description: t('FirmwarePage.actions.retryFailed') });
     },
     onError: (err: any) => {
@@ -814,9 +832,9 @@ export default function FirmwarePage() {
 
           {/* Bulk Action Bar */}
           {shownSelection.length > 0 && (
-            <div className="flex items-center justify-between rounded-lg border bg-muted/50 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Badge variant="secondary" className="text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/50 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary" className="text-sm whitespace-nowrap">
                   {t('FirmwarePage.bulk.selected', { count: shownSelection.length })}
                 </Badge>
                 <Button
@@ -827,7 +845,7 @@ export default function FirmwarePage() {
                   {t('FirmwarePage.bulk.deselectAll')}
                 </Button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
                   variant="outline"
@@ -1274,7 +1292,7 @@ export default function FirmwarePage() {
                       <TableCell>
                         {job.started_at ? formatDateTime(new Date(job.started_at)) : '-'}
                       </TableCell>
-                      <TableCell>{job.created_by || '-'}</TableCell>
+                      <TableCell>{job.created_by ? <AssigneeName userId={job.created_by} /> : '-'}</TableCell>
                       <TableCell className="text-right">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
@@ -1310,10 +1328,11 @@ export default function FirmwarePage() {
                     {expandedJob === job.id && (
                       <TableRow>
                         <TableCell colSpan={7} className="bg-muted/30 p-4">
-                          <div className="space-y-3">
-                            <div className="flex items-center gap-4 text-sm">
+                          {/* On a narrow screen the table scrolls sideways: the details keep to the part one sees. */}
+                          <div className="sticky left-4 max-w-[calc(100vw-4rem)] space-y-3 lg:static lg:max-w-none">
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                               <span className="font-medium">{t('FirmwarePage.rollout.title')}</span>
-                              <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                                 <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-success" />{t('FirmwarePage.rollout.completed', { count: job.successful })}</span>
                                 <span className="flex items-center gap-1"><span className={cn('h-2 w-2 rounded-full bg-info', rollout.running > 0 && 'animate-pulse')} />{t('FirmwarePage.rollout.inProgress', { count: rollout.running })}</span>
                                 <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-destructive" />{t('FirmwarePage.rollout.failed', { count: job.failed })}</span>
@@ -1321,6 +1340,7 @@ export default function FirmwarePage() {
                                 {rollout.notRun > 0 && <span>{t('FirmwarePage.rollout.notRun', { count: rollout.notRun })}</span>}
                               </div>
                             </div>
+                            {job.error_message && <p className="text-xs text-destructive">{job.error_message}</p>}
                             {/* Per-device progress bar */}
                             <div className="flex h-3 rounded-full overflow-hidden bg-muted">
                               {job.successful > 0 && (
@@ -1348,7 +1368,7 @@ export default function FirmwarePage() {
                                       ) : (
                                         <Clock className="h-4 w-4 text-muted-foreground" />
                                       )}
-                                      <span className="font-medium">{dr.device_name || dr.device_id}</span>
+                                      <span className="font-medium min-w-0 break-words">{dr.device_name || <JobDeviceName id={dr.device_id} />}</span>
                                     </div>
                                     <span className="text-xs text-muted-foreground">{statusText(t, dr.status)}</span>
                                   </div>
@@ -1360,7 +1380,7 @@ export default function FirmwarePage() {
                               </p>
                             )}
                             {/* Timing info */}
-                            <div className="flex gap-6 text-xs text-muted-foreground pt-1">
+                            <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground pt-1">
                               {job.started_at && <span>{t('FirmwarePage.rollout.startedAt', { time: formatDateTime(new Date(job.started_at)) })}</span>}
                               {job.completed_at && <span>{t('FirmwarePage.rollout.completedAt', { time: formatDateTime(new Date(job.completed_at)) })}</span>}
                               {job.backup_before && <span className="flex items-center gap-1"><CheckCircle className="h-3 w-3 text-success" />{t('FirmwarePage.rollout.backupBeforeUpgrade')}</span>}
@@ -1546,6 +1566,8 @@ export default function FirmwarePage() {
             </DialogDescription>
           </DialogHeader>
 
+          <p className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">{t('FirmwarePage.upgradeDialog.unavailable')}</p>
+
           <div className="space-y-4">
             <div className="space-y-2">
               <Label>{t('FirmwarePage.upgradeDialog.targetFirmware')}</Label>
@@ -1727,7 +1749,7 @@ export default function FirmwarePage() {
               {vendorLabel(selectedFirmware?.vendor)} {selectedFirmware?.model} {selectedFirmware?.version}
             </DialogTitle>
             <DialogDescription>
-              {t('FirmwarePage.releaseNotesDialog.released', { date: selectedFirmware?.release_date ? formatDateTime(new Date(selectedFirmware.release_date), 'date') : '' })}
+              {t('FirmwarePage.releaseNotesDialog.released', { date: selectedFirmware?.release_date ? formatDateTime(new Date(selectedFirmware.release_date), 'date') : t('FirmwarePage.common.notAvailable') })}
             </DialogDescription>
           </DialogHeader>
 

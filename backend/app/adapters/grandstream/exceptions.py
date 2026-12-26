@@ -40,6 +40,12 @@ class GrandstreamAuthError(AdapterAuthenticationError):
     pass
 
 
+class GrandstreamLoginRefusedError(GrandstreamAuthError):
+    """The phone answered and did not take the login: another password or user name than
+    the saved one, or locked after too many of those. Each further try counts toward its
+    lock (E1497)."""
+
+
 class GrandstreamApiError(GrandstreamError):
     """Grandstream API returned an error."""
 
@@ -55,8 +61,8 @@ class GrandstreamApiError(GrandstreamError):
 
 
 class GrandstreamUnsettledWriteError(GrandstreamApiError, AdapterOutcomeUnknownError):
-    """A write the phone answered with a server error: it may have been made (SORT
-    E80)."""
+    """A write the phone answered with a server error, or did not answer: it may have been
+    made (SORT E80, E1505)."""
 
 
 class GrandstreamProvisioningError(GrandstreamError):

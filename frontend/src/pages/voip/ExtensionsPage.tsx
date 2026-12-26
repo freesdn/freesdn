@@ -23,7 +23,7 @@ import {
   Download,
   Plus,
 } from 'lucide-react';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -67,7 +67,7 @@ function RingStrategyBadge({ strategy }: { strategy?: string }) {
   const { t } = useTranslation('voip');
   const label = ringStrategyLabel(t, strategy);
   return (
-    <Badge variant="outline" className="text-xs">
+    <Badge variant="outline" className="text-xs whitespace-nowrap">
       {label}
     </Badge>
   );
@@ -110,6 +110,10 @@ export default function ExtensionsPage() {
     staleTime: 60_000,
   });
   const pbxSystems: PBXSystem[] = pbxRes?.data.items ?? [];
+  // An extension or ring group goes by the site of its PBX.
+  const mayWriteAt = useMayWriteAt();
+  const mayWriteAll = (permission: string, rows: { pbx_id?: string; pbx_system_id?: string }[]) =>
+    rows.every((row) => mayWriteAt(permission, pbxSystems.find((p) => p.id === (row.pbx_id ?? row.pbx_system_id))?.site_id));
 
   const {
     data: extRes,
@@ -182,7 +186,7 @@ export default function ExtensionsPage() {
     const rows = extensions.map((e) => {
       const pbx = pbxSystems.find((p) => p.id === (e.pbx_id ?? e.pbx_system_id));
       return [
-        e.extension_number, e.display_name, e.caller_id_name, (e.settings?.tech as string) || 'SIP', pbx?.name ?? '', e.voicemail_enabled ? 'yes' : 'no',
+        e.extension_number, e.display_name, e.caller_id_name, (e.settings?.tech as string) ?? '', pbx?.name ?? '', e.voicemail_enabled ? 'yes' : 'no',
       ].map(escape).join(',');
     });
     const csv = [headers.join(','), ...rows].join('\n');
@@ -334,7 +338,10 @@ export default function ExtensionsPage() {
     {
       id: 'type',
       header: t('ExtensionsPage.columns.type'),
-      cell: (row) => <Badge variant="outline">{(row.settings?.tech as string) || 'SIP'}</Badge>,
+      // FreePBX's API does not send it (its web pages do); "SIP" for every extension was made up.
+      cell: (row) => row.settings?.tech
+        ? <Badge variant="outline">{row.settings.tech as string}</Badge>
+        : <span className="text-sm text-muted-foreground">-</span>,
     },
     {
       id: 'pbx',
@@ -439,11 +446,11 @@ export default function ExtensionsPage() {
           disabled: !mayWriteGroups || pbxSystems.length === 0,
         }}
         secondaryActions={[
-          { label: t('ExtensionsPage.actions.export'), icon: Download, onClick: exportExtensionsCsv, disabled: extensions.length === 0 },
+          { label: t('ExtensionsPage.actions.export'), icon: Download, onClick: exportExtensionsCsv, disabled: extensions.length === 0, hidden: showsRingGroups },
         ]}
       />
 
-      <ViewOnlyNote show={!mayWrite && !mayWriteGroups} />
+      <ViewOnlyNote show={!mayWriteGroups && (showsRingGroups || !mayWrite)} />
 
       {(pbxError || extError || rgError) && (
         <Card className="border-destructive">
@@ -526,6 +533,7 @@ export default function ExtensionsPage() {
                   error={extError ? extLoadError : undefined}
                   onRetry={() => void refetchExt()}
                   selectable={mayWrite}
+                  selectedRows={selectedExt}
                   onSelectionChange={setSelectedExt}
                   getRowLabel={(row) =>
                     [row.extension_number, row.display_name || row.caller_id_name].filter(Boolean).join(' ')
@@ -550,12 +558,14 @@ export default function ExtensionsPage() {
                     {
                       label: t('ExtensionsPage.bulk.disableVm'),
                       icon: PowerOff,
+                      disabled: !mayWriteAll('voip.manage_phones', selectedExt),
                       onClick: handleBulkDisableVoicemail,
                     },
                     {
                       label: t('ExtensionsPage.bulk.delete'),
                       icon: Trash2,
                       variant: 'destructive',
+                      disabled: !mayWriteAll('voip.manage_phones', selectedExt),
                       onClick: handleBulkDeleteExtensions,
                     },
                   ]}
@@ -577,6 +587,7 @@ export default function ExtensionsPage() {
                   error={rgError ? rgLoadError : undefined}
                   onRetry={() => void refetchRG()}
                   selectable={mayWriteGroups}
+                  selectedRows={selectedRG}
                   onSelectionChange={setSelectedRG}
                   getRowLabel={(row) => row.name || String(row.group_number ?? row.extension_number ?? '')}
                   searchable={false}
@@ -596,6 +607,7 @@ export default function ExtensionsPage() {
                       label: t('ExtensionsPage.bulk.delete'),
                       icon: Trash2,
                       variant: 'destructive',
+                      disabled: !mayWriteAll('voip.manage_extensions', selectedRG),
                       onClick: handleBulkDeleteRingGroups,
                     },
                   ]}

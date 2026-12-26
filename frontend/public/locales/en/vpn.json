@@ -22,6 +22,14 @@
         "label": "Awaiting authorization",
         "description": "Open the authorization URL in your browser to complete login."
       },
+      "needs_approval": {
+        "label": "Waiting for approval",
+        "description": "This node is logged in and waits for an administrator of the tailnet."
+      },
+      "starting": {
+        "label": "Starting",
+        "description": "Tailscale has not finished starting."
+      },
       "connected": {
         "label": "Connected",
         "description": "Tailscale is connected and ready for mesh networking."
@@ -149,6 +157,16 @@
       "title": "Tailscale is disconnected",
       "description": "This node was disconnected from the tailnet. Reconnect to bring it back with its saved name, routes and settings. No new login is needed.",
       "reconnecting": "Reconnecting…"
+    },
+    "waiting": {
+      "needs_approval": {
+        "title": "Waiting for approval",
+        "description": "This node is logged in, but the tailnet admits new devices only after approval. An administrator of the tailnet must approve it on the Machines page of the Tailscale admin console. This page checks again by itself."
+      },
+      "starting": {
+        "title": "Tailscale is starting",
+        "description": "This usually takes a few seconds. This page checks again by itself."
+      }
     },
     "unexpectedState": {
       "title": "Unexpected state",
@@ -505,6 +523,7 @@
       "certificates": "Certificates"
     },
     "overlayDiscovery": {
+      "disconnected": "Not connected: {{names}}. Devices found only there are missing from this list.",
       "unread": "No answer from {{names}}. Devices found only there are missing from this list.",
       "heading": "Discovered on your mesh",
       "subtitle": "Devices found on your connected overlay (Tailscale / NetBird). Adopt one to manage it, or ignore it.",
@@ -530,6 +549,7 @@
       "getNetbird": "Get NetBird"
     },
     "sitesTab": {
+      "viewOnlySite": "You can only view this site.",
       "heading": "Site VPN configuration",
       "subtitle": "Configure VPN access for each site to enable remote device discovery and management.",
       "noAddress": "No address configured",
@@ -592,6 +612,7 @@
       "teardownConfirm": "Tear down tunnel between {{siteA}} and {{siteB}}?",
       "siteA": "Site A",
       "siteB": "Site B",
+      "needsBothSites": "You need write access at both sites to change this tunnel.",
       "teardownAria": "Tear down tunnel",
       "provisioned": "Provisioned {{date}}",
       "lastCheck": "Last check {{date}}",

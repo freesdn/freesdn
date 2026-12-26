@@ -163,7 +163,7 @@ class TestSsoCrossOrgTakeover:
             await svc._provision_or_update_user(
                 provider_b, {"email": world.user_a.email}, {"sub": "x"}
             )
-        assert str(refusal.value) == "Existing account requires explicit authenticated linking"
+        assert "An account with this email address exists already" in str(refusal.value)
         await db_session.refresh(world.user_a)
         assert SSOService._account_security_state(world.user_a) == before
         assert await db_session.scalar(select(User.id).where(

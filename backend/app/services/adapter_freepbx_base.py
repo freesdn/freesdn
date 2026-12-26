@@ -37,8 +37,9 @@ Design
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 from typing import Any
 from uuid import UUID
 
@@ -283,9 +284,8 @@ class FreePBXServiceBase(GatewayServiceBase):
         FreePBX exposes its write helpers (create/update/delete extension,
         trunk, …) on the ADAPTER so they run the ``_check_write_allowed``
         gate, so services call ``client.create_extension(...)`` where
-        ``client`` is the adapter. The adapter is adopted into the shared
-        pool so the pool's cleanup loop owns teardown (no per-apply socket
-        leak).
+        ``client`` is the adapter. It is the caller's to close: ask through
+        :meth:`_pbx_client`, which does.
         """
         if controller.controller_type != _FREEPBX_CONTROLLER_TYPE:
             raise HTTPException(
@@ -337,19 +337,22 @@ class FreePBXServiceBase(GatewayServiceBase):
                     502,
                     detail="PBX is unreachable — verify host / credentials and try again",
                 ) from None
-        # Hand teardown to the pool so the httpx/AMI sessions don't leak.
-        try:
-            from app.adapters.pool import adapter_pool
-
-            await adapter_pool.adopt(
-                adapter,
-                adapter_id=_FREEPBX_CONTROLLER_TYPE,
-                controller_id=str(controller.id),
-                host=pbx.ip_address,
-            )
-        except Exception:
-            pass
         return adapter
+
+    @contextlib.asynccontextmanager
+    async def _pbx_client(self, controller: Controller) -> AsyncIterator[Any]:
+        """The connected client of one request, closed when the request is done with it.
+
+        It was handed to the adapter pool to close, which takes five per PBX: from the
+        sixth request within five minutes on, nobody closed them, and each kept a manager
+        (AMI) session that logs in again for as long as FreeSDN runs (E1496).
+        """
+        client = await self._get_client(controller)
+        try:
+            yield client
+        finally:
+            with contextlib.suppress(Exception):
+                await client.disconnect()
 
     # ── Auto-pair: satisfy the staging-table controllers FK ─────────────
 

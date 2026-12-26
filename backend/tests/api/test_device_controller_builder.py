@@ -131,8 +131,9 @@ async def test_other_controller_settings_preserved(
             omada_id="owned-controller",
             cloud_region="eu",
         )
+    # Not UniFi: its device pages use the console's shared session (E1535).
     device = await stored_device(
-        db_session, "omada" if cloud else "unifi", config, verify_ssl=verify_ssl
+        db_session, "omada" if cloud else "mikrotik", config, verify_ssl=verify_ssl
     )
     calls = capture_builder(monkeypatch)
     await devices._get_adapter_for_device(device)
@@ -150,10 +151,18 @@ async def test_other_controller_settings_preserved(
         ) == ("owned-client", SECRET, "owned-controller", "eu")
 
 
-@pytest.mark.parametrize("field", ["password", "client_secret", "token_secret"])
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [
+        ("omada", "password"),
+        ("omada", "client_secret"),
+        ("proxmox", "token_secret"),
+        ("unifi", "password"),
+    ],
+)
 @pytest.mark.parametrize("broken", ["wrong-key", "malformed"])
 async def test_invalid_stored_secrets_return_safe_error_before_constructor(
-    db_session, monkeypatch, caplog, field, broken
+    db_session, monkeypatch, caplog, kind, field, broken
 ):
     value = (
         Fernet(Fernet.generate_key()).encrypt(b"owned-private-synthetic-diagnostic").decode()
@@ -165,9 +174,7 @@ async def test_invalid_stored_secrets_return_safe_error_before_constructor(
         config.update(connection_mode="cloud", client_id="owned")
     if field == "token_secret":
         config["token_id"] = TOKEN
-    device = await stored_device(
-        db_session, "proxmox" if field == "token_secret" else "omada", config
-    )
+    device = await stored_device(db_session, kind, config)
     calls = capture_builder(monkeypatch)
     # Exclude fixture INSERT SQL echo; inspect only the builder invocation.
     caplog.clear()
@@ -184,7 +191,9 @@ async def test_invalid_stored_secrets_return_safe_error_before_constructor(
 async def test_constructor_error_has_safe_response_and_log(
     db_session, monkeypatch, caplog, failure
 ):
-    device = await stored_device(db_session, "unifi", {"username": "owned", "password": "owned"})
+    device = await stored_device(
+        db_session, "mikrotik", {"username": "owned", "password": "owned"}
+    )
     calls = capture_builder(monkeypatch, failure("owned-private-constructor-diagnostic"))
     with pytest.raises(HTTPException) as caught:
         await devices._get_adapter_for_device(device)
@@ -198,7 +207,7 @@ async def test_constructor_error_has_safe_response_and_log(
     "failure", [asyncio.CancelledError, AdapterReadOnlyError, AdapterConfirmationRequiredError]
 )
 async def test_cancellation_and_adapter_policy_errors_propagate(db_session, monkeypatch, failure):
-    device = await stored_device(db_session, "unifi", {})
+    device = await stored_device(db_session, "mikrotik", {})
     capture_builder(monkeypatch, failure("owned-policy-control"))
     with pytest.raises(failure):
         await devices._get_adapter_for_device(device)

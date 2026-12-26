@@ -107,6 +107,9 @@ interface TestResult {
   error?: string;
 }
 
+/** The server measures in fractions of a millisecond. */
+const wholeMs = (ms: number | undefined) => (ms == null ? '?' : Math.round(ms));
+
 /**
  * The newest delivery did not arrive. With retries left (the default) the server calls it "retrying", not "failed",
  * for the seven minutes until the last try, so an integration that always failed read "Active".
@@ -208,8 +211,7 @@ const buildSetupSchema = (t: TFunc) =>
     type: z.string().min(1, t('IntegrationsPage.validation.typeRequired')),
     name: z.string().min(1, t('IntegrationsPage.validation.nameRequired')),
     // Backend rejects non-HTTPS endpoints (integrations.py:154-156), so require
-    // https:// client-side to avoid an avoidable 422 round-trip. Reuses the
-    // existing urlInvalid message (no HTTPS-specific key exists).
+    // https:// client-side to avoid an avoidable 422 round-trip.
     url: z
       .string()
       .url(t('IntegrationsPage.validation.urlInvalid'))
@@ -670,7 +672,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                       <p className="text-xs text-muted-foreground mt-1">
                         {t('IntegrationsPage.wizard.success.httpStats', {
                           code: testResult.response_code,
-                          ms: testResult.response_time_ms,
+                          ms: wholeMs(testResult.response_time_ms),
                         })}
                       </p>
                     </div>
@@ -726,7 +728,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
   const { toast } = useToast();
 
   const {
-    data: deliveries,
+    data: deliveriesData,
     isLoading: deliveriesLoading,
     isError: deliveriesError,
     error: deliveriesErr,
@@ -735,12 +737,13 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
     queryKey: ['deliveries', webhookId],
     queryFn: async () => {
       const res = await webhooksApi.getDeliveries(webhookId!, { per_page: 30 });
-      return Array.isArray(res.data) ? res.data : (res.data as any)?.items ?? [];
+      return res.data;
     },
     enabled: isOpen,
     // Changes in the background: opened again, it is read again.
     staleTime: 0,
   });
+  const deliveries = deliveriesData?.items ?? [];
 
   const {
     data: dlqData,
@@ -829,20 +832,20 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                 message={getApiErrorMessage(deliveriesErr) || t('IntegrationsPage.errors.loadFailed')}
                 onRetry={() => refetchDeliveries()}
               />
-            ) : !deliveries?.length ? (
+            ) : deliveries.length === 0 ? (
               <div className="text-center text-muted-foreground py-10">{t('IntegrationsPage.history.noDeliveries')}</div>
             ) : (
               <div className="space-y-2 p-1">
                 {deliveries.map((d: any) => (
                   <div key={d.id} className="p-3 bg-muted/50 rounded-lg">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                         <span
                           className={`px-2 py-0.5 text-xs font-medium rounded ${statusStyle[d.status] || 'bg-muted text-muted-foreground'}`}
                         >
                           {statusText(t, d.status)}
                         </span>
-                        <span className="text-xs text-muted-foreground font-mono">{d.event_type}</span>
+                        <span className="text-xs text-muted-foreground font-mono break-all">{d.event_type}</span>
                         <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attempt', { n: d.attempt_number })}</span>
                       </div>
                       <span className="text-xs text-muted-foreground">
@@ -860,6 +863,9 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                     )}
                   </div>
                 ))}
+                {(deliveriesData?.total ?? 0) > deliveries.length && (
+                  <p className="text-xs text-muted-foreground">{t('common:objectView.moreRows', { shown: deliveries.length, count: deliveriesData?.total })}</p>
+                )}
               </div>
             )}
           </TabsContent>
@@ -903,10 +909,10 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                 {dlqItems.map((d: any) => (
                   <div key={d.id} className="p-3 bg-muted/50 rounded-lg border border-destructive/10">
                     <div className="flex items-start justify-between">
-                      <div>
-                        <div className="flex items-center space-x-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <AlertTriangle className="h-3.5 w-3.5 text-destructive flex-shrink-0" />
-                          <span className="text-xs font-mono text-muted-foreground">{d.event_type}</span>
+                          <span className="text-xs font-mono text-muted-foreground break-all">{d.event_type}</span>
                           <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attemptsCount', { count: d.attempt_count, n: d.attempt_count })}</span>
                         </div>
                         <p className="text-xs text-destructive mt-1 break-words">{d.failure_reason || t('IntegrationsPage.history.unknownFailure')}</p>
@@ -1028,7 +1034,7 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
     >
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{t('IntegrationsPage.wizard.title')}</DialogTitle>
+          <DialogTitle>{t('IntegrationsPage.templateTitle')}</DialogTitle>
         </DialogHeader>
 
         {templatesQuery.isLoading || typesQuery.isLoading ? (
@@ -1193,7 +1199,7 @@ export default function IntegrationsPage() {
           title: t('IntegrationsPage.toasts.testDelivered'),
           description: t('IntegrationsPage.wizard.success.httpStats', {
             code: r.response_code,
-            ms: r.response_time_ms,
+            ms: wholeMs(r.response_time_ms),
           }),
         });
       } else {
@@ -1493,7 +1499,7 @@ export default function IntegrationsPage() {
         onRefresh={() => refetch()}
         refreshing={isFetching}
         secondaryActions={[
-          { label: t('IntegrationsPage.wizard.steps.type'), icon: Workflow, onClick: () => setShowTemplates(true) },
+          { label: t('IntegrationsPage.actions.useTemplate'), icon: Workflow, onClick: () => setShowTemplates(true) },
           { label: t('IntegrationsPage.actions.export'), icon: Download, onClick: handleExport },
         ]}
         primaryAction={{

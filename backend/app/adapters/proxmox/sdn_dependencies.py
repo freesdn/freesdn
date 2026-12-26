@@ -110,12 +110,10 @@ def _fields(
 def collection(
     raw: Any, resource: SdnDependencyResource, parent: str | None = None
 ) -> tuple[list[dict[str, Any]], int]:
-    if (
-        not isinstance(raw, list)
-        or len(raw) > MAX_ITEMS
-        or len(json.dumps(raw, allow_nan=False)) > 262144
-    ):
-        raise ValueError("Invalid or oversized dependency collection")
+    if not isinstance(raw, list):
+        raise ValueError("Invalid dependency collection")
+    if len(raw) > MAX_ITEMS or len(json.dumps(raw, allow_nan=False)) > 262144:
+        raise sdn.TooLarge("Oversized dependency collection")
     if resource in sdn_policies.POLICIES:
         return sdn_policies.collection(raw, resource)
     if resource in ("fabrics", "fabric-nodes"):
@@ -249,6 +247,14 @@ class Reader:
                     else:
                         self.items += retained
                         self.bytes += size
+                except sdn.TooLarge:
+                    items, omitted, item_status, item_reason = (
+                        None,
+                        0,
+                        "not_observed",
+                        "response_limit",
+                    )
+                    self.limited = True
                 except (ValueError, TypeError, KeyError, UnicodeError):
                     items, omitted, item_status = None, 0, "invalid"
             observations.append(

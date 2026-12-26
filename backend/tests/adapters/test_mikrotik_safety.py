@@ -285,6 +285,32 @@ class TestToolFetchUrlValidation:
             )
         assert exc.value.status_code == 400
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"url": "http://10.0.0.5/routeros.npk"},
+            {"url": "http://10.0.0.5/routeros.NPK", "dst-path": "readme.txt"},
+            {"url": "http://10.0.0.5/readme.txt", "dst-path": "disk1/routeros.npk"},
+            {"url": "http://10.0.0.5/readme.txt", "dst-path": "routeros.npk "},
+            {"url": "http://10.0.0.5/routeros%2Enpk"},
+            {"url": "http://10.0.0.5/routeros.npk/"},
+            {"url": "http://10.0.0.5/readme.txt", "dst-path": "x.auto.rsc"},
+            {"url": "http://10.0.0.5/run.scr"},
+            {"url": "http://10.0.0.5/readme.txt", "dst-path": ["routeros.npk"]},
+        ],
+    )
+    def test_fetches_nothing_that_routeros_installs_or_runs(self, payload: dict) -> None:
+        """E1333: a package is installed at the next restart, so a site administrator
+        installed firmware without the right to; the upload has always refused both."""
+        from fastapi import HTTPException
+
+        from app.services.adapter_mikrotik_system import _validate_tool_fetch_payload
+
+        with pytest.raises(HTTPException) as refused:
+            _validate_tool_fetch_payload(payload)
+        assert refused.value.status_code == 400
+        assert "does not fetch packages" in str(refused.value.detail)
+
     def test_accepts_legitimate_lan_fetch(self) -> None:
         from app.services.adapter_mikrotik_system import (
             _validate_tool_fetch_payload,
@@ -294,9 +320,9 @@ class TestToolFetchUrlValidation:
         # from RFC1918, so this must not be rejected.
         _validate_tool_fetch_payload(
             {
-                "url": "http://10.0.0.5/firmware.npk",
+                "url": "http://10.0.0.5/hotspot/login.html",
                 "mode": "http",
-                "dst-path": "firmware.npk",
+                "dst-path": "hotspot/login.html",
             }
         )
 

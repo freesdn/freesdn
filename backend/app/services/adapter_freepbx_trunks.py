@@ -88,10 +88,11 @@ class FreePBXTrunksService(FreePBXServiceBase):
         the lightweight list endpoint.
         """
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        result = (
-            await client.list_trunks_with_details() if with_details else await client.list_trunks()
-        )
+        async with self._pbx_client(ctrl) as client:
+            if with_details:
+                result = await client.list_trunks_with_details()
+            else:
+                result = await client.list_trunks()
         if isinstance(result, AdapterResult):
             if not result.success:
                 raise HTTPException(502, detail=reply_text(result.error) or "list_trunks failed")
@@ -115,8 +116,8 @@ class FreePBXTrunksService(FreePBXServiceBase):
         validate_id(trunk_id, label="trunk_id")
 
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        data = self._one(await client.get_trunk(trunk_id), f"trunk {trunk_id!r}")
+        async with self._pbx_client(ctrl) as client:
+            data = self._one(await client.get_trunk(trunk_id), f"trunk {trunk_id!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes ────────────────────────────────────────────────────
@@ -162,26 +163,25 @@ class FreePBXTrunksService(FreePBXServiceBase):
 
         async def _apply(c: Any) -> Any:
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
-            client = await self._get_client(ctrl)
+            async with self._pbx_client(ctrl) as client:
+                feature = c.feature
+                payload = c.payload or {}
+                target_id = c.target_id
 
-            feature = c.feature
-            payload = c.payload or {}
-            target_id = c.target_id
-
-            # force=True: this runs only inside apply_change, after the
-            # env-lock half of the dual-gate has already passed.
-            if feature == "pbx.trunk.create":
-                result = await client.create_trunk(payload, force=True)
-            elif feature == "pbx.trunk.update":
-                if not target_id:
-                    raise HTTPException(400, detail="trunk update requires target_id")
-                result = await client.update_trunk(target_id, payload, force=True)
-            elif feature == "pbx.trunk.delete":
-                if not target_id:
-                    raise HTTPException(400, detail="trunk delete requires target_id")
-                result = await client.delete_trunk(target_id, force=True)
-            else:
-                raise HTTPException(400, detail=f"no applier for feature={feature!r}")
+                # force=True: this runs only inside apply_change, after the
+                # env-lock half of the dual-gate has already passed.
+                if feature == "pbx.trunk.create":
+                    result = await client.create_trunk(payload, force=True)
+                elif feature == "pbx.trunk.update":
+                    if not target_id:
+                        raise HTTPException(400, detail="trunk update requires target_id")
+                    result = await client.update_trunk(target_id, payload, force=True)
+                elif feature == "pbx.trunk.delete":
+                    if not target_id:
+                        raise HTTPException(400, detail="trunk delete requires target_id")
+                    result = await client.delete_trunk(target_id, force=True)
+                else:
+                    raise HTTPException(400, detail=f"no applier for feature={feature!r}")
 
             if isinstance(result, AdapterResult):
                 if not result.success:

@@ -1187,6 +1187,9 @@ async def _sweep_due_retries(limit: int = RETRY_SWEEP_LIMIT) -> dict[str, int]:
     name="app.tasks.notification_retry.retry_notification_delivery",
     bind=True,
     max_retries=0,  # We own retry scheduling ourselves via schedule_retry().
+    # The outcome is on the delivery; a stored result keeps the recipient and the text for
+    # as long as results are kept (E1381).
+    ignore_result=True,
     # Several providers, each with half a minute to answer, and within the claim.
     soft_time_limit=300,
     time_limit=360,

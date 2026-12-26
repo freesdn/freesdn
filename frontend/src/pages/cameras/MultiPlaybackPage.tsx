@@ -192,14 +192,16 @@ export function PlaybackCell({
   // the timeline is loaded and the playhead is NOT inside a segment, we render an
   // honest "no recording" state and skip the fetch entirely.
   const { segments, loaded: segmentsLoaded, supported: searchSupported } = useCameraSegments(camera.id, playbackTime, 4);
-  const inGap = isOnline && !useSmooth && segmentsLoaded && segmentAt(playbackSecond * 1000, segments) === null;
+  // A camera that is offline now still has what the recorder kept: once its timeline was read, it plays.
+  const playable = isOnline || segmentsLoaded;
+  const inGap = !useSmooth && segmentsLoaded && segmentAt(playbackSecond * 1000, segments) === null;
 
   // Build the RECORDED-frame URL at the playhead (GET /cameras/{id}/playback-frame
   // ?time=&token=). We only swap the &time= query param each second and reuse the
   // cached token, this is the actual recording, not live.
   const safeId = encodeURIComponent(camera.id);
   useEffect(() => {
-    if (!isOnline) return;
+    if (!playable) return;
     // In smooth mode the HLS player owns playback, don't fetch per-second JPEG frames.
     if (useSmooth) return;
     // No recording at this instant → don't fetch (avoids the NVR-side timeout hang)
@@ -229,7 +231,7 @@ export function PlaybackCell({
       if (!cancelled) setError(true);
     });
     return () => { cancelled = true; };
-  }, [safeId, isOnline, playbackSecond, getToken, useSmooth, inGap]);
+  }, [safeId, playable, playbackSecond, getToken, useSmooth, inGap]);
 
   // The frame is fetched, not set as an <img src>: an <img> cannot read why a frame failed, and the backend refuses a
   // time the recorder's own clock has not reached yet with a 409 that says what that clock reads. The tile showed
@@ -265,7 +267,8 @@ export function PlaybackCell({
   useEffect(() => () => { if (shownRef.current) URL.revokeObjectURL(shownRef.current); }, []);
 
   return (
-    <div className="relative on-dark bg-black rounded-lg overflow-hidden flex flex-col">
+    // Black in both themes, so its timeline takes the dark colours too.
+    <div className="relative dark on-dark text-foreground bg-black rounded-lg overflow-hidden flex flex-col">
       {/* Camera header */}
       <div className="absolute top-0 left-0 right-0 z-10 flex items-center justify-between px-3 py-1.5 bg-gradient-to-b from-black/70 to-transparent">
         <div className="flex items-center gap-2">
@@ -281,7 +284,7 @@ export function PlaybackCell({
             {isOnline ? t('MultiPlaybackPage.status.online') : t('MultiPlaybackPage.status.offline')}
           </Badge>
           {/* Honesty marker: badge REC when smooth HLS is active, or when a recorded frame loaded */}
-          {isOnline && !inGap && (useSmooth || (frameSrc && !error)) && (
+          {playable && !inGap && (useSmooth || (frameSrc && !error)) && (
             <Badge variant="outline" className="text-[10px] border-white/30 text-destructive gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-destructive inline-block" />
               {tc('CameraLiveViewModal.rec')}
@@ -300,7 +303,7 @@ export function PlaybackCell({
 
       {/* Video area */}
       <div className="relative flex-1 min-h-0 flex items-center justify-center">
-        {!isOnline ? (
+        {!playable ? (
           <div className="text-white/60 text-sm flex flex-col items-center gap-2">
             <Camera className="h-8 w-8" />
             <span>{t('MultiPlaybackPage.cell.cameraOffline')}</span>
@@ -1023,6 +1026,7 @@ export default function MultiPlaybackPage() {
                 <EvidenceExportPanel
                   cameraIds={selectedCameraIds}
                   playheadMs={playbackTime.getTime()}
+                  siteOf={(cid) => (camerasData?.items as { id: string; site_id?: string }[] | undefined)?.find((c) => c.id === cid)?.site_id}
                 />
               </>
             )}

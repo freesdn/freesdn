@@ -16,12 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, changes_nothing, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.schemas import (
     SiteRoleMapResponse,
     SiteRoleMapUpdate,
 )
-from app.modules.gateway.services.role_map_service import RoleMapService
+from app.modules.gateway.services.role_map_service import RoleMapError, RoleMapService
 
 router = APIRouter(prefix="/topology", tags=["Gateway Topology"])
 
@@ -72,13 +73,17 @@ async def upsert_role_map(
     # Per-user site-grant: block sibling-site writes.
     assert_can_access_site(current_user, site_id, detail="Site not found")
     assignments = [a.model_dump() for a in body.assignments]
-    role_map = await svc.upsert_role_map(
-        org_id=org_id,
-        site_id=site_id,
-        assignments=assignments,
-        authority_map=body.authority_map if hasattr(body, "authority_map") else None,
-    )
-    return role_map
+    try:
+        return await svc.upsert_role_map(
+            org_id=org_id,
+            site_id=site_id,
+            assignments=assignments,
+            authority_map=body.authority_map if hasattr(body, "authority_map") else None,
+        )
+    except RoleMapError as exc:
+        # One device twice, or a gateway that is gone: it was answered as a server error,
+        # and the reason was only in the log (E1491).
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reply_text(exc)) from None
 
 
 # ── DELETE  /gateway/topology/{site_id} ─────────────────────────────────

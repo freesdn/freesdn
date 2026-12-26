@@ -591,7 +591,7 @@
       "disableTitle": "Disable {{name}}?",
       "enableTitle": "Enable {{name}}?",
       "disableDescription": "For your organization, the pages of this module are hidden, its API is closed and its polling stops. Its data and settings are kept.",
-      "enableDescription": "This will activate the module and register its routes, navigation items, and permissions.",
+      "enableDescription": "For your organization, the pages of this module are shown, its API is opened and its polling starts.",
       "dependentsWarningPrefix": "The following enabled modules depend on",
       "dependentsWarningSuffix": ":",
       "missingDepsWarning": "Missing required dependencies: {{deps}}"
@@ -665,7 +665,7 @@
       "titleDisable": "Disable {{module}}",
       "titleEnable": "Enable {{module}}",
       "descriptionDisable": "For your organization, the pages of this module are hidden, its API is closed and its polling stops. Its data and settings are kept.",
-      "descriptionEnable": "This will enable the module and register its routes and navigation items."
+      "descriptionEnable": "For your organization, the pages of this module are shown, its API is opened and its polling starts."
     }
   },
   "NotificationsSettingsTab": {
@@ -1020,7 +1020,14 @@
       "issuerUrl": "Issuer URL",
       "scopes": "Scopes",
       "discoveryUrl": "Discovery URL (optional)",
-      "discoveryUrlHint": "Only needed when the provider does not publish its settings under the issuer URL."
+      "discoveryUrlHint": "Only needed when the provider does not publish its settings under the issuer URL.",
+      "callbackHint": "Enter this callback address at the provider:",
+      "allowedAddresses": "More addresses FreeSDN is opened under (optional)",
+      "allowedAddressesHint": "Sign-in works under the public address of FreeSDN. For each other one, enter its callback address, one on a line: the address itself, then /auth/sso/callback. It must be registered at the provider too.",
+      "allowedAddressesInvalid": "Each line needs a whole address that starts with https:// or http://.",
+      "trustMfa": "Trust the MFA of the provider",
+      "trustMfaOff": "An account with MFA in FreeSDN enters its code here too, after the provider.",
+      "trustMfaOn": "An account with MFA in FreeSDN signs in through this provider without its code. Turn this on only if the provider asks everybody for a second factor."
     },
     "saml": {
       "legend": "SAML configuration",
@@ -1045,7 +1052,10 @@
       "userFilter": "User filter",
       "useSsl": "Use SSL/TLS and check the certificate",
       "userFilterHint": "Active Directory: (&(objectClass=user)(sAMAccountName={username})). OpenLDAP: (uid={username}). FreeSDN puts the sign-in name in place of {username}. Leave it empty for the Active Directory form.",
-      "userFilterInvalid": "The filter needs {username}, with single braces, where the sign-in name goes."
+      "userFilterInvalid": "The filter needs {username}, with single braces, where the sign-in name goes.",
+      "groupFilter": "Group filter (optional)",
+      "groupFilterHint": "Only needed when the directory does not list the groups at the person, and used only with a role for a group. Example: (&(objectClass=groupOfNames)(member={user_dn})). FreeSDN puts the full name (DN) of the person in place of {user_dn}, or the sign-in name in place of {username}.",
+      "groupFilterInvalid": "The filter needs {user_dn} or {username}, with single braces: otherwise it finds the same groups for everybody."
     },
     "provisioning": {
       "siteAdminHint": "Manages devices and controllers of the sites granted to them, or of every site if none is granted.",
@@ -1070,6 +1080,26 @@
       "deleteFailed": "Failed to delete provider"
     },
     "confirmDeleteDescription": "Nobody can sign in with it afterwards. FreeSDN refuses the delete while any account is still linked to it.",
-    "confirmDeleteAction": "Delete provider"
+    "confirmDeleteAction": "Delete provider",
+    "mapping": {
+      "rolesLegend": "Role from a group",
+      "rolesHint": "The role is set once, when the account is made at the first sign-in. Each role takes one group. If several match, the highest role counts. Without a match, the default role applies.",
+      "groupHint": {
+        "oidc": "Write the group exactly as the provider sends it in the claim \"groups\" or \"roles\".",
+        "ldap": "Write the full name (DN) of the group exactly as the directory gives it."
+      },
+      "locked": "This mapping gives a role that is not below your own, so only a higher role can change it.",
+      "groupFor": "Group for {{role}}",
+      "attributesLegend": "Account details",
+      "attributesHint": {
+        "oidc": "The claims that hold the email address, the username and the full name.",
+        "ldap": "The attributes that hold the email address, the username and the full name. Active Directory: mail, sAMAccountName, displayName. OpenLDAP: mail, uid, cn."
+      },
+      "attributes": {
+        "email": "Email address from",
+        "username": "Username from",
+        "full_name": "Full name from"
+      }
+    }
   }
 }

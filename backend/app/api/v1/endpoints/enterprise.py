@@ -105,8 +105,8 @@ from app.services.enterprise import (
     LifecycleService,
     TemplateResolver,
 )
-from app.services.managed_devices import managed_devices
-from app.services.poe_schedules import release_from_group
+from app.services.managed_devices import managed_devices, restart_permission
+from app.services.poe_schedules import group_has_a_schedule, release_from_group
 
 logger = logging.getLogger("freesdn.api.enterprise")
 
@@ -922,6 +922,7 @@ async def delete_device_group(
     # SITE-GRANT: a site-limited operator may only delete groups
     # in granted sites.
     assert_can_access_site(user, dg.site_id, detail="Device group not found")
+    await _assert_may_change_members(db, group_id, user)
 
     dg_id_for_event = dg.id
     dg_name_for_event = dg.name
@@ -950,6 +951,22 @@ async def delete_device_group(
         )
     except Exception:
         logger.debug("Failed to emit device_group.deleted event", exc_info=True)
+
+
+async def _assert_may_change_members(db: AsyncSession, group_id: UUID, user: Any) -> None:
+    """A PoE schedule of a group switches the ports of its members, and PoE on a port is an
+    administrator's (E658): so are the members of a group with one, and the group itself."""
+    from app.api.v1.endpoints.poe import _require_admin
+
+    if await group_has_a_schedule(db, group_id):
+        try:
+            _require_admin(user)
+        except HTTPException as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail="A PoE schedule switches the ports of this group's devices: only an "
+                "organization administrator may change its members or delete it",
+            ) from exc
 
 
 async def _emit_device_group_event(
@@ -1012,6 +1029,7 @@ async def add_device_to_group(
     assert_can_access_site(user, grp.site_id, detail="Device group not found")
     # Verify device belongs to user's org (and granted site)
     await _verify_device_org(db, device_id, org_id, user)
+    await _assert_may_change_members(db, group_id, user)
     membership = DeviceGroupMembership(device_id=device_id, group_id=group_id)
     db.add(membership)
     try:
@@ -1047,6 +1065,7 @@ async def remove_device_from_group(
     # SITE-GRANT: a site-limited operator may only mutate group
     # membership for groups in granted sites.
     assert_can_access_site(user, grp.site_id, detail="Device group not found")
+    await _assert_may_change_members(db, group_id, user)
     # A PoE schedule of the group no longer covers it: the ports it holds off get their
     # power back.
     await release_from_group(db, group_id, device_id)
@@ -2660,6 +2679,15 @@ async def create_bulk_operation(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=(f"No access to site {site_id} for operation {payload.operation!r}"),
             )
+
+    if payload.operation == "reboot":
+        for device in target.devices:
+            if not user.has_site_permission(restart_permission(device), site_id=device.site_id):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"{device.name} is a firewall: restarting it takes its site off "
+                    "the network and needs an administrator",
+                )
 
     # An empty resolved target is operator error (stale device_list,
     # tag matching nothing) — used to 201 a no-op job that wasted

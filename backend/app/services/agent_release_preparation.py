@@ -32,6 +32,7 @@ from app.services.agent_release_artifact_store import (
     ArtifactIntent,
     ArtifactLease,
     PreparedArtifact,
+    transfer_seconds,
 )
 from app.services.agent_release_authority import ReleaseMutationAuthority
 from app.services.agent_release_cleanup import ReleaseOperationRecord, _record
@@ -143,7 +144,9 @@ class _PreparationStorage:
         self.lease: ArtifactLease | None = None
 
     def _acquire(self, root: str, intent: ArtifactIntent, create: bool) -> None:
-        self.lease = ArtifactLease.acquire(root, intent, mode="exclusive", create=create)
+        self.lease = ArtifactLease.acquire(
+            root, intent, mode="exclusive", create=create, seconds=transfer_seconds(intent.size)
+        )
 
     async def acquire(self, root: str, intent: ArtifactIntent, *, create: bool) -> None:
         await anyio.to_thread.run_sync(

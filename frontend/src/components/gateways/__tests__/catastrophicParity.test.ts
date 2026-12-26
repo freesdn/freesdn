@@ -43,6 +43,11 @@ it('a change the server marks as needing the confirmation is asked about, whatev
   expect(isCatastrophic({ ...listed, requires_confirmation: false })).toBe(false);
 });
 
+it('a new TrueNAS pool is asked about, a scrub of one is not', () => {
+  const asks = (feature: string) => isCatastrophic({ feature, operation: 'create' } as PendingChangeResponse);
+  expect(['storage.pool', 'truenas.storage.pool', 'storage.pool.scrub', 'storage.scrub'].map(asks)).toEqual([true, true, false, false]);
+});
+
 describe.skipIf(noBackendTree)('the typed confirmation covers what the backend calls catastrophic', () => {
   const files = noBackendTree ? [] : readdirSync(services).filter((f) => /^adapter_.*_preflight\.py$/.test(f)).sort();
 

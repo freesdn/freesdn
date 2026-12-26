@@ -19,7 +19,7 @@ import {
   Activity, Server, HardDrive, Plus, Search, AlertTriangle,
 } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
-import { useMayWrite } from '@/components/auth/writeAccess';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -89,6 +89,8 @@ export default function FleetDashboardPage() {
           { label: t('FleetDashboardPage.actions.viewAllPhones'), icon: Phone, onClick: () => navigate('/voip/phones') },
         ]}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {isError && (
         <Card className="border-destructive">

@@ -42,6 +42,13 @@ describe('SDN inspection boundary', () => {
     expect(screen.getByText('Pending state is unknown')).toBeInTheDocument();
     expect(screen.queryByText(/No visible objects/)).not.toBeInTheDocument();
   });
+  it('says of a list over the limit that there is more, not that the answer was wrong', async () => {
+    const data = observation(); data.resources[0].running = { status: 'too_large' as never, items: null, observed_at: time, omitted_fields: 0 };
+    vi.mocked(hypervisorApi.inspectSdn).mockResolvedValue({ data } as Awaited<ReturnType<typeof hypervisorApi.inspectSdn>>);
+    renderWithProviders(<SdnTab controllerId="controller" />);
+    expect(await screen.findByText('More objects than FreeSDN shows')).toBeInTheDocument();
+    expect(screen.queryByText(/No visible objects/)).not.toBeInTheDocument();
+  });
   it('does not present stale configuration after a refresh failure', async () => {
     renderWithProviders(<SdnTab controllerId="controller" />);
     await screen.findByText(/draft-zone/);

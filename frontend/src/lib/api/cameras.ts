@@ -43,6 +43,9 @@ export interface CameraUpdateRequest {
   port?: number;
   /** null clears it. */
   web_port?: number | null;
+  /** null clears it. Never the address as the server shows it: that one has its login masked. */
+  rtsp_main_stream?: string | null;
+  rtsp_sub_stream?: string | null;
   site_id?: string;
   location?: string;
   description?: string;

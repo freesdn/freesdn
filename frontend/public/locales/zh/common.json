@@ -1,4 +1,8 @@
 {
+  "LostAuthorBadge": {
+    "badge": "作者已失去权限",
+    "explain": "创建或最后保存它的人已无权更改它，但它仍照常运行。重新保存，或关闭后再打开，此提示即消失。"
+  },
   "syncFloor": {
     "raised": "最短间隔为 {{seconds}} 秒（{{time}}）。如果填写更短的间隔，保存时会调整为该值。",
     "controllerHelp": "除非服务器另有设置，否则 FreeSDN 同步控制器的间隔不会短于 10 分钟。在此填写更短的时间不起作用。",
@@ -93,6 +97,8 @@
     "fullName": "张伟"
   },
   "statusValues": {
+    "io-error": "I/O 错误",
+    "internal-error": "内部错误",
     "fence": "隔离中",
     "freeze": "已冻结",
     "migrate": "迁移中",
@@ -1153,10 +1159,10 @@
   },
   "vendorSupport": {
     "tiers": {
-      "native": "原生--完整支持",
-      "onvif": "ONVIF（通用）--仅实时画面"
+      "native": "原生（完整支持）",
+      "onvif": "ONVIF（通用，仅实时画面）"
     },
-    "addHint": "本版本仅原生支持海康威视（实时、录像、回放、区域）。其他厂商通过通用 ONVIF 连接--仅支持实时画面；录像、回放和区域功能暂不可用。",
+    "addHint": "本版本仅原生支持海康威视（实时、录像、回放、区域）。其他厂商通过通用 ONVIF 连接，仅支持实时画面；录像、回放和区域功能暂不可用。",
     "notes": {
       "recordings": "此摄像头未连接到原生支持的 NVR。录像检索目前需要海康威视；其他厂商暂时通过通用 ONVIF 连接（仅实时画面）。",
       "playback": "录像回放目前需要原生支持的 NVR（本版本为海康威视）。此厂商通过通用 ONVIF 连接，仅提供实时画面。",
@@ -1348,7 +1354,7 @@
     "loading": "加载中…",
     "description": {
       "before": "已暂存的写入操作针对",
-      "after": "。尚未对在线设备进行任何操作--可单独或批量应用。"
+      "after": "。尚未对在线设备进行任何操作，可单独或批量应用。"
     },
     "actions": {
       "apply": "应用",
@@ -1416,6 +1422,8 @@
     "confirmApply": {
       "askedTitle": "应用此更改前，服务器需要确认",
       "askedTypedBefore": "仍要应用，请输入",
+      "erasesDisks_one": "应用此更改后，此磁盘上的所有数据都会被清除：",
+      "erasesDisks_other": "应用此更改后，这些磁盘上的所有数据都会被清除：",
       "title": "应用此更改？",
       "bodyBefore": "此操作会将已暂存的更改推送至",
       "bodyAfter": "。",
@@ -1637,7 +1645,7 @@
         "title": "深度探测失败"
       },
       "adoptComplete": {
-        "title": "纳管完成",
+        "title": "纳管已结束",
         "description": "已纳管 {{succeeded}}/{{total}}，失败 {{failed}}"
       },
       "adoptFailed": {
@@ -1949,6 +1957,7 @@
     "stream": {
       "connecting": "正在连接视频流…",
       "unavailable": "视频流不可用",
+      "noAddress": "此摄像头没有保存视频流地址。请在该摄像头页面的“概览”中填写。",
       "retry": "重试",
       "label": "视频流",
       "sub": "子码流",
@@ -2094,7 +2103,7 @@
   },
   "RecordingSchedulePanel": {
     "title": "录像计划",
-    "managedByNvr": "此 NVR 的录像由设备自行管理--无法通过 API 获取按通道的录像计划。请直接在 NVR 上配置录像计划。",
+    "managedByNvr": "此 NVR 的录像由设备自行管理，无法通过 API 获取按通道的录像计划。请直接在 NVR 上配置录像计划。",
     "status": {
       "enabled": "已启用",
       "disabled": "已禁用"
@@ -3117,7 +3126,6 @@
       "Gateway Firewall": "网关防火墙",
       "Gateway Hotspot": "网关热点",
       "Gateway Profiles": "网关配置文件",
-      "Gateway Switch Advanced": "网关高级交换",
       "Gateway Diagnostics": "网关诊断",
       "Gateway Insights": "网关洞察",
       "Pending Changes": "待处理更改",

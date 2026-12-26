@@ -25,7 +25,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import ResourceClosedError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -484,6 +484,7 @@ class AIChatService:
 
         # Save user message
         user_msg = AIMessage(
+            id=uuid4(),  # known before it is stored: a failed turn takes it back
             conversation_id=conversation.id,
             role="user",
             content=message,
@@ -537,6 +538,10 @@ class AIChatService:
         is_cloud = provider_id in _CLOUD_PROVIDERS
         # Read here: a failed turn is rolled back, and nothing can be read from it then.
         organization_id, model = user.organization_id, conversation.model
+        question = (user_msg.id, None if conversation_id else conversation.id)
+        # ── Auto-title conversation on first message ──────────────
+        if not conversation.title and message:
+            conversation.title = message[:100]
         call_id = uuid4()  # of this chat's call record: is it stored, the chat is booked
         usual_model = getattr(provider, "configured_model", None) or _default_model(provider_id)
 
@@ -548,6 +553,9 @@ class AIChatService:
                 # iteration and saved to DB) verbatim so the operator's UI
                 # still shows the real data (a tool's credentials excepted).
                 outgoing = _redact_messages_for_cloud(messages) if is_cloud else messages
+                # The answer can take minutes. Until it is there the chat holds no database
+                # connection and no lock (E1457).
+                await db.commit()
                 try:
                     response: LLMResponse = await provider.chat(
                         messages=outgoing, tools=tool_defs, model=model
@@ -679,10 +687,6 @@ class AIChatService:
             except Exception as e:
                 logger.error("Governance audit logging failed: %s", e, exc_info=True)
 
-            # ── Auto-title conversation on first message ──────────────────────
-            if not conversation.title and message:
-                conversation.title = message[:100]
-
             conversation.total_tokens += total_tokens
             await db.commit()
         except (Exception, asyncio.CancelledError) as exc:
@@ -702,6 +706,9 @@ class AIChatService:
                     _book_unfinished(
                         call_id,
                         organization_id,
+                        # Asked and nothing done: it can be asked again. What a tool did
+                        # stays on record with its question.
+                        unanswered=None if tools_executed else question,
                         reserved=estimated_total,
                         used=total_tokens,
                         provider=provider_id,
@@ -758,6 +765,7 @@ async def _book_unfinished(
     call_id: UUID,
     organization_id: UUID,
     *,
+    unanswered: tuple[UUID, UUID | None] | None,
     reserved: int,
     used: int,
     ended_by: str,
@@ -765,15 +773,21 @@ async def _book_unfinished(
 ) -> None:
     """Put a chat that failed or was stopped on record, count the tokens its calls used,
     and give the rest of its reservation back. In a session of its own: the caller's ends
-    without a commit."""
+    without a commit. ``unanswered``: the question to forget, and its conversation if it was
+    a new one."""
     from app.db.session import async_session_factory
     from app.modules.ai.governance import governance
 
     try:
         async with async_session_factory() as db:
             # Stopped in the last step of its commit, it is booked already. Only its call
-            # record tells: a tool that stages a change stores the question before that.
+            # record tells: the question is stored before that.
             if await db.get(LLMCallLog, call_id) is None:
+                if unanswered:
+                    asked, begun = unanswered
+                    await db.execute(delete(AIMessage).where(AIMessage.id == asked))
+                    if begun:
+                        await db.execute(delete(AIConversation).where(AIConversation.id == begun))
                 await governance.log_call(
                     db,
                     organization_id=organization_id,
@@ -803,6 +817,8 @@ async def _execute_tool(tc: ToolCall, user: CurrentUser, db: AsyncSession) -> di
     tool = TOOL_REGISTRY.get(tc.name)
     if not tool:
         return {"error": f"Unknown tool: {tc.name}"}
+    if tc.unreadable:
+        return {"error": "Not run: the arguments of this call are not a JSON object"}
 
     # SECURITY (PS-11) defense-in-depth: a plugin-namespaced tool runs the
     # plugin's handler with the caller's raw user+db, so it MUST be permission

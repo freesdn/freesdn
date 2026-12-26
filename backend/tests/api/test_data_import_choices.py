@@ -76,7 +76,9 @@ async def test_the_preview_says_what_the_import_will_not_take(w: Any, source_for
     assert preview["valid"] is False
     [reason] = preview["errors"]
     assert ("as JSON" if source_format == "yaml" else "takes no target site") in reason
-    assert (preview["source_format"], preview["total_entities"]) == (source_format, 1)
+    # A YAML file is refused before it is read (E1330).
+    entities = 0 if source_format == "yaml" else 1
+    assert (preview["source_format"], preview["total_entities"]) == (source_format, entities)
 
 
 async def test_the_preview_of_a_freesdn_export_is_valid(w: Any) -> None:

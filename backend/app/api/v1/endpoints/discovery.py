@@ -58,6 +58,7 @@ from app.core.url_host import url_host
 from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models import Controller, Site
+from app.models.core import ControllerStatus
 from app.schemas import MessageResponse
 from app.schemas.discovery import (
     DiscoveredHostSchema,
@@ -922,6 +923,7 @@ async def fingerprint_device(
     result = FingerprintResultSchema(ip_address=ip, probes_tried=[], probes_succeeded=[])
 
     from app.core.discovery_http import MAX_REQUESTS, DiscoveryProbe
+    from app.services.scanner import UNIFI_NAME
 
     result.raw_data = {"identity_verified": False, "credentials_used": False}
     probe = DiscoveryProbe(ip)
@@ -1022,7 +1024,7 @@ async def fingerprint_device(
                     result.probes_succeeded.append("grandstream")
 
                 # UniFi probe
-                if "unifi" in body or "ubiquiti" in body:
+                if UNIFI_NAME.search(body) or "ubiquiti" in body:
                     result.probes_tried.append("unifi")
                     result.vendor = "ubiquiti"
                     result.device_type = "unifi_controller"
@@ -1345,9 +1347,21 @@ async def discover_controller(
     # Per-user site grant: a site-limited caller must hold the controller's site.
     assert_can_access_site(current_user, controller.site_id, detail="Controller not found")
 
+    # "started" was the answer to these too, then nothing ran and no event came (E1513).
+    refused = None
+    if controller.is_pbx_pair:
+        refused = f"{controller.name!r} is a PBX: it is managed under VoIP."
+    elif not controller.is_active:
+        refused = "This controller is disabled, so it was not synced. Enable it first."
+    elif controller.status == ControllerStatus.SYNCING:
+        refused = "A sync of this controller is already running."
+    if refused:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refused)
+
     discovery_service = DiscoveryService(session)
 
     if sync:
+        await session.commit()  # no transaction stays open while the controller answers
         try:
             stats = await discovery_service.discover_controller(controller_id)
             return {"status": "completed", "controller_id": str(controller_id), "stats": stats}

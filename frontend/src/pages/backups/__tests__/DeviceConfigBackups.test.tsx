@@ -208,4 +208,22 @@ describe('DeviceConfigBackupsSection', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('fw-office')).toBeInTheDocument();
   });
+
+  // The list was read once right after "Back up now", while the capture ran, and never again.
+  it('a capture that runs is followed until it has ended', async () => {
+    let running = false;
+    let reads = 0;
+    routes['GET /config-backups/'] = () => {
+      if (running && ++reads > 1) running = false;
+      return [200, [{ ...target, capture_running: running, latest_version: reads > 1 ? 3 : 2 }]];
+    };
+    routes[`POST /config-backups/${target.id}/capture`] = () => { running = true; return [202, {}]; };
+    renderWithClient(<DeviceConfigBackupsSection />);
+    const button = await screen.findByRole('button', { name: /Back up now/ });
+    fireEvent.click(button);
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    await waitFor(() => expect(button).toBeDisabled());
+    await waitFor(() => expect(button).toBeEnabled(), { timeout: 12_000 });
+    expect(screen.getByRole('cell', { name: '3' })).toBeInTheDocument();
+  }, 20_000);
 });

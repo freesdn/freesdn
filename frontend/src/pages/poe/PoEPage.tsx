@@ -81,7 +81,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { poeApi, getApiErrorMessage } from '@/lib/api';
+import { poeApi, getApiErrorMessage, type PoEPortStatus } from '@/lib/api';
 import { forgetPorts } from '@/lib/api/deviceLists';
 import { useToastHelpers } from '@/components/ui/toast';
 import { useDeviceCapabilities } from '@/hooks/useDeviceCapabilities';
@@ -94,22 +94,8 @@ import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { Skeleton } from '@/components/ui/skeleton';
 
 // Types
-interface PoEPort {
-  port_id: string;
-  port_index: number;
-  port_name: string;
-  device_id: string;
-  device_name: string;
-  poe_enabled: boolean;
-  poe_mode: string;
-  poe_status: string;
-  power_draw: number;
-  power_limit: number;
-  power_class?: number;
-  voltage?: number;
-  current?: number;
-  pd_type?: string;
-}
+// Null for what the switch did not say, as for its budget and use.
+type PoEPort = PoEPortStatus;
 
 // Backend PoEScheduleDetailOut shape (poe.py). The shared lib `PoESchedule`
 // type lags this contract (is_enabled/start_time/end_time/action/...), so we
@@ -157,7 +143,7 @@ const getStatusColor = (status: string) => {
   }
 };
 
-const getModeLabel = (t: TFunc, mode: string) => {
+const getModeLabel = (t: TFunc, mode: string | null) => {
   const labels: Record<string, string> = {
     auto: t('PoEPage.modes.auto'),
     poe: '802.3af (15.4W)',
@@ -167,12 +153,11 @@ const getModeLabel = (t: TFunc, mode: string) => {
     passive48: t('PoEPage.modes.passive48'),
     disabled: t('PoEPage.modes.disabled'),
   };
-  return labels[mode] ?? statusText(t, mode);
+  return labels[mode ?? ''] ?? statusText(t, mode);
 };
 
-/** The port's power limit, or null when it is not known: the server answers 30 W when it knows none. */
-const knownLimit = (port: PoEPort): number | null =>
-  !port.power_limit || port.power_limit === 30 ? null : port.power_limit;
+/** Watts, or "-" when the switch did not report them: "0.0W" would be a reading. */
+const watts = (value: number | null | undefined) => (value == null ? '-' : `${formatDecimal(value, 1)}W`);
 
 /** The browser's IANA time zone. */
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -293,8 +278,12 @@ export default function PoEPage() {
   const devices = switches || [];
   const poeSchedulesList = (schedules as unknown as PoEScheduleDetail[]) || [];
 
-  const totalPower = devices.reduce((sum, d) => sum + d.power_used, 0);
-  const totalBudget = devices.reduce((sum, d) => sum + d.power_budget, 0);
+  const usesKnown = devices.filter((d) => d.power_used != null);
+  const totalPower = devices.length > 0 && usesKnown.length === 0 ? null : usesKnown.reduce((sum, d) => sum + (d.power_used ?? 0), 0);
+  // The use is a share of the budget only when every switch reported both.
+  const totalBudget = devices.every((d) => d.power_used != null && d.power_budget != null)
+    ? devices.reduce((sum, d) => sum + (d.power_budget ?? 0), 0)
+    : 0;
   const totalActivePorts = devices.reduce((sum, d) => sum + d.active_poe_ports, 0);
   // The server clears `near_budget` once a switch is over its budget.
   const devicesNearBudget = devices.filter(d => d.near_budget || d.over_budget).length;
@@ -566,18 +555,21 @@ export default function PoEPage() {
       <StatsGrid
         columns={4}
         isLoading={switchesLoading}
+        unavailable={isErrorSwitches && !switches}
         stats={[
           {
             title: t('PoEPage.stats.totalPower.title'),
-            value: `${formatDecimal(totalPower, 1)}W`,
+            value: watts(totalPower),
             icon: Zap,
-            variant: totalBudget > 0 && totalPower / totalBudget > 0.9 ? 'destructive' : 'warning',
-            description: totalBudget > 0
+            variant: totalPower !== null && totalBudget > 0 && totalPower / totalBudget > 0.9 ? 'destructive' : 'warning',
+            description: totalPower !== null && totalBudget > 0
               ? t('PoEPage.stats.totalPower.description', {
                   budget: totalBudget,
                   percent: ((totalPower / totalBudget) * 100).toFixed(0),
                 })
-              : '-',
+              : totalPower !== null && usesKnown.length < devices.length
+                ? t('PoEPage.stats.totalPower.answered', { count: devices.length, answered: usesKnown.length, total: devices.length })
+                : '-',
           },
           {
             title: t('PoEPage.stats.activePorts.title'),
@@ -647,7 +639,7 @@ export default function PoEPage() {
                 <CardHeader className="pb-2">
                   <div className="flex items-center justify-between">
                     <CardTitle className="text-lg">{device.device_name}</CardTitle>
-                    <Badge variant="outline">{device.model}</Badge>
+                    {device.model && <Badge variant="outline">{device.model}</Badge>}
                   </div>
                   <CardDescription>
                     {t('PoEPage.devices.card.portsSummary', {
@@ -663,9 +655,10 @@ export default function PoEPage() {
                       <div className="flex items-center justify-between text-sm mb-1">
                         <span>{t('PoEPage.devices.card.powerUsage')}</span>
                         <span className="font-medium">
-                          {formatDecimal(device.power_used, 1)}W / {device.power_budget}W
+                          {watts(device.power_used)} / {device.power_budget == null ? '-' : `${device.power_budget}W`}
                         </span>
                       </div>
+                      {device.power_percentage != null && (
                       <Progress
                         value={device.power_percentage}
                         className={`h-3 ${
@@ -674,6 +667,7 @@ export default function PoEPage() {
                           '[&>div]:bg-success'
                         }`}
                       />
+                      )}
                     </div>
 
                     {/* Port Stats */}
@@ -701,7 +695,7 @@ export default function PoEPage() {
                     </div>
 
                     {/* Warnings */}
-                    {(device.near_budget || device.over_budget) && (
+                    {(device.near_budget || device.over_budget) && device.power_percentage != null && (
                       <div className="flex items-center gap-2 text-sm text-warning bg-warning/10 rounded-md p-2">
                         <AlertTriangle className="h-4 w-4" />
                         {t('PoEPage.devices.card.budgetWarning', {
@@ -856,8 +850,8 @@ export default function PoEPage() {
                             <TooltipTrigger asChild>
                               <div tabIndex={0} className="flex items-center gap-2">
                                 <Zap className="h-4 w-4 text-warning" />
-                                <span>{formatDecimal(port.power_draw, 1)}W</span>
-                                {knownLimit(port) !== null && (
+                                <span>{watts(port.power_draw)}</span>
+                                {port.power_limit != null && (
                                   <span className="text-muted-foreground">
                                     / {port.power_limit}W
                                   </span>
@@ -865,8 +859,9 @@ export default function PoEPage() {
                               </div>
                             </TooltipTrigger>
                             <TooltipContent>
-                              <p>{t('PoEPage.ports.tooltip.class', { value: port.power_class })}</p>
-                              <p>{t('PoEPage.ports.tooltip.voltage', { value: port.voltage })}</p>
+                              {port.power_class != null && <p>{t('PoEPage.ports.tooltip.class', { value: port.power_class })}</p>}
+                              {port.voltage != null && <p>{t('PoEPage.ports.tooltip.voltage', { value: port.voltage })}</p>}
+                              {port.power_class == null && port.voltage == null && <p>{t('PoEPage.portDialog.notReported')}</p>}
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
@@ -1100,7 +1095,7 @@ export default function PoEPage() {
               hint={t('PoEPage.portDialog.shownOnly')}
               facts={[[
                 t('PoEPage.portDialog.powerLimit'),
-                selectedPort && knownLimit(selectedPort) !== null ? `${knownLimit(selectedPort)}W` : t('PoEPage.portDialog.notReported'),
+                selectedPort?.power_limit != null ? `${selectedPort.power_limit}W` : t('PoEPage.portDialog.notReported'),
               ]]}
             />
           </div>

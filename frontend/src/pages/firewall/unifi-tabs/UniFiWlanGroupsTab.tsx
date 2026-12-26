@@ -153,7 +153,7 @@ export function UniFiWlanGroupsTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Layers className="h-4 w-4" /> {t('UniFiWlanGroupsTab.title')}
-            <Badge variant="default">{groups.length}</Badge>
+            {query.data && <Badge variant="default">{groups.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiWlanGroupsTab.siteLabel')}{' '}
@@ -219,7 +219,7 @@ export function UniFiWlanGroupsTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiWlanGroupsTab.loading')}
           </div>
-        ) : groups.length === 0 ? (
+        ) : !query.data ? null : groups.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiWlanGroupsTab.empty')}
           </div>

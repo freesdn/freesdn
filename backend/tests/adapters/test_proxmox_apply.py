@@ -341,6 +341,11 @@ class TestGuestFilePathValidation:
             ("/sys/class/net", "/sys/"),
             ("/dev/sda", "/dev/"),
             ("/boot/initrd", "/boot/"),
+            # E1395: the same files, written another way.
+            ("/etc//shadow", "/etc/shadow"),
+            ("//etc/shadow", "/etc/shadow"),
+            ("/etc/./sudoers", "/etc/sudoers"),
+            ("/root//.ssh/./authorized_keys", "/root/.ssh/"),
         ],
     )
     def test_denylist_rejected(

@@ -1550,7 +1550,15 @@ class AdoptionOrchestrator:
                     # The adapter installs the version its controller offers and takes no
                     # other, so only the profile's version is started: the job said the
                     # target was being installed, whatever came (E420).
-                    info = await adapter.get_firmware_info(mac) or {}
+                    try:
+                        info = await adapter.get_firmware_info(mac) or {}
+                    except (NotImplementedError, DeviceWriteBusyError):
+                        raise
+                    except Exception as exc:
+                        # Only a read: nothing was started, whatever became of its answer.
+                        return AdapterResult.fail(
+                            f"the controller did not say which version it offers: {reply_text(exc)}"
+                        )
                     offered = info.get("latest_version")
                     if offered != target:
                         return AdapterResult.fail(

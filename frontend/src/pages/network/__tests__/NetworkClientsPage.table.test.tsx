@@ -15,6 +15,7 @@ import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 
 import NetworkClientsPage from '../NetworkClientsPage';
 import { networkApi } from '@/lib/api';
+import { downloadCsv } from '@/lib/csv';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
 import { makeUser } from '@/test-utils/factories';
@@ -30,6 +31,8 @@ vi.mock('@/lib/api', async () => {
     },
   };
 });
+
+vi.mock('@/lib/csv', async () => ({ ...(await vi.importActual<typeof import('@/lib/csv')>('@/lib/csv')), downloadCsv: vi.fn() }));
 
 const list = vi.mocked(networkApi.clients.list);
 const block = vi.mocked(networkApi.clients.block);
@@ -112,4 +115,38 @@ it('offers no change to an account that may only look', async () => {
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }
+});
+
+it('does not say that a client in the list was never seen when its first contact is not known', { timeout: 20_000 }, async () => {
+  list.mockResolvedValue({ data: { items: [{ ...clients[0], first_seen: null }], total: 1 } } as never);
+  renderWithProviders(<NetworkClientsPage />, { initialPath: '/network/clients' });
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Lobby kiosk' }));
+  const sheet = await screen.findByRole('dialog');
+  expect(within(sheet).getByText('First seen').parentElement).toHaveTextContent(/^First seen-$/);
+  expect(within(sheet).queryByText('Never')).toBeNull();
+});
+
+describe('traffic the controller did not report', { timeout: 20_000 }, () => {
+  const unread = { ...clients[0], rx_bytes: null, tx_bytes: null };
+
+  it('is a dash in the list and in the details, and a reported 0 stays 0', async () => {
+    list.mockResolvedValue({ data: { items: [unread, { ...clients[2], display_name: 'Quiet printer' }], total: 2 } } as never);
+    renderWithProviders(<NetworkClientsPage />, { initialPath: '/network/clients' });
+    const row = (await screen.findByText('Lobby kiosk')).closest('tr') as HTMLElement;
+    expect(row).not.toHaveTextContent(/\d B\b/);
+    expect(screen.getByText('Quiet printer').closest('tr')).toHaveTextContent('0 B0 B');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Lobby kiosk' }));
+    const sheet = await screen.findByRole('dialog');
+    expect(within(sheet).getByText('Downloaded').parentElement).toHaveTextContent(/^Downloaded-$/);
+    expect(within(sheet).getByText('Uploaded').parentElement).toHaveTextContent(/^Uploaded-$/);
+  });
+
+  it('leaves its cells in the export empty', async () => {
+    list.mockResolvedValue({ data: { items: [unread], total: 1 } } as never);
+    renderWithProviders(<NetworkClientsPage />, { initialPath: '/network/clients' });
+    await screen.findByText('Lobby kiosk');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Export' }));
+    const [head, row] = vi.mocked(downloadCsv).mock.calls[0][1].split('\n').map((l) => l.split(','));
+    for (const col of ['rx_bytes', 'tx_bytes']) expect(row[head.indexOf(col)], col).toBe('');
+  });
 });

@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 from app.core.private_files import read_private, write_private
 from app.core.redaction import redact_secrets
-from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES
+from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES, validate_target_host
 from app.core.url_secrets import exception_text, reply_text
 from app.models.devices import device_mac, normalize_device_type
 
@@ -704,12 +704,9 @@ class DataImportExportService:
             if source_format in ("freesdn", "generic_json"):
                 data = json.loads(content)
             elif source_format == "yaml":
-                try:
-                    import yaml
-
-                    data = yaml.safe_load(content)
-                except ImportError:
-                    return {"valid": False, "errors": ["PyYAML not installed"]}
+                # Not even read: no YAML file is ever imported, and a few lines of nested
+                # aliases became gigabytes in the preview (E1330).
+                return _never_imported({"valid": True, "errors": [], "warnings": []}, "yaml")
             elif source_format == "generic_csv":
                 return _never_imported(
                     DataImportExportService._validate_csv(content), source_format
@@ -1186,12 +1183,19 @@ class DataImportExportService:
                     continue
                 # One box, one spelling of its address (G10-19); a refusal is this
                 # row's error.
+                from app.services.public_host import look_up
                 from app.services.same_box import refuse_another_spelling
 
                 host = ctrl_data.get("host")
                 if isinstance(host, str):
                     host = host.strip()
-                await refuse_another_spelling(session, host, org_id=organization_id)
+                # As when it is added on its page: never this server itself, or a
+                # cloud's metadata address (E1328).
+                addresses = await look_up(host)
+                validate_target_host(host or "", addresses=addresses)
+                await refuse_another_spelling(
+                    session, host, org_id=organization_id, addresses=addresses
+                )
                 await refuse_over_quota("controllers")
                 ctrl = Controller(
                     name=ctrl_data["name"],

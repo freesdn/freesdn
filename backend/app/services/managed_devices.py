@@ -29,6 +29,24 @@ _OMADA_PENDING_CATEGORY = 2
 _OMADA_NOT_ADOPTED = range(20, 28)
 
 
+#: A restart of one of these takes its whole site off the network. Staged from its own
+#: page it needs a site administrator (``_CATASTROPHIC_FEATURE_PREFIXES``).
+_FIREWALL_CONTROLLERS = frozenset({"mikrotik", "opnsense", "pfsense"})
+
+
+def restart_permission(device: Device) -> str:
+    """The permission a restart of ``device`` takes, also from the device list and in a
+    bulk job. ``device:reboot`` is an operator's, for a switch or an access point; a
+    firewall asks what its own page asks (a gateway's page an organization administrator).
+    ``device.controller`` is loaded by the caller."""
+    controller = getattr(device, "controller", None)
+    if controller is None and str(device.external_id or "").startswith("gateway:"):
+        return "firewall.admin"
+    if controller is not None and str(controller.controller_type) in _FIREWALL_CONTROLLERS:
+        return "device:admin"
+    return "device:reboot"
+
+
 def waits_for_adoption(device: Device) -> bool:
     if str(device.status) in _ADOPTION_STATUSES:
         return True

@@ -23,7 +23,9 @@
       "discovering": "Discovering {{target}}…",
       "devices": "devices",
       "inProgress": "In progress…",
-      "discoveryFailed": "Discovery failed"
+      "discoveryFailed": "Discovery failed",
+      "failedOn": "Discovery failed on {{names}}",
+      "noNews": "No news of {{names}} for a minute. The controller may be busy with another read. Look at its last sync, or try again."
     },
     "networkScan": {
       "title": "Network scan",
@@ -42,6 +44,7 @@
     },
     "results": {
       "adoptsTo": "Adopted devices are added to {{site}}",
+      "adoptNeeds": "Your access lets you see what a scan finds here, but not adopt it.",
       "discovered": "Discovered",
       "manageable": "Manageable",
       "status": "Status",
@@ -148,7 +151,7 @@
         "description": "Discovered hosts are available in the Discovered tab"
       },
       "bulkAdoptComplete": {
-        "title": "Bulk adopt complete",
+        "title": "Bulk adoption finished",
         "description": "{{succeeded}} adopted, {{failed}} failed"
       },
       "bulkAdoptFailed": {

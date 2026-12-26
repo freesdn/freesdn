@@ -8,6 +8,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, configure, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import i18n from 'i18next';
+import { I18nextProvider } from 'react-i18next';
 
 import AccessPointsPage from '../AccessPointsPage';
 import { accessPointsApi } from '@/lib/api';
@@ -15,6 +17,7 @@ import { controllersApi } from '@/lib/api/controllers';
 import { renderWithProviders } from '@/test-utils';
 import { makeUser } from '@/test-utils/factories';
 import { useAuthStore } from '@/stores/authStore';
+import es from '../../../../public/locales/es/accessPoints.json';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -25,7 +28,7 @@ vi.mock('@/lib/api', async () => {
 });
 vi.mock('@/lib/api/controllers', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api/controllers')>('@/lib/api/controllers');
-  return { ...actual, controllersApi: { ...actual.controllersApi, getRadioSettings: vi.fn(), getRemoteSites: vi.fn(), getRogueAps: vi.fn() } };
+  return { ...actual, controllersApi: { ...actual.controllersApi, getRadioSettings: vi.fn(), getRemoteSites: vi.fn(), getRogueAps: vi.fn(), getChannelUtilization: vi.fn() } };
 });
 
 configure({ asyncUtilTimeout: 5000 });
@@ -292,5 +295,63 @@ describe('adoption of an access point', () => {
     await user.click(await screen.findByRole('button', { name: 'Adopt' }));
     await waitFor(() => expect(button()).not.toBeInTheDocument());
     expect(aps.adopt.mock.calls).toEqual([['1']]);
+  });
+});
+
+describe('access point: what its controller does not offer', { timeout: 20_000 }, () => {
+  const reads = [
+    ['rf-health', 'getChannelUtilization'], ['rogue-aps', 'getRogueAps'], ['radio-settings', 'getRadioSettings'],
+  ] as const;
+  const refused = (status: number, detail: string) => Object.assign(new Error(String(status)), { isAxiosError: true, response: { status, data: { detail } } });
+
+  it.each(reads)('says so on the tab %s, with no error and no retry', async (tab, read) => {
+    vi.mocked(controllersApi[read]).mockRejectedValue(refused(501, 'Operation not supported by omada controller'));
+    open(tab);
+    expect(await screen.findByText('This controller does not serve this.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
+  });
+
+  it('says so for the clients too', async () => {
+    aps.getClients.mockRejectedValue(refused(501, 'This controller does not list the clients of an access point'));
+    open('clients');
+    expect(await screen.findByText('This controller does not serve this.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
+    expect(screen.queryByText(/No clients/)).toBeNull();
+  });
+
+  it.each(reads)('keeps the error and the retry on the tab %s when the read failed', async (tab, read) => {
+    vi.mocked(controllersApi[read]).mockRejectedValue(refused(502, 'Controller communication error'));
+    open(tab);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /try again|retry/i })).toBeInTheDocument();
+    expect(screen.queryByText('This controller does not serve this.')).toBeNull();
+  });
+
+  it.each(reads)('shows nothing of another access point’s controller on the tab %s when it has none', async (tab, read) => {
+    const alone = { ...AP, id: '2', name: 'Annex', controller_id: null };
+    aps.listAccessPoints.mockResolvedValue({ data: { items: [AP, alone] } } as never);
+    aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, ...alone } } as never);
+    vi.mocked(controllersApi[read]).mockResolvedValue({ data: [] } as never);
+    renderWithProviders(<AccessPointsPage />, { initialPath: `/access-points/2/${tab}`, routePath: '/access-points/:deviceId?/:tab?' });
+    expect(await screen.findByText(/^No controller available for/)).toBeInTheDocument();
+    expect(controllersApi[read]).not.toHaveBeenCalled();
+  });
+});
+
+describe('access point: security of an SSID override', { timeout: 20_000 }, () => {
+  it('is named in the reader’s language', async () => {
+    const ssid = { index: 1, ssid: 'Lobby-guest', globalSsid: 'Guest', ssidEnable: true, supportBands: [0], vlanEnable: false };
+    aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, ssid_overrides: [{ ...ssid, security: 0 }, { ...ssid, index: 2, ssid: 'Lab', security: 99 }] } } as never);
+    i18n.addResourceBundle('es', 'accessPoints', es);
+    await i18n.changeLanguage('es');
+    try {
+      renderWithProviders(<I18nextProvider i18n={i18n}><AccessPointsPage /></I18nextProvider>, { initialPath: '/access-points/1/ssids', routePath: '/access-points/:deviceId?/:tab?' });
+      expect((await screen.findByText('Lobby-guest')).closest('tr')).toHaveTextContent('Abierta');
+      expect(screen.getByText('Lab').closest('tr')).toHaveTextContent('Desconocido');
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 });

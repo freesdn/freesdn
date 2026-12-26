@@ -11,16 +11,19 @@ E633: recording tracks that could not be read were shown as a recorder with none
 E1089: a Hikvision device without a storage read was shown as one that failed.
 E1099: a recorder of another kind was asked for its channels and its clock as a Hikvision one.
 E1100: one without holidays was shown as one that failed, and a change of them was staged.
+E1477: the time a recorder took to answer read as an error of its clock, and one whose clock
+was not read counted as one in time.
 """
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -376,6 +379,74 @@ async def test_only_a_hikvision_recorder_is_asked_for_its_clock(
     reply = await api.get_time_drift_summary(_admin(), db, threshold=30)
 
     assert (connect.await_count, reply.drifted_count) == (int(asked), int(asked))
+
+
+async def _drift(monkeypatch: pytest.MonkeyPatch, clocks: list[Any], threshold: int) -> Any:
+    """The reply for recorders whose clock reads run as ``clocks`` do, and the recorders."""
+
+    def clock_of(adapter: HikvisionAdapter) -> Any:
+        return clocks[(urlsplit(adapter.base_url).port or 80) - 80]()
+
+    monkeypatch.setattr(HikvisionAdapter, "connect", AsyncMock(return_value=True))
+    monkeypatch.setattr(HikvisionAdapter, "get_time_info", clock_of)
+    monkeypatch.setattr(api, "decrypt_credential", lambda _v: "p")
+    monkeypatch.setattr(api, "_pinned_camera_address", AsyncMock(return_value="192.0.2.9"))
+    nvrs = [
+        SimpleNamespace(
+            id=uuid4(),
+            name=f"recorder {number}",
+            ip_address="192.0.2.9",
+            port=80 + number,
+            username="u",
+            password_encrypted="x",
+            device_type="hikvision",
+            vendor="Hikvision" if clock else "Dahua",
+        )
+        for number, clock in enumerate(clocks)
+    ]
+    found = MagicMock()
+    found.scalars.return_value.all.return_value = nvrs
+    db = SimpleNamespace(execute=AsyncMock(return_value=found))
+    return await api.get_time_drift_summary(_admin(), db, threshold=threshold), nvrs
+
+
+async def test_the_time_a_recorder_took_to_answer_is_no_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1477. Fails on the old summary: every answer was compared with the time at which
+    the first recorder was asked."""
+
+    async def slow() -> dict[str, str]:
+        await asyncio.sleep(2.5)
+        return {"device_time": datetime.now(UTC).isoformat()}
+
+    reply, _nvrs = await _drift(monkeypatch, [slow], threshold=2)
+    assert (reply.drifted, reply.drifted_count) == ([], 0)
+    assert reply.unread == []
+
+
+async def test_a_clock_that_was_not_read_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1477. Fails on the old summary, which left them out as if they were right."""
+
+    def at(hours: int) -> Any:
+        async def read() -> dict[str, str]:
+            return {"device_time": (datetime.now(UTC) - timedelta(hours=hours)).isoformat()}
+
+        return read
+
+    async def silent() -> dict[str, str]:
+        raise OSError("no answer")
+
+    async def nothing() -> dict[str, str]:
+        return {}
+
+    reply, nvrs = await _drift(monkeypatch, [at(0), at(2), silent, nothing, None], threshold=30)
+
+    assert (reply.total_nvrs, reply.drifted_count) == (5, 1)
+    assert [(entry.nvr_id, entry.severity) for entry in reply.drifted] == [
+        (nvrs[1].id, "critical")
+    ]
+    assert [(nvr.id, nvr.name) for nvr in reply.unread] == [(n.id, n.name) for n in nvrs[2:]]
 
 
 async def test_the_system_info_s_storage_part_stays_as_it_was(

@@ -319,6 +319,18 @@ _ROW_SCOPED_FEATURES: frozenset[str] = frozenset(
 )
 
 
+_SNMP_COMMUNITY_FEATURE = "mikrotik.security.snmp_community"
+
+
+def _community_by_its_name(row: Any) -> Any:
+    """``row`` with an SNMP community under ``community``, the name that is hidden and
+    stored encrypted. RouterOS calls it ``name``, as it calls every row's: a waiting change
+    showed it to everybody who may read the network (E1368)."""
+    if not isinstance(row, dict) or "name" not in row:
+        return row
+    return {("community" if key == "name" else key): value for key, value in row.items()}
+
+
 class GatewayMikrotikSecurityService(GatewayServiceBase):
     """Live reads + staged writes for MikroTik security surfaces."""
 
@@ -339,6 +351,8 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
             feature=feature, operation=operation, payload=payload, target_id=target_id
         )
         _refuse_trap_target_edit(feature, operation, "staged")
+        if feature == _SNMP_COMMUNITY_FEATURE:
+            payload = _community_by_its_name(payload)
         return payload, target_id
 
     # ── Live reads ───────────────────────────────────────────────────
@@ -648,6 +662,13 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
                         detail=(f"{c.feature!r} requires target_id (the certificate to revoke)"),
                     )
                 return await method(target_id, force=True)
+
+            if c.feature == _SNMP_COMMUNITY_FEATURE and c.operation in ("create", "update"):
+                body = {("name" if k == "community" else k): v for k, v in payload.items()}
+                if c.operation == "create":
+                    return _community_by_its_name(await method(body, force=True))
+                if target_id:
+                    return _community_by_its_name(await method(target_id, body, force=True))
 
             # Row-scoped CRUD: create(payload), update(id, payload),
             # delete(id).

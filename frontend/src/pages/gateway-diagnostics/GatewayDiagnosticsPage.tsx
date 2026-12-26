@@ -257,8 +257,8 @@ function SpeedTestCard({
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
-        <div>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+        <div className="min-w-0 flex-1 basis-60">
           <CardTitle className="text-base">{t('GatewayDiagnosticsPage.speedTest.title')}</CardTitle>
           <CardDescription>
             {t('GatewayDiagnosticsPage.speedTest.description')}

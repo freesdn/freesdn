@@ -185,7 +185,7 @@ export function UniFiTrafficTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Route className="h-4 w-4" /> {t('UniFiTrafficTab.title')}
-            <Badge variant="default">{entries.length}</Badge>
+            {query.data && <Badge variant="default">{entries.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiTrafficTab.siteLabel')}{' '}
@@ -289,7 +289,7 @@ export function UniFiTrafficTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiTrafficTab.loading')}
           </div>
-        ) : entries.length === 0 ? (
+        ) : !query.data ? null : entries.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t(CREATABLE.has(resource) ? 'UniFiTrafficTab.empty' : 'UniFiTrafficTab.emptyNoCreate')}
           </div>

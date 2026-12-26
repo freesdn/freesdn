@@ -1,4 +1,8 @@
 {
+  "LostAuthorBadge": {
+    "badge": "Author lost access",
+    "explain": "The person who made or last saved this can no longer change it. It goes on running all the same. Saving it again, or switching it off and on, clears this."
+  },
   "syncFloor": {
     "raised": "The shortest interval is {{seconds}} seconds ({{time}}). A shorter one is raised to it when you save.",
     "controllerHelp": "FreeSDN does not sync a controller more often than every 10 minutes, unless the server is set up differently. A shorter time here has no effect.",
@@ -94,6 +98,8 @@
     "fullName": "Alex Morgan"
   },
   "statusValues": {
+    "io-error": "I/O error",
+    "internal-error": "Internal error",
     "fence": "Fencing",
     "freeze": "Frozen",
     "migrate": "Migrating",
@@ -1488,6 +1494,8 @@
     "confirmApply": {
       "askedTitle": "The server asks before it applies this change",
       "askedTypedBefore": "To apply it anyway, type",
+      "erasesDisks_one": "When this is applied, all data on this disk is erased:",
+      "erasesDisks_other": "When this is applied, all data on these disks is erased:",
       "title": "Apply change?",
       "bodyBefore": "This will push the staged change to",
       "bodyAfter": ".",
@@ -1711,7 +1719,7 @@
         "title": "Deep probe failed"
       },
       "adoptComplete": {
-        "title": "Adoption complete",
+        "title": "Adoption finished",
         "description": "{{succeeded}}/{{total}} adopted, {{failed}} failed"
       },
       "adoptFailed": {
@@ -2026,6 +2034,7 @@
     "stream": {
       "connecting": "Connecting to stream…",
       "unavailable": "Stream unavailable",
+      "noAddress": "No stream address is stored for this camera. Enter it on the camera's page, under Overview.",
       "retry": "Retry",
       "label": "Stream",
       "sub": "Sub",
@@ -3211,7 +3220,6 @@
       "Gateway Firewall": "Gateway Firewall",
       "Gateway Hotspot": "Gateway Hotspot",
       "Gateway Profiles": "Gateway Profiles",
-      "Gateway Switch Advanced": "Gateway Advanced Switching",
       "Gateway Diagnostics": "Gateway Diagnostics",
       "Gateway Insights": "Gateway Insights",
       "Pending Changes": "Pending Changes",

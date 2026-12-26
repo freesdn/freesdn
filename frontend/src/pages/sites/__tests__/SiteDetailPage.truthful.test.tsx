@@ -204,6 +204,13 @@ describe('devices that only a scan found', () => {
     expect(screen.getAllByText(/^67\s?%$/).length).toBeGreaterThan(0);
   });
 
+  it('have no colour of a warning in the list', async () => {
+    devices = { items: [{ id: 'd-1', name: 'found', device_type: 'switch', status: 'unknown', site_id: SITE }], total: 1 };
+    open('devices');
+    const link = await screen.findByRole('link', { name: /found/ });
+    expect(link.querySelector('.rounded-full')).toHaveClass('bg-muted-foreground');
+  });
+
   it('give no health when no other device is there', async () => {
     Object.assign(site, { device_count: 2, online_device_count: 0 });
     byStatus = { unknown: 2 };
@@ -244,6 +251,21 @@ it('lets a site admin change the site and not delete it (E661)', async () => {
     expect(await deleteOffered()).toBe(false);
     as(['site:*']);
     expect(await deleteOffered()).toBe(true);
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+});
+
+it('says why an account that may change the VPN cannot change the site', async () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: {
+    ...makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['site:read', 'site:update', 'vpn:read', 'vpn:write'] }),
+    site_access: { [SITE]: 'write' },
+  } });
+  try {
+    renderWithProviders(<SiteDetailPage />, { initialPath: `/sites/${SITE}/network`, routePath: '/sites/:siteId/:tab' });
+    expect(await screen.findByRole('button', { name: 'Add subnet' })).toBeDisabled();
+    expect(screen.getByText('Your access does not let you change the site itself: its details, gateway and subnets.')).toBeInTheDocument();
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }

@@ -46,7 +46,7 @@ def staged(monkeypatch) -> list[dict[str, Any]]:
 
     async def fake_resolve(self, controller_id: Any, organization_id: Any) -> Any:
         calls.append({"resolved": controller_id})
-        return SimpleNamespace(id=controller_id)
+        return SimpleNamespace(id=controller_id, controller_type=self.SUPPORTED_CONTROLLER_TYPE)
 
     async def fake_stage_change(self, **kwargs: Any) -> Any:
         calls.append(kwargs)

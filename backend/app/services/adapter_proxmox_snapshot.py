@@ -44,6 +44,7 @@ from app.adapters.validation import validate_id
 from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_preflight_common import payload_flag
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.adapter_redaction import redact_list
 
@@ -148,7 +149,7 @@ class GatewayProxmoxSnapshotService(GatewayServiceBase):
                         snapname,
                         description=str(payload.get("description", "")),
                         vm_type=vm_type,
-                        vmstate=bool(payload.get("vmstate", False)),
+                        vmstate=payload_flag(payload, "vmstate", False),
                         force=True,
                     )
                 if f == "proxmox.snapshot.delete":

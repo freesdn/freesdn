@@ -18,11 +18,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import selectinload
 
 from app.core.celery_app import celery_app
+from app.core.controller_diagnostics import CONNECTION_FAILED, DETAILS_NOT_READ
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.device_slot import controller_slot_key, device_slots
 from app.core.events import (
@@ -32,6 +33,7 @@ from app.core.events import (
     publish_controller_event,
     publish_device_event,
 )
+from app.core.login_backoff import login_limit_words_in
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.db.models import Controller, ControllerStatus, Device
@@ -534,9 +536,13 @@ _RUN_LOCK_SECONDS = 720
 def _not_syncing() -> Any:
     """What a controller is where nobody knows what it was before "syncing". Only a stored
     error says something: a good sync long ago does not make a controller nobody reaches
-    connected, and the next status check settles "unknown"."""
+    connected, and the next status check settles "unknown". One whose devices were read
+    was reached, so that note is no such error (E1512)."""
     return case(
-        (Controller.last_error.is_not(None), ControllerStatus.ERROR.value),
+        (
+            and_(Controller.last_error.is_not(None), Controller.last_error != DETAILS_NOT_READ),
+            ControllerStatus.ERROR.value,
+        ),
         else_=ControllerStatus.UNKNOWN.value,
     )
 
@@ -778,6 +784,11 @@ async def _discover_devices_for_controller_impl(
                 "success": False,
                 "error": f"Controller {controller_id} is disabled",
             }
+
+        if controller.is_pbx_pair:
+            # Whoever asks: it has no login, and a PBX may block an address that keeps
+            # signing in without one (E1422).
+            return {"success": False, "error": "A PBX is managed under VoIP, not discovered"}
 
         if (
             controller.site is None
@@ -1416,6 +1427,8 @@ async def _discover_devices_for_controller_impl(
                 )
                 await session.rollback()
                 controller = await _reloaded(session, controller_id)
+                # Otherwise the sync read as a whole one (E1453).
+                deep_sync_summary = {"error": DETAILS_NOT_READ}
 
             # The row as it is now, held for one short transaction: this session read it
             # before the controller was contacted, minutes ago. Writing that copy's
@@ -1439,6 +1452,8 @@ async def _discover_devices_for_controller_impl(
                 **(controller.config or {}),
                 "last_sync_duration_seconds": sync_duration,
             }
+            if "error" in deep_sync_summary:
+                controller.last_error = DETAILS_NOT_READ
             await session.commit()
 
             # Publish sync completed event
@@ -1477,10 +1492,14 @@ async def _discover_devices_for_controller_impl(
                 "error": "discovery_device_scope_conflict",
             }
 
-        except Exception:
+        except Exception as exc:
             # Error bookkeeping must never commit a partially failed inventory
             # batch or reuse ORM ownership captured before adapter I/O.
             error = "Discovery failed; verify controller connectivity and configuration."
+            if limited := login_limit_words_in(exc):
+                # A fixed sentence, none of the error's own text: neither the connection
+                # nor the configuration is at fault (E1535).
+                error = f"{CONNECTION_FAILED}. {limited}"
             # NO traceback here, on purpose: logger.error, never
             # logger.exception. An adapter exception can carry credentials -- a
             # URL with an embedded password, a bearer token, a wireless PSK --
@@ -1698,6 +1717,7 @@ async def _discover_all_devices(
         q = select(Controller.id, Controller.last_sync, Controller.sync_interval_seconds).where(
             Controller.is_active,
             Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
         )
         if organization_id:
             q = q.join(Site, Controller.site_id == Site.id).where(

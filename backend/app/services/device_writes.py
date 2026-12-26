@@ -26,7 +26,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -274,6 +274,15 @@ async def device_slot_key_for(db: AsyncSession, device: Any, scope: WriteScope) 
     )
 
 
+def adapter_kind(adapter: Any) -> type[Any]:
+    """The class of an adapter, or of the one a session not taken yet stands for
+    (``unifi_deps.UniFiSessionAtTurn``). A class is its own."""
+    if isinstance(adapter, type):
+        return adapter
+    kind: type[Any] = getattr(type(adapter), "adapter_class", type(adapter))
+    return kind
+
+
 def adapter_implements(adapter: Any, name: str) -> bool:
     """True when the adapter, or an adapter class, really implements ``name``.
 
@@ -282,9 +291,22 @@ def adapter_implements(adapter: Any, name: str) -> bool:
     """
     from app.adapters.base import BaseAdapter
 
-    kind = adapter if isinstance(adapter, type) else type(adapter)
+    kind = adapter_kind(adapter)
     method = getattr(kind, name, None)
     return method is not None and method is not getattr(BaseAdapter, name, None)
+
+
+def those_that_take(controllers: Iterable[Any], name: str) -> list[Any]:
+    """The controllers whose vendor has ``name`` at all. A site often has more than its
+    network controller: a Proxmox host takes no VLAN, a firewall no Wi-Fi (E1519)."""
+    from app.services.adapter_factory import AdapterNotFoundError, get_adapter_class
+
+    found = []
+    for controller in controllers:
+        with contextlib.suppress(AdapterNotFoundError):  # such a type takes nothing
+            if adapter_implements(get_adapter_class(str(controller.controller_type)), name):
+                found.append(controller)
+    return found
 
 
 def adapter_has(adapter: Any, name: str) -> bool:
@@ -297,7 +319,7 @@ def adapter_has(adapter: Any, name: str) -> bool:
     """
     from app.adapters.base import BaseAdapter
 
-    if isinstance(adapter, BaseAdapter) and name not in vars(adapter):
+    if issubclass(adapter_kind(adapter), BaseAdapter) and name not in vars(adapter):
         return adapter_implements(adapter, name)
     return callable(getattr(adapter, name, None))
 
@@ -382,7 +404,7 @@ def full_config_push_refusal(adapter: Any, what: str, *, records_only: bool = Fa
     config push, and the refusal says so and points to the gateway pages."""
     if adapter_implements(adapter, "push_full_config"):
         return None
-    product = type(adapter).__name__.removesuffix("Adapter")
+    product = adapter_kind(adapter).__name__.removesuffix("Adapter")
     vendor = _PRODUCT_NAMES.get(product, product) or "device"
     head = (
         f"{what} is not available for this device: FreeSDN's {vendor} adapter "

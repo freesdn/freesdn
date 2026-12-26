@@ -41,6 +41,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { AgentHttpsNote } from '@/components/agent/AgentRegisterCommands';
 import { AGENT_PLATFORMS, installCommands } from '@/components/agent/installCommands';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import { safeExternalUrl } from '@/lib/utils';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 
@@ -185,7 +186,7 @@ function PlatformCard({
                   </Badge>
                 </a></Button>
             )}
-            {!hasAny && (
+            {!hasAny && !releasesUnknown && (
               <Button variant="outline" size="lg" disabled className="gap-2">
                 <Package className="w-4 h-4" />
                 {t('DownloadsPage.buttons.comingSoon')}
@@ -237,7 +238,7 @@ export function DownloadsPage() {
   const { t } = useTranslation('agents');
   const detectedOS = detectOS();
 
-  const { data, isLoading, isError, isFetching, refetch } = useQuery({
+  const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
     queryKey: ['agent-downloads-page'],
     queryFn: async () => {
       const resp = await agentDownloadsApi.getPageData();
@@ -301,7 +302,7 @@ export function DownloadsPage() {
 
       {isError && (
         <InlineErrorBanner onRetry={() => refetch()}>
-          {t('DownloadsPage.error.loadFailed')}
+          {t('DownloadsPage.error.loadFailed')} {getApiErrorMessage(error)}
         </InlineErrorBanner>
       )}
 

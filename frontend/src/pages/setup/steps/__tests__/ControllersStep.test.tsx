@@ -105,3 +105,11 @@ describe('ControllersStep', () => {
     expect(await screen.findByText(/the controller refused the connection/i)).toBeInTheDocument();
   });
 });
+
+it('does not say that none was added when the step is opened again', async () => {
+  useSetupStore.setState({ controllersAdded: 1, totalDevices: 2 });
+  renderWithProviders(<ControllersStep onNext={vi.fn()} onPrevious={vi.fn()} />);
+  expect(await screen.findByText('Add another controller?')).toBeInTheDocument();
+  expect(screen.queryByText('No controllers added yet')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /continue/i })).toBeInTheDocument();
+});

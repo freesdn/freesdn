@@ -46,6 +46,8 @@ import {
 import { ROLE_LEVELS, assignableRolesFor } from '@/pages/users/roleLevels';
 import { cn } from '@/lib/utils';
 import { TableScroller } from '@/components/ui/table';
+import { SsoMappingFields } from './SsoMappingFields';
+import { DEFAULT_ATTRIBUTES, addressesOk, changedExtra, changedMap, groupFilterOk, type MappedAttribute } from './ssoMapping';
 
 type PageView = 'list' | 'create' | 'edit';
 
@@ -73,6 +75,7 @@ interface FormData {
   ldap_bind_dn: string;
   ldap_bind_password: string;
   ldap_user_filter: string;
+  ldap_group_filter: string;
   ldap_use_ssl: boolean;
   ldap_ca_cert: string;
   // Behavior
@@ -80,6 +83,12 @@ interface FormData {
   default_role: string;
   /** The stored one, while a provider is edited. */
   saved_default_role?: string;
+  /** Role to the group that gives it. */
+  groups: Record<string, string>;
+  attributes: Record<MappedAttribute, string>;
+  /** One address on a line. */
+  allowed_addresses: string;
+  trust_idp_mfa: boolean;
 }
 
 /** The filter the server uses when none is stored (`SSOProviderBase.ldap_user_search_filter`). */
@@ -111,10 +120,15 @@ const emptyForm: FormData = {
   ldap_bind_dn: '',
   ldap_bind_password: '',
   ldap_user_filter: DEFAULT_LDAP_FILTER,
+  ldap_group_filter: '',
   ldap_use_ssl: true,
   ldap_ca_cert: '',
   auto_create_users: true,
   default_role: 'viewer',
+  groups: {},
+  attributes: DEFAULT_ATTRIBUTES.oidc,
+  allowed_addresses: '',
+  trust_idp_mfa: false,
 };
 
 const protocolLabels: Record<string, string> = {
@@ -183,6 +197,12 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
     setView('create');
   };
 
+  /** Back to the list, without the message of a save that was refused. */
+  const closeForm = () => {
+    setError('');
+    setView('list');
+  };
+
   const openEdit = (p: SSOProvider) => {
     setForm({
       name: p.name,
@@ -205,11 +225,20 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       ldap_bind_dn: p.ldap_bind_dn || '',
       ldap_bind_password: '', // Never echoed
       ldap_user_filter: p.ldap_user_search_filter || '',
+      ldap_group_filter: p.ldap_group_search_filter || '',
       ldap_use_ssl: p.ldap_use_tls ?? true,
       ldap_ca_cert: '', // The reply does not say whether one is stored
       auto_create_users: p.jit_provisioning ?? true,
       default_role: p.default_role || 'viewer',
       saved_default_role: p.default_role,
+      groups: { ...p.role_mapping },
+      attributes: {
+        email: p.attribute_mapping?.email ?? '',
+        username: p.attribute_mapping?.username ?? '',
+        full_name: p.attribute_mapping?.full_name ?? '',
+      },
+      allowed_addresses: (p.extra_settings?.allowed_redirect_uris ?? []).join('\n'),
+      trust_idp_mfa: p.extra_settings?.trust_idp_mfa ?? false,
     });
     setError('');
     setEditId(p.id);
@@ -241,8 +270,15 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       const stored = editId ? providers.find((p) => p.id === editId) : undefined;
       const orCleared = (text: string, before: string | null | undefined) => text.trim() || (before ? null : undefined);
 
+      const roleMap = changedMap(stored?.role_mapping, form.groups);
+      if (roleMap) payload.role_mapping = roleMap;
+      const attributeMap = changedMap(stored?.attribute_mapping, form.attributes);
+      if (attributeMap) payload.attribute_mapping = attributeMap;
+
       if (form.protocol === 'oidc') {
         payload.oidc_client_id = form.client_id;
+        const extra = changedExtra(stored?.extra_settings, form.allowed_addresses, form.trust_idp_mfa);
+        if (extra) payload.extra_settings = extra;
         if (form.client_secret) payload.oidc_client_secret = form.client_secret;
         payload.oidc_issuer = form.issuer_url;
         payload.oidc_discovery_url = form.discovery_url.trim() || null;
@@ -259,16 +295,25 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         if (form.ldap_bind_password) payload.ldap_bind_password = form.ldap_bind_password;
         // Empty means the server's default; a provider that has none stored is left as it is.
         payload.ldap_user_search_filter = orCleared(form.ldap_user_filter, stored?.ldap_user_search_filter);
+        payload.ldap_group_search_filter = orCleared(form.ldap_group_filter, stored?.ldap_group_search_filter);
         payload.ldap_use_tls = form.ldap_use_ssl;
         if (form.ldap_ca_cert.trim()) payload.ldap_tls_ca_cert = form.ldap_ca_cert.trim();
       }
 
       if (editId) {
+        // Only what changed. The server refuses a caller every sign-in setting of a provider that a person at or above
+        // their role uses, also one that is sent unchanged: a new name was refused along with them.
+        const before = (stored ?? {}) as unknown as Record<string, unknown>;
+        for (const key of Object.keys(payload)) {
+          if ((payload[key] ?? '') === (before[key] ?? '')) delete payload[key];
+        }
         await ssoApi.updateProvider(editId, payload);
       } else {
         await ssoApi.createProvider(payload);
       }
 
+      // It was about the settings before this change.
+      setTestResult(null);
       setView('list');
       await loadProviders();
     } catch (e: unknown) {
@@ -287,6 +332,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       destructive: true,
     });
     if (!ok) return;
+    setError('');
     try {
       await ssoApi.deleteProvider(provider.id);
       await loadProviders();
@@ -312,6 +358,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
   // Provider list view
   // ------------------------------------------------------------------
   if (view === 'list') {
+    const tested = providers.find((p) => p.id === testResult?.id);
     return (
       <div className="space-y-6">
         {!embedded && (
@@ -358,6 +405,16 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         {error && (
           <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
             {error}
+          </div>
+        )}
+
+        {/* Above the table: its cells do not wrap, and the server's sentences are longer than a phone is wide. */}
+        {testResult && tested && (
+          <div
+            role={testResult.ok ? 'status' : 'alert'}
+            className={cn('rounded-md p-3 text-sm wrap-break-word', testResult.ok ? 'bg-success/10 text-success' : 'bg-destructive/10 text-destructive')}
+          >
+            <span className="font-medium">{tested.name}:</span> {testResult.msg}
           </div>
         )}
 
@@ -445,11 +502,6 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>
-                        {testResult?.id === p.id && (
-                          <div className={`mt-1 text-xs ${testResult.ok ? 'text-success' : 'text-destructive'}`}>
-                            {testResult.msg}
-                          </div>
-                        )}
                       </td>
                     </tr>
                   ))}
@@ -466,12 +518,14 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
   // ------------------------------------------------------------------
   // Create / Edit form view
   // ------------------------------------------------------------------
+  const extraKnown = !editId || providers.find((p) => p.id === editId)?.extra_settings !== undefined;
+  const addressesValid = addressesOk(form.allowed_addresses);
   return (
     <div className="space-y-6">
       <Button
         variant="ghost"
         size="sm"
-        onClick={() => setView('list')}
+        onClick={closeForm}
         className="gap-1"
       >
         <ArrowLeft className="h-4 w-4" />
@@ -481,12 +535,6 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       <h2 className="text-xl font-bold text-foreground">
         {editId ? t('SSOSettingsPage.form.editTitle') : t('SSOSettingsPage.form.addTitle')}
       </h2>
-
-      {error && (
-        <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
 
       <Card>
         <CardContent noOffset className="space-y-6 p-6">
@@ -521,8 +569,12 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <Label>{t('SSOSettingsPage.fields.protocol')}<RequiredMark /></Label>
               <Select
                 value={form.protocol}
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                onValueChange={(v) => setField('protocol', v as any)}
+                onValueChange={(v) => setForm((f) => ({
+                  ...f,
+                  protocol: v as FormData['protocol'],
+                  // The names of a directory are others than those of a token; one that was typed stays.
+                  attributes: f.attributes === DEFAULT_ATTRIBUTES[f.protocol] ? DEFAULT_ATTRIBUTES[v] : f.attributes,
+                }))}
                 disabled={!!editId}
               >
                 <SelectTrigger aria-required="true" aria-label={t('SSOSettingsPage.fields.protocol')}>
@@ -563,6 +615,49 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <Field label={t('SSOSettingsPage.oidc.scopes')} value={form.scopes} onChange={(v) => setField('scopes', v)} />
               <Field label={t('SSOSettingsPage.oidc.discoveryUrl')} value={form.discovery_url} onChange={(v) => setField('discovery_url', v)} placeholder="https://idp.example.com/.well-known/openid-configuration" hint={t('SSOSettingsPage.oidc.discoveryUrlHint')} />
             </div>
+            <p className="text-xs text-muted-foreground">
+              {t('SSOSettingsPage.oidc.callbackHint')}{' '}
+              <code className="break-all font-mono text-foreground">{`${window.location.origin}/auth/sso/callback`}</code>
+            </p>
+            {extraKnown && (
+              <>
+                <div className="space-y-2">
+                  <Label>{t('SSOSettingsPage.oidc.allowedAddresses')}</Label>
+                  <Textarea spellCheck={false} aria-label={t('SSOSettingsPage.oidc.allowedAddresses')}
+                    aria-describedby="sso-addresses-hint"
+                    aria-invalid={addressesValid ? undefined : true}
+                    value={form.allowed_addresses}
+                    onChange={(e) => setField('allowed_addresses', e.target.value)}
+                    rows={3}
+                    className="font-mono text-xs"
+                    placeholder="https://freesdn.example.com/auth/sso/callback"
+                  />
+                  {addressesValid ? (
+                    <p id="sso-addresses-hint" className="text-xs text-muted-foreground">{t('SSOSettingsPage.oidc.allowedAddressesHint')}</p>
+                  ) : (
+                    <p id="sso-addresses-hint" role="alert" className="text-xs text-destructive">{t('SSOSettingsPage.oidc.allowedAddressesInvalid')}</p>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      aria-label={t('SSOSettingsPage.oidc.trustMfa')}
+                      checked={form.trust_idp_mfa}
+                      onCheckedChange={(v) => setField('trust_idp_mfa', v)}
+                    />
+                    <Label>{t('SSOSettingsPage.oidc.trustMfa')}</Label>
+                  </div>
+                  {form.trust_idp_mfa ? (
+                    <p role="alert" className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                      <span className="min-w-0 break-words">{t('SSOSettingsPage.oidc.trustMfaOn')}</span>
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">{t('SSOSettingsPage.oidc.trustMfaOff')}</p>
+                  )}
+                </div>
+              </>
+            )}
           </fieldset>
         )}
 
@@ -604,6 +699,9 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <Field label={t('SSOSettingsPage.ldap.userFilter')} value={form.ldap_user_filter} onChange={(v) => setField('ldap_user_filter', v)}
                 hint={t('SSOSettingsPage.ldap.userFilterHint')}
                 error={ldapFilterOk(form.ldap_user_filter) ? undefined : t('SSOSettingsPage.ldap.userFilterInvalid')} />
+              <Field label={t('SSOSettingsPage.ldap.groupFilter')} value={form.ldap_group_filter} onChange={(v) => setField('ldap_group_filter', v)}
+                hint={t('SSOSettingsPage.ldap.groupFilterHint')}
+                error={groupFilterOk(form.ldap_group_filter) ? undefined : t('SSOSettingsPage.ldap.groupFilterInvalid')} />
             </div>
             <div className="space-y-2">
               <div className="flex items-center gap-2">
@@ -680,14 +778,31 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
           </div>
         </fieldset>
 
+        <SsoMappingFields
+          protocol={form.protocol}
+          groups={form.groups}
+          onGroup={(role, group) => setForm((f) => ({ ...f, groups: { ...f.groups, [role]: group } }))}
+          assignable={[...assignableRolesFor(user?.role)]}
+          attributes={form.attributes}
+          onAttribute={(name, value) => setForm((f) => ({ ...f, attributes: { ...f.attributes, [name]: value } }))}
+        />
+
+        {/* Beside the button: above the first field it was out of sight. */}
+        {error && (
+          <div role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive wrap-break-word">
+            {error}
+          </div>
+        )}
+
         {/* Actions */}
         <div className="flex justify-end gap-3 border-t border-border pt-4">
-          <Button variant="outline" onClick={() => setView('list')}>
+          <Button variant="outline" onClick={closeForm}>
             {t('SSOSettingsPage.actions.cancel')}
           </Button>
           <Button
             onClick={handleSave}
-            disabled={saving || !form.name || !form.slug || (form.protocol === 'ldap' && !ldapFilterOk(form.ldap_user_filter))}
+            disabled={saving || !form.name || !form.slug || (form.protocol === 'ldap' && !(ldapFilterOk(form.ldap_user_filter) && groupFilterOk(form.ldap_group_filter)))
+              || (form.protocol === 'oidc' && !addressesValid)}
           >
             {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
             {editId ? t('SSOSettingsPage.actions.updateProvider') : t('SSOSettingsPage.actions.createProvider')}

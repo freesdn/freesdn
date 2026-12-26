@@ -10,21 +10,69 @@ it: the ports they had switched off stayed without power for good.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.api.v1.endpoints import enterprise
 from app.api.v1.endpoints import poe as poe_api
-from app.models.core import Site
+from app.models.core import Site, UserRole
 from app.models.devices import Device
 from app.models.enterprise import DeviceGroupMembership
 from app.models.poe import PoESchedule
 from tests.tasks.test_poe_schedule_evaluation import EAST, WEST, _writes_on, lab, switches
 
 __all__ = ["_writes_on", "lab", "switches"]
+
+
+@pytest.mark.parametrize("role", [UserRole.SITE_ADMIN, UserRole.OPERATOR])
+async def test_only_an_administrator_changes_who_a_schedule_switches(
+    lab, switches, role: UserRole
+) -> None:
+    """E1320: PoE on a port is an administrator's (E658). Whoever may edit device groups put
+    any switch into the group of a schedule, and its ports lost their power that night."""
+    other = Device(
+        name="core",
+        site_id=lab.ctrl.site_id,
+        controller_id=lab.ctrl.id,
+        device_type="switch",
+        mac_address="AA:BB:CC:00:00:09",
+        status="online",
+    )
+    lab.db.add(other)
+    await lab.db.commit()
+    user = SimpleNamespace(**{**vars(lab.user), "role": role})
+    calls = {
+        "add": lambda who: enterprise.add_device_to_group(
+            lab.group.id, other.id, db=lab.db, user=who
+        ),
+        "remove": lambda who: enterprise.remove_device_from_group(
+            lab.group.id, lab.devices[EAST].id, db=lab.db, user=who
+        ),
+        "delete": lambda who: enterprise.delete_device_group(lab.group.id, db=lab.db, user=who),
+    }
+    # Without a schedule the group is an ordinary one.
+    await calls["add"](user)
+    await enterprise.remove_device_from_group(lab.group.id, other.id, db=lab.db, user=user)
+    await lab.schedule()
+
+    for name, call in calls.items():
+        with pytest.raises(HTTPException) as refused:
+            await call(user)
+        assert refused.value.status_code == 403, name
+        assert "PoE schedule" in str(refused.value.detail)
+    members = await lab.db.scalars(
+        select(DeviceGroupMembership.device_id).where(
+            DeviceGroupMembership.group_id == lab.group.id
+        )
+    )
+    assert set(members) == {device.id for device in lab.devices.values()}
+    for call in calls.values():
+        await call(lab.user)
 
 
 async def _leave(lab: Any, mac: str) -> None:

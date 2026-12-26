@@ -3,7 +3,8 @@
 /**
  * The web server gave every API answer 60 seconds. Installing or updating a plugin can take longer: the page would show
  * an error while the install goes on. The two plugin prefixes get 300 seconds in each of the three server files.
- * A package of evidence is built before its first byte is sent, and gets an hour (E1204).
+ * A package of evidence is built before its first byte is sent, and gets an hour (E1204). The assistant gets what its
+ * model may take for five calls (E1458).
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -16,6 +17,7 @@ it.each(['nginx.conf', 'nginx/http-only.conf', 'nginx/ssl.conf'])('%s waits long
   for (const [path, seconds] of [
     ['/api/v1/plugins/', 300],
     ['/api/v1/marketplace/', 300],
+    ['/api/v1/ai/', 1500],
     ['= /api/v1/cameras/evidence/bundle', 3600],
   ] as const) {
     const block = api.match(new RegExp(`location ${path} \\{([^}]*)\\}`))?.[1] ?? '';

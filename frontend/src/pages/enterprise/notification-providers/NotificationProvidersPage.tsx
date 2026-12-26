@@ -415,7 +415,7 @@ function ProviderRow({
 
       {/* Status */}
       <td className="px-4 py-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-start gap-1">
           {provider.is_verified ? (
             <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-success border-success/30">
               <CheckCircle className="h-3 w-3 mr-1" /> {t('NotificationProvidersPage.status.verified')}
@@ -426,9 +426,10 @@ function ProviderRow({
             </Badge>
           )}
           {provider.last_error && provider.is_enabled && (
-            <Badge variant="destructive" className="text-[10px] px-1.5 py-0 max-w-[160px] truncate">
+            // In full on the Health tab.
+            <p title={provider.last_error} className="max-w-[14rem] text-xs text-destructive break-words line-clamp-2">
               {provider.last_error}
-            </Badge>
+            </p>
           )}
         </div>
       </td>
@@ -1143,7 +1144,17 @@ function ProvidersTab() {
 
   const verifyMut = useMutation({
     mutationFn: (id: string) => notificationApi.verifyProvider(id),
-    onSuccess: () => { invalidate(); setVerifyingId(null); },
+    // A check that failed is answered with 200 and ``success: false``: it is a failure and says why.
+    onSuccess: (res, id) => {
+      invalidate();
+      setVerifyingId(null);
+      const name = providers.find((p) => p.id === id)?.name ?? '';
+      if (res.data?.success) {
+        toast({ title: t('AlertRulesPage.toast.providerVerifiedTitle'), description: name || undefined });
+      } else {
+        toast({ variant: 'destructive', title: t('NotificationProvidersPage.toast.verifyFailed'), description: [name, res.data?.message].filter(Boolean).join(': ') || undefined });
+      }
+    },
     onError: (err) => {
       invalidate();
       setVerifyingId(null);
@@ -1175,7 +1186,8 @@ function ProvidersTab() {
     if (search) {
       const q = search.toLowerCase();
       list = list.filter((p) =>
-        p.name.toLowerCase().includes(q) || p.provider_type.toLowerCase().includes(q) || p.channel.includes(q),
+        [p.name, p.provider_type, providerTypeLabel(p.provider_type, providerTypes, t), p.channel, channelLabel(p.channel, t)]
+          .some((text) => text.toLowerCase().includes(q)),
       );
     }
     if (channelFilter !== 'all') list = list.filter((p) => p.channel === channelFilter);
@@ -1191,7 +1203,7 @@ function ProvidersTab() {
     });
 
     return list;
-  }, [providers, search, channelFilter, statusFilter, sortField, sortDir]);
+  }, [providers, providerTypes, search, channelFilter, statusFilter, sortField, sortDir, t]);
 
   // Only one provider of a channel sends, so they are listed channel by channel.
   const ordered = knowsSendOrder(providers);
@@ -1487,16 +1499,20 @@ function ProvidersTab() {
             // only, relabeling so the UI matches what we actually call.
             label: t('NotificationProvidersPage.bulk.verify'),
             icon: Send,
+            disabled: !selectedProviders.some((p) => p.is_enabled),
             onClick: () => {
-              selectedProviders.forEach((p) => {
-                if (p.is_enabled) handleVerify(p.id);
-              });
+              const checked = selectedProviders.filter((p) => p.is_enabled);
+              void bulkRun(checked, (p) => p.name, async (p) => {
+                const { data } = await notificationApi.verifyProvider(p.id);
+                if (!data.success) throw new Error(data.message || t('NotificationProvidersPage.toast.verifyFailed'));
+              }, invalidate, { title: t('NotificationProvidersPage.status.verified'), description: checked.map((p) => p.name).join(', ') });
               setSelectedProviders([]);
             },
           },
           {
             label: t('NotificationProvidersPage.bulk.disable'),
             icon: Power,
+            disabled: !selectedProviders.some((p) => p.is_enabled),
             onClick: () => {
               void bulkRun(selectedProviders.filter((p) => p.is_enabled), (p) => p.name, (p) => notificationApi.updateProvider(p.id, { is_enabled: false }), invalidate);
               setSelectedProviders([]);
@@ -1568,6 +1584,9 @@ function ProvidersTab() {
 
 function TestingTab() {
   const { t } = useTranslation('enterprise');
+  const queryClient = useQueryClient();
+  // The server keeps what a test found on the provider.
+  const tested = () => void queryClient.invalidateQueries({ queryKey: ['notification-providers'] });
   const { data: providers = [] } = useProviders();
 
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
@@ -1637,6 +1656,7 @@ function TestingTab() {
       });
     } finally {
       setIsTesting(false);
+      tested();
     }
   };
 
@@ -1673,6 +1693,7 @@ function TestingTab() {
       }
     }
     setIsBulkTesting(false);
+    tested();
   };
 
   return (
@@ -1695,7 +1716,8 @@ function TestingTab() {
                   <SelectValue placeholder={t('NotificationProvidersPage.testing.selectProvider')} />
                 </SelectTrigger>
                 <SelectContent>
-                  {enabledProviders.map((p) => {
+                  {/* A provider that is switched off can be tested too, from its row. */}
+                  {providers.filter((p) => p.is_enabled || p.id === selectedProviderId).map((p) => {
                     const c = channelColor(p.channel);
                     return (
                       <SelectItem key={p.id} value={p.id}>
@@ -1778,7 +1800,7 @@ function TestingTab() {
             >
               {isBulkTesting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Zap className="mr-2 h-4 w-4" />}
               {bulkChannel
-                ? t('NotificationProvidersPage.testing.testAllChannel', { channel: bulkChannel })
+                ? t('NotificationProvidersPage.testing.testAllChannel', { channel: channelLabel(bulkChannel, t) })
                 : t('NotificationProvidersPage.testing.testAll')}
             </Button>
           </CardContent>

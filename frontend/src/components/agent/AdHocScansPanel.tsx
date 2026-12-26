@@ -147,11 +147,12 @@ export function AdHocScansPanel({ agentId }: Props) {
                 <TableRow key={task.id}>
                   <TableCell>
                     {task.status === 'completed' ? (
-                      <span title={t('AdHocScansPanel.status.completed')}>
+                      <span role="img" title={t('AdHocScansPanel.status.completed')}>
                         <CheckCircle2 className="h-4 w-4 text-success" />
                       </span>
                     ) : task.status === 'failed' ? (
                       <span
+                        role="img"
                         title={
                           task.error_message ||
                           t('AdHocScansPanel.status.failed')
@@ -160,12 +161,12 @@ export function AdHocScansPanel({ agentId }: Props) {
                         <XCircle className="h-4 w-4 text-destructive" />
                       </span>
                     ) : task.status === 'cancelled' ? (
-                      <span title={t('AdHocScansPanel.status.cancelled')}>
+                      <span role="img" title={t('AdHocScansPanel.status.cancelled')}>
                         <Ban className="h-4 w-4 text-muted-foreground" />
                       </span>
                     ) : (
-                      <span title={statusText(t, task.status)}>
-                        <Activity className="h-4 w-4 text-sky-600 animate-pulse" />
+                      <span role="img" title={statusText(t, task.status)}>
+                        <Activity className="h-4 w-4 text-info animate-pulse" />
                       </span>
                     )}
                   </TableCell>
@@ -195,7 +196,7 @@ export function AdHocScansPanel({ agentId }: Props) {
                     {isRunning ? (
                       <div className="w-24 bg-muted rounded h-1.5 overflow-hidden">
                         <div
-                          className="h-full bg-sky-500 transition-all"
+                          className="h-full bg-info transition-all"
                           style={{ width: `${task.progress || 0}%` }}
                         />
                       </div>

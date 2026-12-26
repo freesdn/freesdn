@@ -42,7 +42,7 @@ import inspect
 import re
 import uuid
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -128,8 +128,10 @@ async def test_a_distribution_validates_before_building_a_plan() -> None:
     """The guard runs before distribute builds its plan: nothing is recorded or sent."""
     db = MagicMock()
     role_map = SimpleNamespace(assignments=[_limb(controller=True)])
+    service = DistributionService(db)
+    service._as_stored = AsyncMock(return_value=[])  # type: ignore[method-assign]
     with pytest.raises(DistributionError):
-        await DistributionService(db).distribute_vlan(MagicMock(), role_map)
+        await service.distribute_vlan(MagicMock(), role_map)
     assert db.mock_calls == []
 
 

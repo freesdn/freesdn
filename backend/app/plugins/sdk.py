@@ -2657,7 +2657,7 @@ class FreeSDNPlugin(BaseModule):
         if not patterns:
             return
 
-        from app.core.events import event_bus
+        from app.core.events import event_bus, is_personal
 
         for pattern in patterns:
             self.ctx.events.subscribe(pattern)
@@ -2670,6 +2670,8 @@ class FreeSDNPlugin(BaseModule):
                 # camera.status / ai.budget cross-tenant-leak class). Only events
                 # explicitly scoped to this plugin's org are delivered.
                 if not event_org_id or event_org_id != bound_org_id:
+                    return
+                if is_personal(event.event_type):
                     return
 
                 # Supervised. The bus already swallows handler exceptions and

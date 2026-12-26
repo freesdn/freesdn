@@ -12,17 +12,20 @@ import logging
 import math
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Text, and_, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
 from app.core.site_access import site_ids_for_request
+from app.core.task_time_limit import time_limit_in
 from app.core.tenancy import tenant_filter
 from app.models.enterprise import DeviceHealth, HealthStatus
 from app.models.sla import (
+    BREACH_UNTOLD_KEY,
     SLABreach,
     SLABreachSeverity,
     SLABreachStatus,
@@ -36,6 +39,22 @@ if TYPE_CHECKING:
     from app.services.notification_helpers import SeveralSites
 
 logger = logging.getLogger("freesdn.enterprise.sla")
+
+#: How long the pass that found a breach has to tell of it before another one does.
+_TELLING_SECONDS = 900
+# How often the mails and the like of one breach are begun, should the pass be cut off.
+_MOST_TRIES = 3
+
+
+class _Notice(NamedTuple):
+    """What to say of a breach once its pass is committed. ``mark`` is kept with a breach
+    until everybody was told: ``since``, ``said`` (the event and the bell are done) and how
+    often its mails and the like were begun (``tries``)."""
+
+    breach: SLABreach
+    event: Event | None
+    message: dict[str, Any] | None = None
+    mark: dict[str, Any] | None = None
 
 
 #: What evaluation measures for each scope (``_gather_health_data``). A threshold
@@ -100,6 +119,7 @@ class SLAMonitoringService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
+        self._owed: list[_Notice] = []
 
     # ------------------------------------------------------------------
     # Per-user site grant
@@ -248,7 +268,9 @@ class SLAMonitoringService:
         await self.db.flush()
         return policy
 
-    async def update_policy(self, policy_id: UUID, data: dict[str, Any]) -> SLAPolicy | None:
+    async def update_policy(
+        self, policy_id: UUID, data: dict[str, Any], updated_by: UUID | None = None
+    ) -> SLAPolicy | None:
         policy = await self.get_policy(policy_id)
         if not policy:
             return None
@@ -274,6 +296,8 @@ class SLAMonitoringService:
         if reset_observation:
             policy.current_compliance_percent = None
             policy.last_evaluated_at = None
+        if updated_by is not None:
+            policy.updated_by = updated_by
         await self.db.flush()
         # The flush of a changed row expires its onupdate ``updated_at``; the endpoint
         # builds its response after commit and the lazy load answered 500 after
@@ -403,14 +427,19 @@ class SLAMonitoringService:
         evaluated = 0
         breaches_created = 0
         breaches_resolved = await self._close_unwatched_breaches(organization_id, grant, now)
+        gone = await self._without_subject(policies)
 
         for policy in policies:
+            if policy.id in gone:
+                policy.current_compliance_percent = None
+                continue
             eval_result = await self._evaluate_policy(policy, now)
             evaluated += 1
             breaches_created += eval_result.get("breaches_created", 0)
             breaches_resolved += eval_result.get("breaches_resolved", 0)
 
         await self.db.commit()
+        await self._tell()
 
         return {
             "policies_evaluated": evaluated,
@@ -441,11 +470,14 @@ class SLAMonitoringService:
         )
         if grant is not None:
             stmt = stmt.where(grant)
-        rows = await self.db.execute(stmt.execution_options(populate_existing=True))
+        rows = (await self.db.execute(stmt.execution_options(populate_existing=True))).all()
+        gone = await self._without_subject([policy for _breach, policy in rows])
         closed = 0
-        for breach, policy in rows.all():
+        for breach, policy in rows:
             if policy.status != SLAPolicyStatus.ACTIVE.value:
                 why = "Closed: the policy is no longer active."
+            elif policy.id in gone:
+                why = "Closed: what the policy watched was deleted."
             elif (policy.thresholds or {}).get(breach.violated_metric) is None:
                 why = "Closed: the policy no longer has this threshold."
             else:
@@ -457,16 +489,42 @@ class SLAMonitoringService:
             await self.db.flush()
         return closed
 
+    async def _without_subject(self, policies: list[SLAPolicy]) -> set[UUID]:
+        """The policies whose site, camera, recorder or device group was deleted. Nothing is
+        measured for them again, so a breach stood as active for ever, and the last hour of
+        a deleted camera's readings could still open one (E1403)."""
+        from app.models.core import Site
+        from app.models.enterprise import DeviceGroup
+        from app.modules.cameras.models import NVR, Camera
+
+        there: dict[str, Any] = {
+            SLAPolicyScope.SITE.value: select(Site.id).where(Site.deleted_at.is_(None)),
+            SLAPolicyScope.CAMERA.value: select(Camera.id).where(Camera.deleted_at.is_(None)),
+            SLAPolicyScope.NVR.value: select(NVR.id).where(NVR.deleted_at.is_(None)),
+            SLAPolicyScope.DEVICE_GROUP.value: select(DeviceGroup.id),
+        }
+        gone: set[UUID] = set()
+        for scope, live in there.items():
+            asked = {p.id: p.scope_id for p in policies if p.scope == scope and p.scope_id}
+            if asked:
+                column = live.selected_columns[0]
+                found = await self.db.scalars(live.where(column.in_(set(asked.values()))))
+                still = set(found.all())
+                gone |= {policy for policy, subject in asked.items() if subject not in still}
+        return gone
+
     async def _resolve_breach(self, policy: SLAPolicy, breach: SLABreach, now: datetime) -> None:
         """Mark a breach resolved and say so on the event bus."""
         breach.status = SLABreachStatus.RESOLVED.value
         breach.resolved_at = now
         breach.duration_minutes = int((now - breach.started_at).total_seconds() / 60)
+        if BREACH_UNTOLD_KEY in (breach.context or {}):
+            # It is over: nobody needs a late mail that it began.
+            breach.context = self._unmarked(breach)
 
-        # Publish resolve event
-        try:
-            event_bus = get_event_bus()
-            await event_bus.publish(
+        self._owed.append(
+            _Notice(
+                breach,
                 Event(
                     event_type="sla.breach.resolved",
                     category=EventCategory.SYSTEM,
@@ -479,10 +537,123 @@ class SLAMonitoringService:
                         "duration_minutes": breach.duration_minutes,
                         "organization_id": str(policy.organization_id),
                     },
-                )
+                ),
             )
+        )
+
+    async def _owe_breach(self, policy: SLAPolicy, breach: SLABreach) -> None:
+        """``breach`` is told of once this pass is committed (:meth:`_tell`). Until then it
+        carries a mark: a pass cut off in between leaves it, and a later one tells."""
+        old = (breach.context or {}).get(BREACH_UNTOLD_KEY) or {"said": False, "tries": 0}
+        mark = {**old, "since": datetime.now(UTC).timestamp()}
+        if mark["tries"] >= _MOST_TRIES:
+            logger.error(
+                "SLA breach %s: its messages were cut off %d times", breach.id, mark["tries"]
+            )
+            breach.context = self._unmarked(breach)
+            return
+        breach.context = {**(breach.context or {}), BREACH_UNTOLD_KEY: mark}
+        metric, deviation = breach.violated_metric, breach.deviation_percent
+        message: dict[str, Any] | None = None
+        if policy.notification_channels:
+            title = f"SLA Breach: {policy.name} - {metric}"
+            message = {
+                "channels_config": policy.notification_channels,
+                "title": title,
+                "body": (
+                    f"SLA policy '{policy.name}' breached on {metric}. "
+                    f"Threshold: {breach.threshold_value}, Actual: {breach.actual_value} "
+                    f"(deviation: {round(deviation, 1)}%)"
+                ),
+                "organization_id": policy.organization_id,
+                "severity": breach.severity,
+                "several_sites": await self.told_sites(policy, title),
+            }
+        event = Event(
+            event_type="sla.breach.created",
+            category=EventCategory.SYSTEM,
+            priority=EventPriority.HIGH,
+            # Webhooks, automation and the live updates read the owner here, never in
+            # the payload (E122).
+            organization_id=str(policy.organization_id),
+            payload={
+                "policy_id": str(policy.id),
+                "policy_name": policy.name,
+                "severity": breach.severity,
+                "violated_metric": metric,
+                "threshold_value": breach.threshold_value,
+                "actual_value": breach.actual_value,
+                "deviation_percent": deviation,
+                "organization_id": str(policy.organization_id),
+            },
+        )
+        self._owed.append(_Notice(breach, None if mark["said"] else event, message, mark))
+
+    @staticmethod
+    def _unmarked(breach: SLABreach) -> dict[str, Any]:
+        return {k: v for k, v in (breach.context or {}).items() if k != BREACH_UNTOLD_KEY}
+
+    async def _tell(self) -> None:
+        """Send what this pass found, now that it is committed. Sent during the pass, a
+        pass that failed afterwards kept no breach, and the next one told everybody of the
+        same again.
+
+        The events and the bell go first, for all. A mail server that does not answer can
+        use up the time of the pass: each try is counted before it begins, the breach
+        tried least goes first, and after ``_MOST_TRIES`` it is left."""
+        owed, self._owed = self._owed, []
+        slow: list[tuple[Any, dict[str, Any], dict[str, Any]]] = []
+        # Ids are read before any savepoint: one rolled back expires what it touched.
+        for breach_id, notice in [(notice.breach.id, notice) for notice in owed]:
+            if notice.event is not None:
+                try:
+                    await get_event_bus().publish(notice.event)
+                except Exception as e:
+                    logger.error("Failed to publish %s event: %s", notice.event.event_type, e)
+            if notice.mark is None:
+                continue
+            message = notice.message or {"channels_config": {}}
+            bell = {k: v for k, v in message["channels_config"].items() if k == "in_app"}
+            rest = {k: v for k, v in message["channels_config"].items() if k != "in_app"}
+            if bell and not notice.mark["said"]:
+                await self._send({**message, "channels_config": bell})
+            said = {**notice.mark, "said": True}
+            await self._mark(breach_id, said if rest else None)
+            if rest:
+                slow.append((breach_id, said, {**message, "channels_config": rest}))
+        for breach_id, mark, message in sorted(slow, key=lambda one: one[1]["tries"]):
+            begun = {**mark, "tries": mark["tries"] + 1, "since": datetime.now(UTC).timestamp()}
+            await self._mark(breach_id, begun)
+            await self._send(message)
+            await self._mark(breach_id, None)
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        from app.services.notification_helpers import dispatch_notifications
+
+        try:
+            async with self.db.begin_nested():
+                await dispatch_notifications(db=self.db, **message)
         except Exception as e:
-            logger.error("Failed to publish sla.breach.resolved event: %s", e)
+            if time_limit_in(e):
+                raise
+            logger.error("Failed to dispatch SLA breach notifications: %s", e)
+
+    async def _mark(self, breach_id: Any, mark: dict[str, Any] | None) -> None:
+        """Keep how far the telling of this breach is, or that it is done (None)."""
+        context: Any = SLABreach.context.op("-", return_type=JSONB)(
+            literal(BREACH_UNTOLD_KEY, Text)
+        )
+        if mark is not None:
+            context = SLABreach.context.op("||", return_type=JSONB)(
+                literal({BREACH_UNTOLD_KEY: mark}, JSONB)
+            )
+        await self.db.execute(
+            update(SLABreach)
+            .where(SLABreach.id == breach_id)
+            .values(context=context)
+            .execution_options(synchronize_session=False)
+        )
+        await self.db.commit()
 
     async def _evaluate_policy(self, policy: SLAPolicy, now: datetime) -> dict[str, Any]:
         """Evaluate a single SLA policy against current metrics."""
@@ -624,57 +795,15 @@ class SLAMonitoringService:
                     active_breaches[metric_name] = [breach]
                     breaches_created += 1
 
-                    # Notify on new breach
-                    if policy.notification_channels:
-                        try:
-                            from app.services.notification_helpers import dispatch_notifications
-
-                            title = f"SLA Breach: {policy.name} - {metric_name}"
-                            await dispatch_notifications(
-                                db=self.db,
-                                channels_config=policy.notification_channels,
-                                title=title,
-                                body=(
-                                    f"SLA policy '{policy.name}' breached on {metric_name}. "
-                                    f"Threshold: {threshold_value}, Actual: {actual_value} "
-                                    f"(deviation: {round(deviation, 1)}%)"
-                                ),
-                                organization_id=policy.organization_id,
-                                severity=severity,
-                                several_sites=await self.told_sites(policy, title),
-                            )
-                        except Exception as e:
-                            logger.error("Failed to dispatch SLA breach notifications: %s", e)
-
-                    # Publish event
-                    try:
-                        event_bus = get_event_bus()
-                        await event_bus.publish(
-                            Event(
-                                event_type="sla.breach.created",
-                                category=EventCategory.SYSTEM,
-                                priority=EventPriority.HIGH,
-                                # Webhooks, automation and the live updates read the
-                                # owner here, never in the payload (E122).
-                                organization_id=str(policy.organization_id),
-                                payload={
-                                    "policy_id": str(policy.id),
-                                    "policy_name": policy.name,
-                                    "severity": severity,
-                                    "violated_metric": metric_name,
-                                    "threshold_value": threshold_value,
-                                    "actual_value": actual_value,
-                                    "deviation_percent": round(deviation, 2),
-                                    "organization_id": str(policy.organization_id),
-                                },
-                            )
-                        )
-                    except Exception as e:
-                        logger.error("Failed to publish sla.breach.created event: %s", e)
+                    await self._owe_breach(policy, breach)
                 else:
                     for existing_breach in existing_breaches:
                         existing_breach.actual_value = actual_value
                         existing_breach.deviation_percent = round(deviation, 2)
+                        mark = (existing_breach.context or {}).get(BREACH_UNTOLD_KEY)
+                        if mark and now.timestamp() - mark["since"] > _TELLING_SECONDS:
+                            # The pass that found it was cut off before it told anybody.
+                            await self._owe_breach(policy, existing_breach)
             else:
                 # Metric is compliant — resolve any active breach (fetched once)
                 for existing_breach in active_breaches.get(metric_name, []):

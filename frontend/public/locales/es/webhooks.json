@@ -23,8 +23,9 @@
       },
       "eventTypes": {
         "label": "Tipos de evento",
+        "remove": "Quitar {{type}}",
         "add": "Agregar",
-        "description": "Déjalo vacío para recibir todos los eventos excepto las actualizaciones de progreso. device.* coincide con todos los eventos de dispositivo."
+        "description": "Déjalo vacío para recibir todos los eventos excepto las actualizaciones de progreso y las notificaciones personales. device.* coincide con todos los eventos de dispositivo."
       },
       "enabled": "Habilitado",
       "verifySsl": "Verificar TLS"

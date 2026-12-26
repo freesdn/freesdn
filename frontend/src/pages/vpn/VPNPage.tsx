@@ -52,7 +52,7 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
-import { useMayWrite, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { useParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -440,7 +440,7 @@ function VPNHealthHistoryChart({ connectionId }: { connectionId: string }) {
                         <span className="font-medium">{wasNotChecked(point) ? t('VPNPage.health.notChecked') : point.healthy ? t('VPNPage.health.healthy') : t('VPNPage.health.unhealthy')}</span>
                       </div>
                       {point.latency != null && (
-                        <p>{t('VPNPage.health.latency')} <span className="font-mono">{point.latency}ms</span></p>
+                        <p>{t('VPNPage.health.latency')} <span className="font-mono">{formatUnit(point.latency, 'millisecond', 1)}</span></p>
                       )}
                       {point.error && (
                         <p className={`text-xs mt-1 max-w-[200px] break-words ${wasNotChecked(point) ? 'text-muted-foreground' : 'text-destructive'}`}>{point.error}</p>
@@ -561,7 +561,7 @@ function VPNConnectionCard({
             {!isNotChecked && connection.latency_ms != null && connection.latency_ms > 0 && (
               <div className="min-w-0 break-words">
                 <span className="text-muted-foreground">{t('VPNPage.connectionCard.latency')}</span>
-                <span className="ml-1">{connection.latency_ms}ms</span>
+                <span className="ml-1">{formatUnit(connection.latency_ms, 'millisecond', 1)}</span>
               </div>
             )}
             {(connection.rx_bytes != null && connection.rx_bytes > 0) && (
@@ -973,20 +973,28 @@ function DeleteConnectionDialog({
   );
 }
 
+/** A ping goes to an address of the caller's choosing: the server also asks for a site where the account may write. */
+const useMayPing = () => useMayWrite('vpn:read', undefined, 'write');
+
 // ─── Tailscale Node Card ─────────────────────────────────────────────────────
 
 function TailscaleNodeCard({
   node,
+  offLabel,
   onPing,
   isPinging,
 }: {
   node: TailscaleNode;
+  /** For this server's own node while Tailscale does not run or nobody signed it in: it calls itself online then too. */
+  offLabel?: string;
   onPing: (hostname: string) => void;
   isPinging: boolean;
 }) {
   const { t } = useTranslation('vpn');
-  const StatusIcon = statusIcons[node.status] || Activity;
-  const isOnline = node.status === 'online' || node.online;
+  const mayPing = useMayPing();
+  const status = offLabel ? 'offline' : node.status;
+  const StatusIcon = statusIcons[status] || Activity;
+  const isOnline = !offLabel && (node.status === 'online' || node.online);
   const tailscaleIp = node.tailscale_ip || node.tailscale_ips?.[0];
   const tailscaleIpv6 = node.tailscale_ips?.find((ip) => ip.includes(':') && ip !== tailscaleIp);
 
@@ -1004,9 +1012,9 @@ function TailscaleNodeCard({
                 <div className="truncate text-xs text-muted-foreground font-mono" title={node.dns_name}>{node.dns_name}</div>
               </div>
             </div>
-            <Badge variant="outline" className={`shrink-0 ${statusColors[node.status]}`}>
+            <Badge variant="outline" className={`shrink-0 ${statusColors[status]}`}>
               <StatusIcon className="mr-1 h-3 w-3" />
-              {isOnline ? t('VPNPage.common.online') : t('VPNPage.common.offline')}
+              {isOnline ? t('VPNPage.common.online') : offLabel ?? t('VPNPage.common.offline')}
             </Badge>
           </div>
 
@@ -1062,7 +1070,7 @@ function TailscaleNodeCard({
           )}
 
           <div className="mt-4 pt-4 border-t flex gap-2">
-            <Button variant="outline" size="sm" className="flex-1" onClick={() => onPing(node.name)} disabled={!isOnline || isPinging}>
+            <Button variant="outline" size="sm" className="flex-1" onClick={() => onPing(node.name)} disabled={!mayPing || !isOnline || isPinging}>
               {isPinging ? <RefreshCw className="mr-1 h-3 w-3 animate-spin" /> : <Activity className="mr-1 h-3 w-3" />}
               {t('VPNPage.common.ping')}
             </Button>
@@ -1085,6 +1093,7 @@ function NetbirdPeerCard({
   isPinging: boolean;
 }) {
   const { t } = useTranslation('vpn');
+  const mayPing = useMayPing();
   const isOnline = peer.status === 'connected' || peer.status === 'online';
 
   return (
@@ -1136,7 +1145,7 @@ function NetbirdPeerCard({
           )}
 
           <div className="mt-4 pt-4 border-t flex gap-2">
-            <Button variant="outline" size="sm" className="flex-1" onClick={() => onPing(peer.ip)} disabled={!isOnline || isPinging}>
+            <Button variant="outline" size="sm" className="flex-1" onClick={() => onPing(peer.ip)} disabled={!mayPing || !isOnline || isPinging}>
               {isPinging ? <RefreshCw className="mr-1 h-3 w-3 animate-spin" /> : <Activity className="mr-1 h-3 w-3" />}
               {t('VPNPage.common.ping')}
             </Button>
@@ -1469,6 +1478,10 @@ export default function VPNPage() {
   // The server's own rules: vpn.py and vpn_orchestration.py, and discovery.py for adopting a discovered device.
   const mayWrite = useMayWrite('vpn:write');
   const mayAdopt = useMayWrite('discovery:write');
+  // The settings of a site and a tunnel belong to their sites: "write" is needed there, for a tunnel at both ends.
+  const mayWriteAt = useMayWriteAt();
+  const mayChangeSite = (siteId: string) => mayWriteAt('vpn:write', siteId);
+  const mayChangeTunnel = (tunnel: { site_a_id: string; site_b_id: string }) => mayChangeSite(tunnel.site_a_id) && mayChangeSite(tunnel.site_b_id);
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -2290,7 +2303,7 @@ export default function VPNPage() {
           {
             value: 'discovery',
             label: t('VPNPage.tabs.discovery'),
-            content: <OverlayDiscoveryTab active={activeTab === 'discovery'} />,
+            content: <OverlayDiscoveryTab active={activeTab === 'discovery'} noMesh={!!tailscaleStatus && !tailscaleOnline && !netbirdConnected && !netbirdPending} />,
           },
           {
             value: 'tailscale',
@@ -2314,6 +2327,7 @@ export default function VPNPage() {
                 {(tailscaleStatus.self || tailscaleStatus.self_node) && (
                   <TailscaleNodeCard
                     node={(tailscaleStatus.self || tailscaleStatus.self_node)!}
+                    offLabel={tailscaleOnline ? undefined : tailscaleOff}
                     onPing={pingTailscaleMutation.mutate}
                     isPinging={pingingNode === (tailscaleStatus.self || tailscaleStatus.self_node)!.name}
                   />
@@ -2334,16 +2348,19 @@ export default function VPNPage() {
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 <TailscaleNodeCard
                   node={(tailscaleStatus.self || tailscaleStatus.self_node)!}
+                  offLabel={tailscaleOnline ? undefined : tailscaleOff}
                   onPing={pingTailscaleMutation.mutate}
                   isPinging={pingingNode === (tailscaleStatus.self || tailscaleStatus.self_node)!.name}
                 />
-                <Card className="col-span-2">
-                  <EmptyState
-                    icon={Globe}
-                    title={t('VPNPage.tailscaleTab.emptyTitle')}
-                    description={t('VPNPage.tailscaleTab.emptyDescription')}
-                  />
-                </Card>
+                {tailscaleOnline && (
+                  <Card className="md:col-span-2">
+                    <EmptyState
+                      icon={Globe}
+                      title={t('VPNPage.tailscaleTab.emptyTitle')}
+                      description={t('VPNPage.tailscaleTab.emptyDescription')}
+                    />
+                  </Card>
+                )}
               </div>
             </div>
           ) : null}
@@ -2427,12 +2444,15 @@ export default function VPNPage() {
                         <div className="text-sm text-muted-foreground">
                           {site.address || t('VPNPage.sitesTab.noAddress')}
                         </div>
+                        {mayWrite && !mayChangeSite(site.id) && (
+                          <p className="text-xs text-muted-foreground">{t('VPNPage.sitesTab.viewOnlySite')}</p>
+                        )}
                       </div>
                     </div>
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={!mayWrite}
+                      disabled={!mayChangeSite(site.id)}
                       onClick={() => {
                         setSelectedSite(site);
                         setConfigDialogOpen(true);
@@ -2605,14 +2625,14 @@ export default function VPNPage() {
                   <CardContent>
                     <div className="space-y-3">
                       {Object.entries(aggregateMetrics.by_provider).map(([provider, stats]) => (
-                        <div key={provider} className="flex items-center justify-between p-3 rounded-lg border">
+                        <div key={provider} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 p-3 rounded-lg border">
                           <div className="flex items-center gap-3">
                             <Badge variant="outline" className={`${vpnTypeColors[provider] || vpnTypeColors.generic}`}>
                               {vpnTypeLabel(provider)}
                             </Badge>
                             <span className="text-sm font-medium">{t('VPNPage.metricsTab.connectionCount', { count: stats.count })}</span>
                           </div>
-                          <div className="flex items-center gap-4 text-sm text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
                             {/* Only WireGuard's bytes are read; 0 for another type is not a measurement. */}
                             <span>{t('VPNPage.metricsTab.rx', { value: bytesRead(provider, stats) ? formatBytes(stats.rx_bytes) : '-' })}</span>
                             <span>{t('VPNPage.metricsTab.tx', { value: bytesRead(provider, stats) ? formatBytes(stats.tx_bytes) : '-' })}</span>
@@ -2765,7 +2785,7 @@ export default function VPNPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => tunnelActionMutation.mutate({ id: tunnel.id, action: 'enable' })}
-                                disabled={!mayWrite || isActionPending}
+                                disabled={!mayChangeTunnel(tunnel) || isActionPending}
                               >
                                 <Play className="mr-1 h-3 w-3" />
                                 {t('VPNPage.tunnelsTab.enable')}
@@ -2785,7 +2805,7 @@ export default function VPNPage() {
                                     tunnelActionMutation.mutate({ id: tunnel.id, action: 'disable' });
                                   }
                                 }}
-                                disabled={!mayWrite || isActionPending}
+                                disabled={!mayChangeTunnel(tunnel) || isActionPending}
                               >
                                 <Square className="mr-1 h-3 w-3" />
                                 {t('VPNPage.tunnelsTab.disable')}
@@ -2806,13 +2826,16 @@ export default function VPNPage() {
                                   teardownMutation.mutate(tunnel.id);
                                 }
                               }}
-                              disabled={!mayWrite || isActionPending}
+                              disabled={!mayChangeTunnel(tunnel) || isActionPending}
                               aria-label={t('VPNPage.tunnelsTab.teardownAria')}
                             >
                               <Trash2 className="h-3 w-3" />
                             </Button>
                           </div>
                         </div>
+                        {mayWrite && !mayChangeTunnel(tunnel) && (
+                          <p className="mt-2 text-xs text-muted-foreground">{t('VPNPage.tunnelsTab.needsBothSites')}</p>
+                        )}
                         {tunnel.provisioned_at && (
                           <div className="mt-2 text-xs text-muted-foreground">
                             {t('VPNPage.tunnelsTab.provisioned', { date: formatDateTime(new Date(tunnel.provisioned_at)) })}

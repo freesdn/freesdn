@@ -13,6 +13,7 @@ Real PostgreSQL and the real dispatch.
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -20,6 +21,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 
 from app.core.fabric.builtin_ops import _notify_handler
@@ -29,9 +31,11 @@ from app.models.core import Organization, Site, User, UserSiteAccess
 from app.models.correlation import Incident
 from app.models.devices import Device, DeviceStatus
 from app.models.notification import InAppNotification
-from app.models.sla import SLAPolicy
+from app.models.sla import BREACH_UNTOLD_KEY, SLABreach, SLAPolicy
 from app.modules.cameras.models import NVR
 from app.plugins.sdk import AlertSDK
+from app.schemas.sla import SLABreachResponse
+from app.services import notification_helpers
 from app.services.alert_rules import AlertRuleService
 from app.services.remote_agent import _maybe_notify_schedule_run
 from app.services.sla import SLAMonitoringService
@@ -359,3 +363,121 @@ async def test_a_breach_reaches_who_may_see_its_policy(lab, monkeypatch, scope, 
 
     assert done["breaches_created"] == 1
     assert await _rang(lab) == rings
+
+
+async def _a_breach_is_due(lab: SimpleNamespace, monkeypatch: Any) -> None:
+    lab.db.add(
+        SLAPolicy(
+            organization_id=lab.org,
+            name="Target",
+            scope="organization",
+            thresholds={"health_score_min": 90},
+            breach_after_consecutive=1,
+            notification_channels=BELL,
+        )
+    )
+    await lab.db.commit()
+    monkeypatch.setattr(
+        SLAMonitoringService, "_gather_health_data", AsyncMock(return_value={"avg_health_score": 1})
+    )
+
+
+async def _told(lab: SimpleNamespace) -> tuple[int, int]:
+    """How many events and how many notices in the administrator's bell."""
+    rows = await lab.db.scalars(
+        select(InAppNotification.user_id).where(InAppNotification.organization_id == lab.org)
+    )
+    return lab.bus.publish.await_count, [lab.names[user] for user in rows].count("admin")
+
+
+async def test_a_breach_is_told_only_once_its_pass_is_saved(lab, monkeypatch) -> None:
+    """The mail and the event went out during the pass: one that failed afterwards kept no
+    breach, and the next pass told everybody again."""
+    await _a_breach_is_due(lab, monkeypatch)
+    evaluate = SLAMonitoringService._evaluate_policy
+
+    async def _fails_after(self: Any, *args: Any) -> Any:
+        await evaluate(self, *args)
+        raise RuntimeError("the next policy cannot be read")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(SLAMonitoringService, "_evaluate_policy", _fails_after)
+        with pytest.raises(RuntimeError):
+            await SLAMonitoringService(lab.db).evaluate_all_policies(lab.org)
+    await lab.db.rollback()
+    assert await _told(lab) == (0, 0)
+
+    for _ in range(2):
+        await SLAMonitoringService(lab.db).evaluate_all_policies(lab.org)
+        assert await _told(lab) == (1, 1)
+
+
+async def _later(lab: SimpleNamespace) -> None:
+    """A quarter of an hour has gone by for every breach still to be told of."""
+    lab.db.expire_all()
+    for breach in await lab.db.scalars(select(SLABreach)):
+        if (mark := breach.context.get(BREACH_UNTOLD_KEY)) is not None:
+            breach.context = {
+                **breach.context,
+                BREACH_UNTOLD_KEY: {**mark, "since": mark["since"] - 1000},
+            }
+    await lab.db.commit()
+
+
+async def test_a_breach_nobody_was_told_of_is_told_later(lab, monkeypatch) -> None:
+    """The worker ended between saving a breach and telling of it."""
+    await _a_breach_is_due(lab, monkeypatch)
+    with monkeypatch.context() as ended:
+        ended.setattr(SLAMonitoringService, "_tell", AsyncMock())
+        await SLAMonitoringService(lab.db).evaluate_all_policies(lab.org)
+    breach = (await lab.db.scalars(select(SLABreach))).one()
+    assert BREACH_UNTOLD_KEY in breach.context
+    assert set(SLABreachResponse.model_validate(breach).context) == {
+        "scope",
+        "scope_id",
+        "all_metrics",
+    }
+
+    await SLAMonitoringService(lab.db).evaluate_all_policies(lab.org)
+    assert await _told(lab) == (0, 0)  # the pass that found it may still be at it
+    await _later(lab)
+    for _ in range(2):
+        await SLAMonitoringService(lab.db).evaluate_all_policies(lab.org)
+        assert await _told(lab) == (1, 1)
+    await lab.db.refresh(breach)
+    assert BREACH_UNTOLD_KEY not in breach.context
+
+
+async def test_a_message_that_uses_up_the_time_holds_up_no_other(lab, monkeypatch) -> None:
+    """A mail server that does not answer cut the pass off at the same breach each time:
+    whoever had been reached was told again, and the breaches after it never came."""
+    for _ in range(2):
+        await _a_breach_is_due(lab, monkeypatch)
+    policies = list(await lab.db.scalars(select(SLAPolicy)))
+    for number, policy in enumerate(policies):
+        policy.name = f"Target {number}"
+        policy.notification_channels = {**BELL, "email": {"to": ["ops@example.com"]}}
+    await lab.db.commit()
+    dispatch = notification_helpers.dispatch_notifications
+    begun: list[str] = []
+
+    async def _the_first_takes_too_long(**message: Any) -> Any:
+        if "email" not in message["channels_config"]:
+            return await dispatch(**message)
+        begun.append(message["title"])
+        if message["title"] == begun[0]:
+            raise SoftTimeLimitExceeded
+        return []
+
+    monkeypatch.setattr(notification_helpers, "dispatch_notifications", _the_first_takes_too_long)
+    for _ in range(5):
+        with contextlib.suppress(SoftTimeLimitExceeded):
+            await SLAMonitoringService(lab.db).evaluate_all_policies(lab.org)
+        await lab.db.rollback()
+        await _later(lab)
+
+    slow, other = begun[0], begun[1]
+    assert begun == [slow, other, slow, slow] and slow != other
+    assert await _told(lab) == (2, 2)
+    breaches = await lab.db.scalars(select(SLABreach))
+    assert not any(BREACH_UNTOLD_KEY in breach.context for breach in breaches)

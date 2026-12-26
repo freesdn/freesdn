@@ -88,11 +88,18 @@ class TestErrorTranslation:
         assert r.error_code == "CONNECTION_ERROR"
 
     def test_generic_api_error(self):
+        """Its words stay out; FreeSDN's own refusal is the reason (E1537)."""
         r = self._adapter()._fail_from_exception(
             OmadaApiError("something went wrong"), default_error_code="MY_CODE"
         )
         assert r.error_code == "MY_CODE"
         assert r.error == "controller_error"
+        r = self._adapter()._fail_from_exception(
+            OmadaApiError("Not on this controller; nothing was sent."),
+            default_error_code="MY_CODE",
+        )
+        assert r.error_code == "MY_CODE"
+        assert r.error == r.message == "Not on this controller; nothing was sent."
 
     def test_unknown_exception_uses_default_code(self):
         r = self._adapter()._fail_from_exception(
@@ -126,9 +133,10 @@ class TestIdempotency:
 
     @pytest.mark.asyncio
     async def test_create_ssid_duplicate_name_returns_fail(self, adapter: OmadaAdapter):
-        """SSID duplicate name → fail("duplicate_name")."""
+        """SSID duplicate name → a failure that names it."""
         result = await adapter.create_ssid({"name": "Guest-WiFi"})
         assert not result.success
+        assert result.error == "SSID 'Guest-WiFi' already exists"
         assert result.error_code == "DUPLICATE_SSID"
 
     @pytest.mark.asyncio

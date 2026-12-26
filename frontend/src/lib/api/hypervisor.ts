@@ -22,7 +22,6 @@ import type {
   HypervisorCephStatus,
   HypervisorClusterResource,
   HypervisorClusterStatus,
-  HypervisorConsoleProxy,
   HypervisorDashboard,
   HypervisorDiskInfo,
   HypervisorFirewallRule,
@@ -375,20 +374,6 @@ export const hypervisorApi = {
 
   convertToTemplate: (controllerId: string, node: string, vmType: string, vmid: number, data: ReviewedGuestIntent & { confirmed: boolean }) =>
     api.post<HypervisorOperationReceipt>(`/hypervisor/controllers/${enc(controllerId)}/nodes/${enc(node)}/${safeVmType(vmType)}/${vmid}/template`, { ...data, force: true }),
-
-  // ── Console ─────────────────────────────────────────────────────────
-  getConsoleProxy: (
-    controllerId: string,
-    node: string,
-    vmType: string,
-    vmid: number,
-    consoleType: 'vnc' | 'spice' | 'term' = 'vnc'
-  ) =>
-    api.post<HypervisorConsoleProxy>(
-      `/hypervisor/controllers/${enc(controllerId)}/nodes/${enc(node)}/${safeVmType(vmType)}/${vmid}/console`,
-      null,
-      { params: { console_type: consoleType } }
-    ),
 
   // ── Task Details ────────────────────────────────────────────────────
   getTaskStatus: (controllerId: string, node: string, upid: string) =>

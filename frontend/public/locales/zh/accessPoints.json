@@ -9,6 +9,7 @@
       "no": "否",
       "unknown": "未知",
       "unknownLower": "未知",
+      "notServed": "此控制器不提供此数据。",
       "auto": "自动",
       "ch": "信道",
       "cancel": "取消",
@@ -44,7 +45,7 @@
     },
     "stats": {
       "totalApsTitle": "AP 总数",
-      "totalApsDescription": "已配置射频",
+      "totalApsDescription": "所有状态",
       "onlineTitle": "在线",
       "onlineDescription": "{{pct}}% 可达",
       "noAps": "无 AP",
@@ -100,8 +101,8 @@
       "forgetDevice": "移除设备",
       "viewDetails": "查看详情",
       "adopt": "纳管",
-      "ledOn": "LED 开",
-      "ledOff": "LED 关"
+      "ledOn": "打开 LED",
+      "ledOff": "关闭 LED"
     },
     "summary": {
       "clients": "客户端",
@@ -157,6 +158,7 @@
       "colSsid": "SSID",
       "colGlobalName": "全局名称",
       "colSecurity": "安全",
+      "securityOpen": "开放",
       "colBands": "频段",
       "colVlan": "VLAN",
       "colStatus": "状态"

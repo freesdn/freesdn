@@ -23,16 +23,19 @@ export const backupModule: FrontendModuleManifest = {
       path: '/backups',
       component: BackupsPage,
       title: 'Backups',
+      permission: 'backup.view',
     },
     {
       path: '/backups/storage-locations',
       component: lazy(() => import('@/pages/storage-locations/StorageLocationsPage')),
       title: 'Storage Locations',
+      permission: 'backup.view',
     },
     {
       path: '/backups/:tab',
       component: BackupsPage,
       title: 'Backups',
+      permission: 'backup.view',
     },
   ],
   navItems: [

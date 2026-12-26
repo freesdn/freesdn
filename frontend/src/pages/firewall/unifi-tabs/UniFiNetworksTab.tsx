@@ -234,7 +234,7 @@ export function UniFiNetworksTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Network className="h-4 w-4" /> {t('UniFiNetworksTab.title')}
-            <Badge variant="default">{networks.length}</Badge>
+            {query.data && <Badge variant="default">{networks.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiNetworksTab.siteLabel')}{' '}

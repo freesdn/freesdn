@@ -13,6 +13,15 @@ export function canResolveAlert(alert: Settling): boolean {
   return alert.status !== 'resolved' || alert.still_to_settle === true;
 }
 
+/**
+ * The state to show for an alert. A suppression lasts up to 30 days and an alert can end meanwhile: it is resolved
+ * then, although the server still keeps the suppression for when the condition comes back.
+ */
+export function shownAlertStatus(alert: Settling & Pick<AlertInstance, 'suppressed'>): string {
+  if (alert.still_to_settle) return 'still_to_settle';
+  return alert.suppressed && alert.status !== 'resolved' ? 'suppressed' : alert.status;
+}
+
 /** Resolving an alert that is only to be settled does nothing without write access to the firewall. */
 export function mayResolveAlert(
   alert: Settling & Pick<AlertInstance, 'site_id'>,

@@ -102,7 +102,8 @@ def _own(host: str) -> list[tuple[Any, ...]]:
     """The two channels: the second reports neither a sub stream nor a snapshot."""
     live = f"rtsp://{host}:8554/live"
     return [
-        (f"{live}/ch1/main", f"{live}/ch1/sub", f"http://{host}:8000/snap/1.jpg"),
+        # The snapshot on the port the recorder names, 80, not on ONVIF's (E1469).
+        (f"{live}/ch1/main", f"{live}/ch1/sub", f"http://{host}/snap/1.jpg"),
         (f"{live}/ch2/main", None, None),
     ]
 
@@ -625,7 +626,8 @@ async def test_a_standalone_onvif_camera_gets_its_own_snapshot_address(
 
     await service.import_standalone_camera(organization_id=uuid4(), site_id=uuid4(), **LOGIN)
 
-    assert db.add.call_args.args[0].snapshot_url == "http://192.0.2.9:8000/snap/1.jpg"
+    # On the port the camera named, not on the one ONVIF answers on (E1469).
+    assert db.add.call_args.args[0].snapshot_url == "http://192.0.2.9/snap/1.jpg"
 
 
 async def test_an_onvif_camera_that_answers_once_gets_no_hikvision_address(

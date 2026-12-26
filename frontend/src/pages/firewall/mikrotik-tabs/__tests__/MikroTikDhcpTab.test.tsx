@@ -101,4 +101,20 @@ describe('MikroTikDhcpTab', () => {
       }),
     );
   });
+
+  // Both tables come from one read. After a failed one the leases said so, and the static table "No static mappings".
+  it('does not say there are no static mappings when the leases could not be read', async () => {
+    mockServers.mockResolvedValue(empty);
+    mockLeases.mockRejectedValue(new Error('The router did not answer'));
+    renderWithProviders(<MikroTikDhcpTab controllerId="c1" isActive={true} />);
+    expect(await screen.findAllByText('The router did not answer')).toHaveLength(2);
+    expect(screen.queryByText('No static mappings')).toBeNull();
+  });
+
+  it('says there are no static mappings when the router lists none', async () => {
+    mockServers.mockResolvedValue(empty);
+    mockLeases.mockResolvedValue(empty);
+    renderWithProviders(<MikroTikDhcpTab controllerId="c1" isActive={true} />);
+    expect(await screen.findByText('No static mappings')).toBeInTheDocument();
+  });
 });

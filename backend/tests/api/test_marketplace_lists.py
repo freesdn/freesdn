@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""What the plugin catalogue lists: every plugin once over its pages (E576), and the
-version that is known where there is no history (E577)."""
+"""What the plugin catalogue lists: every plugin once over its pages (E576), the version
+that is known where there is no history (E577), and how many reviews there are (E1530)."""
 
 from __future__ import annotations
 
@@ -89,7 +89,27 @@ async def test_reviews_of_one_moment_are_each_on_one_page(db_session: AsyncSessi
     for page in (1, 2, 3):
         answer = await list_reviews(plugin.slug, db_session, page=page, per_page=5)
         listed += [review["id"] for review in answer["reviews"]]
+        # E1530: a reader got a page of them and was not told that there are more.
+        assert {key: value for key, value in answer.items() if key != "reviews"} == {
+            "total": 12,
+            "page": page,
+            "per_page": 5,
+            "pages": 3,
+        }
     assert listed == [str(review_id) for review_id in sorted(review.id for review in reviews)]
+
+
+async def test_a_plugin_nobody_reviewed_has_no_page_of_reviews(db_session: AsyncSession) -> None:
+    """E1530: and those of another plugin are not counted."""
+    plugin, other = _plugin("Quiet"), _plugin("Loud")
+    db_session.add_all([plugin, other])
+    await db_session.flush()
+    db_session.add(PluginReview(marketplace_plugin_id=other.id, user_id=uuid4(), rating=5))
+    await db_session.flush()
+
+    answer = await list_reviews(plugin.slug, db_session, page=1, per_page=10)
+
+    assert answer == {"reviews": [], "total": 0, "page": 1, "per_page": 10, "pages": 0}
 
 
 @pytest.mark.parametrize("status", ["draft", "suspended"])

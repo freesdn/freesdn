@@ -5,7 +5,7 @@
  * could type and send first, and a new conversation always went to OpenAI, set up or not.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
@@ -114,4 +114,15 @@ it('without the right to read the providers, it takes the one last used and expl
   await fillIn(user, question(), 'Hi');
   await user.click(screen.getByRole('button', { name: 'Send' }));
   expect(await screen.findByText(/This provider may not be set up/)).toBeInTheDocument();
+});
+
+it('the Enter that ends typing a Chinese word does not send the question', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<AIAssistantPage />);
+  await screen.findByText('Offline APs');
+  await fillIn(user, question(), 'AP 3');
+  fireEvent.keyDown(question(), { key: 'Enter', isComposing: true });
+  expect(question()).toHaveValue('AP 3');
+  fireEvent.keyDown(question(), { key: 'Enter' });
+  await waitFor(() => expect(sent).toHaveLength(1));
 });

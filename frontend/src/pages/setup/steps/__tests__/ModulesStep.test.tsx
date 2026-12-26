@@ -40,3 +40,15 @@ it('leaves out a remembered module that is no longer offered', async () => {
 it('starts with the recommended modules on a first visit', async () => {
   expect(await send()).toEqual(['network']);
 });
+
+it('after a failed read offers to try again, and enables nothing the page does not show', async () => {
+  vi.mocked(setupApi.getModules).mockRejectedValueOnce(new Error('down'));
+  renderWithProviders(<ModulesStep onNext={vi.fn()} onPrevious={vi.fn()} />);
+  expect(await screen.findByText('Failed to load modules')).toBeInTheDocument();
+  expect(screen.queryByText(/3 modules/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /continue/i })).toBeDisabled();
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText('Storage')).toBeInTheDocument();
+  expect(screen.queryByText('Failed to load modules')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /continue/i })).toBeEnabled();
+});

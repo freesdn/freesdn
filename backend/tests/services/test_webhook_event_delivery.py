@@ -71,6 +71,7 @@ SECRET = "receiver-shared-secret"
         (["device.*"], "devices.other", False),
         (["alert.fired"], "alert.resolved", False),
         ([], "webhook.test", False),  # never loop deliveries into deliveries
+        ([], "notification.created", False),  # one person's bell message
     ],
 )
 def test_subscription_matching(patterns, event_type, wanted):

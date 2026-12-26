@@ -7,12 +7,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router-dom';
 
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts';
 import { api } from '@/lib/api';
 import { controllersApi } from '@/lib/api/controllers';
 import { useSidebarStore, useUIPaletteStore } from '@/stores/sidebarStore';
 import { useAuthStore } from '@/stores/authStore';
+import { useModuleStore } from '@/stores/moduleStore';
 import { makeUser, renderWithProviders } from '@/test-utils';
 import { CommandPalette } from '../CommandPalette';
 
@@ -22,9 +24,22 @@ function Wired() {
   return <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} />;
 }
 
+const Where = () => <span data-testid="where">{useLocation().pathname}</span>;
+
 beforeEach(() => useUIPaletteStore.setState({ commandPaletteOpen: false }));
 
 describe('CommandPalette', () => {
+  it('finds the pages of a module once the modules are read, without a change of page first', async () => {
+    useAuthStore.setState({ user: makeUser(), isAuthenticated: true });
+    useModuleStore.setState({ enabledModules: [] });
+    useUIPaletteStore.setState({ commandPaletteOpen: true });
+    renderWithProviders(<Wired />);
+    await screen.findByRole('dialog');
+    expect(screen.queryByRole('option', { name: 'AI Assistant' })).not.toBeInTheDocument();
+    act(() => useModuleStore.setState({ enabledModules: ['ai'] }));
+    expect(await screen.findByRole('option', { name: 'AI Assistant' })).toBeInTheDocument();
+  });
+
   it('opens on Ctrl+K and closes on the next one', async () => {
     const user = userEvent.setup();
     renderWithProviders(<Wired />);
@@ -71,6 +86,23 @@ describe('CommandPalette', () => {
     expect(screen.queryByText('Dispositivos')).not.toBeInTheDocument();
     expect(screen.getAllByText('Devices').length).toBeGreaterThan(1);
   });
+});
+
+it('finds the settings, which only the footer of the sidebar has', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  try {
+    for (const [permissions, page] of [[['settings:read'], '/settings'], [['device:read'], '/settings/security']] as const) {
+      useAuthStore.setState({ user: makeUser({ role: 'viewer', is_org_admin: false, is_superuser: false, permissions: [...permissions] }) });
+      const { unmount } = renderWithProviders(<><CommandPalette open onOpenChange={() => {}} /><Where /></>);
+      await user.type(await screen.findByRole('combobox'), 'settings');
+      await user.click(await screen.findByRole('option', { name: 'Settings' }));
+      expect(screen.getByTestId('where').textContent).toBe(page);
+      unmount();
+    }
+  } finally {
+    useAuthStore.setState({ user: before });
+  }
 });
 
 it('offers the pages of organization admins to them only', async () => {

@@ -23,7 +23,7 @@ import math
 import sys
 import time
 import uuid
-from collections.abc import Iterator, Sequence, Set
+from collections.abc import Awaitable, Callable, Iterator, Sequence, Set
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
@@ -42,6 +42,7 @@ from sqlalchemy import (
     any_,
     case,
     cast,
+    exists,
     extract,
     false,
     func,
@@ -81,6 +82,7 @@ from app.models.alert_rules import (
     JOINED_CLAIM_KEY,
     JOINED_DEVICES_KEY,
     JOINED_SENT_KEY,
+    JOINED_TOLD_KEY,
     JUDGED_AT_KEY,
     PATTERN_RUN_ALERTS_KEY,
     RESOLUTION_ANNOUNCE_KEY,
@@ -103,6 +105,7 @@ from app.schemas.alert_rules import (
     browser_exact,
     named_metric,
     named_targets,
+    threshold_reads,
 )
 
 logger = logging.getLogger("freesdn.enterprise.alert_rules")
@@ -194,7 +197,7 @@ JOINED = _Announcement(
     JOINED_ATTEMPTS_KEY,
     JOINED_CLAIM_KEY,
     JOINED_SENT_KEY,
-    (JOINED_DEVICES_KEY, JOINED_AT_KEY),
+    (JOINED_DEVICES_KEY, JOINED_AT_KEY, JOINED_TOLD_KEY),
 )
 
 
@@ -555,8 +558,21 @@ def _judge_reading(raw: Any, operator: str, threshold: Any) -> tuple[float, bool
     return value, AlertRuleService._compare(value, operator, threshold)
 
 
-#: The code of a rule whose conditions name nothing to check.
+#: The codes of a rule that is the reason itself, whoever wrote it (E1531): its conditions
+#: name nothing to check, its comparison is none, everything it names is deleted, or it
+#: counts an event that is never recorded.
 CONDITIONS_UNREADABLE = "conditions_unreadable"
+_COMPARISON_UNREADABLE_CODE = "comparison_unreadable"
+_TARGETS_GONE_CODE = "targets_gone"
+_NEVER_RECORDED_CODE = "event_never_recorded"
+TARGETS_GONE = (
+    "every site, device or group it names is deleted, so it raises no alert. Choose "
+    "another one and save the rule, or delete it"
+)
+COMPARISON_UNREADABLE = (
+    "its comparison cannot be read, so it raises no alert. Choose >, >=, <, <=, == or != and "
+    "a number, and save the rule"
+)
 
 
 def recorded_event_types() -> tuple[str, ...]:
@@ -604,10 +620,9 @@ class PausedRule(NamedTuple):
     """Why the worker leaves a rule alone (G05-4): ``code`` for the UI to translate,
     ``site_name`` the site or sites the author can no longer change (a read grant sees
     a site and changes nothing there; ``author_lacks_site`` only), ``text`` the same
-    in English. A pattern rule that can never fire (:func:`never_counted`) has ``why``
-    and no code."""
+    in English: ``why``, where the reason has a text of its own."""
 
-    code: str | None
+    code: str
     site_name: str | None
     why: str | None = None
 
@@ -1258,6 +1273,8 @@ class AlertRuleService:
         self._fired: list[UUID] = []
         # Open alerts that took in further devices, told likewise (E1028).
         self._joined: list[UUID] = []
+        # How many rules the last auto-resolve pass left alone because a check held them.
+        self.passed_over = 0
         # The open alerts the running check saw clear (_mark_clear): the path that
         # judged them (_BY_EVENTS, _BY_SERIES, _BY_WINDOW) and their fingerprint.
         self._clear_seen: set[tuple[str, str]] = set()
@@ -1285,6 +1302,9 @@ class AlertRuleService:
         # The cameras a rule that names the camera or intercom type reads events of
         # (``_typed_cameras``): None for any other rule.
         self._scope_cameras: dict[Any, list[UUID] | None] = {}
+        # How far apart the readings of a threshold rule's metric come, by rule
+        # (``_reading_gap``); none for a metric the five-minute collector takes itself.
+        self._reading_gaps: dict[Any, int] = {}
 
     # ------------------------------------------------------------------
     # Rule CRUD
@@ -2081,12 +2101,27 @@ class AlertRuleService:
                 rule, list(newest.values()), keep_after, now, window, floor_before
             )
 
-    async def delete_rule(self, rule_id: UUID) -> bool:
+    async def delete_rule(self, rule_id: UUID, user_id: UUID | None = None) -> bool:
+        """Delete a rule and close its open alerts: no check looks at them again, so they
+        stayed "firing" until somebody resolved each by hand (E1404). Nothing is announced:
+        what the alerts were about may still be so."""
         # Under the check's lock, as an edit.
         rule = await self.get_rule(rule_id, for_update=True)
         if not rule:
             return False
         rule.deleted_at = datetime.now(UTC)
+        note = {"resolution_note": "The alert rule was deleted"}
+        await self.db.execute(
+            update(Alert)
+            .where(Alert.rule_id == rule.id, Alert.status != AlertStatus.RESOLVED)
+            .values(
+                status=AlertStatus.RESOLVED,
+                resolved_at=rule.deleted_at,
+                resolved_by=user_id,
+                extra_metadata=Alert.extra_metadata.op("||")(cast(note, PG_JSONB)),
+            )
+            .execution_options(synchronize_session=False)
+        )
         await self.db.flush()
         logger.info("Soft-deleted alert rule %s", rule.id)
         return True
@@ -2523,8 +2558,12 @@ class AlertRuleService:
         all of them (E1028). Its event stays the one it fired with. Devices still to be
         told of go into the same notification: whichever delivery has those lost its
         claim with this, so it neither sends nor removes what it did not say."""
-        waiting = [str(name) for name in (alert.extra_metadata or {}).get(JOINED_DEVICES_KEY) or []]
+        meta = alert.extra_metadata or {}
+        waiting = [str(name) for name in meta.get(JOINED_DEVICES_KEY) or []]
         names = [*waiting, *(name for name in devices if name not in waiting)]
+        # Who was told of those already hears of the new ones only (E1306).
+        told = {**(meta.get(JOINED_TOLD_KEY) or {})}
+        told.update({str(key): len(waiting) for key in meta.get(JOINED.sent) or []})
         owed = {
             JOINED.announce: 0,
             JOINED.announced: ["event"],
@@ -2532,6 +2571,7 @@ class AlertRuleService:
             JOINED.claim: "",
             JOINED.sent: [],
             JOINED_DEVICES_KEY: names,
+            JOINED_TOLD_KEY: told,
             JOINED_AT_KEY: datetime.now(UTC).timestamp(),
         }
         await self.db.execute(
@@ -2712,42 +2752,69 @@ class AlertRuleService:
         title = alert.title
         shown = f"[RESOLVED] {title}" if kind is RESOLVED else title
         body = f"Alert has been resolved: {title}" if kind is RESOLVED else alert.message
-        if kind is JOINED:
-            names = (alert.extra_metadata or {}).get(JOINED_DEVICES_KEY) or []
-            body = f"Now also: {', '.join(map(str, names))}. The alert was: {alert.message}"
-        # An alert of no site is on the Alerts page of those who see every site.
-        unlimited = SeveralSites(frozenset(), shown, body)
         outcomes: dict[str, str] = {}
         # While the alert's firing notification is still owed to some recipient, the
         # resolve notification goes only to those its firing reached (sent, or handed
         # to a recorded retry); the others wait for theirs. One recipient the firing
-        # cannot reach no longer holds the whole resolution.
+        # cannot reach no longer holds the whole resolution (G05-8). The
+        # same for further devices: "Now also" says nothing to who does not know of the
+        # alert yet (E1307).
         meta = alert.extra_metadata or {}
         reached: frozenset[str] | None = None
         if (
-            kind is RESOLVED
+            kind is not FIRED
             and FIRED.announce in meta
             and "notify" not in (meta.get(FIRED.announced) or [])
         ):
             reached = frozenset(str(k) for k in meta.get(FIRED.sent) or [])
-        held_back: dict[str, Any] = {} if reached is None else {"only": reached}
-        async with self.db.begin_nested():
-            results = await dispatch_notifications(
-                db=self.db,
-                channels_config=rule.notification_channels,
-                title=shown,
-                body=body,
-                organization_id=alert.organization_id,
-                site_id=alert.site_id,
-                several_sites=None if alert.site_id else unlimited,
-                skip=frozenset(sent),
-                outcomes=outcomes,
-                # A firing notification's retry is dropped once the alert resolves
-                # (G05-8 M4); a resolve notification names none.
-                alert_id=None if kind is RESOLVED else alert.id,
-                severity=alert.severity,
-                **held_back,
-            )
+        # What is said, to whom only, and who is left out. One text for everybody, but for
+        # further devices: who was told of the first of them hears of the rest (E1306).
+        turns: list[tuple[str, frozenset[str] | None, frozenset[str]]]
+        turns = [(body, reached, frozenset(sent))]
+        if kind is JOINED:
+            names = [str(name) for name in meta.get(JOINED_DEVICES_KEY) or []]
+            told = {str(k): int(count) for k, count in (meta.get(JOINED_TOLD_KEY) or {}).items()}
+            turns = [
+                (
+                    f"Now also: {', '.join(names[count:])}. The alert was: {alert.message}",
+                    frozenset(k for k in told if told[k] == count) if count else reached,
+                    frozenset(sent) if count else frozenset((*sent, *told)),
+                )
+                for count in sorted({0, *told.values()})
+            ]
+        results: list[Any] = []
+        for turn, (said, only, skip) in enumerate(turns):
+            now: dict[str, str] = {}
+            held_back: dict[str, Any] = {} if only is None else {"only": only}
+            try:
+                async with self.db.begin_nested():
+                    results += await dispatch_notifications(
+                        db=self.db,
+                        channels_config=rule.notification_channels,
+                        title=shown,
+                        body=said,
+                        organization_id=alert.organization_id,
+                        site_id=alert.site_id,
+                        # An alert of no site is on the Alerts page of those who see every site.
+                        several_sites=(
+                            None if alert.site_id else SeveralSites(frozenset(), shown, said)
+                        ),
+                        skip=skip,
+                        outcomes=now,
+                        # A firing notification's retry is dropped once the alert resolves
+                        # (G05-8 M4); a resolve notification names none.
+                        alert_id=None if kind is RESOLVED else alert.id,
+                        severity=alert.severity,
+                        **held_back,
+                    )
+            except Exception as exc:
+                if turn == 0 or _time_limit_in(exc):
+                    raise
+                # Those of the turns before were told: kept, and only the rest again.
+                logger.exception("Alert %s: a %s notification was not made", alert_id, what)
+                now = dict.fromkeys(only or (), "failed")
+            # A later turn is for its own recipients: the others had theirs.
+            outcomes.update(now if turn == 0 else {k: now[k] for k in now if k in (only or ())})
         try:
             async with self.db.begin_nested():
                 await self._record_notifications(alert, results)
@@ -2996,6 +3063,30 @@ class AlertRuleService:
         fingerprint = self._generate_fingerprint(rule, context)
         now = datetime.now(UTC)
 
+        # The acknowledged alerts whose condition has not ended: seen within the dedupe
+        # window, and at least within the last two checks. They take the condition for as
+        # long as it goes on: past the window each hour of an outage somebody works on
+        # raised, and sent, a new alert (E1433).
+        still = now - timedelta(
+            seconds=max(
+                rule.dedupe_window_seconds, 2 * int(rule.check_interval_seconds or 300) + 60
+            )
+        )
+        in_hand = set(
+            (
+                await self.db.execute(
+                    select(Alert.id)
+                    .where(
+                        Alert.rule_id == rule.id,
+                        Alert.fingerprint == fingerprint,
+                        Alert.status == AlertStatus.ACKNOWLEDGED,
+                        Alert.last_occurrence_at >= still,
+                    )
+                    .order_by(Alert.id)
+                    .with_for_update()
+                )
+            ).scalars()
+        )
         # Seen again: every open alert of this rule and fingerprint, the ones fired
         # before the dedupe window too. A breach that outlasts the window keeps its
         # first alert open (the auto-resolve pass closed it while the breach went on,
@@ -3015,12 +3106,16 @@ class AlertRuleService:
             )
         ).all()
         if context.get("judged_at"):
-            await self._record_judged([row.id for row in seen], context["judged_at"])
+            await self._record_judged(
+                [row.id for row in seen], context["judged_at"], context["judged_from"]
+            )
         cutoff = now - timedelta(seconds=rule.dedupe_window_seconds)
         # An open alert an operator suppressed takes the condition as long as it is
         # suppressed: a new one an hour later (the default window) sent the notification
         # the operator had turned off (E128).
-        recent = [row for row in seen if row.fired_at >= cutoff or row.suppressed]
+        recent = [
+            row for row in seen if row.fired_at >= cutoff or row.suppressed or row.id in in_hand
+        ]
         if recent:
             # Deduplicate: counted on the newest within the window (its row is locked
             # by the update above until the caller commits); of two fired at the same
@@ -3048,6 +3143,21 @@ class AlertRuleService:
             if now < cooldown_until:
                 logger.debug("Rule %s in cooldown until %s", rule.id, cooldown_until)
                 # Return a suppressed placeholder — don't actually fire
+                return None
+            # Resolved after this reading was taken: there is no news. A device that sends
+            # no more kept its last reading for an hour or two, and each check raised the
+            # alert again that somebody had just closed (E1434).
+            measured_at = context.get("measured_at")
+            if measured_at is not None and await self.db.scalar(
+                select(
+                    exists().where(
+                        Alert.rule_id == rule.id,
+                        Alert.fingerprint == fingerprint,
+                        Alert.status == AlertStatus.RESOLVED,
+                        Alert.resolved_at >= measured_at,
+                    )
+                )
+            ):
                 return None
         silenced = await lasting_suppression(self.db, rule.id, fingerprint) if last_fired else {}
 
@@ -3265,9 +3375,13 @@ class AlertRuleService:
         if getattr(rule, "rule_type", None) == "pattern":
             why = never_counted(rule.conditions)
             if why is not None:
-                return PausedRule(None, None, why)
+                return PausedRule(_NEVER_RECORDED_CODE, None, why)
         if str(rule.rule_type) in METRIC_RULE_TYPES and named_metric(rule.conditions) is None:
             return PausedRule(CONDITIONS_UNREADABLE, None)
+        if str(rule.rule_type) == "threshold" and not threshold_reads(rule.conditions):
+            return PausedRule(_COMPARISON_UNREADABLE_CODE, None, COMPARISON_UNREADABLE)
+        if not await self._has_a_target(rule):
+            return PausedRule(_TARGETS_GONE_CODE, None, TARGETS_GONE)
         author = getattr(rule, "updated_by", None) or getattr(rule, "created_by", None)
         if author is None:
             return None
@@ -3299,6 +3413,23 @@ class AlertRuleService:
             "author_lacks_site", ", ".join(str(names.get(site, site)) for site in missing)
         )
 
+    async def _has_a_target(self, rule: AlertRule) -> bool:
+        """Whether any site, device or group the rule names is still there."""
+        from app.models.core import Site
+        from app.models.devices import Device
+        from app.models.enterprise import DeviceGroup
+
+        found = {
+            "site": select(Site.id).where(Site.deleted_at.is_(None)),
+            "device": select(Device.id).where(Device.deleted_at.is_(None)),
+            "device_group": select(DeviceGroup.id),
+        }.get(str(getattr(rule, "scope", None)))
+        ids = _target_ids(rule) if found is not None else []
+        if found is None or not ids:
+            return True
+        named = found.where(found.selected_columns[0].in_(ids)).limit(1)
+        return await self.db.scalar(named) is not None
+
     async def _author_reach(self, author: Any, organization_id: Any) -> Any:
         """What a rule's author may change now: False when they may not edit alert rules
         of ``organization_id`` (gone, inactive, moved, their organization closed, or
@@ -3306,39 +3437,12 @@ class AlertRuleService:
         grants let them change, as the Alert Rules page holds their edit to (a read
         grant sees its site and changes nothing there).
 
-        Read in this session, the worker's own: a pooled session of the API's, in a
-        worker's fresh event loop, failed, and the failure read as a denial paused
-        rules that were fine. A read that fails here raises."""
-        from sqlalchemy.orm import selectinload
-
-        from app.core.dependencies import CurrentUser, _load_user_permissions
-        from app.core.organization_access import organization_state_admits
+        Read in this session, the worker's own (see :func:`author_principal`)."""
         from app.core.site_access import reachable_site_ids
-        from app.models.core import User
+        from app.services.author_access import author_principal
 
-        user = (
-            await self.db.execute(
-                select(User)
-                .options(selectinload(User.organization), selectinload(User.site_access))
-                .where(User.id == author, User.deleted_at.is_(None))
-                .execution_options(populate_existing=True)
-            )
-        ).scalar_one_or_none()
-        if (
-            user is None
-            or not user.is_active
-            or user.organization_id != organization_id
-            or not organization_state_admits(user, user.organization)
-        ):
-            return False
-        grants = list(user.site_access or [])
-        principal = CurrentUser(
-            user,
-            await _load_user_permissions(user),
-            accessible_site_ids={grant.site_id for grant in grants},
-            site_access_levels={grant.site_id: grant.access_level for grant in grants},
-        )
-        if not principal.has_permission("alert:update"):
+        principal = await author_principal(self.db, author, organization_id)
+        if principal is None or not principal.has_permission("alert:update"):
             return False
         return reachable_site_ids(principal, need="write")
 
@@ -3373,10 +3477,20 @@ class AlertRuleService:
             rows = (await self.db.execute(select(Device.site_id).where(Device.id.in_(ids)))).all()
             sites = [r[0] for r in rows if r[0] is not None]
         elif scope == "device_group":
-            from app.models.enterprise import DeviceGroup
+            from app.models.devices import Device
+            from app.models.enterprise import DeviceGroup, DeviceGroupMembership
 
+            # The group's site, and those of its members: one of another site was in the
+            # group and never read (E1436).
+            members = (
+                select(Device.site_id)
+                .join(DeviceGroupMembership, DeviceGroupMembership.device_id == Device.id)
+                .where(DeviceGroupMembership.group_id.in_(ids), Device.deleted_at.is_(None))
+            )
             rows = (
-                await self.db.execute(select(DeviceGroup.site_id).where(DeviceGroup.id.in_(ids)))
+                await self.db.execute(
+                    select(DeviceGroup.site_id).where(DeviceGroup.id.in_(ids)).union(members)
+                )
             ).all()
             sites = [r[0] for r in rows if r[0] is not None]
         # The devices it reads, within those sites (``_resolve_scope_device_ids``).
@@ -3392,6 +3506,27 @@ class AlertRuleService:
     # The metrics collector writes every five minutes. A window shorter than two
     # collections can fall between them and see nothing.
     _METRIC_WINDOW_FLOOR_SECONDS = 600
+    # The widest gap between two readings that is still taken for one watch. A controller
+    # synced less often says too little about the time between them to hold a duration.
+    _READING_GAP_MAX_SECONDS = 7200
+
+    async def _reading_gap(
+        self, rule: AlertRule, metric: str, scope_sites: list[Any] | None
+    ) -> int | None:
+        """How old the latest reading of a device may be while its readings still come, for
+        what the sync of its controller measures (processor, memory, temperature); None
+        for the rest.
+
+        Such a reading carries the time it was measured: the next is a sync interval and a
+        look of the scheduler later, and is stored up to one collection after that. Read
+        through a window of ten minutes it was gone for half of the time, a check every ten
+        minutes could miss every one, and a breach never lasted a duration (E1385)."""
+        slowest = await self._slowest_sync(rule, metric, scope_sites)
+        if not slowest:
+            return None
+        sync = max(settings.CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, slowest)
+        # A minute for syncs that take unequally long.
+        return min(sync + 2 * SYNC_LOOK_SECONDS + 60, self._READING_GAP_MAX_SECONDS)
 
     @staticmethod
     def _float_limit(operator: str, threshold: Any) -> tuple[str, float] | bool | None:
@@ -3502,6 +3637,10 @@ class AlertRuleService:
         from app.models.analytics import MetricDataPoint
 
         window = max(rule.check_interval_seconds or 300, self._METRIC_WINDOW_FLOOR_SECONDS)
+        gap = self._reading_gaps.get(rule.id)
+        if gap:
+            # Stored after a check with a time before it, a reading is for the next one.
+            window = max(window + SYNC_LOOK_SECONDS, gap)
         now = now or datetime.now(UTC)
         points = (
             select(
@@ -3657,8 +3796,8 @@ class AlertRuleService:
 
     # A breach is held while its samples keep coming at most this far apart (two
     # collections of the five-minute collector, so one missed collection is
-    # tolerated); a longer gap ends it, and the breach has to last the whole duration
-    # again before the rule fires.
+    # tolerated; ``_reading_gap`` for what a sync measures); a longer gap ends it, and the
+    # breach has to last the whole duration again before the rule fires.
     _SUSTAINED_GAP_SECONDS = 600
 
     async def _sustained_series(
@@ -3687,7 +3826,7 @@ class AlertRuleService:
         if hit is None:
             return set()
         duration = int(rule.for_duration_seconds or 0)
-        gap = self._SUSTAINED_GAP_SECONDS
+        gap = max(self._SUSTAINED_GAP_SECONDS, self._reading_gaps.get(rule.id) or 0)
         now = now or datetime.now(UTC)
         since = now - timedelta(seconds=duration + 2 * gap)
         # Nothing from before the rule was made or last turned on: a breach held from
@@ -3768,8 +3907,10 @@ class AlertRuleService:
         series: list[Any],
     ) -> list[Alert]:
         fired: list[Alert] = []
-        for labels_hash, value, site_id, device_id, at in series:
-            if not self._compare(float(value), operator, threshold):
+        over = [row for row in series if self._compare(float(row[1]), operator, threshold)]
+        gone = await self._gone_from_their_site({(row[3], row[2]) for row in over})
+        for labels_hash, value, site_id, device_id, at in over:
+            if (device_id, site_id) in gone:
                 continue
             # With the sample's time: a series that stops reporting stops holding
             # the alert open once it has not breached for a day (row 51).
@@ -3786,6 +3927,7 @@ class AlertRuleService:
                     "site_id": site_id,
                     "device_id": device_id,
                     "metric": metric,
+                    "measured_at": at,
                     "breach_series": labels_hash,
                     "message": f"{metric} is {value:g} (threshold: {operator} {threshold})",
                     "details": {
@@ -3801,6 +3943,28 @@ class AlertRuleService:
             if alert:
                 fired.append(alert)
         return fired
+
+    async def _gone_from_their_site(self, readings: set[tuple[Any, Any]]) -> set[tuple[Any, Any]]:
+        """Of (device, site) pairs, those of a device that was deleted or is at another
+        site now: what it last sent from there is no reason for an alert any more."""
+        ids = {device_id for device_id, _site in readings if device_id is not None}
+        if not ids:
+            return set()
+        from app.models.devices import Device
+
+        at = {
+            device_id: None if deleted_at is not None else site_id
+            for device_id, site_id, deleted_at in await self.db.execute(
+                select(Device.id, Device.site_id, Device.deleted_at).where(
+                    self._any_of(Device.id, ids, PG_UUID(as_uuid=True))
+                )
+            )
+        }
+        return {
+            (device_id, site_id)
+            for device_id, site_id in readings
+            if device_id in at and (at[device_id] is None or site_id not in (None, at[device_id]))
+        }
 
     async def evaluate_threshold_rule(
         self,
@@ -3818,6 +3982,7 @@ class AlertRuleService:
             return []
 
         scope_sites = await self._resolve_scope_site_ids(rule)
+        self._reading_gaps[rule.id] = await self._reading_gap(rule, metric, scope_sites) or 0
 
         # Metrics first. A threshold rule names a metric ("device.cpu_usage >
         # 90"), and metrics live in analytics.metric_data. This used to look
@@ -5180,6 +5345,29 @@ class AlertRuleService:
             ),
         )
 
+        known: dict[str, bool] = {}
+
+        async def usual_of(series: set[str]) -> set[str]:
+            """Of ``series``, those that read so far off at this time every day."""
+            ask = series - known.keys() if metric not in ANOMALY_NEVER_USUAL else set()
+            found = await self._usual_at_this_time(
+                logdb_factory,
+                self._metric_filters(
+                    rule, metric, scope_sites, now - timedelta(days=ANOMALY_DAYS_BACK + 1), now
+                ),
+                now,
+                {
+                    name: (
+                        newest_of[name][0],
+                        newest_of[name][0]
+                        > baselines.judge(name, recent[name], std_dev_threshold).mean,
+                    )
+                    for name in ask
+                },
+            )
+            known.update((name, name in found) for name in ask)
+            return {name for name in series if known.get(name)}
+
         # Every series' newest sample was read (no cap: G11-3, High 3, a series
         # past one left a firing with part of its breaches). Judged before the returns
         # below: an anomaly back at a constant value has a flat baseline once its
@@ -5194,6 +5382,7 @@ class AlertRuleService:
             recent=recent,
             oldest=oldest,
             pace=timedelta(seconds=slowest),
+            usual_of=usual_of,
         )
 
         if baselines.shared.count < 3:
@@ -5207,20 +5396,7 @@ class AlertRuleService:
         fresh = await self._new_anomalies(rule, metric, off_at, newest_of, oldest)
         if not fresh:
             return []
-        above = {
-            series: newest_of[series][0]
-            > baselines.judge(series, recent[series], std_dev_threshold).mean
-            for site in (fresh if metric not in ANOMALY_NEVER_USUAL else ())
-            for series in off_at[site]
-        }
-        usual = await self._usual_at_this_time(
-            logdb_factory,
-            self._metric_filters(
-                rule, metric, scope_sites, now - timedelta(days=ANOMALY_DAYS_BACK + 1), now
-            ),
-            now,
-            {series: (newest_of[series][0], over) for series, over in above.items()},
-        )
+        usual = await usual_of({series for site in fresh for series in off_at[site]})
         fresh = {
             site_id: left
             for site_id, series in fresh.items()
@@ -5287,6 +5463,7 @@ class AlertRuleService:
                     # the one the alert is about.
                     "breach_series": sorted(off_at[site_id]),
                     "judged_at": judged[site_id],
+                    "judged_from": cutoff.timestamp(),
                     "message": (
                         f"{f'{names[worst]}: ' if worst in names else ''}"
                         f"{metric} = {float(latest):.4g} is anomalous ({against})"
@@ -5827,11 +6004,15 @@ class AlertRuleService:
             )
         return sorted(kept)
 
-    async def _record_judged(self, alert_ids: list[Any], judged: dict[str, float]) -> None:
+    async def _record_judged(
+        self, alert_ids: list[Any], judged: dict[str, float], read_from: float
+    ) -> None:
         """The newest sample of each series a check that found the alerts again read
         (``JUDGED_AT_KEY``), the newer of it and what each records, per series; on the
         alerts judged by series only (born with them). The rows are locked by the
-        update that found them again."""
+        update that found them again. A time before ``read_from``, the start of what this
+        check read, says nothing any more (every sample a check reads is newer) and is
+        dropped: each series that ever reported stayed in the alert (E1414)."""
         if not alert_ids:
             return
         rows = await self.db.execute(
@@ -5843,6 +6024,7 @@ class AlertRuleService:
             times = _series_times(recorded)
             for series, stamp in judged.items():
                 times[series] = max(times.get(series, stamp), stamp)
+            times = {series: stamp for series, stamp in times.items() if stamp >= read_from}
             await self.db.execute(
                 update(Alert)
                 .where(Alert.id == alert_id)
@@ -5947,6 +6129,7 @@ class AlertRuleService:
         recent: dict[str, list[Fraction]] | None = None,
         oldest: datetime | None = None,
         pace: timedelta = timedelta(0),
+        usual_of: Callable[[set[str]], Awaitable[set[str]]] | None = None,
     ) -> dict[Any, list[str]]:
         """Per series, each open alert of its site: a series whose newest sample, newer
         than the alert's last occurrence, is anomalous against the other samples of the
@@ -5976,6 +6159,10 @@ class AlertRuleService:
         it. ``pace``: the slowest sync
         interval, on top of the day: the next sample of a device synced once a day comes
         just after it.
+
+        ``usual_of``: of a set of series, those that read so far off at this time every day.
+        Such a one raises no alert, and the alert of another device does not wait for it: a
+        backup each night kept it open until the backup had ended (E1435).
 
         Returns the anomalous series of each site, so firing judges none again; without
         those that stopped: one such held the alert of another device of its site open."""
@@ -6015,6 +6202,12 @@ class AlertRuleService:
             elif at_site not in normal_at or sampled > normal_at[at_site]:
                 normal_at[at_site] = sampled
         now = datetime.now(UTC)
+        others = {
+            series
+            for _fingerprint, recorded, _last, site_id, *_times in alerts
+            for series in set(off_at.get(site_id, [])) - {str(name) for name in recorded or []}
+        }
+        usual = await usual_of(others) if usual_of is not None and others else set()
 
         for fingerprint, recorded, last_seen, site_id, breach_at, judged_at in alerts:
             wanted = {str(series) for series in recorded or []}
@@ -6043,7 +6236,10 @@ class AlertRuleService:
                 return max(bounds, default=_BEFORE_ANY_SAMPLE)
 
             anomalous = [
-                series for series in off_at.get(site_id, []) if newest_of[series][2] > since(series)
+                series
+                for series in off_at.get(site_id, [])
+                if newest_of[series][2] > since(series)
+                and (series in wanted or series not in usual)
             ]
             for series in anomalous:
                 self._saw_breach(fingerprint, series, newest_of[series][2])
@@ -6386,7 +6582,7 @@ class AlertRuleService:
                 await self._commit_turn(rule_id)
                 continue
             if paused is not None:
-                logger.info("Alert rule %s is paused: %s", rule_id, paused.code or paused.text)
+                logger.info("Alert rule %s is paused: %s", rule_id, paused.code)
                 await self._commit_turn(rule_id)
                 continue
             fired: list[Alert] | None = None
@@ -6472,6 +6668,7 @@ class AlertRuleService:
         )
         listed = [rule.id for rule in rule_result.scalars().all()]
 
+        self.passed_over = 0
         resolved_count = 0
         authors: dict[Any, Any] = {}
         for rule_id in listed:
@@ -6483,6 +6680,7 @@ class AlertRuleService:
             # the resolver's row lock and the check's advisory lock did not exclude
             # each other). Never waiting, the resolver adds no deadlock.
             if not await self._try_rule_locks(rule_id):
+                self.passed_over += 1
                 continue
             # One rule's resolutions in a savepoint: a rule whose read or update fails is
             # logged and left to the next pass, and the other rules' resolutions are
@@ -6504,6 +6702,60 @@ class AlertRuleService:
         if resolved_count:
             logger.info("Auto-resolved %d alerts for org %s", resolved_count, organization_id)
         return resolved_count
+
+    async def close_alerts_of_what_is_gone(self, organization_id: UUID) -> int:
+        """Resolve the open alerts of devices and sites that are deleted, and those a
+        reading raised of a device that is at another site now. Only a newer reading ends
+        such an alert, and none ever comes from there: it stayed open for good (E1432). What
+        an event told of a device that moved is still for somebody to look at. Nothing is
+        announced, as when a rule is deleted. One a check holds is left to the next pass."""
+        from types import SimpleNamespace
+
+        from app.core.tenancy import tenant_filter
+        from app.models.core import Site
+        from app.models.devices import Device
+
+        own = SimpleNamespace(organization_id=organization_id, is_site_limited=False)
+        device = select(Device.id).where(Device.id == Alert.device_id)
+        site = select(Site.id).where(Site.id == Alert.site_id)
+        closed = 0
+        for gone, why in (
+            (device.where(Device.deleted_at.is_not(None)), "The device was deleted"),
+            (site.where(Site.deleted_at.is_not(None)), "The site was deleted"),
+            (
+                device.where(Device.site_id != Alert.site_id, self._metric_born()),
+                "The device was moved to another site",
+            ),
+        ):
+            open_alerts = (
+                select(Alert.id)
+                .where(
+                    tenant_filter(Alert, own),
+                    Alert.rule_id.is_not(None),
+                    Alert.status.in_([AlertStatus.FIRING, AlertStatus.ACKNOWLEDGED]),
+                    # What only a person can say is dealt with stays (E1012).
+                    ~Alert.extra_metadata.has_key(UNRECORDED_CHANGE_KEY),
+                    gone.exists(),
+                )
+                .with_for_update(of=Alert, skip_locked=True)
+            )
+            ids = list((await self.db.execute(open_alerts)).scalars())
+            if ids:
+                await self.db.execute(
+                    update(Alert)
+                    .where(self._any_of(Alert.id, ids, PG_UUID(as_uuid=True)))
+                    .values(
+                        status=AlertStatus.RESOLVED,
+                        resolved_at=datetime.now(UTC),
+                        resolved_by=None,
+                        extra_metadata=_with_metadata(cast({"resolution_note": why}, PG_JSONB)),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                closed += len(ids)
+        if closed:
+            logger.info("Closed %d alerts of deleted or moved devices and sites", closed)
+        return closed
 
     async def _auto_resolve_rule(
         self, rule_id: UUID, now: datetime, authors: dict[Any, Any]
@@ -6562,7 +6814,7 @@ class AlertRuleService:
                 seen > func.extract("epoch", Alert.last_occurrence_at),
                 seen >= (now - timedelta(seconds=2 * interval + 60)).timestamp(),
             ]
-        ids = list(
+        ended = list(
             (
                 await self.db.execute(
                     update(Alert)
@@ -6575,14 +6827,35 @@ class AlertRuleService:
                         # pass stops before it announces.
                         extra_metadata=_with_metadata(literal(_announce_owed(rule), PG_JSONB)),
                     )
-                    .returning(Alert.id)
+                    .returning(
+                        Alert.id,
+                        Alert.fingerprint,
+                        Alert.fired_at,
+                        suppressed_now().label("suppressed"),
+                    )
                     .execution_options(synchronize_session=False)
                 )
-            )
-            .scalars()
-            .all()
+            ).all()
         )
-        return ids
+        # A long outage has an alert for each dedupe window: one message says that it is
+        # over, about the newest of them that is not suppressed. It was one each (E1433).
+        # The event goes out for every one: whoever opened a ticket for each closes each.
+        told: dict[str, Any] = {}
+        for row in sorted(ended, key=lambda r: (not r.suppressed, r.fired_at, r.id)):
+            told[row.fingerprint] = row.id
+        quiet = [row.id for row in ended if told[row.fingerprint] != row.id]
+        if quiet and _notifies_on_resolve(rule):
+            await self.db.execute(
+                update(Alert)
+                .where(self._any_of(Alert.id, quiet, PG_UUID(as_uuid=True)))
+                .values(
+                    extra_metadata=_with_metadata(
+                        literal({RESOLUTION_ANNOUNCED_KEY: ["notify"]}, PG_JSONB)
+                    )
+                )
+                .execution_options(synchronize_session=False)
+            )
+        return [row.id for row in ended]
 
     async def _try_rule_locks(self, rule_id: UUID) -> bool:
         """The rule's edit mark and lock if no one holds either, held to this

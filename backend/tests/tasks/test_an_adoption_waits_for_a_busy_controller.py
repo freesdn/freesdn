@@ -29,7 +29,7 @@ from app.api.v1.endpoints import ztp as routes
 from app.core import device_slot
 from app.core.dependencies import CurrentUser
 from app.db.session import CelerySessionLocal
-from app.models.core import User
+from app.models.core import Controller, User
 from app.models.devices import Device
 from app.models.ztp import AdoptionJob, ProvisioningProfile
 from app.services import ztp
@@ -200,6 +200,12 @@ async def test_a_discovery_starts_the_jobs_once_it_gave_the_turn_back(
 
     assert result["success"] is True
     assert held == [(str(job_id), [])]
+    # E1453: a sync that read the devices only was taken for a whole one.
+    async with CelerySessionLocal() as db:
+        said = await db.scalar(select(Controller.last_error).where(Controller.id == f.controller))
+    assert (said, result["deep_sync"]) == (
+        (None, {}) if deep_sync == "ends" else (discovery.DETAILS_NOT_READ, {"error": said})
+    )
 
 
 _STEPS = {"adopt": "adopt", "firmware_check": "firmware", "provision": "profile"}

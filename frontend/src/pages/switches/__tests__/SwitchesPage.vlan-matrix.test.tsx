@@ -130,6 +130,12 @@ describe('VLAN matrix', { timeout: 20_000 }, () => {
     ] }]));
   });
 
+  it('names each cell after its port, its VLAN and what it holds', async () => {
+    const { cell } = await openMatrix();
+    expect(cell(1, 10)).toHaveAccessibleName('Port 1, VLAN 10: Excluded');
+    expect(cell(1, 5)).toHaveAccessibleName('Port 1, VLAN 5: Untagged (native)');
+  });
+
   it('names the view the button opens', async () => {
     await openMatrix();
     expect(screen.getByRole('button', { name: 'List view' })).toBeInTheDocument();

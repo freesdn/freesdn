@@ -94,7 +94,7 @@ import {
 import { PortFacts } from './PortFacts';
 import { PortToggle } from './PortToggle';
 import { refusedPorts, refusedText, type MatrixPort, type VlanAssignment } from './vlanMatrix';
-import { LagsTab } from './tabs/LagsTab';
+import { LagsTab, readsLags } from './tabs/LagsTab';
 import { LogsTab } from './tabs/LogsTab';
 import { ConfigHistoryTab } from './tabs/ConfigHistoryTab';
 import { DiagnosticsTab } from './tabs/DiagnosticsTab';
@@ -104,10 +104,11 @@ import { OverviewTab } from './tabs/OverviewTab';
 import { PortsTab } from './tabs/PortsTab';
 import { VlansTab } from './tabs/VlansTab';
 import { ConfigTab } from './tabs/ConfigTab';
+import { formatWatts, poeShare } from './tabs/_formatters';
 import { forgetPorts } from '@/lib/api/deviceLists';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatSpan } from '@/lib/duration';
-import { formatDecimal, formatPercent } from '@/lib/number';
+import { formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { localDate } from '@/lib/localInput';
 import { readAllPages } from '@/lib/api/readAllPages';
@@ -130,16 +131,17 @@ interface SwitchDevice {
   poe_ports: number;
   sfp_ports: number;
   status: string;
-  uptime: number;
-  cpu_usage: number;
-  memory_usage: number;
+  // Null for what the switch did not report.
+  uptime: number | null;
+  cpu_usage: number | null;
+  memory_usage: number | null;
   temperature?: number;
   fan_status?: string;
   ports_up: number;
   ports_down: number;
   ports_disabled: number;
-  poe_budget: number;
-  poe_used: number;
+  poe_budget: number | null;
+  poe_used: number | null;
   firmware_version: string;
   hardware_version?: string;
   update_available: boolean;
@@ -202,7 +204,7 @@ interface LAG {
 // API response types are mapped to these internal types
 
 // Helper functions retained for use in summary cards + switch list view
-const formatUptime = (seconds?: number) => {
+const formatUptime = (seconds?: number | null) => {
   if (seconds == null) return '-';
   return formatSpan(seconds);
 };
@@ -272,16 +274,7 @@ export default function SwitchesPage() {
   const [selectedPortIdsForProfile, setSelectedPortIdsForProfile] = useState<string[]>([]);
   // Which profile the user picked in the apply-profile dialog.
   const [applyProfileId, setApplyProfileId] = useState<string>('');
-  const [lagDialogOpen, setLagDialogOpen] = useState(false);
-  const [editingLag, setEditingLag] = useState<LAG | null>(null);
   const [lagDeleteConfirm, setLagDeleteConfirm] = useState<LAG | null>(null);
-  const [lagForm, setLagForm] = useState({
-    name: '',
-    mode: 'lacp' as 'lacp' | 'static',
-    member_ports: [] as number[],
-    lacp_mode: 'active' as 'active' | 'passive',
-    lacp_timeout: 'long' as 'long' | 'short',
-  });
   const [selectedPort, setSelectedPort] = useState<Port | null>(null);
 
   // Port profile create/edit dialog
@@ -408,7 +401,7 @@ export default function SwitchesPage() {
       const response = await switchesApi.listLAGs(selectedSwitch.id);
       return response.data;
     },
-    enabled: !!selectedSwitch,
+    enabled: !!selectedSwitch && readsLags(selectedSwitch.vendor),
     staleTime: 30000,
   });
 
@@ -440,17 +433,6 @@ export default function SwitchesPage() {
     queryFn: async () => {
       if (!selectedSwitch) return null;
       const r = await switchesApi.getIgmpConfig(selectedSwitch.id);
-      return r.data;
-    },
-    enabled: !!selectedSwitch && activeTab === 'config',
-    staleTime: 30000,
-  });
-
-  const mirrorRead = useQuery({
-    queryKey: ['switch-mirror', selectedSwitch?.id],
-    queryFn: async () => {
-      if (!selectedSwitch) return null;
-      const r = await switchesApi.getMirrorConfig(selectedSwitch.id);
       return r.data;
     },
     enabled: !!selectedSwitch && activeTab === 'config',
@@ -717,38 +699,6 @@ export default function SwitchesPage() {
   });
 
   // LAG mutations
-  const lagCreateMutation = useMutation({
-    mutationFn: (data: typeof lagForm) =>
-      switchesApi.createLAG(selectedSwitch!.id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['switch-lags', selectedSwitch?.id] });
-      setLagDialogOpen(false);
-      setLagForm({ name: '', mode: 'lacp', member_ports: [], lacp_mode: 'active', lacp_timeout: 'long' });
-      toast({ title: t('SwitchesPage.toast.lagCreated') });
-    },
-    onError: (err: any) => toast({ title: getApiErrorMessage(err, t('SwitchesPage.toast.lagCreateFailed')), variant: 'destructive' }),
-  });
-
-  const lagUpdateMutation = useMutation({
-    mutationFn: ({ lagId, data }: { lagId: number; data: Partial<typeof lagForm> }) =>
-      switchesApi.updateLAG(selectedSwitch!.id, lagId, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['switch-lags', selectedSwitch?.id] });
-      setEditingLag(null);
-      toast({ title: t('SwitchesPage.toast.lagUpdated') });
-    },
-    onError: (err: any) => toast({ title: getApiErrorMessage(err, t('SwitchesPage.toast.lagUpdateFailed')), variant: 'destructive' }),
-  });
-
-  // Only what differs from the group as served: the server merges, and a field sent back would overwrite the switch.
-  const lagChanges: Partial<typeof lagForm> = {};
-  if (editingLag) {
-    if (lagForm.name !== editingLag.name) lagChanges.name = lagForm.name;
-    if (lagForm.mode !== editingLag.mode) lagChanges.mode = lagForm.mode;
-    if ([...lagForm.member_ports].sort().join() !== [...editingLag.member_ports].sort().join()) lagChanges.member_ports = lagForm.member_ports;
-    if (lagForm.mode === 'lacp' && lagForm.lacp_mode !== editingLag.lacp_mode) lagChanges.lacp_mode = lagForm.lacp_mode;
-  }
-
   const lagDeleteMutation = useMutation({
     mutationFn: (lagId: number) => switchesApi.deleteLAG(selectedSwitch!.id, lagId),
     onSuccess: () => {
@@ -1078,7 +1028,10 @@ export default function SwitchesPage() {
           <PageHeader
             icon={Network}
             title={selectedSwitch.name}
-            description={`${vendorLabel(selectedSwitch.vendor)} ${selectedSwitch.model} • ${selectedSwitch.site_name}`}
+            description={[
+              [vendorLabel(selectedSwitch.vendor), selectedSwitch.model].filter(Boolean).join(' '),
+              selectedSwitch.site_name,
+            ].filter(Boolean).join(' • ')}
             breadcrumbs={
               <button
                 type="button"
@@ -1117,10 +1070,6 @@ export default function SwitchesPage() {
                     <DropdownMenuItem onClick={() => switchTab('network')}>
                       <Eye className="mr-2 h-4 w-4" />
                       {t('SwitchesPage.menu.viewMacTable')}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => switchTab('config')}>
-                      <Activity className="mr-2 h-4 w-4" />
-                      {t('SwitchesPage.menu.portMirroring')}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -1183,14 +1132,13 @@ export default function SwitchesPage() {
               <CardTitle className="text-sm font-medium">{t('SwitchesPage.summary.poePower')}</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{formatDecimal(selectedSwitch.poe_used, 1)}W</div>
-              <Progress
-                value={selectedSwitch.poe_budget > 0 ? (selectedSwitch.poe_used / selectedSwitch.poe_budget) * 100 : 0}
-                className="mt-1 h-2"
-              />
-              <p className="text-xs text-muted-foreground mt-1">
-                {t('SwitchesPage.summary.ofBudget', { budget: selectedSwitch.poe_budget })}
-              </p>
+              <div className="text-2xl font-bold">{formatWatts(selectedSwitch.poe_used)}</div>
+              {poeShare(selectedSwitch) !== null && <Progress value={poeShare(selectedSwitch)} className="mt-1 h-2" />}
+              {selectedSwitch.poe_budget != null && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  {t('SwitchesPage.summary.ofBudget', { budget: selectedSwitch.poe_budget })}
+                </p>
+              )}
             </CardContent>
           </Card>
 
@@ -1200,7 +1148,7 @@ export default function SwitchesPage() {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">{formatPercent(selectedSwitch.cpu_usage)}</div>
-              <Progress value={selectedSwitch.cpu_usage} className="mt-1 h-2" />
+              {selectedSwitch.cpu_usage != null && <Progress value={selectedSwitch.cpu_usage} className="mt-1 h-2" />}
             </CardContent>
           </Card>
 
@@ -1210,7 +1158,7 @@ export default function SwitchesPage() {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">{formatPercent(selectedSwitch.memory_usage)}</div>
-              <Progress value={selectedSwitch.memory_usage} className="mt-1 h-2" />
+              {selectedSwitch.memory_usage != null && <Progress value={selectedSwitch.memory_usage} className="mt-1 h-2" />}
             </CardContent>
           </Card>
 
@@ -1228,7 +1176,7 @@ export default function SwitchesPage() {
         </div>
 
         {/* Tabs */}
-        <Tabs value={activeTab} onValueChange={switchTab}>
+        <Tabs value={activeTab === 'lags' && !readsLags(selectedSwitch.vendor) ? 'overview' : activeTab} onValueChange={switchTab}>
           <TabsList>
             <TabsTrigger value="overview">
               <Eye className="mr-2 h-4 w-4" />
@@ -1242,10 +1190,12 @@ export default function SwitchesPage() {
               <Layers className="mr-2 h-4 w-4" />
               {t('SwitchesPage.tabs.vlans')}
             </TabsTrigger>
-            <TabsTrigger value="lags">
-              <Link2 className="mr-2 h-4 w-4" />
-              {t('SwitchesPage.tabs.lags')}
-            </TabsTrigger>
+            {readsLags(selectedSwitch.vendor) && (
+              <TabsTrigger value="lags">
+                <Link2 className="mr-2 h-4 w-4" />
+                {t('SwitchesPage.tabs.lags')}
+              </TabsTrigger>
+            )}
             <TabsTrigger value="profiles">
               <Copy className="mr-2 h-4 w-4" />
               {t('SwitchesPage.tabs.profiles')}
@@ -1348,20 +1298,6 @@ export default function SwitchesPage() {
             {lagsError ? <ErrorState error={lagsError} onRetry={() => { void refetchLags(); }} /> : <LagsTab
               lags={lags}
               lagsLoading={lagsLoading}
-              onCreate={() => {
-                setLagForm({ name: '', mode: 'lacp', member_ports: [], lacp_mode: 'active', lacp_timeout: 'long' });
-                setLagDialogOpen(true);
-              }}
-              onEdit={(lag) => {
-                setEditingLag(lag);
-                setLagForm({
-                  name: lag.name,
-                  mode: lag.mode as 'lacp' | 'static',
-                  member_ports: lag.member_ports,
-                  lacp_mode: (lag.lacp_mode ?? 'active') as 'active' | 'passive',
-                  lacp_timeout: (lag.lacp_timeout ?? 'long') as 'long' | 'short',
-                });
-              }}
               onDelete={(lag) => setLagDeleteConfirm(lag)}
             />}
           </TabsContent>
@@ -1386,7 +1322,7 @@ export default function SwitchesPage() {
 
           {/* ═══ Config Tab ═══ */}
           <TabsContent value="config" className="space-y-4">
-            <ConfigTab stp={stpRead} acl={aclRead} igmp={igmpRead} mirror={mirrorRead} qos={qosRead} dhcpSnooping={dhcpSnoopingRead} />
+            <ConfigTab stp={stpRead} acl={aclRead} igmp={igmpRead} qos={qosRead} dhcpSnooping={dhcpSnoopingRead} />
           </TabsContent>
 
           {/* ═══ Config History Tab ═══ */}
@@ -1644,99 +1580,6 @@ export default function SwitchesPage() {
         </Dialog>
         )}
 
-        {/* LAG Create/Edit Dialog */}
-        <Dialog open={lagDialogOpen || !!editingLag} onOpenChange={(open) => {
-          if (!open) { setLagDialogOpen(false); setEditingLag(null); }
-        }}>
-          <DialogContent className="max-w-lg">
-            <DialogHeader>
-              <DialogTitle>{editingLag ? t('SwitchesPage.lagDialog.editTitle') : t('SwitchesPage.lagDialog.createTitle')}</DialogTitle>
-              <DialogDescription>
-                {editingLag ? t('SwitchesPage.lagDialog.editDescription') : t('SwitchesPage.lagDialog.createDescription')}
-              </DialogDescription>
-            </DialogHeader>
-            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (editingLag) {
-                    lagUpdateMutation.mutate({ lagId: editingLag.lag_id, data: lagChanges });
-                  } else {
-                    lagCreateMutation.mutate(lagForm);
-                  } }}>
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <Label>{t('SwitchesPage.lagDialog.name')}<RequiredMark /></Label>
-                <Input required aria-label={t('SwitchesPage.lagDialog.name')}
-                  value={lagForm.name}
-                  onChange={(e) => setLagForm(f => ({ ...f, name: e.target.value }))}
-                  placeholder={t('SwitchesPage.lagDialog.namePlaceholder')}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label>{t('SwitchesPage.lagDialog.mode')}</Label>
-                  <Select value={lagForm.mode} onValueChange={(v) => setLagForm(f => ({ ...f, mode: v as 'lacp' | 'static' }))}>
-                    <SelectTrigger aria-label={t('SwitchesPage.lagDialog.mode')}><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="lacp">LACP (802.3ad)</SelectItem>
-                      <SelectItem value="static">{t('SwitchesPage.lagDialog.modeStatic')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                {lagForm.mode === 'lacp' && (
-                  <div className="space-y-2">
-                    <Label>{t('SwitchesPage.lagDialog.lacpMode')}</Label>
-                    <Select value={lagForm.lacp_mode} onValueChange={(v) => setLagForm(f => ({ ...f, lacp_mode: v as 'active' | 'passive' }))}>
-                      <SelectTrigger aria-label={t('SwitchesPage.lagDialog.lacpMode')}><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="active">{t('SwitchesPage.lagDialog.lacpActive')}</SelectItem>
-                        <SelectItem value="passive">{t('SwitchesPage.lagDialog.lacpPassive')}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-              </div>
-              <div className="space-y-2">
-                <Label>{t('SwitchesPage.lagDialog.memberPorts')}</Label>
-                <div className="grid grid-cols-4 md:grid-cols-8 gap-1">
-                  {ports.map((port) => (
-                    <Button type="button"
-                      key={port.port_index}
-                      variant={lagForm.member_ports.includes(port.port_index) ? "default" : "outline"}
-                      size="sm"
-                      className="h-8 w-full text-xs"
-                      onClick={() => setLagForm(f => ({
-                        ...f,
-                        member_ports: f.member_ports.includes(port.port_index)
-                          ? f.member_ports.filter(p => p !== port.port_index)
-                          : [...f.member_ports, port.port_index].sort((a, b) => a - b),
-                      }))}
-                    >
-                      {port.port_index}
-                    </Button>
-                  ))}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {t('SwitchesPage.lagDialog.selected', { ports: lagForm.member_ports.length > 0 ? lagForm.member_ports.join(', ') : t('SwitchesPage.lagDialog.none') })}
-                </p>
-              </div>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => { setLagDialogOpen(false); setEditingLag(null); }}>
-                {t('SwitchesPage.actions.cancel')}
-              </Button>
-              <Button
-                disabled={!lagForm.name || lagForm.member_ports.length < 2 || lagCreateMutation.isPending || lagUpdateMutation.isPending
-                  || (!!editingLag && Object.keys(lagChanges).length === 0)}
-                type="submit"
-              >
-                {(lagCreateMutation.isPending || lagUpdateMutation.isPending) && (
-                  <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-                )}
-                {editingLag ? t('SwitchesPage.actions.update') : t('SwitchesPage.actions.create')}
-              </Button>
-            </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-
         {/* LAG Delete Confirmation */}
         <Dialog open={!!lagDeleteConfirm} onOpenChange={(open) => { if (!open) setLagDeleteConfirm(null); }}>
           <DialogContent>
@@ -1776,11 +1619,11 @@ export default function SwitchesPage() {
             <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitProfile(); }}>
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>{t('SwitchesPage.lagDialog.name')}<RequiredMark /></Label>
-                <Input required aria-label={t('SwitchesPage.lagDialog.name')}
+                <Label>{t('SwitchesPage.profileDialog.name')}<RequiredMark /></Label>
+                <Input required aria-label={t('SwitchesPage.profileDialog.name')}
                   value={profileForm.name}
                   onChange={(e) => setProfileForm(f => ({ ...f, name: e.target.value }))}
-                  placeholder={t('SwitchesPage.lagDialog.namePlaceholder')}
+                  placeholder={t('SwitchesPage.profileDialog.namePlaceholder')}
                 />
               </div>
               <div className="space-y-2">
@@ -1944,6 +1787,19 @@ export default function SwitchesPage() {
     );
   }
 
+  // The total is of the switches that answered. One without PoE ports has nothing to report, so it is not counted as
+  // missing; the budget is given only when it belongs to the same switches as the use.
+  const poeSwitches = (switches ?? []).filter((s) => s.poe_ports > 0 || s.poe_used != null || s.poe_budget != null);
+  const poeAnswered = poeSwitches.filter((s) => s.poe_used != null);
+  const poeTotal = {
+    asked: poeSwitches.length,
+    answered: poeAnswered.length,
+    used: poeAnswered.length === 0 && (switches ?? []).length > 0 ? null : poeAnswered.reduce((sum, s) => sum + (s.poe_used ?? 0), 0),
+    budget: poeAnswered.length === 0 || poeAnswered.some((s) => s.poe_budget == null)
+      ? null
+      : poeAnswered.reduce((sum, s) => sum + (s.poe_budget ?? 0), 0),
+  };
+
   // Switch list view
   return (
     <div className="space-y-6">
@@ -1993,17 +1849,21 @@ export default function SwitchesPage() {
             },
             {
               title: t('SwitchesPage.stats.poePower'),
-              value: `${formatDecimal(switches.reduce((sum, s) => sum + s.poe_used, 0), 1)}W`,
+              value: formatWatts(poeTotal.used),
               icon: Zap,
               variant: 'warning',
-              description: t('SwitchesPage.stats.ofBudget', { budget: switches.reduce((sum, s) => sum + s.poe_budget, 0) }),
+              description: [
+                poeTotal.budget !== null && t('SwitchesPage.stats.ofBudget', { budget: poeTotal.budget }),
+                poeTotal.answered < poeTotal.asked && t('SwitchesPage.stats.poeAnswered', { count: poeTotal.asked, answered: poeTotal.answered, total: poeTotal.asked }),
+              ].filter(Boolean).join(' · '),
             },
             {
               title: t('SwitchesPage.stats.portProfiles'),
-              value: profiles?.length || 0,
+              value: profiles?.length ?? '-',
               icon: Copy,
               variant: 'default',
-              description: t('SwitchesPage.stats.portsUsing', { count: profiles?.reduce((sum, p) => sum + p.ports_using, 0) || 0 }),
+              description: profiles && t('SwitchesPage.stats.portsUsing', { count: profiles.reduce((sum, p) => sum + p.ports_using, 0) }),
+              unavailable: !!profilesError && !profiles,
             },
           ]}
         />
@@ -2090,7 +1950,11 @@ export default function SwitchesPage() {
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.poe')}</span>
-                      <div className="font-medium">{formatDecimal(sw.poe_used, 1)}W / {sw.poe_budget}W</div>
+                      <div className="font-medium">
+                        {sw.poe_used == null && sw.poe_budget == null
+                          ? '-'
+                          : `${formatWatts(sw.poe_used)} / ${sw.poe_budget == null ? '-' : `${sw.poe_budget}W`}`}
+                      </div>
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.firmware')}</span>

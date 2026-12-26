@@ -2914,9 +2914,15 @@ class UniFiAdapter(BaseAdapter):
         Routes through the dual-gated :meth:`restart_device`. ``device_id`` is a
         MAC here, but keeps the BaseAdapter parameter name so a vendor-neutral
         caller can pass it by keyword.
+
+        A live action, not a setting: nothing stages it. Its callers check the role, the
+        confirmation and read-only mode, and have no flag to give. Refused for want of one,
+        no page, batch or automation could restart a UniFi device (E1540).
         """
         try:
-            await self.restart_device(self._default_site, device_id, force=False)
+            await self.restart_device(
+                self._default_site, device_id, force=not _is_adapter_read_only()
+            )
             return AdapterResult.ok(message=f"Reboot command sent to {device_id}")
         except AdapterReadOnlyError as exc:
             return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
@@ -2943,13 +2949,16 @@ class UniFiAdapter(BaseAdapter):
         (the cmd 404s on the default site). ``site=None`` keeps the historical
         default-site behaviour for the generic BaseAdapter caller.
 
-        Dual-gated like every UniFi write (``force=True`` + cleared
-        ``ADAPTER_READ_ONLY``); the staged applier opts in with ``force=True``.
+        Refused in read-only mode, outside a staged apply.
         Live-validated against a real UCG (set-locate → unset-locate).
         """
         try:
             enabled = bool(duration)
-            _enforce_read_only(force=force, action=f"locate_device({device_id}, enabled={enabled})")
+            _enforce_read_only(
+                # A live action, as a restart is (``reboot_device``).
+                force=force or not _is_adapter_read_only(),
+                action=f"locate_device({device_id}, enabled={enabled})",
+            )
             validated = validate_mac(device_id)
             target_site = validate_site(site) if site else self._default_site
             # IDOR parity with the other write methods — don't let a caller pivot

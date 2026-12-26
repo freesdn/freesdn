@@ -1,5 +1,6 @@
 {
   "ControllerDetailPage": {
+    "pbxPair": "This PBX is managed under VoIP, where its login is kept. This entry only ties its pending changes to it, so it cannot be synced or tested here.",
     "common": {
       "notAvailable": "N/A",
       "enabled": "Enabled",
@@ -201,7 +202,8 @@
       "lastSync": "Last sync"
     },
     "status": {
-      "disabled": "Disabled"
+      "disabled": "Disabled",
+      "managedUnderVoip": "Managed under VoIP"
     },
     "statusLabels": {
       "connected": "Connected",
@@ -262,6 +264,7 @@
     },
     "toast": {
       "bulkSyncLeftOut": "Left out because disabled: {{skipped}}.",
+      "bulkSyncLeftOutPbx": "Left out because managed under VoIP: {{skipped}}.",
       "syncStarted": {
         "title": "Sync started",
         "description": "Controller sync has been initiated."

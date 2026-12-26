@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from app.core.events import FABRIC_CONNECTIONS, is_personal, running_connections
 from app.core.fabric.execution import OperationContext
 from app.core.fabric.operations import OperationTier, site_need
 from app.core.fabric.templating import resolve_template
@@ -91,6 +92,11 @@ def _is_open_sink(op: Any) -> bool:
     """A native step that writes to no device and declares no permission: notify, log and
     webhook. Any author may wire one."""
     return op.permission is None and op.tier is OperationTier.NATIVE and not op.write
+
+
+def _is_no_trigger(event_type: str) -> bool:
+    """The internal notice of a changed connection, and the bell message of one person."""
+    return event_type == "fabric.connection.changed" or is_personal(event_type)
 
 
 def _event_matches(event_type: str, pattern: str) -> bool:
@@ -162,7 +168,7 @@ class Negotiator:
         conditions are evaluated here — just org + source-pattern match)."""
         event_type = getattr(event, "event_type", "")
         event_org = getattr(event, "organization_id", None)
-        if event_org is None or event_type == "fabric.connection.changed":
+        if event_org is None or _is_no_trigger(event_type):
             return False
         org = str(event_org)
         return any(
@@ -312,7 +318,7 @@ class Negotiator:
         # subscriber too, but it is NOT a user trigger (runtime.handle_connection_
         # changed handles it). Never let a Connection fire on it — even one an
         # operator wired to "*" / "fabric.#" — to avoid spurious runs.
-        if event_type == "fabric.connection.changed":
+        if _is_no_trigger(event_type):
             return runs
 
         # Iterate a snapshot of the IDs and re-resolve each one, rather than the
@@ -354,10 +360,13 @@ class Negotiator:
         # Connection yet can still run it. Do NOT add a post-await liveness
         # re-check -- that burns the claim and then skips, losing the event
         # cluster-wide.
+        led_here = tuple((getattr(event, "metadata", None) or {}).get(FABRIC_CONNECTIONS) or ())
         for _conn_id in list(self._connections):
             conn = self._connections.get(_conn_id)
             if conn is None:
                 continue  # deleted or disabled while this event was in flight
+            if str(conn.id) in led_here:
+                continue  # its own staged change, or one it led to (E1451)
             if not conn.enabled:
                 continue
             # Fail-closed org scoping: never cross tenants.
@@ -397,12 +406,15 @@ class Negotiator:
             # processing of the others matching this event (mirrors the
             # per-module/per-plugin isolation in the registry + the executor's
             # never-raise contract).
+            running = running_connections.set((*led_here, str(conn.id)))
             try:
                 run = await self._run(conn, payload)
             except Exception:
                 logger.exception("Fabric: connection %s run crashed", conn.id)
                 runs.append({"connection_id": conn.id, "success": False, "error": "run failed"})
                 continue
+            finally:
+                running_connections.reset(running)
             runs.append(run)
             # Best-effort audit: persisting a run must never affect the outcome.
             if self._run_recorder is not None:
@@ -442,11 +454,14 @@ class Negotiator:
         caller has already authorized + scoped this Connection) but applies the
         SAME per-step permission + staging gates as a live firing. Never raises.
         """
+        running = running_connections.set((str(conn.id),))
         try:
             return await self._run(conn, trigger_payload or {})
         except Exception:
             logger.exception("Fabric: test run of connection %s crashed", conn.id)
             return {"connection_id": conn.id, "success": False, "error": "run failed", "steps": []}
+        finally:
+            running_connections.reset(running)
 
     async def _run(self, conn: Connection, trigger_payload: dict[str, Any]) -> dict[str, Any]:
         """Execute a Connection's step chain with data + artifact threading."""

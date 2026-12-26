@@ -9,6 +9,282 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.8] - 2026-12-26 - Drift found on every gateway, and refusals that say why
+
+The eighth public beta of FreeSDN 27.01. Drift checks look at every gateway of a site, a
+refused change names its reason, and what is not known is shown as unknown. It is a beta:
+**back up your data before upgrading**, and report what you find.
+
+### Upgrade notes
+
+- **One database migration since 27.01.0-beta.7,** and no new settings. It runs with the
+  update. It adds an index to the call records, which takes longer the more of them there
+  are. Coming from an older version, the upgrade notes of the betas below apply as well.
+- **An alert rule whose comparison cannot be read is shown as paused.** The API took a
+  threshold rule with `=` or with a text as its limit; it looked active and never fired.
+  Such a rule is refused at the save now, and one stored before says what to correct.
+- **An API key no longer sets up a sign-in provider,** changes how one signs accounts in,
+  switches a disabled account on, or restores a backup that brings accounts back. Do these
+  signed in. A key may still rename a provider and preview a restore.
+- **Restarting a firewall takes an administrator** in a bulk job and from the device list
+  too, as on its own page. Operators still restart switches and access points.
+- **A new address or port of a camera needs its password again,** as one of a recorder
+  does. The web port does not.
+- **LDAP accounts are bound to the id the directory gives a person,** no longer to the
+  person's place in it. That happens at the next sign-in, with nothing to do. A directory
+  that is set up again from nothing gives new ids: its people then need new accounts.
+- **The server needs more memory than its limit gave it.** Pro now allows 1.5 GB (it was
+  1 GB) and Max 3 GB (it was 2 GB). An update keeps your env file: set `API_MEM_LIMIT=1536M`
+  (Pro) or `API_MEM_LIMIT=3G` (Max) there. At the old limit, a server process could be ended
+  in the middle of a request. The server's log warns at the start when the limit is too low.
+- **Reading the list of backups, schedules and storage locations needs the right to see
+  backups.** Guests and API keys without it no longer can.
+- **Webhooks, connections, automation rules and plugins no longer hear `notification.*`.**
+  These events are the bell messages of one person each. Name the event itself instead, such
+  as `alert.fired`.
+- **A MikroTik change that sets a script** (`on-up`, `on-login`, `lease-script` and the like)
+  is refused. Set scripts on the router itself; clearing one works as before.
+- **Making a TrueNAS pool asks for the same confirmation as a deletion,** because it erases
+  the disks. A script that applies such a change has to send `confirmed: true`.
+- **The API refuses what it used to take and ignore:** `null` for a controller field that must
+  have a value, a login inside a controller's `config`, a metric threshold that is no
+  comparison with a number, a metric reading in the future, and suppressing a metric alert.
+- **The page Advanced Switching for Omada and the port mirroring card are gone.** No
+  controller we tested (5.15, 6.2 and 6.3) offers sFlow, mirror sessions, LLDP-MED, QinQ,
+  MSTP, a PoE budget, a voice VLAN per switch or jumbo frames per port to FreeSDN, so the
+  page could only show errors. Set these on the controller. A change of one of them that
+  still waits is listed under Pending Changes and can only be discarded.
+
+### Security updates
+
+- **Live view:** the browser's connection carries the request for the picture only. Whoever
+  could watch a camera could also send sound to it through that connection, without the
+  right to talk and in read-only mode.
+- **API keys, firewall restarts, camera addresses:** see above.
+- **Cameras:** a camera record with a wrong password no longer gets the connection that
+  another one with the right password had opened a moment before.
+- **PoE schedules:** the members of a device group with a PoE schedule are changed by
+  administrators of the organization only, because the schedule switches their ports.
+- **Modules that are switched off:** a change that was waiting is no longer sent to the
+  device, and the UniFi firewall routes close with the firewall module like the others.
+- **Plugins:** a secret setting that is not text is refused. It was stored unencrypted. A
+  package that brings Python packages of its own past the check of its dependencies is
+  refused, and a signed public request cannot be sent a second time.
+- **Backups:** who makes, downloads, restores or deletes a backup, or changes a schedule or a
+  storage location, is in the audit log, and without that entry nothing is done.
+- **Hidden secrets:** zero-touch profiles and the tasks of an agent no longer show passwords
+  and Wi-Fi keys. The profiles need the right to read configurations. The list of changes no
+  longer shows the private key of an Omada certificate, the SNMP community of a device, or
+  what a change writes into a Proxmox guest (a file, or the input of a command).
+- **Bell messages:** a webhook without a list of events got the messages of every user.
+- **MikroTik scripts:** whoever could change a network setting could leave a script that the
+  router runs by itself (see above).
+- **Omada:** a reboot schedule needs a site administrator, as a reboot does.
+- **Edge agent releases:** an agent of a deleted or switched-off organization no longer gets
+  them.
+- **VPN templates** of the whole organization cannot be changed with read-only site access.
+- **MikroTik:** a file that the router would install or run by itself cannot be fetched.
+- **LDAP:** whoever gets the directory name of a person who left no longer gets the account.
+- **Imports:** a controller at an address that its page refuses is refused in a file too.
+- **Controllers:** a login sent inside `config` was stored unencrypted, and somebody with one
+  site saw which other sites a controller serves. The settings of an Omada guest portal
+  showed its passwords to every reader.
+
+### Changed
+
+- **The README grades each vendor as the application does:** what FreeSDN reads and what it
+  changes, apart, by what was tried on real devices.
+- **SLA policies, correlation rules and scan schedules** say when the person who saved them
+  last can no longer change them. They go on as before; saved again by somebody who may, they
+  say nothing any more. Alert rules are still paused in that case.
+- **Sign-in providers:** the settings page has fields for the role a group gives, the names of
+  the account details, a group filter, further addresses, and trust in the provider's own
+  second factor.
+
+### Fixed
+
+- **Alerts, further devices:** somebody who already heard of a device is told only of the
+  next ones, and "Now also" waits for whoever the alert itself could not be sent to.
+- **SLA breaches** are told only once they are saved. A check that failed half way told
+  everybody and kept no record, and the next one told them again.
+- **Discovery:** a page or device that says "unified" is no longer taken for one of
+  Ubiquiti's. FreeSDN's own page was.
+- **OpenWrt:** of two DHCP sections for one interface, only FreeSDN's own is removed, and the
+  step says when the other still hands out addresses. Before, the first one went, whoever
+  had made it.
+- **OpenWrt, WireGuard:** a change of a peer no longer cuts the router off when FreeSDN
+  reaches it through that tunnel, and a tunnel that stayed down is reported as down.
+- **OpenWrt:** the services FreeSDN needs cannot be stopped from the page, and stopping the
+  firewall or SSH asks first. The outside port of a port forward can be changed alone, and
+  a DHCP range that starts at the first address ends where it should.
+- **MikroTik:** distributing a VLAN that is on the router already checks its address. A
+  missing one is added, a different one is refused.
+- **Address sets in use:** an OpenWrt address set, or a MikroTik address list that a
+  distribution made, is not removed while a firewall rule uses it. The rules are named.
+- **pfSense:** renaming a VLAN no longer applies interface changes somebody else left
+  waiting.
+- **Gateways:** one without a site keeps its imported rules, tunnels, leases and interfaces,
+  and a section that could not be stored is named in the sync status. Very large rule
+  counters no longer stop the import.
+- **Drift checks** compare the VLANs imported from a gateway, name those that are only
+  monitored, find DNS records with a short name, and close an event once the drift is gone.
+- **The import wizard** waits for its turn at a gateway and leaves paused ones alone. A
+  cancelled import can no longer be applied, nor a completed one cancelled.
+- **Import from the brain:** the API's answer names the VLANs of the site that the brain
+  does not have.
+- **Drift checks look at every gateway of a site.** They read the brain alone, so a VLAN
+  removed by hand on another gateway was never reported. A VLAN that is switched off on a
+  MikroTik router is reported too.
+- **A VLAN interface removed by hand on a MikroTik router can be put back whole.** RouterOS
+  keeps its address and DHCP server without an interface. "Reapply" failed on the DHCP
+  server, and the next check then reported no drift.
+- **UniFi: fewer logins.** The network, switch, access point, PoE and device pages share one
+  login per console, so several changes in a row no longer run into its login limit. A
+  login limit is no longer taken for a wrong password: FreeSDN waits a minute (up to 15 if
+  it keeps happening) instead of 15 minutes and more, and says why.
+- **UniFi: devices restart and blink from their own page,** in a batch and from an
+  automation. The request was always refused.
+- **Omada: a refused change names its reason,** such as switching a Wi-Fi network off for a
+  whole site, instead of an error code.
+- **A new Wi-Fi network names the settings that were not sent to the controller:** client
+  isolation, band steering, fast roaming and the rate limit. It was shown as synced.
+- **Clients:** blocking or unblocking a client whose device has no controller is refused.
+  It was shown as done, and nothing was sent.
+- **Unknown readings of switches and clients are shown as unknown,** no longer as 0.
+- **A function that a controller or its firmware does not have is reported as not
+  supported,** no longer as a controller error or an empty list.
+- **Ports:** QSFP ports are recognised, and 10G copper ports are no longer shown as SFP+.
+- **VPN page:** it tells when this node waits for approval, is starting or is offline, and
+  which mesh it is disconnected from.
+- **Phones:** restarting several phones in read-only mode is refused at once.
+- **Cameras:** streams use the known RTSP port instead of always 554, and an address that
+  is too long is refused with a clear message.
+- **Setup wizard:** it counts devices, and no longer logs failed sample data as installed.
+- Plugin reviews come with their total, every paused alert rule with a reason code, and
+  the devices of the topology map with their manufacturer and controller.
+- **Role maps:** a wrong device is answered with the reason instead of a server error, as is
+  a DHCP scope for a VLAN that does not exist.
+- **Sign-in with an identity provider:** an issuer typed with or without a slash at its end
+  works. When the provider cannot be reached, or FreeSDN was opened under another address
+  than its public one, the page says so.
+- **Sign-in with LDAP:** somebody renamed or moved in the directory keeps the account. The
+  connection test finds a wrong base DN and a filter with a mistake in it, two people for
+  one name are refused, and the filter for groups is used.
+- **Alert rules on processor, memory and temperature** fire and end as they should. These
+  values come once per sync, and the rules looked back ten minutes only: some checks found
+  nothing, and "for 30 minutes" was hardly ever reached.
+- **Alerts:** a slow mail server no longer keeps alerts from ending by themselves. Deleting a
+  rule closes its open alerts, and deleting a camera, a recorder or a site closes the SLA
+  breaches about it.
+- **Alerts of one outage:** once somebody has acknowledged an alert, the outage raises no new
+  one each hour, and its end is told once. An alert resolved by hand comes back only with a
+  new reading. The alerts of a device or site that was deleted end, and so do those a reading
+  raised of a device that moved to another site.
+- **Alert rules on a device group** also read its devices at other sites, and a rule whose
+  sites, devices or groups are all deleted is shown as paused. An anomaly alert no longer
+  waits for what another device does every night.
+- **Rebooting a recorder** no longer answers that it failed after the recorder accepted it.
+- **Camera events** carry the real time when a recorder's clock is wrong, so Play opens the
+  right footage. Events stored before keep their time. A busy recorder's alerts are no longer
+  dropped after the first 20 of a read.
+- **Recorders:** one that has not answered for 30 minutes is shown offline with its cameras,
+  and the offline events are sent once. Discover and import say when it did not give its list
+  of channels, and a sync no longer changes cameras from an incomplete one. The clock check
+  no longer counts waiting time as a difference, and names recorders it could not read.
+- **Camera push messages** go only to public https addresses, and no longer to accounts that
+  are disabled or deleted.
+- **Cameras:** one without a recorder takes its stream and snapshot addresses along when its
+  address or a port changes. PTZ tours and network settings that could not be read are shown
+  as an error, not as none, and an ONVIF snapshot comes from the port the camera names.
+- **Licence plates:** Plate Recognizer and OpenALPR are asked in their own formats. Neither
+  could ever read a plate. Only a plate read with enough confidence is stored.
+- **Devices with a warning** have readings again (their state, processor and memory), so the
+  alert that one was offline ends once it answers.
+- **Dashboard:** the alerts of alert rules are counted and listed under recent activity. Only
+  those of metric thresholds were.
+- **Metrics:** the number of clients of a device no longer drops to 0 between two syncs of a
+  controller that syncs less often than every 15 minutes. The totals of a chart are those of
+  its readings, "last" gives one value for each step, and the clients of a site are told
+  apart as wired and wireless.
+- **Clean-up of metrics:** with metrics kept longer than a week and many devices, the nightly
+  clean-up failed, and all readings stayed for 90 days.
+- **Phone systems:** Sync now and the discovery no longer sign in to a PBX without its login
+  and then mark it as failed.
+- **Sites with more than a network controller:** VLANs and Wi-Fi can be created and changed
+  beside a hypervisor, a storage box or a PBX, and Wi-Fi beside a firewall. Each counted as
+  a second controller, so FreeSDN said that it could not tell which one was meant. Such a
+  site can be aligned in the VLAN overview too, and a PBX no longer counts as a controller
+  on the pages or in the quota.
+- **Discovery** of a controller that is disabled, a PBX or already syncing says so. It
+  answered "started", and nothing happened.
+- **Site comparison and analytics:** a device whose state is not known no longer counts as
+  offline in the online share, and firmware figures that cannot be read are an error, no
+  longer empty.
+- **Omada:** firmware, log and PoE schedule pages say when the controller refuses or does not
+  answer. They showed an empty list. The firmware overview and the state of the controller
+  do too, and zero-touch no longer says that the controller offers no version.
+- **Proxmox and TrueNAS:** the text "false" for a yes-or-no value counted as yes.
+- **Proxmox:** a guest can be taken out of HA on Proxmox VE 7 and 8 too. One guest with a
+  full disk no longer blocks the restart of nodes and changes of HA. A sign-in that asks for
+  a second factor says so, and so does a SPICE console, which FreeSDN cannot open. A change
+  that names two guests is refused. A storage that only some nodes have no longer shows an
+  error, rules in lists of more than 900 can be changed, and an upload that broke off no
+  longer leaves its file behind.
+- **Proxmox:** a host that no longer answers is shown as offline at the next sync, also with
+  an API token. It stayed "connected" for up to an hour. Opening the SDN tab holds nobody up,
+  a guest with a fraction of a CPU no longer breaks the sync, and the SDN lists say when
+  Proxmox did not answer or gave more than FreeSDN shows.
+- **Backups:** the webhook addresses of automation rules work after a restore on another
+  system, and a backup that a restore is reading cannot be deleted.
+- **Network distribution:** one that waited is checked again before it sends anything: the
+  VLAN, the roles of the site, and the rights of whoever started it.
+- **Phones:** a restart is sent once, also when a worker stops in between. A restart or a
+  reset that the phone did not answer is shown as not known, no longer as done.
+- **Phones:** one that refuses its saved login is left alone for an hour, or until a login is
+  saved. FreeSDN's checks used to lock the phone's admin account. A factory reset removes the
+  saved login too, and one saved password that cannot be read no longer stops the check of
+  all other phones.
+- **Phone discovery:** a scan that runs out of time keeps what it found and says so. An odd
+  device, or two with one MAC address, no longer ends it. Phones without a web page are found
+  too, and none is shown as registered only because it answers.
+- **Call records:** calls are no longer imported twice, a long import goes on where it
+  stopped, and days follow the time zone of the site.
+- **FreePBX:** every request closes its connection to the PBX. They used to stay open. An API
+  that is down is no longer reported as a wrong password, the dashboard counts calls and not
+  channels, and the login in a trunk's registration text is hidden everywhere.
+- **Updates of the edge agent:** a download no longer breaks off when something else is
+  written at that moment, nor after two minutes on a slow line; uploads neither. Uploaded
+  versions still work after their volume was moved or restored.
+- **MikroTik IPsec:** an edit of the tunnel through which FreeSDN reaches the router asks
+  first. Revoking a certificate does too.
+- **OPNsense:** after an OpenVPN or IPsec change FreeSDN looks whether it still gets in, as
+  after one to WireGuard, and raises an alert when it does not.
+- **OPNsense:** a change that the firewall does not confirm is shown as unclear, no longer as
+  done. With Kea and Dnsmasq both on, a DHCP range is removed from both.
+- **Stopping FreeSDN:** camera streams and controller sessions are closed all at once, so the
+  stop is no longer cut off while plugins and automations still end.
+- **Omada:** a change that waited while its site was linked to another Omada site is refused.
+  It went to the old one.
+- **VPN:** a disconnect stands, also when FreeSDN was just connecting again. The warning that
+  a certificate expires ends when the site no longer uses it.
+- **VPN route conflicts:** two sites that name each other's networks, and two ways to one
+  site, are no conflict. A report that could not be made no longer says that all is well.
+- **Site-to-site tunnels:** a WireGuard tunnel whose peer is gone from the gateway is shown
+  as down, and a slow gateway no longer makes the tunnels of the others look down.
+- **Pages of one vendor** opened for a controller of another say so.
+- **Zero-touch rules** for one controller or one site can be made again.
+- **Connections:** one on "a change was staged" that stages a change itself no longer starts
+  on its own change, again and again.
+- **Collector:** one malformed NetFlow packet can no longer hold it up for seconds. A
+  receiver whose port cannot be opened no longer restarts the others every 30 seconds, two
+  receivers cannot have the same port, and a stop first stores the flows it holds.
+- **Assistant:** a model that writes broken tool arguments is told so, and the question goes
+  on. Long answers no longer end after 60 seconds behind the optional web server.
+- **People limited to sites** no longer see alerts without a site on the dashboard and in the
+  assistant, as on the Alerts page.
+- **Dashboard:** a figure that could not be read is an error, no longer 0.
+- **Syncs:** when only the devices of a controller could be read, the controller says so.
+
 ## [27.01.0-beta.7] - 2026-12-26 - Clearer rights, and OPNsense changes that load for sure
 
 The seventh public beta of FreeSDN 27.01. Rights are clearer, OPNsense aliases and rules are

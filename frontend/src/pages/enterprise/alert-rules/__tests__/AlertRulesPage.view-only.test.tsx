@@ -89,3 +89,12 @@ it('does not ask for the notification providers, which only an organization admi
   expect(screen.queryByRole('tab', { name: /Channels/ })).not.toBeInTheDocument();
   expect(screen.queryByText('Some data failed to load. Results may be incomplete.')).not.toBeInTheDocument();
 });
+
+it('says why an account limited to some sites cannot add a rule', async () => {
+  const SITE = '22222222-2222-4222-8222-222222222222';
+  useAuthStore.setState({ user: { id: 'u-1', email: 'site@example.com', is_superuser: false, permissions: ['alert:*'], site_access: { [SITE]: 'write' } } as unknown as User });
+  renderWithProviders(<AlertRulesPage />, { initialPath: '/alert-rules', routePath: '/alert-rules/:tab?' });
+  await screen.findByText('Link down');
+  expect(screen.getByRole('button', { name: 'New rule' })).toBeDisabled();
+  expect(screen.getByText(/^A new rule covers the whole organization, so an account limited to some sites cannot create one\./)).toBeInTheDocument();
+});

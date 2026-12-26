@@ -173,6 +173,16 @@ describe('inbound routes', () => {
     expect(within(row).getByRole('button', { name: 'Delete' })).toBeEnabled();
   });
 
+  it.each([
+    [true, 'Yes'], [false, 'No'], ['1', 'Yes'], ['0', 'No'], ['on', 'Yes'], ['off', 'No'], [undefined, '-'],
+  ])('writes out the privacy manager the PBX answers with (%s)', async (privacyman, text) => {
+    replies.dids = items({ extension: '15550100', cidnum: '', destination: 'x', grppre: 'P', alertinfo: 'A', privacyman });
+    open('dids');
+    const row = (await screen.findByText('15550100')).closest('tr')!;
+    const column = screen.getAllByRole('columnheader').findIndex((h) => h.textContent === 'Privacy');
+    expect(within(row).getAllByRole('cell')[column]).toHaveTextContent(new RegExp(`^${text}$`));
+  });
+
   it('stages the delete of a route without a DID number by its empty number and its caller ID', async () => {
     replies.dids = items({ extension: '', cidnum: '15550123', description: 'Catch-all', destination: 'x', grppre: '' });
     const user = userEvent.setup();
@@ -203,6 +213,18 @@ describe('active calls', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText(/could not be read: AMI/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry|Try again/ })).not.toBeInTheDocument();
+  });
+
+  it('says why two rows are one call: the server counts calls, the rows are channels', async () => {
+    replies.dashboard = { ...dashboard, active_calls: 1 };
+    replies['active-calls'] = items(
+      { channel: 'PJSIP/101-0001', caller_id_num: '101', state: 'Up', duration: 5 },
+      { channel: 'PJSIP/102-0002', caller_id_num: '102', state: 'Up', duration: 5 },
+    );
+    open('active-calls');
+    expect(await screen.findByText('PJSIP/102-0002')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Active calls/ })).toHaveTextContent(/1$/);
+    expect(screen.getByText(/One row per channel: a call between two parties has two/)).toBeInTheDocument();
   });
 
   it('shows no call from before once the AMI is gone, though the dashboard read is older', async () => {
@@ -306,6 +328,18 @@ describe('a ring group', () => {
     const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
     expect(options).toEqual(['Ring all', 'Ring all (primary)', 'Hunt', 'Hunt (primary)', 'Memory hunt', 'Memory hunt (primary)', 'First available', 'First not on phone', 'Random']);
   });
+});
+
+it('does not offer a call from an extension in read-only mode, and says why', async () => {
+  act(() => useUIStore.setState({ readOnlyMode: true }));
+  const user = userEvent.setup();
+  open('extensions');
+  await user.click(await screen.findByText('Alice'));
+  const sheet = await screen.findByRole('dialog');
+  const call = within(sheet).getByRole('button', { name: 'Call' });
+  expect(call).toBeDisabled();
+  expect(within(sheet).getByText(/placing and hanging up calls is refused/)).toBeInTheDocument();
+  expect(within(sheet).getByRole('button', { name: 'Edit' })).toBeEnabled();
 });
 
 it('does not offer Apply config in read-only mode, in either place', async () => {

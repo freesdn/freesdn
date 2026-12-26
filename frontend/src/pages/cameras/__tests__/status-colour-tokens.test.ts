@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * The camera pages colour states (online / offline, recording, disk and SMART health, CPU, memory and storage bars,
- * the retention forecast) with the theme tokens, which carry a per-theme shade; they ran on raw emerald, amber, red
+ * The camera pages colour states (online / offline, recording, disk and SMART health, CPU, memory and storage bars)
+ * with the theme tokens, which carry a per-theme shade; they ran on raw emerald, amber, red
  * and blue. The event-type badges on the cameras page are category colours, one per kind of event, and stay.
  */
 import { readdirSync, readFileSync } from 'node:fs';

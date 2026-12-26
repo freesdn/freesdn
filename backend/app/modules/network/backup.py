@@ -26,7 +26,7 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import false, select
 
 from app.services.backup_contributors import (
     ContributorPayload,
@@ -74,6 +74,13 @@ _VPN_LOGIN = StoredLogin(
 )
 
 
+def _redact(blob: Any) -> Any:
+    """``extra_data`` as a config snapshot has it: without the entries that hold a secret."""
+    from app.services.backup import _without_secrets
+
+    return _without_secrets(blob)
+
+
 class VpnBackupContributor:
     """Backup/restore for VPN connection records (config-portable + vault)."""
 
@@ -91,17 +98,14 @@ class VpnBackupContributor:
         from app.models.vpn import VPNConnectionRecord
 
         include_secrets = bool(options.get("include_secrets", False))
-        rows = (
-            (
-                await session.execute(
-                    select(VPNConnectionRecord).where(
-                        VPNConnectionRecord.organization_id == organization_id
-                    )
-                )
-            )
-            .scalars()
-            .all()
+        query = select(VPNConnectionRecord).where(
+            VPNConnectionRecord.organization_id == organization_id
         )
+        if options.get("site_id"):
+            # A connection belongs to the organization: the backup of one site held every
+            # one of them, and a vault of one site their logins too (E1344).
+            query = query.where(false())
+        rows = (await session.execute(query)).scalars().all()
 
         secrets = VaultSecrets()
         data: list[dict[str, Any]] = []
@@ -112,6 +116,8 @@ class VpnBackupContributor:
             }
             for f in _VPN_PLAIN_FIELDS:
                 d[f] = getattr(r, f, None)
+            if not include_secrets:
+                d["extra_data"] = _redact(d["extra_data"])
             if include_secrets:
                 sealed = {f: getattr(r, f, None) for f in _VPN_SECRET_FIELDS}
                 secrets.columns(d, sealed, "vpn_connections")
@@ -173,6 +179,7 @@ class VpnBackupContributor:
             overwrite=bool(options.get("overwrite_existing", False)),
             force_org=organization_id,
             blocked_fields=blocked,
+            redacted={} if include_secrets else {"extra_data": _redact},
             logins=[_VPN_LOGIN],
             include_secrets=include_secrets,
         )

@@ -32,7 +32,6 @@ const SWITCH = {
   power_percentage: 90, total_poe_ports: 2, active_poe_ports: 2, disabled_poe_ports: 0, fault_poe_ports: 0,
   near_budget: true, over_budget: false,
 };
-// 30 W is what the server answers when it knows no limit.
 const port = (n: number, over: object = {}) => ({
   port_id: `p-${n}`, port_index: n, port_name: `Port ${n}`, device_id: 'sw-1', device_name: 'Core', poe_enabled: true,
   poe_mode: 'auto', poe_status: 'delivering', power_draw: 5, power_limit: 30, power_class: 3, voltage: 52, ...over,
@@ -87,21 +86,70 @@ describe('PoE port dialog', { timeout: 20_000 }, () => {
 
   it('shows no invented limit, and no control for what a switch does not take from FreeSDN', async () => {
     const user = userEvent.setup();
+    poe.listPorts.mockResolvedValue({ data: [port(1, { power_limit: null })] } as never);
     open('ports');
-    expect(await row('Port 1')).not.toHaveTextContent('30W');
+    expect(await row('Port 1')).not.toHaveTextContent('/');
     const dialog = await openPort(user);
     expect(dialog).toHaveTextContent('Not reported');
-    expect(dialog).not.toHaveTextContent('30W');
     expect(dialog).toHaveTextContent('FreeSDN cannot change this. Set it on the controller.');
     expect(within(dialog).queryByRole('combobox')).toBeNull();
     expect(within(dialog).queryByRole('slider')).toBeNull();
   });
 
-  it('shows a power limit the switch reported', async () => {
-    poe.listPorts.mockResolvedValue({ data: [port(1, { power_limit: 12 })] } as never);
+  // 30 W is the limit of 802.3at; the server sends null, not 30, for one it does not know.
+  it.each([12, 30])('shows a power limit the switch reported (%s W)', async (power_limit) => {
+    poe.listPorts.mockResolvedValue({ data: [port(1, { power_limit })] } as never);
     const user = userEvent.setup();
     open('ports');
-    expect(within(await openPort(user)).getByText('Power limit').parentElement).toHaveTextContent('12W');
+    expect(await row('Port 1')).toHaveTextContent(`/ ${power_limit}W`);
+    expect(within(await openPort(user)).getByText('Power limit').parentElement).toHaveTextContent(`${power_limit}W`);
+  });
+});
+
+describe('PoE values the switch did not report', { timeout: 20_000 }, () => {
+  const SILENT = { ...SWITCH, model: null, power_budget: null, power_used: null, power_available: null, power_percentage: null, near_budget: false };
+  const total = () => screen.getByText('Total power').closest('[data-slot="card"]') as HTMLElement;
+
+  it('shows a dash, not 0 W, for the draw and the budget of a switch', async () => {
+    poe.listSwitches.mockResolvedValue({ data: [SILENT] } as never);
+    open('devices');
+    const card = (await screen.findByText('Core')).closest('[data-slot="card"]') as HTMLElement;
+    expect(within(card).getByText('Power usage').parentElement).toHaveTextContent('- / -');
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+    expect(total()).not.toHaveTextContent(/\d/);
+  });
+
+  it('gives no share of a budget that only some of the switches reported', async () => {
+    poe.listSwitches.mockResolvedValue({ data: [SWITCH, { ...SILENT, device_id: 'sw-2', device_name: 'Edge', power_used: 50 }] } as never);
+    open('devices');
+    await screen.findByText('Edge');
+    expect(total()).toHaveTextContent('140.0W');
+    expect(total()).not.toHaveTextContent('%');
+  });
+
+  // One of three left out: "90.0W" under "Total power" read as the use of all three.
+  it('says when the total leaves out a switch that did not answer', async () => {
+    poe.listSwitches.mockResolvedValue({ data: [SWITCH, { ...SILENT, device_id: 'sw-2', device_name: 'Edge' }] } as never);
+    open('devices');
+    await screen.findByText('Edge');
+    expect(total()).toHaveTextContent('90.0W');
+    expect(total()).toHaveTextContent('1 of 2 PoE switches read');
+  });
+
+  it('shows no 0 W, class or voltage for a port that gives power', async () => {
+    poe.listPorts.mockResolvedValue({ data: [port(1, { power_draw: null, power_limit: null, poe_mode: null, power_class: null, voltage: null })] } as never);
+    open('ports');
+    const cells = await row('Port 1');
+    expect(cells).not.toHaveTextContent(/0\.0W|null/);
+    expect(within(cells).getAllByText('-').length).toBeGreaterThanOrEqual(2);
+    act(() => within(cells).getAllByText('-').forEach((el) => (el.closest('[tabindex="0"]') as HTMLElement | null)?.focus()));
+    expect(screen.queryByText(/^Class:|^Voltage:/)).toBeNull();
+  });
+
+  it('claims no figures when the switches could not be read', async () => {
+    poe.listSwitches.mockRejectedValue(new Error('Request failed'));
+    open('ports');
+    await waitFor(() => expect(total()).toHaveTextContent('Could not be read'));
   });
 });
 

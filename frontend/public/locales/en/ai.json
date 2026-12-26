@@ -7,12 +7,14 @@
       "result": "result"
     },
     "message": {
-      "usingTools": "Using tools…"
+      "usingTools": "Used tools",
+      "noAnswer": "There is no answer to the last question. The assistant may still be working on it, or it stopped before it could answer."
     },
     "conversation": {
       "untitled": "New conversation",
       "empty": "No conversations yet",
       "loadError": "Failed to load conversation",
+      "gone": "This conversation no longer exists.",
       "retry": "Retry",
       "showList": "Conversations"
     },

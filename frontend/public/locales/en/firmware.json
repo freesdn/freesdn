@@ -158,6 +158,7 @@
       "unavailableDescription": "No verified deployment driver is connected, so a scheduled upgrade would fail before it reached a device. Use the staged firmware workflow of the device's controller. Existing schedules can still be viewed, turned off and deleted."
     },
     "upgradeDialog": {
+      "unavailable": "An upgrade cannot be started here yet: no verified deployment driver is connected. Use the staged firmware workflow of the device's controller.",
       "title": "Upgrade firmware",
       "description_one": "Configure firmware upgrade for {{count}} device",
       "description_other": "Configure firmware upgrade for {{count}} devices",

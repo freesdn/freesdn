@@ -155,6 +155,7 @@
       "unavailableDescription": "尚未连接经过验证的部署驱动，计划的升级会在到达设备前失败。请使用设备控制器的分阶段固件流程。现有计划仍可查看、关闭和删除。"
     },
     "upgradeDialog": {
+      "unavailable": "目前无法从此处开始升级：尚未连接经过验证的部署驱动。请使用设备控制器的分阶段固件流程。",
       "title": "升级固件",
       "description": "为 {{count}} 台设备配置固件升级",
       "targetFirmware": "目标固件",

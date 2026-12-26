@@ -175,3 +175,25 @@ async def test_scanner_failure_does_not_echo_remote_diagnostic(monkeypatch):
     assert result["error"] == "http_probe_unavailable_or_limited" and "SECRET_FIXTURE" not in str(
         result
     )
+
+
+@pytest.mark.parametrize(
+    ("page", "vendor"),
+    [
+        (b"<title>FreeSDN</title> Unified Network Management Platform", None),
+        (b"<title>OPNsense</title> unified threat management", "deciso"),
+        (b"<title>UniFi OS</title>", "ubiquiti"),
+        (b"<script src=/unifi_os/app.js></script>", "ubiquiti"),
+        (b"<title>Ubiquiti airOS</title>", "ubiquiti"),
+    ],
+)
+async def test_the_word_unified_does_not_make_a_page_unifi(monkeypatch, page, vendor):
+    """E1304: FreeSDN's own page was taken for a UniFi controller."""
+    from app.api.v1.endpoints.discovery import fingerprint_device
+    from app.schemas.discovery import FingerprintRequestSchema
+
+    transport(monkeypatch, lambda _: httpx.Response(200, stream=Body([page])))
+    result = await fingerprint_device(
+        FingerprintRequestSchema(ip_address="192.168.10.20", ports=[80]), current_user=object()
+    )
+    assert result.vendor == vendor

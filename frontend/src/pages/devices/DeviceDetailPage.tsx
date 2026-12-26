@@ -16,6 +16,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { devicesApi, deviceControlApi, credentialsApi, networkApi, getApiErrorMessage } from '@/lib/api';
 import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { useMayRead, useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { restartPermission } from '@/lib/restartPermission';
+import { deviceAnswers } from './deviceAnswers';
 import {
   ArrowLeft,
   RefreshCw,
@@ -282,10 +284,10 @@ function DetailRow({ label, value, mono, copyable }: {
   return (
     <div className="flex items-center justify-between gap-3 py-2.5 border-b border-border last:border-0">
       <dt className="text-sm text-muted-foreground shrink-0">{label}</dt>
-      {/* break-all, not truncate: a truncated UUID still widened the card past a phone screen
+      {/* wrap-anywhere, not truncate: a truncated UUID still widened the card past a phone screen
           (its min-content stayed full width), and an id is only useful whole. */}
       <dd className={cn(
-        'text-sm text-right min-w-0 max-w-[60%] break-all',
+        'text-sm text-right min-w-0 max-w-[60%] wrap-anywhere',
         mono && !isEmpty && 'font-mono',
         isEmpty && 'text-muted-foreground',
       )}>
@@ -303,7 +305,7 @@ function DetailRow({ label, value, mono, copyable }: {
                   data-copy-state={copyState}
                   onClick={() => void copy(display)}
                 >
-                  <span className="min-w-0 break-all">{display}</span>
+                  <span className="min-w-0 wrap-anywhere">{display}</span>
                   <CopyIcon className={cn('h-3 w-3 shrink-0', copyState === 'idle' && 'opacity-40')} aria-hidden="true" />
                 </button>
               </TooltipTrigger>
@@ -437,7 +439,9 @@ export default function DeviceDetailPage() {
 
   const { toast } = useToast();
   // The server's own rules (devices.py); the credentials to choose from are a read of their own (credentials.py).
-  const mayReboot = useMayWrite('device:reboot');
+  const restart = restartPermission(device ?? {});
+  const mayRestartOthers = useMayWrite('device:reboot');
+  const mayReboot = useMayWrite(restart.permission, null, restart.need);
   const mayUpdate = useMayWrite('device:update');
   const mayDelete = useMayWrite('device:delete');
   const mayAdopt = useMayWrite('device:admin');
@@ -702,7 +706,7 @@ export default function DeviceDetailPage() {
             <Button
               variant="outline" size="sm"
               onClick={() => setRebootDialogOpen(true)}
-              disabled={!mayReboot || device.status !== 'online' || rebootMutation.isPending}
+              disabled={!mayReboot || !deviceAnswers(device.status) || rebootMutation.isPending}
             >
               {rebootMutation.isPending
                 ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -759,6 +763,9 @@ export default function DeviceDetailPage() {
         </div>
 
         <ViewOnlyNote show={!mayReboot && !mayUpdate && !mayDelete} />
+        {mayRestartOthers && !mayReboot && (
+          <p className="text-sm text-muted-foreground">{t('DeviceDetailPage.restartNeedsAdmin')}</p>
+        )}
 
         {/* ──── Lifecycle / provenance banner ──── */}
         {device.can_be_adopted && (
@@ -1271,7 +1278,8 @@ export default function DeviceDetailPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t('DeviceDetailPage.menu.removeDevice')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t('actions.forgetConfirm')}
+              <span className="block break-words font-medium text-foreground">{device.name}</span>
+              {t('DevicesPage.bulkDelete.confirmDescription', { count: 1, n: 1 })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

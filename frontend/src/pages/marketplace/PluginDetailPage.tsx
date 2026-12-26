@@ -187,6 +187,9 @@ export default function PluginDetailPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['marketplace-plugin-reviews', slug] });
+      // The server counts the average anew, here and on the cards of the list.
+      queryClient.invalidateQueries({ queryKey: ['marketplace-plugin', slug] });
+      queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] });
       setReviewBody('');
       setReviewTitle('');
       setReviewRating(5);
@@ -276,7 +279,7 @@ export default function PluginDetailPage() {
                   <AlertDialogCancel>
                     {t('PluginDetailPage.installDialog.cancel')}
                   </AlertDialogCancel>
-                  <AlertDialogAction onClick={() => upgradeMutation.mutate()}>
+                  <AlertDialogAction onClick={() => { installMutation.reset(); upgradeMutation.mutate(); }}>
                     {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairConfirm' : 'MarketplacePage.updateDialog.confirm')}
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -322,7 +325,7 @@ export default function PluginDetailPage() {
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>{t('PluginDetailPage.installDialog.cancel')}</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => installMutation.mutate()}>
+                  <AlertDialogAction onClick={() => { upgradeMutation.reset(); installMutation.mutate(); }}>
                     {t('PluginDetailPage.installDialog.confirm')}
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -506,7 +509,7 @@ export default function PluginDetailPage() {
           </div>
           <Input
             aria-label={t('PluginDetailPage.reviewTitle')}
-            placeholder={t('PluginDetailPage.writeReview')}
+            placeholder={t('PluginDetailPage.reviewTitle')}
             value={reviewTitle}
             onChange={(e) => setReviewTitle(e.target.value)}
           />

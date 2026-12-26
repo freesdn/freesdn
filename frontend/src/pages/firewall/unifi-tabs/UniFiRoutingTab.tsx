@@ -174,7 +174,7 @@ export function UniFiRoutingTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Route className="h-4 w-4" /> {t('UniFiRoutingTab.title')}
-            <Badge variant="default">{routes.length}</Badge>
+            {query.data && <Badge variant="default">{routes.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiRoutingTab.siteLabel')}{' '}
@@ -272,7 +272,7 @@ export function UniFiRoutingTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiRoutingTab.loading')}
           </div>
-        ) : routes.length === 0 ? (
+        ) : !query.data ? null : routes.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiRoutingTab.empty')}
           </div>

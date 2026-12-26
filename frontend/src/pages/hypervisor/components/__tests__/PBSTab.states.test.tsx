@@ -7,6 +7,7 @@
  */
 import { beforeEach, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test-utils';
 import { PBSTab } from '../PBSTab';
 
@@ -66,4 +67,19 @@ it('sends the operator to the Backup age tab for a store that is not PBS', async
   expect(await screen.findByText(/Backup age tab/)).toBeInTheDocument();
   expect(screen.queryByText(/Only Proxmox Backup Server/)).not.toBeInTheDocument();
   expect(card('Total backups')).toHaveTextContent(/^-$/);
+});
+
+it('follows to a store the next node has, instead of calling the picked one "not PBS"', async () => {
+  const user = userEvent.setup();
+  api.getStorage.mockImplementation(async (_controller: string, node: string) => ({ data: node === 'pve1'
+    ? [PBS, { storage: 'pbs2', storage_type: 'pbs', content: 'backup' }] : [PBS] }));
+  renderWithProviders(<PBSTab controllerId="c1" nodes={[{ node: 'pve1' } as never, { node: 'pve2' } as never]} />);
+  expect(await screen.findByText('102')).toBeInTheDocument();
+  await user.click(screen.getAllByRole('combobox')[1]);
+  await user.click(await screen.findByRole('option', { name: 'pbs2 (pbs)' }));
+  await waitFor(() => expect(api.getPrunePreview).toHaveBeenCalledWith('c1', 'pve1', 'pbs2', undefined));
+  await user.click(screen.getAllByRole('combobox')[0]);
+  await user.click(await screen.findByRole('option', { name: 'pve2' }));
+  await waitFor(() => expect(api.getPrunePreview).toHaveBeenCalledWith('c1', 'pve2', 'pbs1', undefined));
+  expect(screen.queryByText('Not a Proxmox Backup Server storage')).not.toBeInTheDocument();
 });

@@ -44,13 +44,19 @@ from app.core.backup_artifacts import BackupArtifactError
 from app.core.backup_download_response import LocalDownloadResponse, RemoteDownloadResponse
 from app.core.backup_downloads import DownloadPool
 from app.core.config import get_settings
-from app.core.dependencies import CurrentUser, is_unscoped_org_admin, is_unscoped_superuser
+from app.core.dependencies import (
+    CurrentUser,
+    is_unscoped_org_admin,
+    is_unscoped_superuser,
+    require_permissions,
+)
 from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES
 from app.core.site_access import assert_can_access_site, reachable_site_ids
 from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import User
 from app.models.core import Site
+from app.modules.backup.models import Backup
 from app.schemas.backup import (
     BackupCreate,
     BackupListResponse,
@@ -71,7 +77,12 @@ from app.schemas.backup import (
     SupportedStorageTypes,
 )
 from app.schemas.vault_export_openapi import vault_consumption_openapi
-from app.services.audit import AuditAction, AuditService, ResourceType
+from app.services.audit import (
+    AuditAction,
+    AuditService,
+    ResourceType,
+    record_before_handing_out,
+)
 from app.services.backup import (
     SUPPORTED_STORAGE_TYPES,
     BackupInputError,
@@ -101,6 +112,39 @@ def _org_id(user: Any) -> Any:
     if not oid:
         raise HTTPException(400, detail="Organization context required")
     return oid
+
+
+async def _record(
+    session: AsyncSession,
+    user: Any,
+    action: AuditAction,
+    what: str,
+    *,
+    name: str | None = None,
+    resource_id: UUID | None = None,
+    site_id: UUID | None = None,
+    **about: Any,
+) -> None:
+    """Write down who does this with the backups, before it is done; without the row it is
+    refused (503). A full backup holds every stored login, a restore replaces the accounts
+    and a storage location says where the archives go: only forgetting one left a row (E1325).
+
+    ``about`` holds names and choices, never the value of a setting.
+    """
+    await record_before_handing_out(
+        session,
+        refusal="The audit log cannot be written; nothing was done. Try again in a moment.",
+        action=action,
+        resource_type=ResourceType.BACKUP,
+        resource_id=resource_id,
+        resource_name=name,
+        organization_id=_org_id(user),
+        site_id=site_id,
+        actor_id=user.id,
+        actor_email=getattr(user, "email", None),
+        extra_metadata={"what": what, **about},
+        tags=["backup", what],
+    )
 
 
 def _org_site_filter(organization_id: UUID) -> Any:
@@ -176,7 +220,7 @@ async def get_supported_storage_types(
 @storage_router.get("", response_model=list[StorageLocationResponse])
 async def list_storage_locations(
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
     storage_type: str | None = None,
     is_active: bool | None = None,
 ) -> Any:
@@ -193,7 +237,7 @@ async def list_storage_locations(
 async def get_storage_location(
     location_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
 ) -> Any:
     loc = await BackupService(session).get_storage_location(location_id)
     if not loc or loc.organization_id != _org_id(current_user):
@@ -211,6 +255,14 @@ async def create_storage_location(
 ) -> Any:
     if not is_unscoped_org_admin(current_user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin required")
+    await _record(
+        session,
+        current_user,
+        AuditAction.CREATE,
+        "storage_location",
+        name=data.name,
+        storage_type=data.storage_type,
+    )
     try:
         return await BackupService(session).create_storage_location(
             **data.model_dump(exclude_unset=True),
@@ -235,6 +287,16 @@ async def update_storage_location(
     existing = await BackupService(session).get_storage_location(location_id)
     if not existing or existing.organization_id != org_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Storage location not found")
+    await _record(
+        session,
+        current_user,
+        AuditAction.UPDATE,
+        "storage_location",
+        name=existing.name,
+        resource_id=location_id,
+        storage_type=existing.storage_type,
+        fields=sorted(data.model_fields_set),
+    )
     try:
         loc = await BackupService(session).update_storage_location(
             location_id, **data.model_dump(exclude_unset=True)
@@ -260,6 +322,15 @@ async def delete_storage_location(
     existing = await BackupService(session).get_storage_location(location_id)
     if not existing or existing.organization_id != org_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Storage location not found")
+    await _record(
+        session,
+        current_user,
+        AuditAction.DELETE,
+        "storage_location",
+        name=existing.name,
+        resource_id=location_id,
+        storage_type=existing.storage_type,
+    )
     try:
         ok = await BackupService(session).delete_storage_location(location_id)
     except StorageLocationInUse as exc:
@@ -333,7 +404,7 @@ router.include_router(storage_router, prefix="/storage-locations", tags=["Storag
 @router.get("/stats", response_model=BackupStats)
 async def get_backup_stats(
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
     site_id: UUID | None = None,
 ) -> Any:
     """Get aggregate backup statistics."""
@@ -348,7 +419,7 @@ async def get_backup_stats(
 
 @router.get("/database-status", response_model=DatabaseBackupStatusResponse)
 async def get_database_backup_status(
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
 ) -> Any:
     """State of the encrypted PostgreSQL/LogDB dumps made by the pg-backup service.
 
@@ -389,6 +460,7 @@ async def export_config(
     if not is_unscoped_org_admin(current_user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin required")
     org_id = _org_id(current_user)
+    await _record(session, current_user, AuditAction.EXPORT, "configuration", users=include_users)
 
     data = await BackupService(session).export_config(
         include_devices=include_devices,
@@ -465,6 +537,15 @@ async def import_config(
         chunks.append(chunk)
     contents = b"".join(chunks)
 
+    if not dry_run:
+        await _record(
+            session,
+            current_user,
+            AuditAction.IMPORT,
+            "configuration",
+            name=(file.filename or "")[:200] or None,
+            overwrite=overwrite_existing,
+        )
     try:
         result = await BackupService(session).import_config(
             contents,
@@ -505,7 +586,7 @@ async def import_config(
 @router.get("/schedules", response_model=list[BackupScheduleResponse])
 async def list_schedules(
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
     site_id: UUID | None = None,
     is_enabled: bool | None = None,
 ) -> Any:
@@ -525,7 +606,7 @@ async def list_schedules(
 async def get_schedule(
     schedule_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
 ) -> Any:
     org_id = _org_id(current_user)
     s = await BackupService(session).get_schedule_for_organization(schedule_id, org_id)
@@ -560,6 +641,14 @@ async def create_schedule(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found")
     await _assert_storage_in_org(session, dump.get("storage_location_id"), org_id)
     dump["organization_id"] = org_id
+    await _record(
+        session,
+        current_user,
+        AuditAction.CREATE,
+        "schedule",
+        name=data.name,
+        site_id=dump.get("site_id"),
+    )
     try:
         return await BackupService(session).create_schedule(**dump)
     except ValueError as exc:
@@ -585,6 +674,16 @@ async def update_schedule(
         if not site or site.organization_id != org_id or site.deleted_at is not None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
     await _assert_storage_in_org(session, updates.get("storage_location_id"), org_id)
+    await _record(
+        session,
+        current_user,
+        AuditAction.UPDATE,
+        "schedule",
+        name=existing.name,
+        resource_id=schedule_id,
+        site_id=existing.site_id,
+        fields=sorted(updates),
+    )
     try:
         s = await BackupService(session).update_schedule(schedule_id, **updates)
     except ValueError as exc:
@@ -606,6 +705,15 @@ async def delete_schedule(
     existing = await BackupService(session).get_schedule_for_organization(schedule_id, org_id)
     if not existing:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
+    await _record(
+        session,
+        current_user,
+        AuditAction.DELETE,
+        "schedule",
+        name=existing.name,
+        resource_id=schedule_id,
+        site_id=existing.site_id,
+    )
     ok = await BackupService(session).delete_schedule(schedule_id)
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
@@ -629,6 +737,17 @@ async def toggle_schedule(
     existing = await BackupService(session).get_schedule_for_organization(schedule_id, org_id)
     if not existing:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
+    await _record(
+        session,
+        current_user,
+        AuditAction.UPDATE,
+        "schedule",
+        name=existing.name,
+        resource_id=schedule_id,
+        site_id=existing.site_id,
+        fields=["is_enabled"],
+        is_enabled=body.is_enabled,
+    )
     try:
         s = await BackupService(session).toggle_schedule(schedule_id, body.is_enabled)
     except ValueError as exc:
@@ -655,6 +774,31 @@ async def restore_backup(
     backup = await svc.get_backup_for_organization(data.backup_id, org_id)
     if not backup:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
+    claims = getattr(current_user, "token_claims", None) or {}
+    if (
+        not data.dry_run
+        and (data.restore_users or backup.include_secrets)
+        and claims.get("auth_method") == "api_key"
+    ):
+        # The accounts, keys and sign-in providers of the archive are logins that outlive
+        # the key, as an account made with it would be (E504).
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Sign in to restore a backup that brings accounts back; an API key cannot do it",
+        )
+    if not data.dry_run:
+        await _record(
+            session,
+            current_user,
+            AuditAction.RESTORE,
+            "backup",
+            name=backup.name,
+            resource_id=backup.id,
+            site_id=backup.site_id,
+            full=bool(backup.include_secrets),
+            users=data.restore_users,
+            overwrite=data.overwrite_existing,
+        )
     try:
         return await svc.restore_from_backup(
             data.backup_id,
@@ -691,7 +835,7 @@ async def restore_backup(
 async def preview_backup_manifest(
     backup_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
 ) -> Any:
     """Preview a backup's manifest WITHOUT restoring — the per-contributor
     sections + counts + per-contributor restorability. Powers the
@@ -721,7 +865,7 @@ async def preview_backup_manifest(
 async def get_restore_job(
     job_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
 ) -> Any:
     """Get status of a restore job. Super-admin only (same gate as restore, since its
     report names accounts and records of the whole organization)."""
@@ -740,7 +884,7 @@ async def get_restore_job(
 @router.get("/", response_model=BackupListResponse)
 async def list_backups(
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
     site_id: UUID | None = None,
     backup_type: str | None = None,
     status_filter: str | None = Query(None, alias="status"),
@@ -781,7 +925,7 @@ async def list_backups(
 async def get_backup(
     backup_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("backup.view"))],
 ) -> Any:
     org_id = _org_id(current_user)
     backup = await BackupService(session).get_backup_for_organization(backup_id, org_id)
@@ -836,6 +980,17 @@ async def create_backup(
         require_storage_location(data.storage_type, data.storage_location_id)
         if data.include_secrets:
             _browser_context(request, current_user)
+        await _record(
+            session,
+            current_user,
+            AuditAction.BACKUP,
+            "backup",
+            name=data.name,
+            site_id=data.site_id,
+            full=data.include_secrets,
+            storage_type=data.storage_type,
+        )
+        if data.include_secrets:
             return await create_confirmed_vault(session, request, current_user, data)
         return await BackupService(session).create_backup(
             name=data.name,
@@ -883,6 +1038,19 @@ async def create_backup(
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail) from None
 
 
+async def _record_download(session: AsyncSession, user: CurrentUser, backup: Backup) -> None:
+    await _record(
+        session,
+        user,
+        AuditAction.EXPORT,
+        "backup",
+        name=backup.name,
+        resource_id=backup.id,
+        site_id=backup.site_id,
+        full=bool(backup.include_secrets),
+    )
+
+
 @router.get(
     "/{backup_id}/download",
     response_class=Response,
@@ -909,8 +1077,11 @@ async def download_backup(
             status.HTTP_403_FORBIDDEN, "Super admin required to download a full vault backup"
         )
 
+    # Each answer below is a plan or the bytes: nothing left the server before its row.
     if backup.include_secrets:
-        return await confirmed_vault_download(request, current_user, backup)
+        vault = await confirmed_vault_download(request, current_user, backup)
+        await _record_download(session, current_user, backup)
+        return vault
 
     try:
         authority, backend = await BackupDownloadAuthority.start(request, current_user, backup)
@@ -919,6 +1090,7 @@ async def download_backup(
             settings = get_settings()
             filename = (backup.storage_path or "").rsplit("/", 1)[-1]
             safe_name = _safe_download_filename(filename, f"backup_{backup_id}.fsdn")
+            await _record_download(session, current_user, backup)
             return LocalDownloadResponse(
                 local_source,
                 DownloadPool(
@@ -936,6 +1108,7 @@ async def download_backup(
             settings = get_settings()
             filename = (backup.storage_path or "").rsplit("/", 1)[-1]
             safe_name = _safe_download_filename(filename, f"backup_{backup_id}.fsdn")
+            await _record_download(session, current_user, backup)
             return RemoteDownloadResponse(
                 remote_source,
                 DownloadPool(
@@ -961,6 +1134,7 @@ async def download_backup(
         ) from None
     if not result:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup file not found")
+    await _record_download(session, current_user, backup)
 
     data, filename = result
     # NOTE H7: sanitize before embedding in the header — storage_path is
@@ -994,7 +1168,10 @@ async def _legacy_vault_response(
     backup = await BackupService(session).get_backup_for_organization(backup_id, _org_id(user))
     if backup is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
-    return await confirmed_vault_download(request, user, backup, operation=operation)
+    vault = await confirmed_vault_download(request, user, backup, operation=operation)
+    if operation == "download_legacy":  # an observation answers with a checksum only
+        await _record_download(session, user, backup)
+    return vault
 
 
 @router.post(
@@ -1052,6 +1229,18 @@ async def delete_backup(
     if not backup:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
 
+    await _record(
+        session,
+        current_user,
+        AuditAction.DELETE,
+        "backup",
+        name=backup.name,
+        resource_id=backup_id,
+        site_id=backup.site_id,
+        full=bool(backup.include_secrets),
+        storage_type=backup.storage_type,
+        storage_path=backup.storage_path,
+    )
     ok = await svc.delete_backup(backup_id)
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")

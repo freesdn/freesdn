@@ -1,4 +1,7 @@
 {
+  "AgentSchedulesPanel": {
+    "viewOnly": "Your access lets you view these schedules, but not change them."
+  },
   "AgentDetailPage": {
     "troubles": {
       "clockAhead": "The clock of this agent is {{time}} ahead of the server's. Devices it finds can stay offline. Set the time on both machines, best with NTP.",
@@ -200,6 +203,8 @@
     }
   },
   "AgentsPage": {
+    "adminOnly": "Approving and removing agents needs an organization administrator.",
+    "viewOnlyAgent": "Your access lets you view this agent, but not change it.",
     "title": "Remote Agents",
     "description": "Manage remote site agents for distributed network discovery.",
     "loadError": "Failed to load agents",

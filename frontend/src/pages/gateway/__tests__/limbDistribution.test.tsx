@@ -29,6 +29,22 @@ describe('readLimbDistribution', () => {
     });
   });
 
+  it('takes the reason of each refusal from the details, once, and counts the writes that were never sent', () => {
+    const outcome = readLimbDistribution({
+      distributed: 0, skipped: 3, failed: 0, partial_failure: true, failed_devices: ['a', 'b'],
+      errors: ['A limb refused the preflight, so no VLAN was created'],
+      details: [
+        { device_id: 'a', vlan_id: 10, action: 'not_applied', error: 'the controller did not answer (ConnectTimeout)' },
+        { device_id: 'a', vlan_id: 20, action: 'not_applied', error: 'the controller did not answer (ConnectTimeout)' },
+        { device_id: 'b', vlan_id: 10, action: 'not_applied', error: 'not applied: the preflight of another device refused (a:10: ...)' },
+      ],
+    });
+    expect(outcome).toMatchObject({
+      kind: 'failed', failed: 3,
+      errors: ['A limb refused the preflight, so no VLAN was created', 'the controller did not answer (ConnectTimeout)'],
+    });
+  });
+
   it('is failed when no limb took them', () => {
     expect(readLimbDistribution({ data: { distributed: 0, failed: 2, errors: ['a', 'b'] } }).kind).toBe('failed');
   });
@@ -117,7 +133,16 @@ describe('readBrainImport', () => {
     expect(readBrainImport({ data: { created: 0, updated: 0, unchanged: 0, errors: ['No brain device assigned to this site'] } }).kind).toBe('failed');
     expect(readBrainImport({ data: { created: 1, updated: 0, unchanged: 0, errors: ['x'] } }).kind).toBe('partial');
     expect(readBrainImport({ data: { created: 1, updated: 2, unchanged: 3, errors: [] } }))
-      .toEqual({ kind: 'complete', created: 1, updated: 2, unchanged: 3, errors: [] });
+      .toEqual({ kind: 'complete', created: 1, updated: 2, unchanged: 3, errors: [], notOnBrain: [] });
+  });
+
+  it('names the VLANs of the site that the brain does not have', () => {
+    const orphaned = [
+      { canonical_vlan_uuid: 'v-40', vlan_id: 40, name: 'Guests', subnet: null, reason: 'exists in canonical state but not on brain' },
+      { canonical_vlan_uuid: 'v-50', vlan_id: 50, name: 'VLAN 50', subnet: '10.0.50.0/24', reason: 'exists in canonical state but not on brain' },
+      { name: 'no number' },
+    ];
+    expect(readBrainImport({ data: { created: 0, updated: 0, unchanged: 1, errors: [], orphaned } }).notOnBrain).toEqual(['40 (Guests)', '50']);
   });
 });
 

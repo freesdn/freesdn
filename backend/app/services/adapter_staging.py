@@ -636,10 +636,12 @@ async def _publish_change_event(
 
     try:
         from app.core.events import (
+            FABRIC_CONNECTIONS,
             Event,
             EventCategory,
             EventPriority,
             get_event_bus,
+            running_connections,
         )
 
         # Map the string priority into the EventPriority enum. Default
@@ -668,6 +670,7 @@ async def _publish_change_event(
         if extra:
             payload.update(extra)
 
+        led_here = running_connections.get()
         await get_event_bus().publish(
             Event(
                 event_type=event_type,
@@ -676,6 +679,7 @@ async def _publish_change_event(
                 payload=payload,
                 organization_id=str(change.organization_id),
                 source="staging",
+                metadata={FABRIC_CONNECTIONS: list(led_here)} if led_here else {},
             )
         )
     except Exception:
@@ -1512,9 +1516,14 @@ class AdapterStagingService:
             if target_id is not None:
                 validate_id(target_id, label="target_id")
             _validate_url_path_payload_keys(payload or {})
-            from app.services.adapter_mikrotik_clears import refuse_odd_names, refuse_other_ports
+            from app.services.adapter_mikrotik_clears import (
+                refuse_odd_names,
+                refuse_other_ports,
+                refuse_scripts,
+            )
 
             refuse_odd_names(feature, payload or {}, staged=True)
+            refuse_scripts(feature, payload or {}, staged=True)
             refuse_other_ports(feature, payload or {}, staged=True)
 
         # ``confirmed`` is a reserved APPLY-TIME control — the destructive-op
@@ -1554,8 +1563,9 @@ class AdapterStagingService:
             _refuse_a_hidden_value(feature, payload or {})
         if _own:
             payload = {**(payload or {}), **_own}
-        from app.services.adapter_proxmox_payload import refuse_unknown_keys
+        from app.services.adapter_proxmox_payload import refuse_two_guests, refuse_unknown_keys
 
+        refuse_two_guests(feature, payload or {}, target_id)
         refuse_unknown_keys(feature, payload or {}, staged=True)
         if feature == "proxmox.vm.guest_agent_exec":
             from app.services.adapter_proxmox_vm import mark_guest_command
@@ -2305,13 +2315,18 @@ class AdapterStagingService:
         # package uninstall, or ANY delete) is blocked unless the staged payload
         # carries confirmed=true. Runs BEFORE the row flips to "applying" so a
         # refusal leaves it pending.
-        from app.services.adapter_mikrotik_clears import refuse_odd_names, refuse_other_ports
+        from app.services.adapter_mikrotik_clears import (
+            refuse_odd_names,
+            refuse_other_ports,
+            refuse_scripts,
+        )
         from app.services.adapter_mikrotik_preflight import enforce_mikrotik_preflight
         from app.services.adapter_pfsense_preflight import enforce_pfsense_preflight
         from app.services.adapter_proxmox_payload import refuse_unknown_keys
 
         # A change staged before the checks there; it stays pending, to be discarded.
         refuse_odd_names(change.feature or "", change.payload or {}, staged=False)
+        refuse_scripts(change.feature or "", change.payload or {}, staged=False)
         refuse_other_ports(change.feature or "", change.payload or {}, staged=False)
         refuse_unknown_keys(change.feature or "", change.payload or {}, staged=False)
         enforce_pfsense_preflight(change.feature, change.operation, preflight_payload)

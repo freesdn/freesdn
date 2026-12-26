@@ -363,8 +363,11 @@ export default function AIAssistantPage() {
         })
         .then((r) => r.data),
     onError: (err, { message, conversationId }) => {
-      // The server keeps nothing of a failed question: give it back.
       setInputValue((current) => current || message);
+      // The server takes back a question nothing was done for, with its conversation if it was the first, and keeps
+      // one whose tools already ran, without an answer: read what is there now.
+      queryClient.invalidateQueries({ queryKey: ['ai-conversations'] });
+      queryClient.invalidateQueries({ queryKey: ['ai-conversation'] });
       if (shownConvRef.current !== conversationId) {
         toast({
           title: t('AIAssistantPage.status.sendFailed'),
@@ -385,8 +388,9 @@ export default function AIAssistantPage() {
     mutationFn: (id: string) => api.delete(`/ai/conversations/${id}`),
     onSuccess: (_, id) => {
       if (activeConvId === id) setActiveConvId(null);
-      queryClient.invalidateQueries({ queryKey: ['ai-conversations'] });
     },
+    // Refused too: one that is gone already is still in the list.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['ai-conversations'] }),
     onError: (err) => {
       toast({
         title: t('common:error'),
@@ -395,6 +399,17 @@ export default function AIAssistantPage() {
       });
     },
   });
+
+  // The conversation on show is gone: deleted elsewhere, or taken back with its failed first question. Trying again
+  // cannot bring it back.
+  const convIsGone = isConvError && parseApiError(convError).status === 404;
+  useEffect(() => {
+    if (!convIsGone) return;
+    setActiveConvId(null);
+    toast({ title: t('AIAssistantPage.conversation.gone') });
+    queryClient.invalidateQueries({ queryKey: ['ai-conversations'] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each conversation that is gone
+  }, [convIsGone]);
 
   // Auto-scroll to latest message
   // Only when there is a thread to follow: on an empty page this scrolled the
@@ -423,7 +438,8 @@ export default function AIAssistantPage() {
   }, [inputValue, sendMutation, activeConvId, canChat, noProvider]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // While an input method is open, Enter only takes the word that is being typed.
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleSend();
     }
@@ -439,6 +455,10 @@ export default function AIAssistantPage() {
   const messages = activeConv?.messages ?? [];
   // "Thinking" and the error belong to the conversation the question was asked in.
   const sentFromHere = sendMutation.variables?.conversationId === activeConvId;
+  // A thread that ends with a question or with what its tools returned. Its answer may still be on the way, asked from
+  // another tab or before a reload, so the page does not claim that it failed.
+  const lastMessage = messages[messages.length - 1];
+  const hasNoAnswer = lastMessage !== undefined && (lastMessage.role !== 'assistant' || Boolean(lastMessage.tool_calls?.length));
 
   return (
     // The window less the top bar and the page padding (0.75rem on a phone, 1.5rem from sm, above and below).
@@ -596,6 +616,10 @@ export default function AIAssistantPage() {
             {messages.map((msg) => (
               <MessageBubble key={msg.id} message={msg} />
             ))}
+
+            {hasNoAnswer && !(sentFromHere && (sendMutation.isPending || sendMutation.isError)) && (
+              <p className="text-sm text-muted-foreground">{t('AIAssistantPage.message.noAnswer')}</p>
+            )}
 
             {sendMutation.isPending && sentFromHere && (
               <div className="flex items-center gap-3">

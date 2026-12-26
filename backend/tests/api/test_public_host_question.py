@@ -882,7 +882,7 @@ async def test_only_a_move_to_a_public_address_is_refused(pages, path: str, mode
     for change in ({"name": "Renamed"}, {"name": "Again", "ip_address": PUBLIC}):
         saved = await pages.client.patch(f"{path}{row.id}", json=change)
         assert saved.status_code == 200, saved.text
-    login = {"password": SECRET} if model is NVR else {}
+    login = {"password": SECRET}
     away = await pages.client.patch(f"{path}{row.id}", json={"ip_address": "8.8.4.4", **login})
     _is_refused(away, "8.8.4.4")
     home = await pages.client.patch(f"{path}{row.id}", json={"ip_address": PRIVATE, **login})
@@ -906,9 +906,8 @@ async def test_a_dead_name_server_holds_up_nobody_else_for_a_camera(
     stream = {} if path == RECORDERS else {"rtsp_main_stream": "rtsp://cam.example.com/live"}
     added = await pages.client.post(path, json=_device(pages, "cam.example.com", **stream))
     assert added.status_code == 201, added.text
-    secret = {"password": SECRET} if path == RECORDERS else {}
     moved = await pages.client.patch(
-        f"{path}{added.json()['id']}", json={"ip_address": "cam2.example.com", **secret}
+        f"{path}{added.json()['id']}", json={"ip_address": "cam2.example.com", "password": SECRET}
     )
     assert moved.status_code == 200, moved.text
     assert asked == {"thread"}

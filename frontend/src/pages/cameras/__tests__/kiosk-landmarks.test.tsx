@@ -55,3 +55,9 @@ it('the wall pop-out is a main landmark with a heading', async () => {
   const main = await screen.findByRole('main');
   expect(main).toContainElement(screen.getByRole('heading', { level: 1, name: 'Camera Wall' }));
 });
+
+it('the wall pop-out shows its toolbar in the dark colours: it is black in the light theme too', async () => {
+  // Walk of 2026-12-26: the light theme's near-black words and icons stood on black.
+  renderWithProviders(<CameraWallPopout />, { initialPath: '/cameras/wall/popout' });
+  expect(await screen.findByRole('main')).toHaveClass('bg-black', 'dark', 'text-foreground');
+});

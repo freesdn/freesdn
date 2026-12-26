@@ -46,7 +46,9 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterKnownOutcomeError,
     AdapterOutcomeUnknownError,
+    AdapterPartlyDoneError,
     AdapterTimeoutError,
     AdapterUnreadableWriteError,
 )
@@ -124,6 +126,14 @@ class OpenWRTAPIError(Exception):
 
 class OpenWRTUnsettledWriteError(OpenWRTAPIError, AdapterOutcomeUnknownError):
     """A write ubus answered with its TIMEOUT status: it may have been made."""
+
+
+class OpenWRTBatchRefusedError(OpenWRTAPIError):
+    """The router takes no request with several calls in it: none of them ran."""
+
+
+class OpenWRTInterfaceDownError(AdapterPartlyDoneError):
+    """An interface was taken down and not set up again: it is down now (E1480)."""
 
 
 # ── Read-only write gate (parity with omada/opnsense/pfsense/mikrotik/…) ──────
@@ -292,10 +302,11 @@ _UBUS_REFUSALS = frozenset({1, 2, 3, 4, 5, 6, 8, 12})
 _RPC_REFUSALS = frozenset({-32700, -32600, -32601, -32602, -32000, -32001, -32002})
 
 
-def _reply_is_to(reply: dict[str, Any], rpc_id: int) -> bool:
+def _reply_is_to(reply: dict[str, Any], rpc_id: int | None) -> bool:
     """Whether a JSON-RPC reply answers the call numbered ``rpc_id``: its id is that
     number, or it names none, or it is a null id on an error alone (the JSON-RPC answer
-    to a request whose id could not be read, which was not run)."""
+    to a request whose id could not be read, which was not run). ``rpc_id`` None: a
+    request with several calls, which one reply answers only so, as refused whole."""
     if "id" not in reply:
         return True
     said = reply["id"]
@@ -304,7 +315,7 @@ def _reply_is_to(reply: dict[str, Any], rpc_id: int) -> bool:
     return type(said) is int and said == rpc_id  # noqa: E721 - true or 12.0 is no id
 
 
-def _reply_disagrees(response: httpx.Response, rpc_id: int) -> bool:
+def _reply_disagrees(response: httpx.Response, rpc_id: int | None) -> bool:
     """Whether a write's HTTP 4xx carries a JSON-RPC reply that does not refuse it:
     a ubus status that made or may have made the change, a JSON-RPC error that is not
     a refusal, both a result and an error, a refusal of another shape than ubus gives
@@ -318,6 +329,8 @@ def _reply_disagrees(response: httpx.Response, rpc_id: int) -> bool:
         reply = response.json()
     except ValueError:
         return False
+    if isinstance(reply, list) and rpc_id is None:
+        return bool(reply)  # an answer per call
     if not isinstance(reply, dict):
         return False
     if "id" in reply and not _reply_is_to(reply, rpc_id):
@@ -419,6 +432,8 @@ class OpenWRTClient:
     SESSION_TTL = 280  # refresh before 300 s expiry
     UCI_COMMIT_WINDOW = 60  # how long an uncommitted UCI change keeps its session
     LOG_OUT_TIMEOUT = 2.0  # the session ends by itself 300 s after its last call
+    RESTART_LOOKS = 4  # reads of an interface whose restart went without an answer
+    RESTART_LOOK_WAIT = 2.0  # seconds between two of them
 
     def __init__(
         self,
@@ -587,20 +602,57 @@ class OpenWRTClient:
         session: str | None = None,
     ) -> dict[str, Any]:
         """Send a single ubus JSON-RPC call and return the result dict."""
-        # A write answered with a server error, a body that is not JSON-RPC, or
-        # ubus's TIMEOUT status may have been made: those are not refusals.
+        payload = self._request(path, method, params, session)
         write = _is_ubus_call_write(path, method, params)
-        if not self._client:
-            raise AdapterConnectionError("Not connected")
+        data = await self._post(payload, f"{path}.{method}", write)
+        return self._read_reply(data, payload["id"], path, method, params)
 
-        if not self._breaker.allow_request():
-            raise AdapterConnectionError("Circuit breaker OPEN — too many recent failures")
+    async def _raw_batch(
+        self, calls: list[tuple[str, str, dict[str, Any]]]
+    ) -> list[dict[str, Any] | Exception]:
+        """Send several ubus calls in ONE request, a JSON-RPC array (how LuCI's own pages
+        send theirs): uhttpd runs them one after the other on the router, each whatever
+        became of the one before, and then answers all. Returns each call's answer, or the
+        error it was answered with, found by the call's id. Raises
+        ``OpenWRTBatchRefusedError`` when the router takes no array: nothing ran."""
+        payload = [self._request(*call) for call in calls]
+        what = " and ".join(f"{path}.{method}" for path, method, _ in calls)
+        write = any(_is_ubus_call_write(*call) for call in calls)
+        try:
+            data = await self._post(payload, what, write)
+        except AdapterConnectionError as exc:
+            if isinstance(exc.__cause__, httpx.HTTPStatusError) and not isinstance(
+                exc, AdapterOutcomeUnknownError
+            ):  # a 4xx that nothing in the reply contradicts
+                raise OpenWRTBatchRefusedError(exception_text(exc)) from exc
+            raise
+        if isinstance(data, dict) and _reply_is_to(data, None) and data.get("result") is None:
+            code = data["error"].get("code") if isinstance(data.get("error"), dict) else None
+            if type(code) is int and code in _RPC_REFUSALS:  # noqa: E721
+                raise OpenWRTBatchRefusedError(f"OpenWRT refused {what} in one request", code=code)
+        rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        by_id = {row["id"]: row for row in rows if type(row.get("id")) is int}
+        if len(rows) != len(calls) or by_id.keys() != {sent["id"] for sent in payload}:
+            self._breaker.record_failure()
+            raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
+                f"OpenWRT answered {what}, sent in one request, without an answer to each"
+                + ("; the change may have been made, check the device" if write else "")
+            )
+        answers: list[dict[str, Any] | Exception] = []
+        for sent, call in zip(payload, calls, strict=True):
+            try:
+                answers.append(self._read_reply(by_id[sent["id"]], sent["id"], *call))
+            except (AdapterError, OpenWRTAPIError) as exc:
+                answers.append(exc)
+        return answers
 
+    def _request(
+        self, path: str, method: str, params: dict[str, Any] | None, session: str | None = None
+    ) -> dict[str, Any]:
         self._rpc_id += 1
-        rpc_id = self._rpc_id
-        payload = {
+        return {
             "jsonrpc": "2.0",
-            "id": rpc_id,
+            "id": self._rpc_id,
             "method": "call",
             "params": [
                 session or self._session_id,
@@ -610,6 +662,20 @@ class OpenWRTClient:
             ],
         }
 
+    async def _post(
+        self, payload: dict[str, Any] | list[dict[str, Any]], what: str, write: bool
+    ) -> Any:
+        """Send a request (one call, or an array of them) and return the JSON answered.
+        ``what`` names it in an error. ``write``: a write answered with a server error, a
+        body that is not JSON-RPC, or ubus's TIMEOUT status may have been made: those are
+        not refusals."""
+        if not self._client:
+            raise AdapterConnectionError("Not connected")
+
+        if not self._breaker.allow_request():
+            raise AdapterConnectionError("Circuit breaker OPEN: too many recent failures")
+
+        rpc_id = payload["id"] if isinstance(payload, dict) else None
         try:
             resp = await self._client.post("/ubus", json=payload)
             resp.raise_for_status()
@@ -619,16 +685,16 @@ class OpenWRTClient:
                 # write made): whatever the body says, a write
                 # may still be made, or not, and a read is not a whole answer.
                 self._breaker.record_success()
-                what = {
-                    202: f"accepted {path}.{method} (HTTP 202) without saying it was done",
-                    206: f"answered {path}.{method} with part of its answer (HTTP 206)",
-                }.get(resp.status_code, f"answered {path}.{method} with HTTP {resp.status_code}")
+                did = {
+                    202: f"accepted {what} (HTTP 202) without saying it was done",
+                    206: f"answered {what} with part of its answer (HTTP 206)",
+                }.get(resp.status_code, f"answered {what} with HTTP {resp.status_code}")
                 if write:
                     raise OpenWRTUnsettledWriteError(
-                        f"OpenWRT {what}; the change may have been made, check the device",
+                        f"OpenWRT {did}; the change may have been made, check the device",
                         code=0,
                     )
-                raise AdapterConnectionError(f"OpenWRT {what}")
+                raise AdapterConnectionError(f"OpenWRT {did}")
             # Response-size guard: UCI
             # exports on multi-SSID / multi-VLAN boxes can hit 50MB+;
             # holding that in memory + parsing JSON blocks the event
@@ -643,7 +709,7 @@ class OpenWRTClient:
                 raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
                     f"OpenWRT response too large "
                     f"({content_length} bytes > "
-                    f"{_MAX_OPENWRT_RESPONSE_BYTES}): {path}.{method}"
+                    f"{_MAX_OPENWRT_RESPONSE_BYTES}): {what}"
                     + ("; the change may have been made, check the device" if write else "")
                 )
             body_bytes = resp.content
@@ -652,13 +718,13 @@ class OpenWRTClient:
                 raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
                     f"OpenWRT response too large "
                     f"({len(body_bytes)} bytes > "
-                    f"{_MAX_OPENWRT_RESPONSE_BYTES}): {path}.{method}"
+                    f"{_MAX_OPENWRT_RESPONSE_BYTES}): {what}"
                     + ("; the change may have been made, check the device" if write else "")
                 )
-            data = resp.json()
+            return resp.json()
         except httpx.TimeoutException as exc:
             self._breaker.record_failure()
-            raise AdapterTimeoutError(f"OpenWRT request timed out: {path}.{method}") from exc
+            raise AdapterTimeoutError(f"OpenWRT request timed out: {what}") from exc
         except httpx.HTTPStatusError as exc:
             self._breaker.record_failure()
             refused_as = exc.response.status_code
@@ -668,7 +734,7 @@ class OpenWRTClient:
                 # reply was read): the write may have been
                 # made.
                 raise AdapterUnreadableWriteError(
-                    f"OpenWRT refused {path}.{method} with HTTP {refused_as} in a reply "
+                    f"OpenWRT refused {what} with HTTP {refused_as} in a reply "
                     "that does not refuse it; the change may have been made, check the "
                     "device"
                 ) from exc
@@ -676,7 +742,7 @@ class OpenWRTClient:
                 raise AdapterAuthenticationError("OpenWRT authentication failed") from exc
             unsettled = write and not 400 <= exc.response.status_code < 500
             raise (AdapterUnreadableWriteError if unsettled else AdapterConnectionError)(
-                f"OpenWRT HTTP {exc.response.status_code}: {path}.{method}"
+                f"OpenWRT HTTP {exc.response.status_code}: {what}"
                 + ("; the change may have been made, check the device" if unsettled else "")
             ) from exc
         except ValueError as exc:
@@ -699,7 +765,11 @@ class OpenWRTClient:
                 + ("; the change may have been made, check the device" if sent else "")
             ) from exc
 
-        # Parse JSON-RPC response
+    def _read_reply(
+        self, data: Any, rpc_id: int, path: str, method: str, params: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """What a JSON-RPC reply answers the call numbered ``rpc_id``, or the error it is."""
+        write = _is_ubus_call_write(path, method, params)
         if not isinstance(data, dict):
             self._breaker.record_failure()
             raise (AdapterUnreadableWriteError if write else AdapterConnectionError)(
@@ -883,9 +953,83 @@ class OpenWRTClient:
     async def restart_interface(self, name: str) -> None:
         """Take a logical interface down and up again, as ``ifup`` does, through
         netifd's shared ``network.interface`` object (``{"interface": name}``); the
-        per-interface objects are in no ACL of LuCI's."""
+        per-interface objects are in no ACL of LuCI's.
+
+        Both calls go in one request. ``up`` was a request of its own: when FreeSDN
+        reaches the router through this interface (a WireGuard tunnel), ``down`` ended
+        the connection, ``up`` never arrived, and the interface stayed down until
+        someone went to the router (E1480).
+
+        Raises ``OpenWRTInterfaceDownError`` when it is down now,
+        ``OpenWRTBatchRefusedError`` when it was not touched because the router takes no
+        two calls in one request, and an ``AdapterOutcomeUnknownError`` or a timeout when
+        that cannot be told. Any other error: ``down`` was refused, it runs as before."""
+        self._refuse_read_only_write("network.interface", "down", {"interface": name})
+        await self._ensure_session()
+        await count_device_write(self._down_and_up(name))
+
+    async def _down_and_up(self, name: str) -> None:
+        which = {"interface": name}
+        sent = time.monotonic()
+        try:
+            down, up = await self._raw_batch(
+                [("network.interface", "down", which), ("network.interface", "up", which)]
+            )
+        except OpenWRTBatchRefusedError as exc:
+            await self._down_then_up(name, exc)
+            return
+        except (AdapterTimeoutError, AdapterOutcomeUnknownError) as exc:
+            await self._look_after_restart(name, sent, exc)
+            return
+        for answer in (down, up):
+            if isinstance(answer, AdapterOutcomeUnknownError):
+                await self._look_after_restart(name, sent, answer)
+                return
+        if isinstance(down, Exception):
+            raise down
+        if isinstance(up, Exception):
+            raise OpenWRTInterfaceDownError(exception_text(up)) from up
+
+    async def _down_then_up(self, name: str, refused: OpenWRTBatchRefusedError) -> None:
+        """The two calls one by one, for a router that takes no two in one request: only
+        while the interface is down. FreeSDN is certainly not connected through it then;
+        through one that is up it may be, and nothing the router answers says so."""
+        try:
+            now = await self.get_interface_status(name)
+        except Exception:  # noqa: BLE001 - cannot tell
+            raise refused from None
+        if now.get("up") is not False or now.get("pending"):
+            raise refused
         await self.call("network.interface", "down", {"interface": name})
-        await self.call("network.interface", "up", {"interface": name})
+        try:
+            await self.call("network.interface", "up", {"interface": name})
+        except Exception as exc:
+            raise OpenWRTInterfaceDownError(exception_text(exc)) from exc
+
+    async def _look_after_restart(self, name: str, sent: float, lost: Exception) -> None:
+        """Read what became of a restart whose answer did not arrive: usual when the
+        connection runs through the interface itself, whose sessions the restart ends.
+        netifd counts how long an interface has been up. Raises ``lost`` when the router
+        does not answer, so nobody knows."""
+        for look in range(self.RESTART_LOOKS):
+            if look:
+                await asyncio.sleep(self.RESTART_LOOK_WAIT)
+            try:
+                now = await self.get_interface_status(name)
+            except Exception:  # noqa: BLE001 - a tunnel takes some seconds to come back
+                continue
+            up_for = now.get("uptime")
+            if now.get("up") is True:
+                if type(up_for) is not int:  # noqa: E721
+                    break
+                if up_for <= time.monotonic() - sent + 1:
+                    return
+                raise AdapterKnownOutcomeError(
+                    f"the restart of {name} did not reach the router"
+                ) from lost
+            if not now.get("pending") and look:
+                raise OpenWRTInterfaceDownError(f"{name} did not come up again") from lost
+        raise lost
 
     async def reload_network(self) -> dict[str, Any]:
         """Reload the network configuration, as LuCI's apply does.

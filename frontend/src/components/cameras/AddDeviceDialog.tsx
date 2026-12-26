@@ -479,7 +479,7 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
               <FormItem>
                 <FormLabel>{t('AddDeviceDialog.common.username')}</FormLabel>
                 <FormControl>
-                  <Input {...field} />
+                  <Input verbatim {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -921,7 +921,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           <form onSubmit={e => e.preventDefault()} className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <div className="space-y-2">
               <Label>{t('AddDeviceDialog.common.username')}</Label>
-              <Input aria-label={t('AddDeviceDialog.common.username')}
+              <Input verbatim aria-label={t('AddDeviceDialog.common.username')}
                 value={connForm.username}
                 onChange={(e) => updateConn({ username: e.target.value })}
               />

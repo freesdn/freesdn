@@ -106,11 +106,11 @@ import {
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PageHeader, PageToolbar } from '@/components/layout';
-import { useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { downloadCsv, escapeCell } from '@/lib/csv';
@@ -121,6 +121,7 @@ import { useRecordOnly } from '@/hooks/useRecordOnly';
 import { localDate } from '@/lib/localInput';
 import { wholeList } from '@/lib/api/readAllPages';
 import { SiteField } from './SiteField';
+import { SiteLine, useSiteOfRow } from './siteOfRow';
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
@@ -199,7 +200,7 @@ function getSecurityInfo(sec: string, t: TFunction) {
   }
   return {
     label: sec.replace(/_/g, ' ').toUpperCase(),
-    short: sec.toUpperCase(),
+    short: sec.replace(/_/g, ' ').toUpperCase(),
     color: 'bg-muted text-muted-foreground border-muted',
   };
 }
@@ -263,7 +264,7 @@ function WifiStatusBadge({ enabled }: { enabled: boolean }) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium',
+        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium',
         enabled
           ? 'bg-success/10 text-success border-success/20'
           : 'bg-muted text-muted-foreground border-muted',
@@ -288,7 +289,7 @@ function SecurityBadge({ security }: { security: string }) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium',
+        'inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium',
         info.color,
       )}
     >
@@ -584,6 +585,10 @@ function WifiFormDialog({
                         {t('WifiNetworksPage.security.modes.wpaWpa2MixedLegacy')}
                       </SelectItem>
                       <SelectItem value="open">{t('WifiNetworksPage.security.modes.open')}</SelectItem>
+                      {/* One FreeSDN does not offer (WEP): without its own row the field was blank. */}
+                      {network?.security && !SECURITY_CONFIG[network.security] && (
+                        <SelectItem value={network.security}>{getSecurityInfo(network.security, t).label}</SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
                   {controllerFieldsLocked && (
@@ -656,8 +661,10 @@ function WifiFormDialog({
 
               {/* ── Advanced ─────────────────────────── */}
               <TabsContent value="advanced" className="space-y-4 mt-0">
-                {controllerFieldsLocked && (
-                  <p role="note" className="text-xs text-muted-foreground">{t('WifiNetworksPage.form.controllerFieldsReadOnly')}</p>
+                {(controllerFieldsLocked || !isEditing) && (
+                  <p role="note" className="text-xs text-muted-foreground">
+                    {t(controllerFieldsLocked ? 'WifiNetworksPage.form.controllerFieldsReadOnly' : 'WifiNetworksPage.form.controllerFieldsNotSent')}
+                  </p>
                 )}
                 <div className="grid grid-cols-1 gap-3">
                   {[
@@ -710,8 +717,10 @@ function WifiFormDialog({
 
               {/* ── QoS / Rate Limiting ──────────────── */}
               <TabsContent value="qos" className="space-y-4 mt-0">
-                {controllerFieldsLocked && (
-                  <p role="note" className="text-xs text-muted-foreground">{t('WifiNetworksPage.form.controllerFieldsReadOnly')}</p>
+                {(controllerFieldsLocked || !isEditing) && (
+                  <p role="note" className="text-xs text-muted-foreground">
+                    {t(controllerFieldsLocked ? 'WifiNetworksPage.form.controllerFieldsReadOnly' : 'WifiNetworksPage.form.controllerFieldsNotSent')}
+                  </p>
                 )}
                 <div className="flex items-center justify-between rounded-lg border p-3">
                   <div className="space-y-0.5">
@@ -835,14 +844,14 @@ function WifiDetailPanel({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Button aria-label={t('common:back')} variant="ghost" size="icon" onClick={onClose}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <Button aria-label={t('common:back')} variant="ghost" size="icon" className="shrink-0" onClick={onClose}>
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div
             className={cn(
-              'flex h-12 w-12 items-center justify-center rounded-xl',
+              'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl',
               network.enabled ? 'bg-success/10' : 'bg-muted',
             )}
           >
@@ -852,11 +861,11 @@ function WifiDetailPanel({
               <WifiOff className="h-6 w-6 text-muted-foreground" />
             )}
           </div>
-          <div>
-            <h2 className="text-xl font-semibold flex items-center gap-2">
+          <div className="min-w-0">
+            <h1 className="text-xl font-semibold flex flex-wrap items-center gap-2">
               {network.ssid}
               <WifiStatusBadge enabled={network.enabled} />
-            </h2>
+            </h1>
             <p className="text-sm text-muted-foreground">
               {network.wlan_group_name
                 ? t('WifiNetworksPage.detail.wlanGroup', { name: network.wlan_group_name })
@@ -1051,6 +1060,10 @@ export default function WifiNetworksPage() {
   // The server's own rule for every change here (network.py).
   const siteAllows = useSiteAllows('write');
   const mayWrite = useMayWrite('config:write') && siteAllows;
+  // With all sites on screen the rows are of different sites, and the server asks for the row's own.
+  const mayWriteAt = useMayWriteAt();
+  const mayWriteRow = (network: WifiNetwork) => mayWrite && mayWriteAt('config:write', network.site_id);
+  const siteOf = useSiteOfRow();
 
   // ── State ──────────────────────────────────────
   const [searchQuery, setSearchQuery] = useState('');
@@ -1095,7 +1108,7 @@ export default function WifiNetworksPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // ── Queries / Mutations ────────────────────────
-  const { data, isLoading, isError, error: failure, refetch } = useQuery({
+  const { data, isLoading, isLoadingError, isRefetchError, dataUpdatedAt, error: failure, refetch } = useQuery({
     queryKey: ['wifi-networks', { siteId: selectedSiteId }],
     queryFn: () => wholeList(500, (skip) => networkApi.wifi.list({ site_id: selectedSiteId ?? undefined, skip, limit: 500 })),
   });
@@ -1325,7 +1338,7 @@ export default function WifiNetworksPage() {
               {n.guest_network && (
                 <Badge
                   variant="outline"
-                  className="text-[10px] px-1.5 py-0 h-4 bg-info/10 text-info border-info/20"
+                  className="whitespace-nowrap text-[10px] px-1.5 py-0 h-4 bg-info/10 text-info border-info/20"
                 >
                   {t('WifiNetworksPage.detail.typeGuest')}
                 </Badge>
@@ -1350,6 +1363,11 @@ export default function WifiNetworksPage() {
         </button>
       ),
     },
+    ...(uniqueNetworks.some(siteOf) ? [{
+      id: 'site',
+      header: t('SiteField.label'),
+      cell: (n: WifiNetwork) => <span className="whitespace-nowrap text-sm">{siteOf(n) ?? '-'}</span>,
+    }] : []),
     {
       id: 'status',
       header: t('WifiNetworksPage.columns.status'),
@@ -1412,7 +1430,7 @@ export default function WifiNetworksPage() {
               {t('WifiNetworksPage.actions.viewDetails')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={!mayWrite || toggleMutation.isPending}
+            <DropdownMenuItem disabled={!mayWriteRow(n) || toggleMutation.isPending}
               onClick={() =>
                 toggleMutation.mutate({
                   id: n.id,
@@ -1433,7 +1451,7 @@ export default function WifiNetworksPage() {
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() => !editOffReason(n) && setEditingNetwork(n)}
-              disabled={!mayWrite || !!editOffReason(n)}
+              disabled={!mayWriteRow(n) || !!editOffReason(n)}
             >
               <Pencil className="mr-2 h-4 w-4" />
               {!editOffReason(n) ? (
@@ -1447,7 +1465,7 @@ export default function WifiNetworksPage() {
               )}
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={!mayWrite}
+              disabled={!mayWriteRow(n)}
               onClick={() => setDeletingNetwork(n)}
               className="text-destructive focus:text-destructive"
             >
@@ -1518,8 +1536,10 @@ export default function WifiNetworksPage() {
   }, [filteredNetworks, t]);
 
   // ── Render ──────────────────────────────────────
+  // A refresh that failed leaves what was read on the page; only a first read that failed takes its place.
+  const stale = <StaleReadBanner show={isRefetchError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />;
   const renderContent = () => {
-    if (isError) {
+    if (isLoadingError) {
       return (
         <div className="space-y-6">
           <PageHeader
@@ -1534,18 +1554,21 @@ export default function WifiNetworksPage() {
 
     if (selectedNetwork) {
       return (
-        <WifiDetailPanel
-          network={selectedNetwork}
-          mayWrite={mayWrite}
-          onClose={() => selectNetwork(undefined)}
-          onEdit={() => setEditingNetwork(selectedNetwork)}
-          onToggle={() =>
-            toggleMutation.mutate({
-              id: selectedNetwork.id,
-              enabled: !selectedNetwork.enabled,
-            })
-          }
-        />
+        <div className="space-y-6">
+          {stale}
+          <WifiDetailPanel
+            network={selectedNetwork}
+            mayWrite={mayWriteRow(selectedNetwork)}
+            onClose={() => selectNetwork(undefined)}
+            onEdit={() => setEditingNetwork(selectedNetwork)}
+            onToggle={() =>
+              toggleMutation.mutate({
+                id: selectedNetwork.id,
+                enabled: !selectedNetwork.enabled,
+              })
+            }
+          />
+        </div>
       );
     }
 
@@ -1566,6 +1589,7 @@ export default function WifiNetworksPage() {
             disabled: !mayWrite,
           }}
         />
+        {stale}
 
         <ViewOnlyNote show={!mayWrite} />
 
@@ -1665,6 +1689,7 @@ export default function WifiNetworksPage() {
           searchable={false}
           itemName={t('WifiNetworksPage.itemNamePlural')}
           getRowId={(row) => row.id}
+          getRowLabel={(row) => row.ssid}
         />
 
         <BulkActionsBar
@@ -1675,6 +1700,7 @@ export default function WifiNetworksPage() {
             {
               label: t('WifiNetworksPage.actions.enable'),
               icon: Power,
+              disabled: !selectedRows.every(mayWriteRow),
               onClick: () => {
                 selectedRows.forEach((n) =>
                   toggleMutation.mutate({ id: n.id, enabled: true }),
@@ -1685,6 +1711,7 @@ export default function WifiNetworksPage() {
             {
               label: t('WifiNetworksPage.actions.disable'),
               icon: PowerOff,
+              disabled: !selectedRows.every(mayWriteRow),
               onClick: () => {
                 selectedRows.forEach((n) =>
                   toggleMutation.mutate({ id: n.id, enabled: false }),
@@ -1696,6 +1723,7 @@ export default function WifiNetworksPage() {
               label: t('WifiNetworksPage.actions.delete'),
               icon: Trash2,
               variant: 'destructive',
+              disabled: !selectedRows.every(mayWriteRow),
               onClick: async () => {
                 if (selectedRows.length === 0) return;
                 const targets = [...selectedRows];
@@ -1703,7 +1731,7 @@ export default function WifiNetworksPage() {
                   title: t('WifiNetworksPage.confirm.bulkDelete.title', { count: targets.length }),
                   description: t('WifiNetworksPage.confirm.bulkDelete.body'),
                   count: targets.length,
-                  items: targets.map((n) => n.ssid),
+                  items: targets.map((n) => [n.ssid, siteOf(n)].filter(Boolean).join(' · ')),
                   confirmLabel: t('WifiNetworksPage.confirm.bulkDelete.action', { count: targets.length }),
                   destructive: true,
                 });
@@ -1762,6 +1790,7 @@ export default function WifiNetworksPage() {
               {t('WifiNetworksPage.deleteDialog.description', {
                 ssid: deletingNetwork?.ssid ?? '',
               })}
+              <SiteLine name={siteOf(deletingNetwork)} />
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -8,9 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '@/test-utils';
 
+const timeline = vi.hoisted(() => ({ segments: [] as object[], loaded: false, supported: true }));
 vi.mock('@/lib/recordingSegments', async () => {
   const actual = await vi.importActual<typeof import('@/lib/recordingSegments')>('@/lib/recordingSegments');
-  return { ...actual, useCameraSegments: () => ({ segments: [], loaded: false }) };
+  return { ...actual, useCameraSegments: () => timeline };
 });
 vi.mock('@/components/cameras/RecordingTimeline', () => ({ RecordingTimeline: () => null }));
 const token = vi.hoisted(() => vi.fn());
@@ -22,14 +23,15 @@ vi.mock('@/lib/api', async () => {
 import { PlaybackCell } from '../MultiPlaybackPage';
 
 const camera = { id: '12345678-1234-4123-8123-123456789abc', name: 'Loading dock', status: 'online' as const };
-const cell = () => (
-  <PlaybackCell camera={camera} playbackTime={new Date('2026-12-07T09:00:00Z')} mode="frames" playFromIso="2026-12-07T09:00:00Z"
+const cell = (status: 'online' | 'offline' = 'online') => (
+  <PlaybackCell camera={{ ...camera, status }} playbackTime={new Date('2026-12-07T09:00:00Z')} mode="frames" playFromIso="2026-12-07T09:00:00Z"
     fellBack={false} isPlaying={false} onSeek={vi.fn()} onRemove={vi.fn()} onUnavailable={vi.fn()} />
 );
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
+  Object.assign(timeline, { segments: [], loaded: false });
   token.mockReset().mockResolvedValue('tok-1');
   fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
@@ -61,5 +63,22 @@ describe('recorded frame tile', () => {
     expect(String(fetchMock.mock.calls[1][0])).toContain('token=tok-2');
     expect(await screen.findByText('Replay unavailable')).toBeInTheDocument();
     expect(screen.queryByText(/NVR timed out/)).not.toBeInTheDocument();
+  });
+
+  it('plays what the recorder holds of a camera that is offline now', async () => {
+    // Walk of 2026-12-26: the tile said "Camera offline" over a timeline full of recordings, just when they matter most.
+    const at = Date.parse('2026-12-07T09:00:00Z');
+    Object.assign(timeline, { loaded: true, segments: [{ startMs: at - 60_000, endMs: at + 60_000, type: 'continuous' }] });
+    fetchMock.mockResolvedValue(new Response(new Blob(['jpeg'], { type: 'image/jpeg' }), { status: 200 }));
+    renderWithProviders(cell('offline'));
+    expect(await screen.findByRole('img', { name: 'Loading dock' })).toHaveAttribute('src', 'blob:frame-1');
+    expect(screen.queryByText('Camera offline')).toBeNull();
+    expect(screen.getByText('Offline')).toBeInTheDocument();
+  });
+
+  it('asks nothing of an offline camera whose recordings could not be read', async () => {
+    renderWithProviders(cell('offline'));
+    expect(await screen.findByText('Camera offline')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

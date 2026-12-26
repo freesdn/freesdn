@@ -51,7 +51,7 @@ The core idea is simple: most real-world environments run gear from three or fou
 
 **Who it is for:** Homelabbers and small MSPs with mixed-vendor stacks who want one UI instead of eight. SMBs that have outgrown "log into each box" but cannot justify a five-figure commercial NMS. Infrastructure engineers who want to inspect how a vendor-agnostic abstraction layer is structured. If you are an enterprise buyer evaluating a commercial NMS, FreeSDN is probably not the right fit yet.
 
-> **Early software, honestly.** FreeSDN is built and maintained by its sole owner and developer, who runs it in production on a mixed-vendor stack (Omada, Hikvision, Proxmox, OPNsense, and more). It's young software, but not a toy -- the maintainer runs it on real hardware. This release includes automated tests and internal review, but no third-party security audit or certification is claimed, and it has limited field exposure beyond the maintainer's deployment. The vendor matrix below shows each adapter's maturity tier and scope -- and "Production" there means the contract is enforced and test-covered, not field-hardened across every vendor. Evaluate it carefully for your environment before you depend on it, and please file bugs.
+> **Early software, honestly.** FreeSDN is built and maintained by its sole owner and developer, who runs it in production on a mixed-vendor stack (Omada, Hikvision, Proxmox, OPNsense, and more). It's young software, but not a toy -- the maintainer runs it on real hardware. This release includes automated tests and internal review, but no third-party security audit or certification is claimed, and it has limited field exposure beyond the maintainer's deployment. The vendor matrix below says for each adapter what was tried on a real device, for reading and for changing apart; "Verified" means tried on the maintainer's own test devices, not field-hardened across every model and version. Evaluate it carefully for your environment before you depend on it, and please file bugs.
 
 ---
 
@@ -78,29 +78,31 @@ The architecture uses an organization -> site -> device hierarchy, application r
 
 ## Vendor support
 
-The **Production** label below describes an internal adapter maturity tier. It is not an enterprise certification, a support SLA or acceptance of every listed operation on every firmware version. Adapter tests cover selected read, staging, authorization and failure paths, often with recorded or synthetic vendor responses. The maintainer reports real production use, but each new release still needs acceptance against its actual image digests, supported firmware and intended workflows. Consult the operation-specific limitations and [release support boundary](docker/RELEASE-SUPPORT); no third-party security audit is claimed.
+What FreeSDN reads from a device and what it changes on it are graded apart. The grades come from the same record the application shows (`backend/app/adapters/maturity.py`), and a test keeps this table equal to it. They describe tests on real devices, not a certification or a support SLA, and not every firmware version. Try the operations you need on your own equipment first, and see the [release support boundary](docker/RELEASE-SUPPORT).
 
-| Vendor | Tier | Manages |
-|---|---|---|
-| Omada (TP-Link) | **Production** | Controller-managed switches, APs, gateways -- ports, VLAN matrix, LAGs, PoE, RF health, hotspot, 802.1X, voucher portal, firmware lifecycle, config backup/restore with diff viewer, polling-based controller event/alert monitoring |
-| OPNsense | **Production** | Firewall, NAT, DHCP, DNS, VPN (OpenVPN + IPsec + WireGuard), routing (static + OSPF + BGP), IDS/IPS, traffic shaper, system, diagnostics, interfaces -- 13 feature domains, full read/stage/apply; drift detection; VLAN distribution; config.xml backup |
-| pfSense | **Beta** | Firewall, NAT, DHCP, DNS, VPN, routing, services, system, diagnostics, interfaces -- 10 feature domains; reads + staging are wired (shares OPNsense client plumbing), but several apply paths (e.g. routing, VPN) are not yet implemented. Not validated against real pfSense hardware -- tier is Beta on test strength, not field use. |
-| MikroTik / RouterOS | **Production** | Router, switch, wireless, hotspot, VPN -- 13 feature domains including CAPsMAN, BGP/OSPF, PPP/PPPoE, SNMP, topology/neighbor discovery, firmware lifecycle, config backup |
-| Proxmox VE | **Production** | VMs, containers, snapshots, storage, backups, cluster, HA groups, nodes, replication, Ceph, and firewall workflows. SDN zones/vnets/subnets are visible/stageable; **SDN apply is blocked**. Advanced and remaining write families require workflow-specific acceptance. |
-| Hikvision | **Production** | IP cameras and NVRs via ISAPI -- live streaming, PTZ, recording playback, NVR channel import, motion/line-crossing/intrusion events, LPR tagging, forensic clip export |
-| FreePBX / Asterisk | **Beta** | Extensions, trunks, ring groups, queues, IVR, voicemail, DIDs, CDR, active calls -- via AMI + ARI + FreePBX REST; toll-fraud guard; encrypted credentials |
-| Grandstream | **Beta** | SIP desk phone provisioning via CGI -- discovery, templated XML config, bulk reboot, per-phone factory reset, firmware compliance tracking (FreeSDN does not push firmware yet), per-phone status |
-| UniFi (Ubiquiti) | **Production** | Sites, devices, clients, networks, WLANs, firewall (legacy + zone-based), RADIUS, hotspot vouchers -- full reference contract. Reads and device discovery are live-validated on a real UCG Fiber (UniFi OS 5.1.19 / Network 10.4.57), across both the classic (v1) and modern (v2) API lanes. Writes are staged + dual-gated; VLAN/network create+delete is proven live with a persisted cassette, the broader write surface is exercised live but not yet persisted per domain. |
-| OpenWrt | **Preview** | ubus/UCI client -- basic system info, interfaces, wireless status. Gold-standard contract not completed; do not deploy against production fleets. |
-| TrueNAS (iXsystems) | **Preview** | Pool health, alerts, disk temperatures, RAIDZ redundancy via WS JSON-RPC (read paths). Staged blob writes (e.g. camera snapshots) land via the Fabric `storage.store_blob` operation through the staged-change pipeline. Live-verified against a real SCALE system. |
-| ONVIF generic | **Preview** | Protocol shim used as fallback by the camera module for non-Hikvision cameras. |
-| Door controllers | **Not implemented** | `access_control` module data model ships, but `_get_door_adapter()` returns `None` for all vendors -- lock/unlock endpoints return HTTP 501. |
+| Vendor | Reads | Changes | Manages |
+|---|---|---|---|
+| Omada (TP-Link) | **Verified** | **Partly proven** | Controller-managed switches, access points and gateways: VLANs, port profiles, WiFi networks, hotspot vouchers, 802.1X, RADIUS profiles, WireGuard, port forwarding, configuration backup with a diff viewer, events and alerts. Switch ports, PoE, WAN and switch ACLs have no real-device proof yet; a LAG or a port mirror is made on the controller. |
+| OPNsense | **Verified** | **Partly proven** | Firewall, NAT, DHCP (Dnsmasq and Kea), DNS, VPN, routing, IDS/IPS, traffic shaper, system, diagnostics, interfaces, VLAN distribution, config.xml backup. The firmware update has no recording. |
+| pfSense | **Verified** | **Proven** | Firewall, NAT, DHCP, DNS, WireGuard and OpenVPN, routing, services, VLAN distribution, through the pfSense REST API package v2 (pfSense CE). |
+| MikroTik / RouterOS | **Verified** | **Partly proven** | Router, firewall, VLANs and bridges, queues, hotspot, VPN, BGP/OSPF, PPP/PPPoE, SNMP, CAPsMAN (the older wireless package), configuration backup. |
+| Proxmox VE | **Verified** | **Partly proven** | VMs, containers, snapshots, backups, migration, high availability, firewall, cloud-init, certificates. Ceph, replication and SDN are shown, not changed. |
+| Hikvision | **Verified** | **Partly proven** | IP cameras and recorders through ISAPI: live picture, recordings, PTZ, image and detection settings, events, clip export. PTZ other than zoom, recording schedules and two-way audio have no real-device proof yet. |
+| FreePBX / Asterisk | **Verified** | **Proven** | Extensions, ring groups, inbound routes, queue members, calls, voicemail, call records. FreePBX offers no way to change trunks, queues or IVR menus from outside; FreeSDN shows them. |
+| Grandstream | **Verified** | **Partly proven** | SIP desk phones: discovery, provisioning, line keys, reboot, status. FreeSDN does not push firmware yet. |
+| UniFi (Ubiquiti) | **Verified** | **Partly proven** | Sites, devices, clients, networks, WiFi networks, firewall (legacy and zone-based), RADIUS, hotspot vouchers. What needs an adopted device (ports, PoE, radios, restart, adopt), client actions and changes to legacy firewall rules, firewall groups and traffic routes have no real-device proof yet. |
+| TrueNAS (iXsystems) | **Verified** | **Proven** | Pools, datasets, snapshots, disks, temperatures, alerts, services, and a backup destination. FreeSDN deletes no pool or dataset and rolls back no snapshot. |
+| OpenWrt | **Experimental** | **Partly proven** | Interfaces, firewall, port forwards, NAT, DHCP, DNS, static routes, WireGuard, VLAN distribution. Smart queues and backups have no real-device proof yet. |
+| ONVIF generic | **Experimental** | **Partly proven** | Cameras of other makers: device, time, stream, image and motion settings, events. Tried on Hikvision cameras only. |
+| Door controllers | **Not implemented** | **Not implemented** | The `access_control` data model ships; no door can be opened (the lock and unlock endpoints answer HTTP 501). |
 
-Tier meanings:
-- **Production** -- Gold-standard contract enforced, verified by the automated test suite.
-- **Beta** -- Functional and covered by the automated test suite, but missing one or more reference items, or lacks the same field exposure. Use it; file bugs.
-- **Preview** -- Partial or unaudited. Treat as a developer preview. Expect missing endpoints.
-- **Not implemented** -- Module architecture ships; the adapter does not.
+Reads:
+- **Verified** -- compared with real devices.
+- **Experimental** -- works in our lab, with gaps in what was compared or in the devices tried.
+
+Changes:
+- **Proven** -- every change FreeSDN offers was made on a real device, read back and recorded.
+- **Partly proven** -- the main ones were; the rest are covered by the automated tests only.
 
 The full per-adapter detail (what exactly works, what does not, route prefixes, how to test) is in the [adapters reference](https://docs.freesdn.org/adapters/overview/) on docs.freesdn.org.
 
@@ -221,7 +223,7 @@ There are two ways to help move FreeSDN forward:
 
 ### Donate hardware
 
-The depth of each adapter tracks the hardware the maintainer can test against. The Omada adapter is deep because the maintainer runs Omada in production. The pfSense adapter is Beta because the maintainer has not had a pfSense box on the bench.
+The depth of each adapter tracks the hardware the maintainer can test against. The Omada adapter is deep because the maintainer runs Omada in production. Switch ports and PoE on Omada and UniFi are not proven yet because the lab has no switch of either.
 
 **The fastest path to getting your vendor supported or promoted is donating hardware.**
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 FreeSDN
 """The switch pages show what was read of this switch, and say so when nothing was (E855,
-E856, E860, E863, E864).
+E856, E860, E863, E864, E1521, E1522).
 
 The routes run against real rows in PostgreSQL; the controller is a fake adapter that
 answers as Omada's does, or the real UniFi adapter, never connected.
@@ -15,8 +15,10 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterConnectionError
-from app.adapters.omada.exceptions import OmadaApiError
+from app.adapters.omada.exceptions import OmadaApiError, OmadaUnsupportedEndpointError
+from app.api.v1.endpoints import access_points as aps
 from app.api.v1.endpoints import devices
 from app.api.v1.endpoints import switches as sw
 from app.models.devices import DeviceClient
@@ -59,13 +61,28 @@ class _Reads(_Switch):
     async def get_switch_igmp_config(self, _mac: str) -> Any:
         return self._read("setting")
 
-    async def get_switch_mirror_config(self, _mac: str) -> Any:
-        return self._read("setting")
-
     async def get_static_routes(self) -> Any:
         return self._read("setting")
 
     async def get_switch_mac_table(self, _mac: str) -> Any:
+        return self._read("setting")
+
+    async def get_switch_acl_rules(self, _mac: str) -> Any:
+        return self._read("setting")
+
+    async def get_ap_clients(self, _mac: str) -> Any:
+        return self._read("setting")
+
+    async def get_ap_rf_scan(self, _mac: str) -> Any:
+        return self._read("setting")
+
+    async def create_port_profile(self, _config: Any) -> Any:
+        return self._read("setting")
+
+    async def update_port_profile(self, _id: str, _config: Any) -> Any:
+        return self._read("setting")
+
+    async def delete_port_profile(self, _id: str) -> Any:
         return self._read("setting")
 
 
@@ -254,7 +271,6 @@ async def test_stored_clients_do_not_wait_for_a_controller_without_this_read(
     [
         sw.get_stp_config,
         sw.get_igmp_config,
-        sw.get_mirror_config,
         sw.get_static_routes,
         sw.get_mac_table,
     ],
@@ -279,6 +295,139 @@ async def test_a_setting_that_was_not_read_says_why(
         await _ask(db_session, world, route)
 
     assert refused.value.status_code == status
+
+
+# ── E1522: what this vendor or firmware does not have is a 501 ───────────────
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        sw.get_acl_rules,
+        sw.get_mac_table,
+        sw.get_switch_clients,
+        aps.get_ap_clients,
+        aps.get_ap_rf_scan,
+    ],
+    ids=lambda f: f.__name__,
+)
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (NotImplementedError("no such read"), 501),
+        (OmadaUnsupportedEndpointError("Unsupported request path."), 501),
+        (OmadaApiError("General error."), 502),
+    ],
+    ids=["not served", "not on this firmware", "failed"],
+)
+async def test_a_read_this_firmware_lacks_is_no_failed_controller(
+    db_session: Any,
+    world: Any,  # noqa: F811
+    route: Any,
+    failure: Exception,
+    status: int,
+) -> None:
+    """E1522: they were "Controller error", as if it had not answered."""
+    if route in (aps.get_ap_clients, aps.get_ap_rf_scan):
+        world.device.device_type = "access_point"
+        await db_session.commit()
+    world.adapter = _Reads(setting=failure, clients=failure)
+
+    with pytest.raises(HTTPException) as refused:
+        await _ask(db_session, world, route)
+
+    assert refused.value.status_code == status
+
+
+@pytest.mark.parametrize(
+    ("route", "more"),
+    [
+        (sw.update_dhcp_snooping_config, {"config": {"enabled": True}}),
+        (sw.update_stp_config, {"config": {"enabled": True}}),
+        (sw.update_igmp_config, {"config": {"enabled": True}}),
+        (sw.update_qos_config, {"config": {"enabled": True}}),
+        (sw.create_acl_rule, {"config": {"name": "r"}}),
+        (sw.update_acl_rule, {"config": {"name": "r"}, "rule_id": "r1"}),
+        (sw.delete_acl_rule, {"rule_id": "r1"}),
+        (sw.create_switch_poe_schedule, {"config": {"name": "s"}}),
+        (sw.update_switch_poe_schedule, {"config": {"name": "s"}, "schedule_id": "s1"}),
+        (sw.delete_switch_poe_schedule, {"schedule_id": "s1"}),
+    ],
+    ids=lambda v: getattr(v, "__name__", ""),
+)
+async def test_a_write_the_vendor_lacks_is_refused(
+    db_session: Any,
+    unifi: Any,  # noqa: F811
+    route: Any,
+    more: dict[str, Any],
+) -> None:
+    """E1522: answered 200 with "success": false, which a caller that goes by the status
+    takes for done."""
+    with pytest.raises(HTTPException) as refused:
+        await _ask(db_session, unifi, route, **more)
+
+    assert refused.value.status_code == 501
+
+
+@pytest.mark.parametrize(
+    ("route", "more"),
+    [
+        (sw.create_port_profile, {"config": {"name": "p"}}),
+        (sw.update_port_profile, {"config": {"name": "p"}, "profile_id": "p1"}),
+        (sw.delete_port_profile, {"profile_id": "p1"}),
+    ],
+    ids=["create", "update", "delete"],
+)
+@pytest.mark.parametrize(("code", "status"), [("NOT_SUPPORTED", 501), ("API_ERROR", 502)])
+async def test_a_port_profile_the_vendor_cannot_write_is_no_failed_controller(
+    db_session: Any,
+    world: Any,  # noqa: F811
+    route: Any,
+    more: dict[str, Any],
+    code: str,
+    status: int,
+) -> None:
+    """E1522: a 502 for both."""
+    world.adapter = _Reads(setting=AdapterResult.fail("No.", error_code=code, message="No."))
+
+    with pytest.raises(HTTPException) as refused:
+        await _ask(db_session, world, route, **more)
+
+    assert refused.value.status_code == status
+
+
+# ── E1521: a reading nobody has is not 0 ─────────────────────────────────────
+
+
+async def _readings(db_session: Any, w: Any) -> list[tuple[Any, ...]]:
+    names = ("uptime", "cpu_usage", "memory_usage", "poe_budget", "poe_used")
+    args: dict[str, Any] = {"session": db_session, "_user": w.user}
+    await db_session.commit()
+    listed = await sw.list_switches(None, None, None, page=1, per_page=50, **args)
+    one = await sw.get_switch(str(w.device.id), **args)
+    return [tuple(getattr(row, name) for name in names) for row in (*listed.items, one)]
+
+
+async def test_a_reading_the_switch_did_not_give_is_none(
+    db_session: Any,
+    world: Any,  # noqa: F811
+) -> None:
+    """E1521: a switch whose load nobody read was shown with 0 % CPU, and one that says
+    nothing of its PoE as one that gives 0 W of 0."""
+    world.device.device_metadata = {}
+    assert await _readings(db_session, world) == [(None,) * 5] * 2
+
+    world.device.uptime_seconds = 0
+    world.device.cpu_usage_percent = world.device.memory_usage_percent = 0.0
+    world.device.device_metadata = {"poe_budget_watts": 240}
+    first, second, _ = world.ports
+    first.poe_power_watts = 4.5
+    assert await _readings(db_session, world) == [(0, 0.0, 0.0, 240, 4.5)] * 2
+
+    # The sync leaves the column empty for a port that gives nothing.
+    first.poe_power_watts = None
+    first.port_metadata = {**first.port_metadata, "poe_power": 0.0}
+    assert (await _readings(db_session, world))[1][4] == 0.0
 
 
 # ── E864: how many ports a VLAN has ──────────────────────────────────────────

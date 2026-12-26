@@ -75,8 +75,8 @@ class FreePBXIVRService(FreePBXServiceBase):
     async def list_ivrs(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         """List IVR menus configured on the PBX."""
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        result = await client.list_ivrs()
+        async with self._pbx_client(ctrl) as client:
+            result = await client.list_ivrs()
         if isinstance(result, AdapterResult):
             if not result.success:
                 raise HTTPException(502, detail=reply_text(result.error) or "list_ivrs failed")
@@ -155,32 +155,32 @@ class FreePBXIVRService(FreePBXServiceBase):
                 raise HTTPException(400, detail=f"no applier for feature={feature!r}")
 
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
-            client = await self._get_client(ctrl)
-            method = getattr(client, method_name, None)
-            if method is None:
-                raise HTTPException(
-                    501,
-                    detail=(
-                        f"FreePBX adapter does not yet implement "
-                        f"{method_name!r}; staged intent preserved, "
-                        "retry after the adapter is updated"
-                    ),
-                )
+            async with self._pbx_client(ctrl) as client:
+                method = getattr(client, method_name, None)
+                if method is None:
+                    raise HTTPException(
+                        501,
+                        detail=(
+                            f"FreePBX adapter does not yet implement "
+                            f"{method_name!r}; staged intent preserved, "
+                            "retry after the adapter is updated"
+                        ),
+                    )
 
-            payload = c.payload or {}
-            target_id = c.target_id
+                payload = c.payload or {}
+                target_id = c.target_id
 
-            # force=True: runs only inside apply_change, post env-lock gate.
-            if feature == "pbx.ivr.create":
-                result = await method(payload, force=True)
-            elif feature == "pbx.ivr.update":
-                if not target_id:
-                    raise HTTPException(400, detail="ivr update requires target_id")
-                result = await method(target_id, payload, force=True)
-            else:  # delete
-                if not target_id:
-                    raise HTTPException(400, detail="ivr delete requires target_id")
-                result = await method(target_id, force=True)
+                # force=True: runs only inside apply_change, post env-lock gate.
+                if feature == "pbx.ivr.create":
+                    result = await method(payload, force=True)
+                elif feature == "pbx.ivr.update":
+                    if not target_id:
+                        raise HTTPException(400, detail="ivr update requires target_id")
+                    result = await method(target_id, payload, force=True)
+                else:  # delete
+                    if not target_id:
+                        raise HTTPException(400, detail="ivr delete requires target_id")
+                    result = await method(target_id, force=True)
 
             if isinstance(result, AdapterResult):
                 if not result.success:

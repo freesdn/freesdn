@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Lock, Shield, FolderOpen, Key, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,7 @@ import { ssoApi, type SSOProviderPublic } from '@/lib/ssoApi';
 import { useAuthStore } from '@/stores/authStore';
 import { isDemoMode } from '@/demo/mode';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { returnPathAfterLogin } from '@/lib/returnPath';
 
 const protocolIcons: Record<string, LucideIcon> = {
   oidc: Lock,
@@ -28,6 +29,7 @@ interface Props {
 export default function SSOLoginButtons({ onError }: Props) {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
+  const location = useLocation();
   const { loginWithSSO, setMfaPending } = useAuthStore();
   const [providers, setProviders] = useState<SSOProviderPublic[]>([]);
   const [loading, setLoading] = useState<string | null>(null);
@@ -83,15 +85,18 @@ export default function SSOLoginButtons({ onError }: Props) {
 
   const handleOIDC = async (provider: SSOProviderPublic) => {
     setLoading(provider.id);
+    onError?.('');
     try {
       const { data } = await ssoApi.oidcAuthorize(provider.slug, redirectUri);
       // Store state for callback validation
       sessionStorage.setItem('sso_state', data.state);
       sessionStorage.setItem('sso_protocol', 'oidc');
+      // The identity provider sends the browser back without it; the callback page reads it.
+      sessionStorage.setItem('sso_next', returnPathAfterLogin(location.state, location.search));
       // SECURITY: refuse anything that isn't http(s), javascript:/data:
       // URIs must never navigate the top window.
       if (!hasSafeScheme(data.authorize_url)) {
-        onError?.('Invalid SSO redirect URL');
+        onError?.(t('ssoError'));
         setLoading(null);
         return;
       }
@@ -110,7 +115,7 @@ export default function SSOLoginButtons({ onError }: Props) {
       sessionStorage.setItem('sso_state', data.state);
       sessionStorage.setItem('sso_protocol', 'saml');
       if (!hasSafeScheme(data.authorize_url)) {
-        onError?.('Invalid SSO redirect URL');
+        onError?.(t('ssoError'));
         setLoading(null);
         return;
       }
@@ -125,6 +130,7 @@ export default function SSOLoginButtons({ onError }: Props) {
   const handleLDAP = async () => {
     if (!ldapProvider) return;
     setLoading(ldapProvider.id);
+    onError?.('');
     try {
       const { data } = await ssoApi.ldapAuthenticate(
         ldapProvider.slug,
@@ -139,7 +145,7 @@ export default function SSOLoginButtons({ onError }: Props) {
       }
       // Use the auth store to properly set tokens and user state
       await loginWithSSO(data.access_token, data.refresh_token);
-      navigate('/dashboard');
+      navigate(returnPathAfterLogin(location.state, location.search), { replace: true });
     } catch (e: unknown) {
       const axiosErr = e as import('axios').AxiosError<{ detail?: string }>;
       onError?.(getApiErrorMessage(axiosErr, t('ldapError')));
@@ -184,17 +190,17 @@ export default function SSOLoginButtons({ onError }: Props) {
             key={provider.id}
             onClick={() => handleClick(provider)}
             disabled={loading !== null}
-            className="w-full gap-2"
+            className="h-auto min-h-9 w-full gap-2 whitespace-normal"
           >
             {provider.icon_url ? (
-              <img src={provider.icon_url} alt="" className="h-5 w-5" />
+              <img src={provider.icon_url} alt="" className="h-5 w-5 shrink-0" />
             ) : (
               (() => {
                 const Icon = protocolIcons[provider.protocol] || Key;
-                return <Icon className="h-5 w-5" aria-hidden="true" />;
+                return <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />;
               })()
             )}
-            <span>
+            <span className="min-w-0 wrap-break-word">
               {loading === provider.id
                 ? t('redirecting', 'Redirecting…')
                 : t('signInWith', 'Sign in with {{name}}', { name: provider.name })}
@@ -212,10 +218,10 @@ export default function SSOLoginButtons({ onError }: Props) {
               variant="outline"
               key={provider.id}
               onClick={() => handleClick(provider)}
-              className="w-full gap-2"
+              className="h-auto min-h-9 w-full gap-2 whitespace-normal"
             >
-              <FolderOpen className="h-5 w-5" aria-hidden="true" />
-              <span>{t('signInWith', 'Sign in with {{name}}', { name: provider.name })}</span>
+              <FolderOpen className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 wrap-break-word">{t('signInWith', 'Sign in with {{name}}', { name: provider.name })}</span>
             </Button>
           ))}
         </div>

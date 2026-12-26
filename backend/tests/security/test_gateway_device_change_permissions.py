@@ -235,7 +235,7 @@ async def test_reapply_needs_the_permission_to_distribute(
     assert world.sent == []
 
     assert await _resolve(world, "ignore") == 200
-    assert await _resolve(world, "accept") == 200
+    assert await _resolve(world, "accept") == 409  # resolved once (E1340)
 
 
 async def test_reapply_by_who_may_distribute(world: Any) -> None:

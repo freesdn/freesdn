@@ -95,7 +95,8 @@
       "exportCsv": "Exportar CSV",
       "actionsFor": "Acciones para {{name}}",
       "viewDetails": "Ver detalles",
-      "reboot": "Reiniciar"
+      "reboot": "Reiniciar",
+      "restartNeedsAdmin": "Hace falta un administrador"
     },
     "badges": {
       "unmanaged": "No gestionado"
@@ -181,7 +182,7 @@
     "toasts": {
       "noRebootEligible": {
         "title": "No hay dispositivos aptos para reiniciar",
-        "description": "El reinicio solo se aplica a dispositivos en línea."
+        "description": "El reinicio solo se aplica a dispositivos en línea o degradados."
       },
       "rebootInitiated": {
         "title": "Reinicio iniciado",
@@ -189,9 +190,9 @@
         "description_other": "Reiniciando {{count}} dispositivos."
       },
       "exportQueued": {
-        "title": "Exportación en cola",
-        "description_one": "Exportando {{count}} registro de dispositivos.",
-        "description_other": "Exportando {{count}} registros de dispositivos."
+        "title": "Lista exportada",
+        "description_one": "El archivo contiene {{count}} dispositivo.",
+        "description_other": "El archivo contiene {{count}} dispositivos."
       },
       "bulkDelete": {
         "title": "Eliminación masiva",
@@ -204,8 +205,8 @@
       "delete": "Eliminar"
     },
     "bulkReboot": {
-      "confirm": "¿Reiniciar {{n}} dispositivos en línea? Cada uno desconecta sus clientes y enlaces hasta que vuelva a estar activo.",
-      "confirm_one": "¿Reiniciar {{n}} dispositivo en línea? Desconecta sus clientes y enlaces hasta que vuelva a estar activo."
+      "confirm": "¿Reiniciar {{n}} dispositivos? Cada uno desconecta sus clientes y enlaces hasta que vuelva a estar activo.",
+      "confirm_one": "¿Reiniciar {{n}} dispositivo? Desconecta sus clientes y enlaces hasta que vuelva a estar activo."
     },
     "bulkDelete": {
       "confirmTitle": "¿Quitar {{n}} dispositivos?",
@@ -419,6 +420,7 @@
       "noCredentials": "No se encontraron credenciales. Crea una primero en la página de Credenciales.",
       "cancel": "Cancelar",
       "save": "Guardar"
-    }
+    },
+    "restartNeedsAdmin": "Reiniciar un firewall deja su sitio sin red, por eso hace falta un administrador."
   }
 }

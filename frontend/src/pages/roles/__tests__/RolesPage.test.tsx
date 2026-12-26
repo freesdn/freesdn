@@ -12,7 +12,9 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
+import { useAuthStore } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
 import RolesPage from '../RolesPage';
 
 const download = vi.hoisted(() => vi.fn());
@@ -36,6 +38,7 @@ beforeEach(() => {
   writes = [];
   rolesReply = null;
   download.mockClear();
+  useAuthStore.setState({ user: { ...makeUser({ role: 'super_admin' }), is_superuser: true } as never });
   api.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
     const method = config.method ?? 'get';
     const path = (config.url ?? '').replace(/\/$/, '');
@@ -175,5 +178,49 @@ describe('permissions', () => {
     expect(screen.queryByText('device:read')).toBeNull();
     arrive();
     expect(await screen.findByText('device:read')).toBeInTheDocument();
+  });
+});
+
+// The server refuses a role that holds more than its author (`_require_grantable` in roles.py). An organization admin has no
+// user:delete, role:create, role:update or role:delete in its list, although the role itself lets it do those things.
+describe('an organization admin', () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      user: makeUser({
+        permissions: ['site:*', 'controller:*', 'device:*', 'user:read', 'user:create', 'user:update', 'role:read', 'audit:read', 'settings:read', 'alert:*'],
+      }) as never,
+    });
+  });
+
+  it('cannot tick a right it does not hold, and is told why', async () => {
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole('button', { name: 'Create role' }));
+    const form = within(await screen.findByRole('dialog', { name: 'Create role' }));
+    const box = form.getByRole('checkbox', { name: /^Delete users/ });
+    await user.click(box);
+    expect(box).toHaveAttribute('aria-checked', 'false');
+    expect(box).toHaveAttribute('aria-disabled', 'true');
+    expect(form.getByText('You can give only permissions that you hold yourself.')).toBeInTheDocument();
+    // The box of the group takes the ones that can be given.
+    await user.click(form.getAllByRole('checkbox', { name: /\d+\/\d+$/ })[0]);
+    await user.type(form.getByLabelText('Name *'), 'Help desk');
+    await user.click(form.getByRole('button', { name: 'Create role' }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].body?.permissions).toEqual(['user:read', 'user:create', 'user:update', 'role:read']);
+  });
+
+  it('can rename a role that holds more than it does: untouched permissions are not sent', async () => {
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole('button', { name: 'Actions for Night shift' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    const form = within(await screen.findByRole('dialog', { name: 'Edit role' }));
+    await user.clear(form.getByLabelText('Name *'));
+    await user.type(form.getByLabelText('Name *'), 'Late shift');
+    await user.click(form.getByRole('button', { name: 'Update role' }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].body?.name).toBe('Late shift');
+    expect(writes[0].body).not.toHaveProperty('permissions');
   });
 });

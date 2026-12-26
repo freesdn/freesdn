@@ -1003,7 +1003,10 @@ class TailscaleSetupService:
         Possible states:
           - not_installed: tailscale binary missing
           - daemon_stopped: tailscaled not running
+          - starting: daemon running and still connecting
           - needs_login: daemon running, not authenticated
+          - needs_approval: logged in, and an admin of the tailnet has yet to approve
+            this node; another login does not help (E1525)
           - disconnected: daemon running and logged in, node down
             (``tailscale down``); a bare ``tailscale up`` reconnects it
           - connected: fully operational
@@ -1072,8 +1075,9 @@ class TailscaleSetupService:
             }
 
         backend_state = data.get("BackendState", "Unknown")
-        self_node = data.get("Self", {})
-        tailnet = data.get("CurrentTailnet", {})
+        # Both are null until the node is on a tailnet.
+        self_node = data.get("Self") or {}
+        tailnet = data.get("CurrentTailnet") or {}
 
         if backend_state == "Running":
             return {
@@ -1096,7 +1100,41 @@ class TailscaleSetupService:
                 "message": "Tailscale is connected and operational.",
             }
 
-        if backend_state in ("NeedsLogin", "NeedsMachineAuth"):
+        if backend_state == "NeedsMachineAuth":
+            return {
+                "state": "needs_approval",
+                "installed": True,
+                "daemon_running": True,
+                "authenticated": True,
+                "connected": False,
+                "version": version,
+                "hostname": self_node.get("HostName") or None,
+                "tailscale_ip": None,
+                "tailnet": tailnet.get("Name") or None,
+                "login_url": None,
+                "message": (
+                    "This node is logged in and waits for approval. An admin of the tailnet "
+                    "must approve it on the Machines page of the Tailscale admin console."
+                ),
+            }
+
+        if backend_state in ("Starting", "NoState"):
+            return {
+                "state": "starting",
+                "installed": True,
+                "daemon_running": True,
+                # "NoState" is a daemon that has not read its own state yet.
+                "authenticated": backend_state == "Starting",
+                "connected": False,
+                "version": version,
+                "hostname": self_node.get("HostName") or None,
+                "tailscale_ip": None,
+                "tailnet": tailnet.get("Name") or None,
+                "login_url": None,
+                "message": "Tailscale is starting and not connected yet.",
+            }
+
+        if backend_state == "NeedsLogin":
             return {
                 "state": "needs_login",
                 "installed": True,
@@ -1134,7 +1172,6 @@ class TailscaleSetupService:
                 ),
             }
 
-        # Starting, etc.
         return {
             "state": "error",
             "installed": True,

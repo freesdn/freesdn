@@ -162,6 +162,8 @@ export default function AdoptDeviceDialog({
   // Per-instance ref bridging children render-prop (where form state lives)
   // with footerExtra (rendered in FormDialog's outer scope).
   const canProceedRef = useRef<() => boolean>(() => false);
+  // The new credential is saved before the device is adopted. A second try after a refusal uses it again.
+  const savedCredentialRef = useRef<{ of: string; id: string } | null>(null);
 
   // Fetch existing credentials
   const credentialsQuery = useQuery({
@@ -179,6 +181,7 @@ export default function AdoptDeviceDialog({
     mutationFn: (data: Parameters<typeof discoveryApi.adoptDevice>[0]) =>
       discoveryApi.adoptDevice(data),
     onSuccess: () => {
+      savedCredentialRef.current = null;
       queryClient.invalidateQueries({ queryKey: ['discovery'] });
       forgetDeviceLists(queryClient);
       onOpenChange(false);
@@ -213,7 +216,10 @@ export default function AdoptDeviceDialog({
     <FormDialog<AdoptFormValues>
       open={open}
       onOpenChange={(next) => {
-        if (!next) setStep(0);
+        if (!next) {
+          setStep(0);
+          savedCredentialRef.current = null;
+        }
         onOpenChange(next);
       }}
       title={t('AdoptDeviceDialog.title', { ip: device.ip })}
@@ -233,15 +239,20 @@ export default function AdoptDeviceDialog({
 
         // If creating new credential, create it first.
         if (values.credentialMode === 'new') {
-          const res = await credentialsApi.create({
+          const credential = {
             name: values.newCredName || t('AdoptDeviceDialog.defaultCredentialName', { ip: device.ip }),
             credential_type: 'username_password',
             scope: 'device',
             username: values.newCredUsername,
             password: values.newCredPassword,
             site_id: siteId,
-          });
-          credentialId = res.data.id;
+          };
+          const of = JSON.stringify(credential);
+          if (savedCredentialRef.current?.of !== of) {
+            savedCredentialRef.current = { of, id: (await credentialsApi.create(credential)).data.id };
+            queryClient.invalidateQueries({ queryKey: ['credentials'] });
+          }
+          credentialId = savedCredentialRef.current.id;
         }
 
         await adoptMutation.mutateAsync({
@@ -327,7 +338,7 @@ export default function AdoptDeviceDialog({
             )}
 
             {/* Step indicator */}
-            <div className="flex items-center gap-3 mb-1">
+            <div className="flex items-center gap-3">
               {WIZARD_STEPS.map((s, i) => {
                 const Icon = s.icon;
                 return (

@@ -122,6 +122,9 @@ export function GatewayBackupsTab({
           <p role="status" className="text-sm text-muted-foreground">
             {t('GatewayBackupsTab.backups.creationUnsupported')}
           </p>
+          {onDownloadConfig && mayWrite && !mayDownload && (
+            <p className="text-sm text-muted-foreground">{t('GatewayDetailPage.roleNotes.export')}</p>
+          )}
         </CardHeader>
         {backupsLoading ? (
           <CardContent><p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">

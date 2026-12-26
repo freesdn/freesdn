@@ -91,7 +91,7 @@ import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
-import { ROLE_LEVELS, assignableRolesFor } from './roleLevels';
+import { ROLE_LEVELS, assignableRolesFor, mayChangeAccount, mayChangeRole } from './roleLevels';
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
 
@@ -105,10 +105,16 @@ const ROLE_LABEL_KEYS: Record<string, string> = {
   api_key: 'roles.api_key',
 };
 
+/**
+ * Who registered, or came back through single sign-on after a delete, waits switched off for an administrator.
+ * `is_verified` says nothing here: an account made on this page never has it, and signs in all the same.
+ */
+const neverUsed = (user: UserAccount) => !user.is_active && !user.last_login;
+
 function userStatusVariant(user: UserAccount, t: TFn): { variant: StatusVariant; label: string } {
-  if (!user.is_active) return { variant: 'disabled', label: t('UsersPage.status.inactive') };
-  if (!user.is_verified) return { variant: 'pending', label: t('UsersPage.status.pending') };
-  return { variant: 'success', label: t('UsersPage.status.active') };
+  if (user.is_active) return { variant: 'success', label: t('UsersPage.status.active') };
+  if (neverUsed(user)) return { variant: 'pending', label: t('UsersPage.status.pending') };
+  return { variant: 'disabled', label: t('UsersPage.status.inactive') };
 }
 
 function formatRelativeTime(timestamp: string | null, t: TFn): string {
@@ -659,6 +665,7 @@ function EditUserDialog({
   onOpenChange,
   onSave,
   assignableRoles,
+  roleLocked,
   isSelf,
   organizations,
   organizationsRead,
@@ -668,6 +675,8 @@ function EditUserDialog({
   onOpenChange: (v: boolean) => void;
   onSave: (id: string, values: UserUpdatePayload) => Promise<unknown>;
   assignableRoles: readonly string[];
+  /** The server refuses to change this account's role, whatever the new one. */
+  roleLocked: boolean;
   isSelf: boolean;
   /** Given for an account without an organization, when the caller may give it one. */
   organizations?: { id: string; name: string }[];
@@ -757,7 +766,7 @@ function EditUserDialog({
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('UsersPage.addUser.fields.role')}</FormLabel>
-                <Select value={field.value} onValueChange={field.onChange}>
+                <Select value={field.value} onValueChange={field.onChange} disabled={roleLocked}>
                   <FormControl>
                     <SelectTrigger>
                       <SelectValue placeholder={t('UsersPage.addUser.fields.rolePlaceholder')} />
@@ -771,7 +780,9 @@ function EditUserDialog({
                     ))}
                   </SelectContent>
                 </Select>
-                {field.value === 'site_admin' && (
+                {roleLocked ? (
+                  <FormDescription>{t('UsersPage.roleNotBelow.roleLocked')}</FormDescription>
+                ) : field.value === 'site_admin' && (
                   <FormDescription>{t('UsersPage.addUser.siteAdminHint')}</FormDescription>
                 )}
                 <FormMessage />
@@ -932,7 +943,7 @@ export function UsersPage() {
     if (roleFilter !== 'all' && u.role !== roleFilter) return false;
     if (statusFilter === 'active' && !u.is_active) return false;
     if (statusFilter === 'inactive' && u.is_active) return false;
-    if (statusFilter === 'pending' && (u.is_verified || !u.is_active)) return false;
+    if (statusFilter === 'pending' && !neverUsed(u)) return false;
     return true;
   });
 
@@ -972,17 +983,21 @@ export function UsersPage() {
   };
 
   // Bulk disable: loop the per-row update mutation, then a single summary toast.
-  // Your own account is left out: the server refuses to disable or delete it.
-  const withoutOwn = (list: UserAccount[]) => {
+  // Your own account and those whose role is not below yours are left out: the server refuses to disable or delete them.
+  const changeable = (list: UserAccount[]) => {
     const others = list.filter((u) => u.id !== currentUser?.id);
     if (others.length < list.length) {
       toast({ title: t('UsersPage.ownAccount.skippedTitle'), description: t('UsersPage.ownAccount.reason') });
     }
-    return others;
+    const below = others.filter((u) => mayChangeAccount(currentUser?.role, u.role));
+    if (below.length < others.length) {
+      toast({ title: t('UsersPage.roleNotBelow.skippedTitle'), description: t('UsersPage.roleNotBelow.reason') });
+    }
+    return below;
   };
 
   const handleBulkDisable = async () => {
-    const targets = withoutOwn(selectedUsers.filter((u) => u.is_active));
+    const targets = changeable(selectedUsers.filter((u) => u.is_active));
     if (targets.length === 0) {
       setSelectedUsers([]);
       return;
@@ -1003,7 +1018,7 @@ export function UsersPage() {
 
   // Bulk delete: gated behind a confirm (matches the per-row delete convention).
   const handleBulkDelete = () => {
-    const targets = withoutOwn(selectedUsers);
+    const targets = changeable(selectedUsers);
     if (targets.length === 0) {
       setSelectedUsers([]);
       return;
@@ -1100,7 +1115,10 @@ export function UsersPage() {
       id: 'actions',
       header: '',
       sortable: false,
-      cell: (u) => (
+      cell: (u) => {
+        const isOwn = u.id === currentUser?.id;
+        const refused = !isOwn && !mayChangeAccount(currentUser?.role, u.role);
+        return (
         <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -1109,7 +1127,7 @@ export function UsersPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => setEditUser(u)}>
+              <DropdownMenuItem disabled={refused} onClick={() => setEditUser(u)}>
                 <Edit className="mr-2 h-4 w-4" />
                 {t('UsersPage.actions.edit')}
               </DropdownMenuItem>
@@ -1122,12 +1140,12 @@ export function UsersPage() {
                   /auth/password/reset-request, which an admin cannot invoke on a
                   user's behalf). Wiring it would fake an action that can't run. */}
               {!u.is_active ? (
-                <DropdownMenuItem disabled={toggleActiveMutation.isPending} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: true })}>
+                <DropdownMenuItem disabled={toggleActiveMutation.isPending || refused} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: true })}>
                   <Unlock className="mr-2 h-4 w-4" />
                   {t('UsersPage.actions.enableAccount')}
                 </DropdownMenuItem>
               ) : (
-                <DropdownMenuItem disabled={toggleActiveMutation.isPending || u.id === currentUser?.id} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: false })}>
+                <DropdownMenuItem disabled={toggleActiveMutation.isPending || isOwn || refused} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: false })}>
                   <Lock className="mr-2 h-4 w-4" />
                   {t('UsersPage.actions.disableAccount')}
                 </DropdownMenuItem>
@@ -1135,19 +1153,22 @@ export function UsersPage() {
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 className="text-destructive focus:text-destructive"
-                disabled={u.id === currentUser?.id}
+                disabled={isOwn || refused}
                 onClick={() => setPendingDelete({ users: [u], bulk: false })}
               >
                 <Trash2 className="mr-2 h-4 w-4" />
                 {t('UsersPage.actions.delete')}
               </DropdownMenuItem>
-              {u.id === currentUser?.id && (
-                <p className="max-w-56 px-2 py-1.5 text-xs text-muted-foreground">{t('UsersPage.ownAccount.reason')}</p>
+              {(isOwn || refused) && (
+                <p className="max-w-56 px-2 py-1.5 text-xs text-muted-foreground">
+                  {isOwn ? t('UsersPage.ownAccount.reason') : t('UsersPage.roleNotBelow.reason')}
+                </p>
               )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      ),
+        );
+      },
     },
   ];
 
@@ -1333,6 +1354,7 @@ export function UsersPage() {
           open
           onOpenChange={(v) => !v && setEditUser(null)}
           assignableRoles={assignableRoles}
+          roleLocked={!mayChangeRole(currentUser?.role, editUser.role)}
           isSelf={editUser.id === currentUser?.id}
           // One that is switched off is refused.
           organizations={joins ? (organizationsQuery.data ?? []).filter((o) => o.is_active !== false) : undefined}

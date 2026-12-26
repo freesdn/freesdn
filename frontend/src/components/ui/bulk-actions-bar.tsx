@@ -87,7 +87,8 @@ export function BulkActionsBar({
           className,
         )}
       >
-        <div className="flex items-center gap-2 pl-3">
+        {/* Nothing here wraps: the pill scrolls. Chinese labels broke after each character. */}
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap pl-3">
           <CheckSquare className="h-4 w-4" />
           <span className="text-sm font-medium">
             {t('BulkActionsBar.selectedCount', { count: selectedCount })}
@@ -109,9 +110,9 @@ export function BulkActionsBar({
           )}
         </div>
 
-        <div className="mx-1 h-5 w-px bg-background/20" />
+        <div className="mx-1 h-5 w-px shrink-0 bg-background/20" />
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
           {actions?.map((action, index) => {
             const Icon = action.icon;
             const isDestructive = action.variant === 'destructive';

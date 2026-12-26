@@ -205,7 +205,7 @@ export function UniFiDnsTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Globe className="h-4 w-4" /> {t('UniFiDnsTab.title')}
-            <Badge variant="default">{records.length}</Badge>
+            {query.data && <Badge variant="default">{records.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiDnsTab.siteLabel')}{' '}
@@ -343,7 +343,7 @@ export function UniFiDnsTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiDnsTab.loading')}
           </div>
-        ) : records.length === 0 ? (
+        ) : !query.data ? null : records.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t(recordKind === 'static' ? 'UniFiDnsTab.empty' : 'UniFiDnsTab.emptyNoCreate')}
           </div>

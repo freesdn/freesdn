@@ -66,7 +66,6 @@ from app.services.adapter_omada_firmware import GatewayFirmwareService
 from app.services.adapter_omada_hotspot import GatewayHotspotService
 from app.services.adapter_omada_profiles import GatewayProfilesService
 from app.services.adapter_omada_routing import GatewayRoutingService
-from app.services.adapter_omada_switch_advanced import GatewaySwitchAdvancedService
 from app.services.adapter_omada_system import GatewaySystemService
 from app.services.adapter_omada_vpn import GatewayVPNService
 from app.services.adapter_omada_wifi import GatewayWifiService
@@ -169,8 +168,6 @@ from app.services.adapter_unifi_wlans import GatewayUniFiWlansService
         ("wifi.channel_pilot.run", GatewayWifiService),
         ("hotspot.operator", GatewayHotspotService),
         ("routing.vrrp", GatewayRoutingService),
-        ("switch.sflow", GatewaySwitchAdvancedService),
-        ("switch.mstp", GatewaySwitchAdvancedService),
         # System / monitoring / explicit site keys → System service.
         ("system.admin", GatewaySystemService),
         ("system.smtp", GatewaySystemService),
@@ -450,7 +447,6 @@ def test_dispatcher_distinguishes_site_time_from_site_clone() -> None:
         ("wifi.wlan_group.advanced", "network:write"),
         ("hotspot.operator", "network:write"),
         ("routing.vrrp", "network:write"),
-        ("switch.sflow", "network:write"),
         ("profile.dhcp", "network:write"),
         ("bulk.device.adopt", "network:write"),
         ("site.clone", "network:write"),

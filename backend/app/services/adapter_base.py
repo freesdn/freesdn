@@ -596,6 +596,19 @@ class GatewayServiceBase:
         if gateway_deleted is not None:
             raise HTTPException(404, detail="gateway not found")
 
+    def _require_supported(self, controller: Any) -> None:
+        """400 for a controller of another kind than this service's, before anything is staged
+        for it or sent to it."""
+        wanted = self.SUPPORTED_CONTROLLER_TYPE
+        if wanted is not None and controller.controller_type != wanted:
+            raise HTTPException(
+                400,
+                detail=(
+                    f"this gateway feature requires a {wanted!r} controller; "
+                    f"got {controller.controller_type!r}"
+                ),
+            )
+
     async def _get_client(self, controller: Controller) -> Any:
         """Build (or reuse) the underlying vendor client and ensure it
         has a session.
@@ -615,18 +628,7 @@ class GatewayServiceBase:
         with a 400. Cloud-mode kwargs are still Omada-specific.
         """
         await self._refuse_deleted(controller)
-        if (
-            self.SUPPORTED_CONTROLLER_TYPE is not None
-            and controller.controller_type != self.SUPPORTED_CONTROLLER_TYPE
-        ):
-            raise HTTPException(
-                400,
-                detail=(
-                    f"this gateway feature requires a "
-                    f"{self.SUPPORTED_CONTROLLER_TYPE!r} controller; "
-                    f"got {controller.controller_type!r}"
-                ),
-            )
+        self._require_supported(controller)
         # A page's live read waits briefly for the device's turn, or is
         # answered with its last response (app/services/device_live_read.py).
         await take_device_turn(controller_slot_key(controller))
@@ -750,18 +752,7 @@ class GatewayServiceBase:
         Add new callers sparingly — prefer ``_get_client`` for vendors
         whose write methods live on the REST client.
         """
-        if (
-            self.SUPPORTED_CONTROLLER_TYPE is not None
-            and controller.controller_type != self.SUPPORTED_CONTROLLER_TYPE
-        ):
-            raise HTTPException(
-                400,
-                detail=(
-                    f"this gateway feature requires a "
-                    f"{self.SUPPORTED_CONTROLLER_TYPE!r} controller; "
-                    f"got {controller.controller_type!r}"
-                ),
-            )
+        self._require_supported(controller)
         await take_device_turn(controller_slot_key(controller))
         if controller.controller_type == "unifi":
             # The same one session as the pages (see _get_client).
@@ -950,13 +941,22 @@ class GatewayServiceBase:
         A change staged without an Omada site (the site was not mapped yet, or the Fabric
         executor staged it, which only knows the FreeSDN site) is mapped now.
         """
-        mapped = change.omada_site_id
-        if mapped:
-            return str(mapped)
+        stored, mapped = change.omada_site_id, change.omada_site_id
         if change.site_id:
             # freesdn:include-deleted -- only names the site for the mapping lookup.
             site = await self.db.get(Site, change.site_id)
             mapped = self._resolve_omada_site_id(ctrl, site)
+            if stored and mapped != stored:
+                # The Omada site may be another FreeSDN site's by now, with other people (E1367).
+                raise HTTPException(
+                    409,
+                    detail=(
+                        "this site belongs to another Omada site than when the change was "
+                        "staged. Nothing was sent; discard this change and stage it again"
+                    ),
+                )
+        if mapped:
+            return str(mapped)
         return await self._omada_site(ctrl, client, change.site_id, mapped)
 
     def prepare_staged_change(
@@ -1023,6 +1023,7 @@ class GatewayServiceBase:
             controller_id,
             organization_id,
         )
+        self._require_supported(ctrl)
         # Gateway facades carry an attribute flag so we can tell them
         # apart from a real Controller row. Previously this raised 501,
         # which broke the entire stage-and-apply UX for newly-created

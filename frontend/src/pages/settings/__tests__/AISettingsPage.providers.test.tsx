@@ -136,3 +136,17 @@ describe('AI budget', () => {
     expect(screen.queryByText('ai.admin')).toBeNull();
   });
 });
+
+describe('AI call log', () => {
+  it('names the outcome of a call, and shows why one failed', async () => {
+    const call = { provider: 'ollama', model: 'mistral', operation: 'chat', input_fields_sent: [], prompt_tokens: 1, completion_tokens: 2, latency_ms: 5, rule_id: null, created_at: '2026-12-01T00:00:00Z' };
+    const read = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (url: string) => url.startsWith('/ai/governance/logs')
+      ? { data: { total: 2, logs: [{ ...call, id: 'a', success: true, error: null }, { ...call, id: 'b', success: false, error: 'Connection refused by 192.0.2.10' }] } }
+      : read(url));
+    renderWithProviders(<AISettingsPage embedded />);
+    expect(await screen.findByText('Succeeded')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Connection refused by 192.0.2.10')).toBeInTheDocument();
+  });
+});

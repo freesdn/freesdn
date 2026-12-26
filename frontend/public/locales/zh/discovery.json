@@ -23,7 +23,9 @@
       "discovering": "正在发现 {{target}}…",
       "devices": "设备",
       "inProgress": "进行中…",
-      "discoveryFailed": "发现失败"
+      "discoveryFailed": "发现失败",
+      "failedOn": "{{names}} 发现失败",
+      "noNews": "一分钟没有收到 {{names}} 的消息。控制器可能正忙于其他读取。请查看其上次同步时间，或重试。"
     },
     "networkScan": {
       "title": "网络扫描",
@@ -42,6 +44,7 @@
     },
     "results": {
       "adoptsTo": "接管的设备将添加到 {{site}}",
+      "adoptNeeds": "您的权限可以查看此处扫描到的设备，但不能接管。",
       "discovered": "已发现",
       "manageable": "可管理",
       "status": "状态",
@@ -147,7 +150,7 @@
         "description": "已发现的主机可在“已发现”选项卡中查看"
       },
       "bulkAdoptComplete": {
-        "title": "批量接管完成",
+        "title": "批量接管已结束",
         "description": "{{succeeded}} 个已接管，{{failed}} 个失败"
       },
       "bulkAdoptFailed": {

@@ -15,11 +15,14 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 import os
 import re
 import shlex
 from typing import Any, BinaryIO, ClassVar
 from uuid import UUID
+
+import httpx
 
 from app.adapters.base import (
     AdapterManifest,
@@ -565,6 +568,21 @@ class ProxmoxAdapter(BaseAdapter):
             await self._client.close()
             self._client = None
         self._connected = False
+
+    async def answers(self) -> None:
+        """One authenticated read any login may make. With an API token, or with a ticket
+        that is kept, connecting sends nothing: a host that was down passed the health
+        check until the next discovery, up to an hour later (E1437). Raises what went
+        wrong, an AdapterConnectionError when nothing answered."""
+        self._ensure_connected()
+        try:
+            await self._client.get("/version")  # type: ignore[union-attr]
+        except ProxmoxApiError as e:
+            if e.status_code == 0 and isinstance(e.__cause__, httpx.TransportError):
+                raise AdapterConnectionError(
+                    f"{self.host} did not answer: {e}", adapter_id="proxmox"
+                ) from e
+            raise
 
     async def test_connection(self) -> AdapterResult:
         """Test connection by fetching cluster status."""
@@ -1678,14 +1696,20 @@ class ProxmoxAdapter(BaseAdapter):
             return _api_failure(e)
 
     async def delete_ha_resource(self, sid: str, *, force: bool = False) -> AdapterResult:
-        """Remove HA membership without purging rules. Never retry without this guard."""
+        """Remove HA membership without purging rules. Sent again without this guard only to
+        a Proxmox VE that says it has no HA rules: before VE 9 there is no ``purge``, and the
+        whole request is refused for it (E1388)."""
         self._ensure_connected()
+        assert self._client is not None
+        path = f"{C.CLUSTER_HA_RESOURCES}/{sid}"
         try:
-            data = await self._client.delete(  # type: ignore[union-attr]
-                f"{C.CLUSTER_HA_RESOURCES}/{sid}",
-                force=force,
-                params={"purge": 0},
-            )
+            try:
+                data = await self._client.delete(path, force=force, params={"purge": 0})
+            except ProxmoxApiError as e:
+                # 400: the parameters were refused, and nothing was done.
+                if e.status_code != 400 or (await self.get_ha_rules()).error != HA_RULES_ABSENT:
+                    raise
+                data = await self._client.delete(path, force=force)
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
             return _api_failure(e)
@@ -2163,6 +2187,25 @@ class ProxmoxAdapter(BaseAdapter):
             return AdapterResult.ok(pools)
         except ProxmoxApiError as e:
             return _api_failure(e)
+
+    async def get_storage_nodes(self) -> AdapterResult:
+        """The nodes each storage is limited to: ``{storage: {nodes}}``, only the limited."""
+        self._ensure_connected()
+        try:
+            data = await self._client.get(C.STORAGE_CONFIG)  # type: ignore[union-attr]
+        except ProxmoxApiError as e:
+            return _api_failure(e)
+        if not isinstance(data, list):
+            return AdapterResult.fail(
+                "Unexpected inventory response", error_code="invalid_response"
+            )
+        return AdapterResult.ok(
+            {
+                str(s.get("storage")): {n.strip() for n in str(s["nodes"]).split(",")}
+                for s in data
+                if s.get("nodes")
+            }
+        )
 
     async def get_storage_content(
         self,
@@ -3993,7 +4036,8 @@ class ProxmoxAdapter(BaseAdapter):
             vm_type=vm_type if vm_type in ("qemu", "lxc") else raw.get("type", "qemu"),
             status=VM_STATUS_MAP.get(status_raw, status_raw),
             cpu=float(raw.get("cpu", 0)),
-            cpus=int(raw.get("cpus", raw.get("maxcpu", 0))),
+            # A container without a core count sends its CPU limit, "0.5" too (E1440).
+            cpus=math.ceil(float(raw.get("cpus", raw.get("maxcpu", 0)) or 0)),
             mem=int(raw.get("mem", 0)),
             maxmem=int(raw.get("maxmem", 0)),
             disk=int(raw.get("disk", 0)),

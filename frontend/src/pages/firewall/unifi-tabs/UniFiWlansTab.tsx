@@ -153,7 +153,7 @@ export function UniFiWlansTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <Wifi className="h-4 w-4" /> {t('UniFiWlansTab.title')}
-            <Badge variant="default">{wlans.length}</Badge>
+            {query.data && <Badge variant="default">{wlans.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiWlansTab.siteLabel')}{' '}
@@ -186,8 +186,8 @@ export function UniFiWlansTab({
             onChange={(e) => setManualWlanId(e.target.value)}
             className="font-mono text-sm"
           />
-          <div className="flex items-end gap-2 pt-2 border-t border-border">
-            <div className="flex-1 space-y-1">
+          <div className="flex flex-wrap items-end gap-2 pt-2 border-t border-border">
+            <div className="min-w-40 flex-1 space-y-1">
               <Label htmlFor="unifi-psk" className="text-xs">
                 {t('UniFiWlansTab.newPskLabel')}
               </Label>
@@ -219,7 +219,7 @@ export function UniFiWlansTab({
               <KeyRound className="h-4 w-4 mr-1" /> {t('UniFiWlansTab.actions.stagePsk')}
             </Button>
           </div>
-          <div className="flex items-center gap-2 pt-2 border-t border-border">
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border">
             <Button
               size="sm"
               variant="outline"
@@ -264,7 +264,7 @@ export function UniFiWlansTab({
           <div className="flex items-center justify-center py-8 text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin mr-2" /> {t('UniFiWlansTab.loading')}
           </div>
-        ) : wlans.length === 0 ? (
+        ) : !query.data ? null : wlans.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiWlansTab.empty')}
           </div>

@@ -48,10 +48,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Card, CardContent } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import { statusText } from '@/lib/statusText';
 import { modulesApi } from '@/lib/api';
 import { useModuleStore, type ModuleManifest } from '@/stores/moduleStore';
 import { useModuleNames } from '@/lib/moduleNames';
@@ -108,6 +109,7 @@ const EMPTY_CONFIRM: ConfirmDialogData = {
 function ModuleRow({
   module,
   isEnabled,
+  stateKnown,
   isToggling,
   enabledModules,
   allModules,
@@ -117,6 +119,8 @@ function ModuleRow({
 }: {
   module: ModuleManifest;
   isEnabled: boolean;
+  /** False until the server said which modules are on: `isEnabled` says nothing then. */
+  stateKnown: boolean;
   isToggling: boolean;
   enabledModules: string[];
   allModules: ModuleManifest[];
@@ -133,7 +137,7 @@ function ModuleRow({
 
   const missingDeps = (module.dependencies || [])
     .filter((d) => !d.optional && !enabledModules.includes(d.module_id));
-  const hasMissingDeps = missingDeps.length > 0 && !isEnabled && !comingSoon;
+  const hasMissingDeps = stateKnown && missingDeps.length > 0 && !isEnabled && !comingSoon;
 
   const dependentCount = allModules.filter(
     (m) => m.dependencies?.some((d) => d.module_id === module.id && !d.optional) && enabledModules.includes(m.id)
@@ -199,6 +203,8 @@ function ModuleRow({
     </TooltipProvider>
   ) : isToggling ? (
     <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+  ) : !stateKnown ? (
+    <span className="text-xs text-muted-foreground">{statusText(t, 'unknown')}</span>
   ) : (
     <Switch
       aria-label={t('common:enableNamed', { name: module.name })}
@@ -306,7 +312,7 @@ export function ModulesSettingsTab() {
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogData>(EMPTY_CONFIRM);
 
   const { user } = useAuthStore();
-  const { modules: storeModules, enabledModules, setModules, setOrgModules } = useModuleStore();
+  const { modules: storeModules, enabledModules, orgModules: storeOrgModules, setModules, setOrgModules } = useModuleStore();
   const { toggleModule, toggleError, resetError } = useModuleToggle();
   const queryClient = useQueryClient();
   const orgId = user?.organization_id;
@@ -368,6 +374,7 @@ export function ModulesSettingsTab() {
   // Use fetched data with store as fallback
   const allModules = useModuleNames((fetchedModules && fetchedModules.length > 0) ? fetchedModules : storeModules);
   const currentEnabledModules = enabledModules;
+  const stateKnown = !orgId || !!fetchedOrgModules || storeOrgModules.length > 0;
   const storeLoading = modulesLoading || orgModulesLoading;
 
   const categories = useMemo(() => {
@@ -525,13 +532,13 @@ export function ModulesSettingsTab() {
           { title: t('ModulesSettingsTab.stats.total'), value: totalModules, icon: Puzzle, variant: 'primary' },
           {
             title: t('ModulesSettingsTab.stats.enabled'),
-            value: enabledCount,
+            value: stateKnown ? enabledCount : '-',
             icon: CheckCircle2,
             variant: 'success',
             description: t('ModulesSettingsTab.stats.ofTotal', { total: totalModules }),
           },
           { title: t('ModulesSettingsTab.stats.core'), value: coreCount, icon: Shield, variant: 'primary' },
-          { title: t('ModulesSettingsTab.stats.disabled'), value: totalModules - enabledCount, icon: XCircle, variant: 'default' },
+          { title: t('ModulesSettingsTab.stats.disabled'), value: stateKnown ? totalModules - enabledCount : '-', icon: XCircle, variant: 'default' },
         ]}
       />
 
@@ -600,7 +607,9 @@ export function ModulesSettingsTab() {
         </div>
 
         {/* Rows */}
-        {filteredModules.length === 0 ? (
+        {modulesError && allModules.length === 0 ? (
+          <ErrorState variant="compact" onRetry={handleRefresh} />
+        ) : filteredModules.length === 0 ? (
           <EmptyState
             variant="card"
             icon={Search}
@@ -613,6 +622,7 @@ export function ModulesSettingsTab() {
               key={module.id}
               module={module}
               isEnabled={currentEnabledModules.includes(module.id)}
+              stateKnown={stateKnown}
               isToggling={togglingId === module.id}
               enabledModules={currentEnabledModules}
               allModules={allModules}

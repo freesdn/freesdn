@@ -66,3 +66,10 @@ it.each([
     expect(text, title).not.toMatch(/\b0\b/);
   }
 });
+
+it('the line under the Voicemail title does not count them either', async () => {
+  renderWithProviders(<VoicemailPage />, { initialPath: '/voip/voicemail' });
+  await screen.findAllByText(/could not|couldn't|failed/i);
+  expect(screen.getByText('- messages · - unread')).toBeInTheDocument();
+  expect(screen.queryByText(/0 messages/)).not.toBeInTheDocument();
+});

@@ -751,6 +751,17 @@ async def update_user(
             detail="This account came from a configuration restore and has no password, so "
             "nobody can sign in to it. Delete it and create the user again.",
         )
+    # Whoever knows an account's password signs in with it once it is active: switched on
+    # through an API key, that is a login beyond the key's scopes and its end (E504).
+    if (
+        update_data.get("is_active") is True
+        and not user.is_active
+        and (current_user.is_scoped or current_user.token_claims.get("auth_method") == "api_key")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Switching an account on needs a signed-in session, not an API key",
+        )
     # An email is where a reset link goes: changed through an API key (scoped to
     # ``user:update`` or not), a reset mailed to the new address sets a password and
     # turns the key into that account, its owner's or

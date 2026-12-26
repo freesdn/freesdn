@@ -14,6 +14,7 @@ it: RouterOS keeps an address whose interface was deleted, as an invalid entry.
 so the undo leaves it), deleted by its tag as the VLAN page sends it (text), and deleted
 again (already absent). ``suppress``: a limb's own DHCP server on the VLAN switched off,
 not deleted. ``router``: a limb's VLAN on the CHR without a bridge, on its LAN port.
+``removed``: the brain's VLAN interface removed by hand, made again and undone (E1539).
 
 The CHR has no bridge of its own; the other scenarios add an empty one (``fsdn-cassette-br``),
 as a MikroTik router has its ``bridge``, so the VLAN goes there and not on ether1, the
@@ -71,7 +72,9 @@ async def _clear(client: Any) -> None:
     ]
     names = {v.get("name") for v in ours}
     for row in await client.get_ip_addresses():
-        if row.get("interface") in names or TAG in str(row.get("comment", "")):
+        # On an interface that is gone the row names its old id (``*A``).
+        lost = row.get("address") == "192.0.2.1/24" and str(row.get("interface")).startswith("*")
+        if row.get("interface") in names or TAG in str(row.get("comment", "")) or lost:
             await client.delete_ip_address(row[".id"])
     for v in ours:
         await client.delete_vlan_interface(v[".id"])
@@ -272,6 +275,66 @@ async def suppress_scenario(adapter: Any) -> None:
     await _with_bridge(client, body)
 
 
+async def removed_scenario(adapter: Any) -> None:
+    """Someone removes the brain's VLAN interface on the router. RouterOS keeps its address
+    and DHCP server, on an interface that is gone; a distribution puts both onto the
+    interface it makes again, and an undo takes them when the interface is gone again."""
+    client = adapter._api
+
+    async def make() -> Any:
+        made = await adapter.create_vlan_interface(
+            vlan_id=VLAN_ID, name=TAG, subnet="192.0.2.0/24", gateway_ip="192.0.2.1"
+        )
+        assert made.success, made.error
+        scope = await adapter.create_dhcp_scope(
+            interface=ENGINE_IFACE,
+            range_start="192.0.2.100",
+            range_end="192.0.2.150",
+            gateway="192.0.2.1",
+            subnet="192.0.2.0/24",
+        )
+        assert scope.success, scope.error
+        return scope.data
+
+    async def remove_by_hand() -> str:
+        [vlan] = [v for v in await client.get_vlan_interfaces() if v.get("vlan-id") == "3999"]
+        await client.delete_vlan_interface(vlan[".id"])
+        return str(vlan[".id"])
+
+    async def where() -> tuple[list[str], list[str], list[bool]]:
+        """The interfaces of the VLAN's address and DHCP server; whether the scope runs."""
+        addresses = [r for r in await client.get_ip_addresses() if r["address"] == "192.0.2.1/24"]
+        servers = [s for s in await client.get_dhcp_servers() if s.get("name") == SERVER]
+        scopes = (await adapter.get_dhcp_scopes()).data["scopes"]
+        return (
+            [str(r["interface"]) for r in addresses],
+            [str(s["interface"]) for s in servers],
+            [s["enabled"] for s in scopes if s["name"] == SERVER],
+        )
+
+    async def body() -> None:
+        await make()
+        assert await where() == ([TAG], [TAG], [True])
+        old = await remove_by_hand()
+        assert await where() == ([old], [old], [False])
+
+        assert (await make())["reused"] == ["pool", "network", "server"]
+        assert await where() == ([TAG], [TAG], [True])
+
+        old = await remove_by_hand()
+        scope_gone = await adapter.delete_dhcp_scope(ENGINE_IFACE)
+        assert scope_gone.success, scope_gone.error
+        kinds = sorted(d["kind"] for d in scope_gone.data["deleted"])
+        assert kinds == ["network", "pool", "server"], scope_gone.data
+        vlan_gone = await adapter.delete_vlan_interface(VLAN_ID, iface_id=old, parent=BRIDGE)
+        assert vlan_gone.success, vlan_gone.error
+        assert vlan_gone.data["addresses_deleted"] == 1
+        assert await where() == ([], [], [])
+        assert [p for p in await client.get_ip_pools() if p.get("name") == POOL] == []
+
+    await _with_bridge(client, body)
+
+
 async def router_scenario(adapter: Any) -> None:
     """A router with no bridge, as the lab CHR is: a limb's VLAN goes on its LAN port,
     ether2, and not on ether1, the port with the default route that FreeSDN reaches it
@@ -312,6 +375,7 @@ SCENARIOS: list[tuple[str, Scenario]] = [
     ("limb", limb_scenario),
     ("suppress", suppress_scenario),
     ("router", router_scenario),
+    ("removed", removed_scenario),
 ]
 
 

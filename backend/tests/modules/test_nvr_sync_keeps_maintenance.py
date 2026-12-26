@@ -95,7 +95,8 @@ def _nvr(status: str) -> Any:
 
 
 def _camera(channel: int, status: str) -> Any:
-    return SimpleNamespace(channel_id=channel, name=f"cam-{channel}", status=status)
+    ids = {"id": uuid4(), "organization_id": uuid4(), "site_id": uuid4()}
+    return SimpleNamespace(channel_id=channel, name=f"cam-{channel}", status=status, **ids)
 
 
 async def _sync(monkeypatch: Any, db: _Db, channels: dict[int, bool]) -> None:

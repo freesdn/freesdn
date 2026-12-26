@@ -436,6 +436,8 @@ class CallLog(Base, UUIDMixin):
         Index("ix_call_logs_callee", "callee_number"),
         Index("ix_call_logs_direction", "direction"),
         Index("ix_call_logs_status", "status"),
+        # Every imported record is looked up by it (E1499).
+        Index("ix_call_logs_pbx_unique_id", "pbx_id", "unique_id"),
         {"schema": "voip"},
     )
 

@@ -209,7 +209,9 @@ export default function VoicemailPage() {
       <PageHeader
         icon={Voicemail}
         title={t('VoicemailPage.title')}
-        subtitle={t('VoicemailPage.subtitle', { count: stats.total, total: stats.total, unread: stats.unread })}
+        subtitle={t('VoicemailPage.subtitle', isLoading || noAnswer
+          ? { count: '-' as unknown as number, total: '-', unread: '-' }
+          : { count: stats.total, total: stats.total, unread: stats.unread })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
       />
@@ -259,7 +261,7 @@ export default function VoicemailPage() {
         paginated
         defaultPageSize={20}
         emptyState={
-          <div className="flex flex-col items-center gap-3 py-12">
+          <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
             <Voicemail className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('VoicemailPage.empty')}</p>
           </div>

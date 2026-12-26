@@ -234,6 +234,11 @@ export function VlansTab({ ports, switchVlans, vlanAssignPending, onApply }: Vla
                             <Button
                               variant="ghost"
                               size="sm"
+                              aria-label={t('VlansTab.matrix.cell', {
+                                port: port.port_index,
+                                vlan: vlan.vlan_id,
+                                state: t(`VlansTab.matrix.${state === 'U' ? 'untagged' : state === 'T' ? 'tagged' : 'excluded'}`),
+                              })}
                               // Still readable when it cannot be pressed: the cell is the information.
                               disabled={!mayWrite}
                               className={`h-8 w-12 text-xs font-bold disabled:opacity-100 ${

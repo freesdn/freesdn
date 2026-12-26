@@ -3,7 +3,8 @@
 /**
  * The phone page says and sends what is true. Until 2026-12-21: onboarding without a template sent an empty template
  * id, which the backend refuses (422); Provision rebooted the phone on one click; a preview that could not be read
- * said "No template assigned"; the template and the site were shown as ids and the line states as codes.
+ * said "No template assigned"; the template and the site were shown as ids and the line states as codes. Until
+ * 2026-12-26 a reboot or a factory reset the phone refused (a 200 with status "failed") read "Reboot sent".
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -18,6 +19,9 @@ const SITE_ID = 'bbbbbbbb-1111-4222-8333-444455556668';
 
 let phone: Record<string, unknown>;
 let previewFails: boolean;
+let powerStatus: 'success' | 'failed' | 'unanswered';
+let provisionAnswer: Record<string, unknown>;
+const UNKNOWN = 'It is not known whether the phone took the command; look at it before a retry';
 
 const { writes } = fakeApi(({ method, path }) => {
   if (path === `/voip/phones/${PHONE_ID}`) return phone;
@@ -34,13 +38,18 @@ const { writes } = fakeApi(({ method, path }) => {
   if (path === `/voip/phones/${PHONE_ID}/test-connection`) {
     return { success: false, status: 'unreachable', ip_address: '198.51.100.22', authenticated: false, sip_registered: false };
   }
-  if (path === `/voip/phones/${PHONE_ID}/provision`) return { rebooted: true, sip_password_note: 'The file has no SIP password: FreePBX did not give it.' };
+  if (powerStatus === 'unanswered' && /\/(reboot|factory-reset)/.test(path)) throw failWith(502, UNKNOWN, 'outcome_unknown');
+  if (path === `/voip/phones/${PHONE_ID}/reboot`) return { status: powerStatus, message: powerStatus === 'failed' ? 'Phone rejected the reboot command' : 'Reboot command sent' };
+  if (path.startsWith(`/voip/phones/${PHONE_ID}/factory-reset`)) return { status: powerStatus, message: powerStatus === 'failed' ? 'Phone rejected the factory-reset command' : 'Factory reset sent to 198.51.100.22.' };
+  if (path === `/voip/phones/${PHONE_ID}/provision`) return provisionAnswer;
   if (method === 'POST') return {};
   return undefined;
 });
 
 beforeEach(() => {
   previewFails = false;
+  powerStatus = 'failed';
+  provisionAnswer = { rebooted: true, sip_password_note: 'The file has no SIP password: FreePBX did not give it.' };
   phone = {
     id: PHONE_ID, name: 'Front desk', ip_address: '198.51.100.22', mac_address: '02:0b:82:00:00:03', vendor: 'grandstream',
     status: 'online', lifecycle_state: 'managed', site_id: SITE_ID, config_template_id: TEMPLATE_ID, settings: {},
@@ -59,6 +68,12 @@ describe('onboarding', () => {
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Onboard/ }));
     await waitFor(() => expect(writes()).toEqual([{ method: 'POST', path: `/voip/phones/${PHONE_ID}/onboard`, body: { name: 'Front desk' } }]));
   });
+});
+
+it('offers Provision in the header of a phone being onboarded: it is the next step', async () => {
+  phone = { ...phone, lifecycle_state: 'onboarding' };
+  open('overview');
+  expect(await screen.findByRole('button', { name: 'Provision' })).toBeEnabled();
 });
 
 describe('Provision reboots the phone, so it asks first', () => {
@@ -140,8 +155,56 @@ it('says when the new configuration has no SIP password, and keeps saying it on 
   expect(await screen.findByText(/has no SIP password\. The file has no SIP password: FreePBX did not give it\./)).toBeInTheDocument();
 });
 
+it.each([
+  ['Phone did not accept the reboot', /did not accept the reboot\. Power-cycle it/],
+  ['It is not known whether the phone took the reboot', /It is not known whether the phone took the reboot\. If it does not restart/],
+])('after provisioning: "%s"', async (reboot_error, said) => {
+  provisionAnswer = { rebooted: false, reboot_error };
+  const user = userEvent.setup();
+  open('provisioning');
+  await user.click(await screen.findByRole('button', { name: /Provision now/ }));
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Provision and reboot' }));
+  expect(await screen.findByText(said)).toBeInTheDocument();
+});
+
 it('has no "Last polled" row: nothing records it', async () => {
   open('overview');
   await screen.findByText('Last seen');
   expect(screen.queryByText('Last polled')).not.toBeInTheDocument();
+});
+
+describe('a power action', () => {
+  const press = async (action: string, confirmName: string) => {
+    const user = userEvent.setup();
+    open('actions');
+    await user.click(await screen.findByRole('button', { name: action }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: confirmName }));
+  };
+
+  it.each([
+    ['Reboot phone', 'Reboot', 'Reboot failed', 'Reboot sent', 'Phone rejected the reboot command'],
+    ['Factory reset', 'Factory reset', 'Factory reset failed', 'Factory reset sent', 'Phone rejected the factory-reset command'],
+  ])('%s the phone refused is a failure, with its reason', async (action, confirmName, failed, sentTitle, reason) => {
+    await press(action, confirmName);
+    expect(await screen.findByText(failed)).toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByText(sentTitle)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Reboot phone', 'Reboot', 'Reboot failed'],
+    ['Factory reset', 'Factory reset', 'Factory reset failed'],
+  ])('%s without an answer is not known to have failed', async (action, confirmName, failed) => {
+    powerStatus = 'unanswered';
+    await press(action, confirmName);
+    expect(await screen.findByText('Outcome not known')).toBeInTheDocument();
+    expect(screen.getByText(UNKNOWN)).toBeInTheDocument();
+    expect(screen.queryByText(failed)).not.toBeInTheDocument();
+  });
+
+  it('says a reboot the phone took was sent', async () => {
+    powerStatus = 'success';
+    await press('Reboot phone', 'Reboot');
+    expect(await screen.findByText('Reboot sent')).toBeInTheDocument();
+  });
 });

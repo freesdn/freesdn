@@ -226,14 +226,14 @@ function MetricCard({
       <CardContent noOffset className="p-4">
         <div className="flex items-center justify-between">
           <div className="min-w-0">
-            <p title={title} className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider truncate">{title}</p>
+            <p title={title} className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider break-words">{title}</p>
             <p className="text-2xl font-bold mt-0.5">{typeof value === 'number' ? value.toLocaleString(formatLocale()) : value}</p>
             {subtitle && <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>}
             {trend !== undefined && trend !== 0 && (
               <div className={cn('flex items-center gap-1 text-xs mt-0.5',
                 trend > 0 ? 'text-destructive' : 'text-success'
               )}>
-                {trend > 0 ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
+                {trend > 0 ? <ArrowUpRight className="h-3 w-3 shrink-0" /> : <ArrowDownRight className="h-3 w-3 shrink-0" />}
                 {t('LogsPage.metric.trendVsPrior', { pct: Math.abs(trend) })}
               </div>
             )}
@@ -413,7 +413,7 @@ function LevelDistribution({ data }: { data: Record<string, number> }) {
             <div className="flex-1 h-2.5 rounded-full bg-muted overflow-hidden">
               <div className={cn('h-full rounded-full transition-all', config.color)} style={{ width: pct+'%' }} />
             </div>
-            <span className="text-[10px] text-muted-foreground w-10 text-right font-mono">{count}</span>
+            <span className="text-[10px] text-muted-foreground w-10 text-right font-mono">{count.toLocaleString(formatLocale())}</span>
           </div>
         );
       })}
@@ -692,7 +692,8 @@ function LogEntryRow({ entry }: { entry: LogEntry }) {
         </span>
         <LevelBadge level={entry.level} />
         <SourceBadge source={entry.source} />
-        <span title={entry.message} className="order-last basis-full pl-6 text-sm truncate min-w-0 sm:order-none sm:basis-0 sm:flex-1 sm:pl-0">{entry.message}</span>
+        {/* The opened row shows the whole message: a phone has no hover for the title. */}
+        <span title={entry.message} className={cn('order-last basis-full pl-6 text-sm min-w-0 sm:order-none sm:basis-0 sm:flex-1 sm:pl-0', expanded ? 'break-words' : 'truncate')}>{entry.message}</span>
         {entry.duration_ms != null && (
           // On a phone it fell alone onto a second line; the opened row has it.
           <span className="hidden text-[10px] text-muted-foreground font-mono flex-shrink-0 sm:inline">{formatElapsedMs(entry.duration_ms)}</span>
@@ -913,7 +914,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
         {/* Level filter (wraps: the six Spanish names ran past a phone screen) */}
         <div className="flex flex-wrap gap-1">
           {Object.entries(LOG_LEVELS).map(([key, cfg]) => (
-            <button key={key}
+            <button key={key} type="button" aria-pressed={levelFilter === key}
               onClick={() => setLevelFilter(levelFilter === key ? null : key)}
               className={cn(
                 'px-2 py-1 rounded text-[10px] font-medium transition-colors border',

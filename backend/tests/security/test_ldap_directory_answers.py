@@ -37,6 +37,7 @@ from ldap3.core.exceptions import LDAPSocketReceiveError
 from ldap3.protocol.rfc4511 import LDAPMessage
 from pyasn1.codec.ber.decoder import decode
 from pyasn1.codec.ber.encoder import encode
+from pyasn1.error import PyAsn1Error
 
 from app.api.v1.endpoints.auth import WRONG_LOGIN
 from app.core.security_utils import encrypt_field
@@ -203,6 +204,15 @@ async def test_the_search_accounts_connection_is_closed_whatever_fails(
     assert [call for call, _ in directory.calls] == ["connect", "open", "bind", "search", "unbind"]
 
 
+class _Named(dict):  # type: ignore[type-arg]
+    def __init__(self, name: str, **parts: Any) -> None:
+        super().__init__(parts)
+        self.name = name
+
+    def getName(self) -> str:  # noqa: N802
+        return self.name
+
+
 class _Wire(socketserver.StreamRequestHandler):
     """An LDAP server that finds Jane and answers her bind with the code the test wants."""
 
@@ -214,7 +224,13 @@ class _Wire(socketserver.StreamRequestHandler):
         if length & 128:
             more = self.rfile.read(length & 127)
             header, length = header + more, int.from_bytes(more)
-        return decode(header + self.rfile.read(length), asn1Spec=LDAPMessage())[0]
+        body = self.rfile.read(length)
+        try:
+            return decode(header + body, asn1Spec=LDAPMessage())[0]
+        except PyAsn1Error:  # a filter within a filter, which this model cannot read
+            number = int.from_bytes(body[2 : 2 + body[1]])
+            search = _Named("searchRequest", searchRequest={"filter": _Named("and")})
+            return {"messageID": number, "protocolOp": search}
 
     def _reply(self, request: Any, operation: str, code: int | None = None) -> None:
         """An answer with this result code, or without one the entry that was found."""
@@ -776,3 +792,109 @@ async def test_a_person_in_several_groups_gets_the_role_of_their_group(
     # Of several addresses the first is the account's, not all of them as one text.
     assert got["attrs"]["email"] == "jane@example.com"
     assert got["claims"]["title"] == "Engineer"
+
+
+# ── What the sign-in walk of 2026-12-26 found ──
+
+
+async def _tested(provider: Any) -> Any:
+    return await SSOService(SimpleNamespace())._test_ldap(provider)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("fields", "code", "says"),
+    [
+        ({}, 32, "no entry with the base DN"),
+        ({"ldap_base_dn": None}, None, "no base DN is set"),
+        ({"ldap_user_search_filter": "(&(uid={username})"}, None, "user search filter cannot be"),
+        ({"ldap_group_search_filter": "member={dn})("}, None, "group search filter cannot be"),
+        ({}, 50, "would not let it look for a person (insufficientAccessRights)"),
+    ],
+)
+async def test_the_test_says_no_to_a_setup_nobody_can_sign_in_with(
+    wire: Any, fields: dict[str, Any], code: int | None, says: str
+) -> None:
+    """E1356: "LDAP bind successful", and then every sign-in failed."""
+    wire.search = code
+    reader = encrypt_field("the reader's")
+    answer = await _tested(
+        _provider(id=uuid4(), slug="dir", ldap_bind_password=reader, **fields)
+    )
+    assert answer.success is False
+    assert says in answer.message
+    assert "hidden" not in answer.message
+
+
+async def test_two_people_for_one_name_are_nobody(
+    directory: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """E1357: the first one was taken, whoever it was."""
+    monkeypatch.setattr(ldap3.Connection, "entries", (_Entry(), _Entry()))
+    with pytest.raises(sso.SSODirectoryRefusedError) as refused:
+        await _authenticate(monkeypatch, _provider(slug="dir"))
+    assert str(refused.value) == WRONG_LOGIN
+    assert "found 2 entries for one name" in caplog.text
+    assert len(directory.connections) == 1  # nobody's password was tried
+
+
+async def test_the_groups_a_directory_lists_only_at_the_group_count(
+    directory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1362: the group filter was stored and never used."""
+    asked: list[str] = []
+
+    def search(self: Any, _base: str, found: str, **_k: Any) -> bool:
+        asked.append(found)
+        if "member=" in found:
+            self.entries = (SimpleNamespace(entry_dn="cn=netops,dc=example"),)
+        return True
+
+    monkeypatch.setattr(ldap3.Connection, "search", search)
+    fields = {"ldap_group_search_filter": "(member={user_dn})", "slug": "dir"}
+    got = await _authenticate(monkeypatch, _provider(**fields))
+    assert got["claims"]["groups"] == ["cn=netops,dc=example"]
+    assert asked == ["(uid=jane)", "(member=uid=jane,dc=example)"]
+
+    # Nothing depends on them: not asked. And without them a person gets no more, not less.
+    await _authenticate(monkeypatch, _provider(role_mapping={}, **fields))
+    assert len(asked) == 3
+    broken = {**fields, "ldap_group_search_filter": "(member={user_dn}"}
+
+    def fails(self: Any, base: str, found: str, **k: Any) -> bool:
+        if found == broken["ldap_group_search_filter"].replace("{user_dn}", _Entry.entry_dn):
+            raise LDAPSocketReceiveError("gone")
+        return search(self, base, found, **k)
+
+    monkeypatch.setattr(ldap3.Connection, "search", fails)
+    got = await _authenticate(monkeypatch, _provider(**broken))
+    assert got["claims"]["groups"] == []
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_operational_attributes_are_read_where_the_directory_has_them(told: bool) -> None:
+    """The lasting id is one, and in OpenLDAP a person's groups are."""
+    features = [("1.3.6.1.4.1.4203.1.5.1", "FEATURE", "All Op Attrs", "RFC3673")] if told else []
+    server = SimpleNamespace(info=SimpleNamespace(supported_features=features))
+    assert sso._ldap_attributes(server) == (["*", "+"] if told else "*")
+    assert sso._ldap_attributes(SimpleNamespace(info=None)) == "*"
+
+
+GUID = bytes(range(16))
+
+
+@pytest.mark.parametrize(
+    ("raw", "lasting"),
+    [
+        ({"entryUUID": [b"597AE2F6-16A6-1027-98F4-D28B5365DC14"]},
+         "entryuuid=597ae2f6-16a6-1027-98f4-d28b5365dc14"),
+        ({"nsUniqueId": [b"66446001-1dd211b2-66225011-2ee211db"]},
+         "nsuniqueid=66446001-1dd211b2-66225011-2ee211db"),
+        ({"objectGUID": [GUID]}, "objectguid=03020100-0504-0706-0809-0a0b0c0d0e0f"),
+        ({"objectGUID": [b"short"], "uid": [b"jane"]}, None),
+        ({"entryUUID": []}, None),
+        ({}, None),
+    ],
+)  # fmt: skip
+def test_the_id_a_directory_gives_for_good(raw: dict[str, Any], lasting: str | None) -> None:
+    assert sso._directory_id(SimpleNamespace(entry_raw_attributes=raw)) == lasting
+    assert sso._directory_id(SimpleNamespace()) is None

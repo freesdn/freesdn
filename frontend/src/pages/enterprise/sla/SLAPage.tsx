@@ -9,6 +9,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import { slaApi, type SLAPolicy, type SLABreach } from '@/lib/api';
+import { LostAuthorBadge } from '@/components/auth/LostAuthorBadge';
 import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -190,12 +191,15 @@ export default function SLAPage() {
     // Errors propagate to FormDialog's banner via mutateAsync rejection.
   });
 
+  // The server deletes the breaches of a policy with it.
+  const policiesDeleted = () => {
+    queryClient.invalidateQueries({ queryKey: ['sla-policies'] });
+    queryClient.invalidateQueries({ queryKey: ['sla-summary'] });
+    queryClient.invalidateQueries({ queryKey: ['sla-breaches'] });
+  };
   const deletePolicyMutation = useMutation({
     mutationFn: (policyId: string) => slaApi.deletePolicy(policyId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['sla-policies'] });
-      queryClient.invalidateQueries({ queryKey: ['sla-summary'] });
-    },
+    onSuccess: () => policiesDeleted(),
     onError: (err: any) => {
       toast({ title: t('SLAPage.toast.errorTitle'), description: getApiErrorMessage(err, t('SLAPage.toast.operationFailed')), variant: 'destructive' });
     },
@@ -219,8 +223,7 @@ export default function SLAPage() {
     );
     const failed = results.filter((r) => r.status === 'rejected').length;
     const ok = results.length - failed;
-    queryClient.invalidateQueries({ queryKey: ['sla-policies'] });
-    queryClient.invalidateQueries({ queryKey: ['sla-summary'] });
+    policiesDeleted();
     setSelectedPolicies([]);
     toast({
       title: t('SLAPage.actions.delete'),
@@ -363,9 +366,12 @@ export default function SLAPage() {
       header: t('SLAPage.columns.status'),
       accessorKey: 'status',
       cell: (row) => (
-        <StatusBadge variant={row.status === 'active' ? 'success' : 'neutral'}>
-          {policyStatusLabel(row.status)}
-        </StatusBadge>
+        <div className="flex flex-wrap items-center gap-1">
+          <StatusBadge variant={row.status === 'active' ? 'success' : 'neutral'}>
+            {policyStatusLabel(row.status)}
+          </StatusBadge>
+          <LostAuthorBadge show={row.author_lost_access} />
+        </div>
       ),
     },
     {
@@ -574,6 +580,7 @@ export default function SLAPage() {
                   <div>
                     <p className="font-medium">{summary.worst_policy.name}</p>
                     <p className="text-sm text-muted-foreground">{scopeLabel(summary.worst_policy.scope)}: {summary.worst_policy.scope_name || '-'}</p>
+                    <LostAuthorBadge show={summary.worst_policy.author_lost_access} />
                   </div>
                   <ComplianceGauge value={summary.worst_policy.current_compliance_percent} unavailable={t('SLAPage.stats.notAvailable')} />
                 </div>
@@ -588,6 +595,7 @@ export default function SLAPage() {
                     <div>
                       <p className="font-medium">{policy.name}</p>
                       <p className="text-xs text-muted-foreground">{scopeLabel(policy.scope)}: {policy.scope_name || '-'}</p>
+                      <LostAuthorBadge show={policy.author_lost_access} />
                     </div>
                     <StatusBadge variant={policy.status === 'active' ? 'success' : 'neutral'}>{policyStatusLabel(policy.status)}</StatusBadge>
                   </div>

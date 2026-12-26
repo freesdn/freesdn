@@ -1,5 +1,6 @@
 {
   "AlertRulesPage": {
+    "limitedNote": "新规则适用于整个组织，因此仅限部分站点的账户无法创建规则。您可以更改自己站点的规则。",
     "header": {
       "title": "告警规则引擎",
       "description": "配置告警规则、管理触发的告警并设置通知渠道"
@@ -63,9 +64,9 @@
     "confirm": {
       "deleteRule": "删除规则“{{name}}”？",
       "deleteRules": "删除 {{count}} 条规则？",
-      "deleteRuleDescription": "该规则将不再产生新告警。已产生的告警仍保留在告警列表中。",
+      "deleteRuleDescription": "该规则将不再产生新告警。其未解决的告警会被标记为已解决，并保留在告警列表中。",
       "deleteRuleAction": "删除规则",
-      "deleteRulesDescription": "这些规则将不再产生新告警。已产生的告警仍保留在告警列表中。",
+      "deleteRulesDescription": "这些规则将不再产生新告警。其未解决的告警会被标记为已解决，并保留在告警列表中。",
       "deleteRulesAction": "删除规则"
     },
     "emptyRules": {
@@ -213,12 +214,16 @@
       "details": "详情"
     },
     "paused": {
-      "bannerConditions": "已暂停：{{reason}}。其告警保持打开状态。请更改该规则统计的事件并保存，使其重新运行。",
+      "bannerConditions": "已暂停：{{reason}}。不作更改直接保存不会使其重新运行。",
       "badge": "已暂停",
       "reasons": {
         "author_cannot_edit": "其作者已无法编辑告警规则",
         "author_lacks_all_sites": "其作者已无法编辑所有站点的规则",
-        "author_lacks_site": "其作者已无法编辑站点 {{site}} 的规则"
+        "author_lacks_site": "其作者已无法编辑站点 {{site}} 的规则",
+        "conditions_unreadable": "其条件无法读取，因此不会产生告警。阈值或异常规则需要一个指标：请输入指标并保存规则",
+        "comparison_unreadable": "其比较条件无法读取，因此不会产生告警。请选择 >、>=、<、<=、== 或 != 以及一个数字，然后保存规则",
+        "targets_gone": "其指定的站点、设备或组均已删除，因此不会产生告警。请选择其他对象并保存规则，或删除该规则",
+        "event_never_recorded": "其统计的事件 FreeSDN 从不记录，因此不会产生告警。请选择其他事件并保存规则，或删除该规则"
       },
       "banner": "已暂停：{{reason}}。在规则重新运行之前，其告警保持打开状态。保存规则即可使其重新运行。"
     }
@@ -463,7 +468,10 @@
     "systemStatus": "系统 {{status}}",
     "uptime": "运行时间：{{hours}} 小时 {{minutes}} 分钟",
     "latencyLabel": "延迟：",
-    "latencyValue": "{{ms}} 毫秒"
+    "latencyValue": "{{ms}} 毫秒",
+    "components": {
+      "database": "数据库"
+    }
   },
   "ModuleHealthGrid": {
     "title": "模块健康状况",
@@ -610,6 +618,7 @@
     "unmeasuredLink": "查看生命周期状态"
   },
   "IncidentsPage": {
+    "limitedNote": "关联规则适用于整个组织，因此仅限部分站点的账户无法创建、更改或运行关联规则。您可以更改自己站点的事故。",
     "header": {
       "title": "事件关联与事故",
       "description": "将关联事件归并为可处理的事故"
@@ -813,9 +822,9 @@
       "decommission": "下线"
     },
     "itemName": {
-      "devices": "台设备",
-      "device": "台设备",
-      "entries": "条记录"
+      "devices": "设备",
+      "device": "设备",
+      "entries": "记录"
     },
     "historyDialog": {
       "title": "生命周期历史 · {{name}}",
@@ -842,6 +851,15 @@
       "changed_other": "{{count}} 台设备已更改",
       "failed_other": "{{count}} 台失败",
       "skipped_other": "已跳过 {{count}} 台：当前状态不允许此操作"
+    },
+    "triggers": {
+      "user_action": "用户操作",
+      "auto_discovery": "自动发现",
+      "auto_reconcile": "自动协调",
+      "health_check": "健康检查",
+      "firmware_update": "固件更新",
+      "system": "系统",
+      "agent": "代理"
     }
   },
   "NotificationProvidersPage": {
@@ -1024,7 +1042,7 @@
       "default": "默认",
       "ratePerHour": "速率 / 小时",
       "ratePerDay": "速率 / 天",
-      "invalidJson": "JSON 无效--保存前请修正语法（将保留上一个有效值）。",
+      "invalidJson": "JSON 无效，保存前请修正语法（将保留上一个有效值）。",
       "saving": "正在保存…"
     },
     "testing": {
@@ -1688,6 +1706,12 @@
       "iot": "IoT",
       "sensor": "传感器",
       "other": "其他"
+    },
+    "layers": {
+      "core": "核心层",
+      "distribution": "汇聚层",
+      "access": "接入层",
+      "edge": "边缘"
     }
   },
   "SLAReportsPanel": {

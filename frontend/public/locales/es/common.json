@@ -1,4 +1,8 @@
 {
+  "LostAuthorBadge": {
+    "badge": "El autor perdió el acceso",
+    "explain": "Quien lo creó o lo guardó por última vez ya no puede modificarlo. Sigue funcionando igual. El aviso desaparece al guardarlo de nuevo, o al desactivarlo y activarlo."
+  },
   "syncFloor": {
     "raised": "El intervalo más corto es de {{seconds}} segundos ({{time}}). Si pones uno menor, se sube a ese valor al guardar.",
     "controllerHelp": "FreeSDN no sincroniza un controlador con más frecuencia que cada 10 minutos, salvo que el servidor esté configurado de otro modo. Un tiempo más corto aquí no tiene efecto.",
@@ -94,6 +98,8 @@
     "fullName": "Ana García"
   },
   "statusValues": {
+    "io-error": "Error de E/S",
+    "internal-error": "Error interno",
     "fence": "Aislando",
     "freeze": "Congelado",
     "migrate": "Migrando",
@@ -1424,6 +1430,8 @@
     "confirmApply": {
       "askedTitle": "El servidor pregunta antes de aplicar este cambio",
       "askedTypedBefore": "Para aplicarlo de todos modos, escribe",
+      "erasesDisks_one": "Al aplicar esto se borran todos los datos de este disco:",
+      "erasesDisks_other": "Al aplicar esto se borran todos los datos de estos discos:",
       "title": "¿Aplicar el cambio?",
       "bodyBefore": "Esto enviará el cambio preparado a",
       "bodyAfter": ".",
@@ -1647,7 +1655,7 @@
         "title": "Error en el sondeo profundo"
       },
       "adoptComplete": {
-        "title": "Adopción completada",
+        "title": "Adopción terminada",
         "description": "{{succeeded}}/{{total}} adoptados, {{failed}} fallidos"
       },
       "adoptFailed": {
@@ -1962,6 +1970,7 @@
     "stream": {
       "connecting": "Conectando al flujo…",
       "unavailable": "Flujo no disponible",
+      "noAddress": "Esta cámara no tiene guardada ninguna dirección de transmisión. Introdúcela en la página de la cámara, en Resumen.",
       "retry": "Reintentar",
       "label": "Flujo",
       "sub": "Secundario",
@@ -3147,7 +3156,6 @@
       "Gateway Firewall": "Firewall de puerta de enlace",
       "Gateway Hotspot": "Hotspot",
       "Gateway Profiles": "Perfiles y objetos",
-      "Gateway Switch Advanced": "Conmutación avanzada",
       "Gateway Diagnostics": "Diagnóstico de puerta de enlace",
       "Gateway Insights": "Información de puerta de enlace",
       "Pending Changes": "Cambios pendientes",

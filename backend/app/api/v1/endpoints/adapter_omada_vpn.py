@@ -94,7 +94,6 @@ from app.services.adapter_omada_firmware import GatewayFirmwareService
 from app.services.adapter_omada_hotspot import GatewayHotspotService
 from app.services.adapter_omada_profiles import GatewayProfilesService
 from app.services.adapter_omada_routing import GatewayRoutingService
-from app.services.adapter_omada_switch_advanced import GatewaySwitchAdvancedService
 from app.services.adapter_omada_system import GatewaySystemService
 from app.services.adapter_omada_vpn import GatewayVPNService
 from app.services.adapter_omada_wifi import GatewayWifiService
@@ -309,6 +308,8 @@ _CATASTROPHIC_FEATURE_PREFIXES = (
     "firmware.upgrade",
     "bulk.device.factory_reset",
     "bulk.device.reboot",
+    # The same restart at a set time, once or every night, for the devices it names.
+    "site.reboot_schedule",
     # ``forget`` unadopts the device and drops its controller-side config —
     # irreversible without re-adopting and re-provisioning. Same blast
     # radius as factory_reset/reboot, so it must require typed-APPLY +
@@ -734,7 +735,16 @@ def _service_for_feature(feature: str, session: AsyncSession) -> GatewayServiceB
 
         return GatewaySwitchPortsService(session)
     if feature.startswith("switch."):
-        return GatewaySwitchAdvancedService(session)
+        # Stored before those settings were taken out: no Omada controller has them (E1418).
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            409,
+            detail=(
+                "FreeSDN no longer writes this switch setting: no supported Omada controller "
+                "offers it. Nothing was sent. Discard this change."
+            ),
+        )
     if feature.startswith(("system.", "monitoring.")) or feature in (
         "site.time",
         "site.led_schedule",
@@ -1270,6 +1280,17 @@ async def apply_change(
                 f"minimum role {required_role}"
             ),
         )
+
+    from app.modules.enablement import (
+        ModuleDisabledError,
+        is_module_explicitly_disabled,
+        module_owner_for_feature,
+    )
+
+    # Its module's own routes are closed; what waited meanwhile can only be discarded.
+    owner = module_owner_for_feature(change.feature)
+    if owner and await is_module_explicitly_disabled(session, change.organization_id, owner):
+        raise ModuleDisabledError(owner)
 
     # Dispatch to the right feature service based on the change's
     # feature prefix so non-VPN changes apply correctly.

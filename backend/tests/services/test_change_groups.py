@@ -1333,7 +1333,7 @@ async def test_a_distribution_task_that_meets_its_own_group_records_nothing(
     from app.modules.gateway.tasks import distribution_tasks
 
     async def _vlan(_self, _id):
-        return object()
+        return SimpleNamespace(organization_id=uuid4(), site_id=uuid4())
 
     async def _repeated(_self, **_kw):
         raise distribution_service.RepeatedDistributionError("already ran")

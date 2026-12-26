@@ -136,8 +136,9 @@ _SECRET_NAME_PARTS = (
 )
 # m_enc / m_auth: an IPsec SA's keys in OPNsense's SAD read (``setkey -D``).
 # prv / prv_payload: a certificate's private key in OPNsense's trust store rows.
+# register: a FreePBX trunk's registration, "user:secret@host" (E1506).
 _SECRET_EXACT_NAMES = frozenset(
-    {"prv", "prvpayload", "pass", "pwd", "pin", "otp", "totp", "menc", "mauth"}
+    {"prv", "prvpayload", "pass", "pwd", "pin", "otp", "totp", "menc", "mauth", "register"}
 )
 # A Grandstream phone's passwords by P-number (with or without the "P"): the admin and
 # user logins (P2, P196), the six SIP accounts' (P34, P406 ... P806) and the provisioning
@@ -159,6 +160,10 @@ _PEM_PRIVATE_RE = re.compile(
 # crypt(3) hashes: $1$ (md5), $2a/b/y$ (bcrypt), $5$/$6$ (sha), $y$ (yescrypt), argon2.
 _CRYPT_HASH_RE = re.compile(r"\$(?:1|2[aby]|5|6|y|gy|7|argon2(?:id|i|d))\$[A-Za-z0-9./=$,+-]{8,}")
 _XML_ELEMENT_RE = re.compile(r"<([A-Za-z_][\w.-]*)(\s[^<>]*)?>([^<]*)</\1>")
+# A filled field of a web page's form: FreePBX's trunk page is only readable as HTML.
+_HTML_INPUT_RE = re.compile(r"""<input\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.IGNORECASE)
+_HTML_NAME_RE = re.compile(r"""\sname\s*=\s*["']([^"']*)["']""", re.IGNORECASE)
+_HTML_VALUE_RE = re.compile(r"""(\svalue\s*=\s*)("[^"]+"|'[^']+')""", re.IGNORECASE)
 # A password in a URL's userinfo: ``scheme://user:password@host`` (RTSP stream URLs).
 _URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@'\"<>]*):([^\s/@'\"<>]+)@")
 
@@ -263,7 +268,8 @@ def is_secret_name(name: str) -> bool:
 
 
 def sanitize_text(text: str) -> str:
-    """Redact private keys, password hashes and secret-named XML elements in text."""
+    """Redact private keys, password hashes, secret-named XML elements and the values of
+    secret-named fields of a web page in text."""
     text = _PEM_PRIVATE_RE.sub(lambda m: f"-----BEGIN {m.group(1)}-----{REDACTED}", text)
     text = _CRYPT_HASH_RE.sub(REDACTED, text)
     text = _URL_USERINFO_RE.sub(rf"\1:{REDACTED}@", text)
@@ -273,7 +279,14 @@ def sanitize_text(text: str) -> str:
             return m.group(0)
         return f"<{m.group(1)}{m.group(2) or ''}>{REDACTED}</{m.group(1)}>"
 
-    return _XML_ELEMENT_RE.sub(_element, text)
+    def _input(m: re.Match[str]) -> str:
+        name = _HTML_NAME_RE.search(m.group(0))
+        # A form's CSRF token is sent back as read, and is worth nothing later.
+        if not name or not is_secret_name(name.group(1)) or "csrf" in name.group(1).lower():
+            return m.group(0)
+        return _HTML_VALUE_RE.sub(rf'\1"{REDACTED}"', m.group(0))
+
+    return _HTML_INPUT_RE.sub(_input, _XML_ELEMENT_RE.sub(_element, text))
 
 
 def sanitize_data(value: Any, ignore_keys: frozenset[str] = frozenset()) -> Any:

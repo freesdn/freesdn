@@ -36,6 +36,7 @@ describe('SSO provider under test', () => {
     fireEvent.click(screen.getByTitle('Edit'));
     fireEvent.click(await screen.findByRole('button', { name: 'Update provider' }));
     await waitFor(() => expect(updateProvider).toHaveBeenCalled());
-    expect(updateProvider.mock.calls[0][1]).toMatchObject({ status: 'testing' });
+    // Not sent: the server keeps what is not sent.
+    expect(updateProvider.mock.calls[0][1]).not.toHaveProperty('status');
   });
 });

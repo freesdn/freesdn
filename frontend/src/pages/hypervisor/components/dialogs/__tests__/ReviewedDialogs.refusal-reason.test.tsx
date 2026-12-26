@@ -12,11 +12,15 @@ import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 import { DeleteGuestDialog } from '../DeleteGuestDialog';
 import { CertificateOperationDialog } from '../CertificateOperationDialog';
+import { BackupJobDialog } from '../BackupJobDialog';
+import { StorageOperationDialog } from '../StorageOperationDialog';
+import { TaskStopDialog } from '../TaskStopDialog';
 import { hypervisorApi } from '@/lib/api';
 import { useUIStore } from '@/stores';
 import { renderWithProviders } from '@/test-utils';
 
-vi.mock('@/lib/api', () => ({ hypervisorApi: { getVMConfig: vi.fn(), deleteVM: vi.fn(), bulkAction: vi.fn(), reviewCertificate: vi.fn(), deleteCustomCertificate: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ hypervisorApi: { getVMConfig: vi.fn(), deleteVM: vi.fn(), bulkAction: vi.fn(), reviewCertificate: vi.fn(), deleteCustomCertificate: vi.fn(),
+  reviewBackupJob: vi.fn(), reviewStorageOperation: vi.fn(), reviewTaskStop: vi.fn() } }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 const REASON = 'A cluster or guest operation is active or unresolved; inspect Pending Changes';
 const refused = () => {
@@ -50,5 +54,61 @@ it('the certificate dialog shows why the server refused the write', async () => 
   await user.type(await screen.findByLabelText('Type the exact node to confirm: pve1'), 'pve1');
   await user.click(screen.getByRole('button', { name: 'Submit reviewed certificate change' }));
   await waitFor(() => expect(hypervisorApi.deleteCustomCertificate).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText(REASON)).toBeInTheDocument();
+});
+
+// The review itself can be refused, too. Those dialogs said only that it failed, and the three with fields kept them
+// locked: a wrong guest number or an unticked "replace" meant closing the dialog and entering everything again.
+it('a refused backup schedule review says why and lets the settings be corrected', async () => {
+  vi.mocked(hypervisorApi.reviewBackupJob).mockRejectedValue(refused());
+  const user = userEvent.setup();
+  renderWithProviders(<BackupJobDialog open controllerId="controller" nodes={[{ node: 'pve1' } as never]} onClose={vi.fn()} onTracked={vi.fn()} />);
+  const guests = screen.getByLabelText('Guest IDs (comma-separated, no spaces)');
+  await user.type(guests, '101,999');
+  await user.click(screen.getByRole('button', { name: 'Review backup schedule' }));
+  expect(await screen.findByText(REASON)).toBeInTheDocument();
+  expect(guests).toBeEnabled();
+  expect(guests).toHaveValue('101,999');
+  await user.clear(guests);
+  await user.type(guests, '101');
+  await user.click(screen.getByRole('button', { name: 'Review backup schedule' }));
+  await waitFor(() => expect(hypervisorApi.reviewBackupJob).toHaveBeenCalledTimes(2));
+  const [first, second] = vi.mocked(hypervisorApi.reviewBackupJob).mock.calls.map((call) => call[1]);
+  expect(second.settings?.vmid).toBe('101');
+  expect(second.job_id).toBe(first.job_id);
+});
+
+it('a refused certificate review says why and keeps what was pasted, to correct', async () => {
+  vi.mocked(hypervisorApi.reviewCertificate).mockRejectedValue(refused());
+  const user = userEvent.setup();
+  renderWithProviders(<CertificateOperationDialog controllerId="controller" node="pve1" action="upload" onClose={vi.fn()} onTracked={vi.fn()} />);
+  await user.type(document.getElementById('certificate-pem')!, 'test-certificate');
+  await user.click(screen.getByRole('button', { name: 'Validate and review' }));
+  expect(await screen.findByText(REASON)).toBeInTheDocument();
+  expect(document.getElementById('certificate-pem')).toHaveValue('test-certificate');
+  await user.click(document.getElementById('certificate-overwrite')!);
+  await user.click(screen.getByRole('button', { name: 'Validate and review' }));
+  await waitFor(() => expect(hypervisorApi.reviewCertificate).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(hypervisorApi.reviewCertificate).mock.calls[1][2]).toEqual(expect.objectContaining({ certificates: 'test-certificate', overwrite: true }));
+});
+
+it('a refused upload review says why and lets another file be picked', async () => {
+  vi.mocked(hypervisorApi.reviewStorageOperation).mockRejectedValue(refused());
+  const user = userEvent.setup();
+  renderWithProviders(<StorageOperationDialog controllerId="controller" node="pve1" storage="local" action="upload" onClose={vi.fn()} onTracked={vi.fn()} />);
+  await user.upload(screen.getByLabelText('File'), new File(['x'], 'first.iso'));
+  await user.click(screen.getByRole('button', { name: 'Review storage state' }));
+  expect(await screen.findByText(REASON)).toBeInTheDocument();
+  await user.upload(screen.getByLabelText('File'), new File(['xy'], 'second.iso'));
+  await user.click(screen.getByRole('button', { name: 'Review storage state' }));
+  await waitFor(() => expect(hypervisorApi.reviewStorageOperation).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(hypervisorApi.reviewStorageOperation).mock.calls[1][3]).toEqual(expect.objectContaining({ filename: 'second.iso', size: 2 }));
+});
+
+it('a refused review of a task to stop says why', async () => {
+  vi.mocked(hypervisorApi.reviewTaskStop).mockRejectedValue(refused());
+  const user = userEvent.setup();
+  renderWithProviders(<TaskStopDialog controllerId="controller" target={{ controllerId: 'controller', node: 'pve1', upid: 'UPID:pve1:00000001:00000002:00000003:vzdump:101:root@pam:' }} onClose={vi.fn()} onTracked={vi.fn()} />);
+  await user.click(screen.getByRole('button', { name: 'Review running task' }));
   expect(await screen.findByText(REASON)).toBeInTheDocument();
 });

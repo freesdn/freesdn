@@ -46,6 +46,7 @@ import {
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { agentsApi } from '@/lib/api/agents';
 import type { AgentTask } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -90,7 +91,12 @@ export function RunScanDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // An agent reports more scans than this dialog has words for; the schedules name all of them.
+  const scanTypeLabel = (type: string) =>
+    t([`RunScanDialog.scanTypes.${type}`, `AgentSchedulesPanel.scanTypes.${type}`], { defaultValue: type });
+
   const isOnline = agentStatus === 'online';
+  const mayWrite = useMayWrite('agent:write');
   const scanTypeOptions =
     supportedScanTypes && supportedScanTypes.length > 0
       ? supportedScanTypes
@@ -131,7 +137,7 @@ export function RunScanDialog({
       toast({
         title: t('RunScanDialog.toast.dispatched'),
         description: t('RunScanDialog.toast.dispatchedDescription', {
-          scanType,
+          scanType: scanTypeLabel(scanType),
           agentName,
         }),
       });
@@ -174,7 +180,7 @@ export function RunScanDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="default" size="sm" disabled={!isOnline}>
+        <Button variant="default" size="sm" disabled={!isOnline || !mayWrite}>
           <Play className="h-4 w-4 mr-1" />
           {t('RunScanDialog.trigger.runScanNow')}
         </Button>
@@ -185,6 +191,8 @@ export function RunScanDialog({
           {!activeTaskId && <DialogDescription>{t('RunScanDialog.form.intro')}</DialogDescription>}
         </DialogHeader>
 
+        {/* A form, so a time limit out of range stops the start and keeps its text and message. */}
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!activeTaskId) launchMutation.mutate(); }}>
         {!activeTaskId ? (
           <div className="space-y-3 pt-2">
             <div>
@@ -196,7 +204,7 @@ export function RunScanDialog({
                 <SelectContent>
                   {scanTypeOptions.map((type) => (
                     <SelectItem key={type} value={type}>
-                      {t(`RunScanDialog.scanTypes.${type}`, { defaultValue: type })}
+                      {scanTypeLabel(type)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -265,7 +273,7 @@ export function RunScanDialog({
                 {t('RunScanDialog.actions.cancel')}
               </Button>
               <Button
-                onClick={() => launchMutation.mutate()}
+                type="submit"
                 disabled={launchMutation.isPending || !isOnline}
               >
                 {launchMutation.isPending ? (
@@ -322,6 +330,7 @@ export function RunScanDialog({
             </>
           )}
         </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -346,6 +355,7 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
 
   const isCompleted = task.status === 'completed';
   const isFailed = task.status === 'failed';
+  const isCancelled = task.status === 'cancelled';
   const live = task.result || {};
   const devicesFound =
     (live.total as number) ?? (live.devices_found as number) ?? 0;
@@ -359,14 +369,18 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
               <CheckCircle2 className="h-4 w-4 text-success" />
             ) : isFailed ? (
               <XCircle className="h-4 w-4 text-destructive" />
+            ) : isCancelled ? (
+              <Ban className="h-4 w-4 text-muted-foreground" />
             ) : (
-              <Activity className="h-4 w-4 text-sky-600 animate-pulse" />
+              <Activity className="h-4 w-4 text-info animate-pulse" />
             )}
             <span>
               {isCompleted
                 ? t('RunScanDialog.progress.complete')
                 : isFailed
                 ? t('RunScanDialog.progress.failed')
+                : isCancelled
+                ? statusText(t, task.status)
                 : t('RunScanDialog.progress.scanning', {
                     percent: task.progress || 0,
                   })}
@@ -384,7 +398,9 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
                 ? 'bg-destructive'
                 : isCompleted
                 ? 'bg-success'
-                : 'bg-sky-500'
+                : isCancelled
+                ? 'bg-muted-foreground'
+                : 'bg-info'
             }`}
             style={{ width: `${isCompleted ? 100 : task.progress || 0}%` }}
           />

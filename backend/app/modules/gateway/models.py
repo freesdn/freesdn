@@ -20,6 +20,7 @@ from enum import StrEnum
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -859,6 +860,9 @@ class VLANTemplate(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 8.  Imported Cache Models  (read-only snapshots from brain)
+#
+# ``site_id`` is the gateway's, and a gateway may have none (E1482): a row without a site
+# is for users who are not limited to sites, as the gateway itself is.
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
@@ -877,10 +881,10 @@ class ImportedFirewallRule(Base, UUIDMixin, TimestampMixin):
         ForeignKey("core.organizations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    site_id: Mapped[UUID] = mapped_column(
+    site_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("core.sites.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     device_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -898,7 +902,8 @@ class ImportedFirewallRule(Base, UUIDMixin, TimestampMixin):
     source: Mapped[dict] = mapped_column(JSONB, default=dict)
     destination: Mapped[dict] = mapped_column(JSONB, default=dict)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    # A router's 64-bit packet counter (E1483).
+    hit_count: Mapped[int] = mapped_column(BigInteger, default=0)
     last_hit: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -926,10 +931,10 @@ class ImportedNATRule(Base, UUIDMixin, TimestampMixin):
         ForeignKey("core.organizations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    site_id: Mapped[UUID] = mapped_column(
+    site_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("core.sites.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     device_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -968,10 +973,10 @@ class ImportedVPNTunnel(Base, UUIDMixin, TimestampMixin):
         ForeignKey("core.organizations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    site_id: Mapped[UUID] = mapped_column(
+    site_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("core.sites.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     device_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -1055,10 +1060,10 @@ class ImportedDHCPLease(Base, UUIDMixin, TimestampMixin):
         ForeignKey("core.organizations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    site_id: Mapped[UUID] = mapped_column(
+    site_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("core.sites.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     device_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -1100,10 +1105,10 @@ class ImportedInterface(Base, UUIDMixin, TimestampMixin):
         ForeignKey("core.organizations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    site_id: Mapped[UUID] = mapped_column(
+    site_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("core.sites.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     device_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),

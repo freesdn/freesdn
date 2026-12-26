@@ -440,6 +440,9 @@ export function MikroTikFirmwareTab({
               {t('MikroTikFirmwareTab.actions.installReboot')}
             </Button>
           </div>
+          {mayWrite && !mayUpgrade && (
+            <p className="text-sm text-muted-foreground">{t('GatewayDetailPage.roleNotes.update')}</p>
+          )}
         </CardContent>
       </Card>
 

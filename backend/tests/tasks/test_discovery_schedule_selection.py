@@ -107,6 +107,35 @@ async def test_user_triggered_run_still_covers_every_enabled_controller(db_sessi
     assert sorted(called) == sorted(str(c.id) for c in rows.values())
 
 
+async def test_the_pairing_row_of_a_pbx_is_not_discovered(db_session, monkeypatch):
+    """E1422: "Discover all" ran it too. It holds no login: the PBX was tried without one."""
+    from app.services.discovery import DiscoveryService
+
+    org, rows = await _graph(db_session)
+    rows["due"].config = {"paired_from": "voip.pbx"}
+    rows["due"].controller_type = "freepbx"
+    rows["never"].config = {"paired_from": "firewall.gateway"}
+    await db_session.flush()
+    others = sorted(str(c.id) for name, c in rows.items() if name != "due")
+    called = _stub(monkeypatch, db_session)
+
+    await discovery._discover_all_devices(str(org.id))
+    assert sorted(called) == others
+
+    asked: list[str] = []
+
+    async def _one(_self, controller_id):
+        asked.append(str(controller_id))
+        return {"total": 0, "new": 0, "updated": 0}
+
+    monkeypatch.setattr(DiscoveryService, "discover_controller", _one)
+    await DiscoveryService(db_session).discover_all(organization_id=org.id)
+    assert sorted(asked) == others
+
+    refused = await discovery._discover_devices_for_controller_impl(str(rows["due"].id))
+    assert refused == {"success": False, "error": "A PBX is managed under VoIP, not discovered"}
+
+
 def test_interval_rule():
     now = datetime.now(UTC)
     assert discovery._interval_due(None, 3600, now)

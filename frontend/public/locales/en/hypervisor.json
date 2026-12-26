@@ -942,6 +942,9 @@
     "status": {
       "active": "Active",
       "expired": "Expired",
+      "invalid": "Not valid",
+      "suspended": "Suspended",
+      "notUsable": "Expired, not valid or suspended",
       "none": "No subscription",
       "unknown": "Unknown"
     },
@@ -970,7 +973,7 @@
     },
     "empty": {
       "title": "No templates found",
-      "description": "Convert a VM or container to a template to use it here. Right-click any stopped VM/CT and select 'Convert to Template'."
+      "description": "Convert a VM or container to a template to use it here. Do that in Proxmox: right-click a stopped guest and select 'Convert to template'."
     },
     "card": {
       "fallbackName": "Template {{vmid}}",
@@ -1038,6 +1041,7 @@
     }
   },
   "HypervisorPage": {
+    "viewOnlyHere": "Your access lets you view this hypervisor, but not change anything on it.",
     "header": {
       "title": "Hypervisor",
       "subtitle": "Proxmox VE cluster management"
@@ -1298,7 +1302,7 @@
       "resizeDisk": "Resize disk",
       "backupNow": "Back up now",
       "editConfig": "Edit config",
-      "console": "Console (VNC)",
+      "console": "Console in Proxmox",
       "delete": "Delete",
       "rollback": "Rollback"
     },
@@ -1496,10 +1500,12 @@
       "firewallRuleDeleted": "Firewall rule deleted",
       "restoreStarted": "Restore started",
       "restoreFailed": "Restore failed",
-      "consoleOpened": "Console opened in new window",
+      "consoleOpened": "Console opened in Proxmox",
+      "consoleSignIn": "It is in a new window. Sign in to Proxmox there if it asks.",
+      "consoleDemo": "The demo has no Proxmox server, so there is no console to open.",
       "consoleFailed": "Console failed",
       "consolePopupBlocked": "The browser blocked the console window. Allow pop-ups for this site and try again.",
-      "consoleNoTicket": "Proxmox did not return a console ticket for this guest.",
+      "consoleNoAddress": "FreeSDN does not know the address of this Proxmox server.",
       "restoreStaged": {
         "title": "Restore staged",
         "description": "Review and apply it in Pending changes. FreeSDN does not ask Proxmox to overwrite: a VMID in use is refused."
@@ -1569,6 +1575,8 @@
       "title": "Resize disk · {{kind}} {{vmid}}",
       "description": "Extend disk size on {{node}}",
       "sizeHint": "Use +10G to add 10GB, or 50G for absolute size",
+      "format": "Enter a whole number and K, M, G or T, such as +10G or 150G.",
+      "noGrowth": "A disk can only grow: enter more than {{size}}, or + and the amount to add.",
       "resizing": "Resizing…",
       "resize": "Resize",
       "reviewedSize": "Current size: {{size}}. The guest filesystem may need a separate expansion.",
@@ -1683,6 +1691,9 @@
     "limit": "Proxmox cannot atomically match a reviewed configuration during deletion. Avoid concurrent changes outside FreeSDN. Backup jobs and unreferenced disks are not purged.",
     "loading": "Reading the guest configurations for this review…",
     "reviewFailed": "Review unavailable, protected, locked, or controller changed. Close this dialog and review again.",
+    "protected": "Protected in Proxmox. Turn the protection off there first.",
+    "locked": "Locked by Proxmox ({{lock}}). Wait until that task has ended.",
+    "unverified": "Its configuration could not be verified.",
     "readOnly": "Device writes are disabled in read-only mode.",
     "accepted": "Requests recorded. Check Pending Changes for provider completion; accepted does not mean deleted.",
     "notAccepted": "Request not accepted",
@@ -1760,7 +1771,7 @@
     "restartWarning": "Restarting the proxy may interrupt API and console connections. Without restart, stored changes may remain inactive.",
     "acmeForce": "Renew even before the normal expiry window",
     "review": "Validate and review",
-    "reviewFailed": "Review failed. No write was sent. Retry this review or close and correct the certificate, key or options.",
+    "reviewFailed": "Review failed. No write was sent. Correct the certificate, key or options here, then review again.",
     "endpoint": "Configured endpoint node",
     "options": "Overwrite: {{overwrite}} · Restart: {{restart}} · Early renewal: {{acmeForce}}",
     "candidate": "Validated candidate certificate",
@@ -1885,7 +1896,8 @@
       "denied": "Permission denied",
       "unsupported_or_missing": "Unsupported or missing",
       "unavailable": "Unavailable",
-      "invalid": "Invalid provider response"
+      "invalid": "Invalid provider response",
+      "too_large": "More objects than FreeSDN shows"
     },
     "failed": "The SDN configuration could not be read. Do not rely on what was shown before.",
     "empty": "No visible objects. Permissions may hide other objects.",

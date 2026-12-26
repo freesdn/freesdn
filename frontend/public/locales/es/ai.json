@@ -7,12 +7,14 @@
       "result": "resultado"
     },
     "message": {
-      "usingTools": "Usando herramientas…"
+      "usingTools": "Usó herramientas",
+      "noAnswer": "La última pregunta no tiene respuesta. Es posible que el asistente aún esté trabajando en ella o que se haya detenido antes de poder responder."
     },
     "conversation": {
       "untitled": "Nueva conversación",
       "empty": "Aún no hay conversaciones",
       "loadError": "No se pudo cargar la conversación",
+      "gone": "Esta conversación ya no existe.",
       "retry": "Reintentar",
       "showList": "Conversaciones"
     },

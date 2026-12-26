@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import ssl
 
+from app.core.login_backoff import login_limit_words_in
+
 #: OpenSSL's X509_V_ERR numbers an operator can act on, in fixed words.
 _REASONS = {
     2: "its issuer is unknown",
@@ -93,8 +95,9 @@ def with_tls_reason(message: str, exc: BaseException) -> str:
 
 def failure_name(exc: BaseException) -> str:
     """An error's class name, for a result that shows none of the error's text. A
-    certificate that was not accepted is added in its fixed words. The class name stays
+    certificate that was not accepted, or a console that takes no more logins for now
+    (E1535), is added in its fixed words. The class name stays
     in front: the pollers read it to tell a device that did not answer from one that
     refused (``app.adapters.io_policy``)."""
-    words = tls_verify_failure(exc)
+    words = tls_verify_failure(exc) or login_limit_words_in(exc)
     return f"{type(exc).__name__}: {words}" if words else type(exc).__name__

@@ -39,7 +39,7 @@
     },
     "table": {
       "feature": "功能",
-      "op": "操作",
+      "op": "操作类型",
       "target": "目标",
       "notes": "备注",
       "created": "创建时间",
@@ -53,7 +53,7 @@
     },
     "confirmApply": {
       "title": "应用到实时控制器？",
-      "description": "这会将更改推送到 Omada 控制器。只读模式开启时（在“设置”中开启，或由服务器环境中的 ADAPTER_READ_ONLY=true 开启），应用会被拒绝。此操作无法撤销，请先核对载荷。",
+      "description": "这会将更改发送到其所属的控制器或防火墙。只读模式开启时（在“设置”中开启，或由服务器环境中的 ADAPTER_READ_ONLY=true 开启），应用会被拒绝。此操作无法撤销，请先核对载荷。",
       "cancel": "取消",
       "apply": "应用"
     },

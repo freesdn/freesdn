@@ -59,7 +59,8 @@
       "exportCsv": "导出 CSV",
       "actionsFor": "{{name}} 的操作",
       "viewDetails": "查看详情",
-      "reboot": "重启"
+      "reboot": "重启",
+      "restartNeedsAdmin": "需要管理员"
     },
     "badges": {
       "unmanaged": "未纳管"
@@ -144,15 +145,15 @@
     "toasts": {
       "noRebootEligible": {
         "title": "没有可重启的设备",
-        "description": "重启仅适用于在线设备。"
+        "description": "重启仅适用于在线或降级的设备。"
       },
       "rebootInitiated": {
         "title": "已发起重启",
         "description": "正在重启 {{count}} 台设备。"
       },
       "exportQueued": {
-        "title": "导出已加入队列",
-        "description": "正在导出 {{count}} 条设备记录。"
+        "title": "列表已导出",
+        "description": "文件中包含 {{count}} 台设备。"
       },
       "bulkDelete": {
         "title": "批量删除",
@@ -165,7 +166,7 @@
       "delete": "删除"
     },
     "bulkReboot": {
-      "confirm": "要重启 {{n}} 台在线设备吗？每台设备在恢复之前都会断开其客户端和链路。"
+      "confirm": "要重启 {{n}} 台设备吗？每台设备在恢复之前都会断开其客户端和链路。"
     },
     "bulkDelete": {
       "confirmTitle": "要移除 {{n}} 台设备吗？",
@@ -283,7 +284,7 @@
       },
       "agentDiscovery": {
         "title": "通过代理发现进行跟踪",
-        "description": "没有控制器管理此设备--其在线状态由站点代理在网络中重新观察来驱动。如果代理 30 分钟未再发现它，将显示为离线。分配凭据可启用适配器级管理（配置备份、重启等）。"
+        "description": "没有控制器管理此设备，其在线状态由站点代理在网络中重新观察来驱动。如果代理 30 分钟未再发现它，将显示为离线。分配凭据可启用适配器级管理（配置备份、重启等）。"
       }
     },
     "stats": {
@@ -374,7 +375,8 @@
       "noCredentials": "未找到凭据。请先在凭据页面创建一个。",
       "cancel": "取消",
       "save": "保存"
-    }
+    },
+    "restartNeedsAdmin": "重启防火墙会使其站点断网，因此需要管理员操作。"
   },
   "device": "设备",
   "devices": "设备",

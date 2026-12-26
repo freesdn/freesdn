@@ -691,8 +691,8 @@ async def test_provider(
     if not config or (provider_id != "ollama" and not config.api_key_encrypted):
         return {"success": False, "error": "Provider not configured"}
 
-    api_key = _decrypt(config.api_key_encrypted or "")
     try:
+        api_key = _decrypt(config.api_key_encrypted or "")
         # H1: use `async with` so we never leak the httpx client even on
         # a failed/timed-out test. The configured base URL is the one tested.
         if provider_id == "openai":

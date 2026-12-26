@@ -42,7 +42,7 @@ Parser = Callable[[Any], tuple[list[dict[str, Any]], int]]
 def bounded(raw: Any) -> None:
     # ProxmoxClient has already decoded the response; this is not a streaming cap.
     if len(json.dumps(raw, allow_nan=False)) > 262144:
-        raise ValueError("Oversized native observation")
+        raise sdn.TooLarge("Oversized native observation")
 
 
 def interface_name(value: Any) -> str:
@@ -56,9 +56,10 @@ def interface_name(value: Any) -> str:
 
 
 def inventory(raw: Any, kind: str) -> tuple[list[dict[str, Any]], int]:
-    bounded(raw)
-    if not isinstance(raw, list) or len(raw) > 1024:
+    if not isinstance(raw, list):
         raise ValueError("Invalid inventory")
+    if len(raw) > 1024:
+        raise sdn.TooLarge("Too many guests or nodes")
     rows, seen, omitted = [], set(), 0
     for row in raw:
         if not isinstance(row, dict) or row.get("type") not in (
@@ -81,13 +82,18 @@ def inventory(raw: Any, kind: str) -> tuple[list[dict[str, Any]], int]:
         seen.add(identity)
         omitted += len(set(row) - set(clean))
         rows.append(clean)
+    # What is kept, not the figures of every guest beside it: those alone were too much
+    # from about 650 guests on.
+    bounded(rows)
     return sorted(rows, key=lambda r: r["vmid"] if kind == "vm" else r["node"]), omitted
 
 
 def vnets(raw: Any) -> tuple[list[dict[str, Any]], int]:
     bounded(raw)
-    if not isinstance(raw, list) or len(raw) > 512:
+    if not isinstance(raw, list):
         raise ValueError("Invalid VNet catalogue")
+    if len(raw) > 512:
+        raise sdn.TooLarge("Too many VNets")
     rows, seen, omitted = [], set(), 0
     for row in raw:
         if not isinstance(row, dict):
@@ -246,6 +252,10 @@ class Reader:
                     self.bytes += size
         except TimeoutError:
             result.status, result.reason = "not_observed", "inspection_deadline"
+        except sdn.TooLarge:
+            items, result.omitted_fields = None, 0
+            result.status, result.reason = "not_observed", "response_limit"
+            self.limited = True
         except (ValueError, TypeError, KeyError, UnicodeError):
             items, result.omitted_fields, result.status = None, 0, "invalid"
         result.observed_at = datetime.now(UTC)

@@ -35,6 +35,10 @@ export const discoveryApi = {
       `/discovery/controllers/${controllerId}?sync=${opts?.sync ?? false}`
     ),
 
+  /** The controllers of one site. */
+  discoverSite: (siteId: string) =>
+    api.post<{ status: string; message: string }>(`/discovery/sites/${siteId}`),
+
   discoverAll: () =>
     api.post<{ status: string; message: string }>('/discovery/all'),
 

@@ -11,7 +11,7 @@
       "updated": "更新于 {{timestamp}}",
       "default": "实时的设备群、安全、客户端和流量洞察"
     },
-    "timeRange": "登录、安全事件和审计事件的时间范围。其他数据均为当前值。",
+    "timeRange": "登录、安全事件、审计事件和出现过的客户端的时间范围。其他数据均为当前值。",
     "allSitesShort": "所有站点，不仅限于所选站点",
     "tabs": {
       "overview": "概览",
@@ -39,8 +39,7 @@
         "device": "台设备",
         "devices": "台设备"
       },
-      "peak": "峰值 {{value}}%",
-      "peakTemp": "峰值 {{value}}°C",
+      "peak": "峰值 {{value}}",
       "noTelemetry": "无遥测数据",
       "online": "在线",
       "offline": "离线",
@@ -70,7 +69,7 @@
         "critical": "严重"
       },
       "siteHealth": {
-        "noData": "无数据（没有设备）：{{sites}}",
+        "noData": "无数据（没有状态已知的设备）：{{sites}}",
         "title": "站点健康度",
         "description": "组织内各站点的健康评分",
         "empty": "未配置站点",
@@ -177,7 +176,7 @@
       },
       "healthProfile": {
         "title": "Wi-Fi 健康画像",
-        "description": "信号、质量、频段和在线客户端的评分",
+        "description": "信号强度、信号质量和频段的评分",
         "empty": "没有带信号读数的无线客户端",
         "radarName": "健康度"
       }

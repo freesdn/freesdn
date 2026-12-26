@@ -351,12 +351,11 @@ async def test_a_wan_port_is_connected_by_its_own_words(ap, ipv6, command) -> No
     [
         lambda a: a.create_switch_lag(MAC, {"name": "uplink", "member_ports": [1, 2]}),
         lambda a: a.update_switch_lag(MAC, 1, {"name": "uplink"}),
-        lambda a: a.update_switch_mirror_config(MAC, {"source": [1], "destination": 2}),
         lambda a: a.set_ap_mesh(MAC, True),
     ],
 )
 async def test_what_cannot_be_written_is_refused_with_the_reason(ap, call) -> None:
-    """E571: a LAG and a mirror are modes of their ports, and mesh is a site's setting."""
+    """E571: a LAG is a mode of its ports, and mesh is a site's setting."""
     result = await call(await _adapter())
 
     assert not result.success and result.error_code == "NOT_SUPPORTED"

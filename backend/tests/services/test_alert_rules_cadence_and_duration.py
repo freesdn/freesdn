@@ -8138,19 +8138,17 @@ async def test_a_rule_with_no_comparison_judges_no_event_clear(  # noqa: F811
     threshold,
 ):
     """G11-3 a threshold edited to no number (or an unknown
-    operator) compared false, and a device still breaching read clear. Nothing fires
-    and nothing is judged; an earlier clear mark goes."""
+    operator) compared false, and a device still breaching read clear. Such a rule is
+    paused now: nothing fires, nothing is judged, and a clear mark from before resolves
+    no alert of it."""
     rule = await _rule(fleet, conditions={**CPU, "operator": operator, "value": threshold})
-    hot = await _open_alert(fleet, rule, _cpu(fleet, "hot"), born="event")
-    cool = await _open_alert(fleet, rule, _cpu(fleet, "cool"), born="event")
+    await _open_alert(fleet, rule, _cpu(fleet, "hot"), born="event")
+    await _open_alert(fleet, rule, _cpu(fleet, "cool"), born="event")
     await _many_marked(fleet, rule, 1, born="event")
     try:
         await _raw_events(fleet, (str(fleet["hot"]), "99"), (str(fleet["cool"]), '"99"'))
-        # Judged, not failed: a check that raised drops the marks and fires nothing too.
-        assert await _evaluate(fleet) == {"rules_evaluated": 1, "alerts_fired": 0}
-        assert CLEAR_SEEN_KEY not in await _meta(hot)
-        assert CLEAR_SEEN_KEY not in await _meta(cool)
-        assert await _open_marked(rule) == 0
+        assert await _evaluate(fleet) == {"rules_evaluated": 0, "alerts_fired": 0}
+        assert await _auto_resolve(fleet) == 0
     finally:
         await _drop_events(fleet)
 

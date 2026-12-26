@@ -474,6 +474,7 @@ export default function PBXPage() {
         error={isError ? error : undefined}
         onRetry={() => void refetch()}
         selectable={mayWrite}
+        selectedRows={selected}
         onSelectionChange={setSelected}
         searchable={false}
         itemName={t('PBXPage.itemNamePlural')}

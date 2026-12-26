@@ -1,5 +1,6 @@
 {
   "SiteDetailPage": {
+    "siteLocked": "Tu acceso no te permite cambiar el sitio en sí: sus datos, su puerta de enlace y sus subredes.",
     "common": {
       "active": "Activo",
       "inactive": "Inactivo",

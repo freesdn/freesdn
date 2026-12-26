@@ -3,6 +3,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { statusText, keyLabel } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -103,7 +104,7 @@ import type {
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { readControllerWrite } from '@/lib/api/controllerSync';
-import { getApiErrorMessage, refusalOr } from '@/lib/api/errors';
+import { getApiErrorMessage, parseApiError, refusalOr } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useConfigValueFormatter } from '@/lib/format-value';
 import { formatSpan } from '@/lib/duration';
@@ -206,9 +207,9 @@ const getChannelWidthLabel = (width: number | null | undefined) => {
   return mhz === undefined ? '-' : `${mhz} MHz`;
 };
 
-const getSecurityLabel = (security: number) => {
+const getSecurityLabel = (security: number, t: TFunction) => {
   const map: Record<number, string> = {
-    0: 'Open',
+    0: t('AccessPointsPage.ssids.securityOpen'),
     1: 'WEP',
     2: 'WPA',
     3: 'WPA2/WPA3',
@@ -216,7 +217,7 @@ const getSecurityLabel = (security: number) => {
     5: 'WPA2 Enterprise',
     6: 'WPA3 Enterprise',
   };
-  return map[security] || 'Unknown';
+  return map[security] || t('AccessPointsPage.common.unknown');
 };
 
 const getBandIcon = (band: string): LucideIcon => {
@@ -237,6 +238,19 @@ const getBandIcon = (band: string): LucideIcon => {
 function BandIcon({ band, className }: { band: string; className?: string }) {
   const Icon = getBandIcon(band);
   return <Icon className={className ?? 'inline h-3.5 w-3.5 mr-1'} aria-hidden="true" />;
+}
+
+/** A read of the controller that failed. One it does not offer (HTTP 501) is no failure: no retry, it answers the same. */
+function ControllerReadError({ error, message, onRetry }: { error: unknown; message: string; onRetry: () => void }) {
+  const { t } = useTranslation('accessPoints');
+  if (parseApiError(error).status !== 501) return <ErrorState message={refusalOr(error, message)} onRetry={onRetry} />;
+  return (
+    <Card>
+      <CardContent noOffset className="py-8 text-center text-muted-foreground">
+        {t('AccessPointsPage.common.notServed')}
+      </CardContent>
+    </Card>
+  );
 }
 
 // ─── Main Component ──────────────────────────────────────────────────────────
@@ -359,8 +373,8 @@ export default function AccessPointsPage() {
     staleTime: 15000,
   });
 
-  // Derive controller ID from selected AP or first AP in list
-  const controllerId = selectedAP?.controller_id || accessPoints?.[0]?.controller_id || null;
+  // The controller of this access point only: another one's readings would pass for its own.
+  const controllerId = selectedAP?.controller_id || null;
 
   const {
     data: channelUtilization,
@@ -566,11 +580,13 @@ export default function AccessPointsPage() {
 
   const stats = useMemo(() => {
     if (!accessPoints) return { total: 0, online: 0, offline: 0, clients: 0 };
+    // null: the controller did not report it. Known for none of them, the total is not known either.
+    const reported = accessPoints.filter((a) => a.clients != null);
     return {
       total: accessPoints.length,
       online: accessPoints.filter(a => a.status === 'online').length,
       offline: accessPoints.filter(a => a.status === 'offline').length,
-      clients: accessPoints.reduce((sum, a) => sum + (a.clients || 0), 0),
+      clients: accessPoints.length > 0 && reported.length === 0 ? '-' : reported.reduce((sum, a) => sum + (a.clients ?? 0), 0),
     };
   }, [accessPoints]);
 
@@ -942,7 +958,7 @@ export default function AccessPointsPage() {
                           </Badge>
                         </div>
                         <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                          <span><Shield className="inline h-3 w-3 mr-1" />{getSecurityLabel(ssid.security)}</span>
+                          <span><Shield className="inline h-3 w-3 mr-1" />{getSecurityLabel(ssid.security, t)}</span>
                           <span>VLAN {ssid.vlanId}</span>
                           {(ssid.supportBands ?? []).includes(0) && <Badge variant="outline" className="text-[10px] px-1">2.4G</Badge>}
                           {(ssid.supportBands ?? []).includes(1) && <Badge variant="outline" className="text-[10px] px-1">5G</Badge>}
@@ -1062,7 +1078,7 @@ export default function AccessPointsPage() {
                           <TableCell>
                             <Badge variant="outline" className="text-xs">
                               <Shield className="mr-1 h-3 w-3" />
-                              {getSecurityLabel(ssid.security)}
+                              {getSecurityLabel(ssid.security, t)}
                             </Badge>
                           </TableCell>
                           <TableCell>
@@ -1104,6 +1120,8 @@ export default function AccessPointsPage() {
               <CardContent>
                 {clientsLoading ? (
                   <div className="py-8 text-center text-muted-foreground">{t('AccessPointsPage.clients.loading')}</div>
+                ) : clientsError && parseApiError(clientsError).status === 501 ? (
+                  <p className="py-8 text-center text-muted-foreground">{t('AccessPointsPage.common.notServed')}</p>
                 ) : clientsError ? (
                   <ErrorState error={clientsError} onRetry={() => void refetchClients()} variant="compact" />
                 ) : clients.length === 0 ? (
@@ -1306,8 +1324,9 @@ export default function AccessPointsPage() {
               </div>
             )}
             {controllerId && !channelUtilLoading && channelUtilError && (
-              <ErrorState
-                message={refusalOr(channelUtilError, t('AccessPointsPage.rfHealth.loadError'))}
+              <ControllerReadError
+                error={channelUtilError}
+                message={t('AccessPointsPage.rfHealth.loadError')}
                 onRetry={() => refetchChannelUtil()}
               />
             )}
@@ -1515,8 +1534,9 @@ export default function AccessPointsPage() {
               </div>
             )}
             {controllerId && !rogueLoading && rogueError && (
-              <ErrorState
-                message={refusalOr(rogueError, t('AccessPointsPage.rogueAps.loadError'))}
+              <ControllerReadError
+                error={rogueError}
+                message={t('AccessPointsPage.rogueAps.loadError')}
                 onRetry={() => refetchRogueAps()}
               />
             )}
@@ -1626,8 +1646,9 @@ export default function AccessPointsPage() {
               </div>
             )}
             {controllerId && !radioSettingsLoading && radioSettingsError && (
-              <ErrorState
-                message={refusalOr(radioSettingsError, t('AccessPointsPage.radioSettings.loadError'))}
+              <ControllerReadError
+                error={radioSettingsError}
+                message={t('AccessPointsPage.radioSettings.loadError')}
                 onRetry={() => refetchRadioSettings()}
               />
             )}
@@ -1877,9 +1898,9 @@ export default function AccessPointsPage() {
     {
       id: 'clients',
       header: t('AccessPointsPage.list.columns.clients'),
-      accessorFn: (ap) => ap.clients ?? 0,
+      accessorFn: (ap) => ap.clients ?? -1,
       align: 'right',
-      cell: (ap) => <span className="font-medium">{ap.clients ?? 0}</span>,
+      cell: (ap) => <span className="font-medium">{ap.clients ?? '-'}</span>,
     },
     {
       id: 'uptime',
@@ -1945,6 +1966,7 @@ export default function AccessPointsPage() {
       <StatsGrid
         columns={4}
         isLoading={apLoading}
+        unavailable={!!apError && !accessPoints}
         stats={[
           {
             title: t('AccessPointsPage.stats.totalApsTitle'),

@@ -13,6 +13,7 @@ from app.adapters.unifi.exceptions import (
     UniFiAPIError,
     UniFiAuthError,
     UniFiConnectionError,
+    UniFiRateLimitError,
 )
 from app.adapters.unifi.validators import (
     validate_controller_host,
@@ -30,6 +31,7 @@ __all__ = [
     "UniFiAuthError",
     "UniFiAPIError",
     "UniFiConnectionError",
+    "UniFiRateLimitError",
     "validate_site",
     "validate_mac",
     "validate_object_id",

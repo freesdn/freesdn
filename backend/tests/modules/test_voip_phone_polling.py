@@ -6,8 +6,8 @@ Found on the 2026-11 soak VM with 15 real Grandstream phones: ``voip.health_chec
 ran every five minutes and changed nothing. Two defects, each enough on its own:
 
 * it polled only ``lifecycle_state == "managed"``, and nothing in the product
-  moves a phone there (onboarding stops at "onboarding"; ``mark_phone_managed``
-  has no caller), so it polled no phone at all;
+  moves a phone there (onboarding stops at "onboarding"), so it polled no phone
+  at all;
 * ``_phone_creds`` read ``settings.username/password``, which nothing writes,
   and defaulted to ``admin``/``admin``. ``save_phone_credentials`` stores
   ``web_username`` + an encrypted ``web_password``, so a polled phone would have

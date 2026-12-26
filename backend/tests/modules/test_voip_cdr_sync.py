@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import delete, select, update
@@ -167,7 +168,9 @@ def test_call_records_are_imported_once_and_resumed_from_the_newest(pbx):
         _FakeCdrAdapter.requested[0]
         == (now.date() - timedelta(days=tasks.CDR_BACKFILL_DAYS)).isoformat()
     )
-    assert _FakeCdrAdapter.requested[-1] == today
+    # And the day after, which a PBX east of UTC may be in already (E1503).
+    tomorrow = (now.date() + timedelta(days=1)).isoformat()
+    assert _FakeCdrAdapter.requested[-2:] == [today, tomorrow]
     calls, settings = _read(pbx["id"])
     shape = {c.unique_id: (c.direction, c.status, c.caller_number, c.callee_number) for c in calls}
     assert shape == {
@@ -185,7 +188,7 @@ def test_call_records_are_imported_once_and_resumed_from_the_newest(pbx):
     second = tasks.sync_cdr.run(str(pbx["id"]))
 
     assert second["status"] == "ok" and second["new_records"] == 0, second
-    assert _FakeCdrAdapter.requested == [yesterday, today]
+    assert _FakeCdrAdapter.requested == [yesterday, today, tomorrow]
     calls, settings = _read(pbx["id"])
     assert sorted(c.unique_id for c in calls) == ["u1", "u2", "u3"]
     assert settings["cdr_sync"]["imported"] == 0
@@ -404,7 +407,7 @@ def test_a_failed_run_keeps_the_checkpoint_it_started_from(pbx, monkeypatch):
 
     _FakeCdrAdapter.requested = []
     assert tasks.sync_cdr.run(str(pbx["id"]))["status"] == "ok"
-    assert _FakeCdrAdapter.requested == _days(today - timedelta(days=1), today)
+    assert _FakeCdrAdapter.requested == _days(today - timedelta(days=1), today + timedelta(days=1))
 
 
 def test_a_record_the_pbx_dates_on_a_day_already_read_is_imported(pbx):
@@ -577,7 +580,7 @@ def test_a_checkpoint_after_today_is_held_to_today(pbx):
 
     tasks.sync_cdr.run(str(pbx["id"]))
 
-    assert _FakeCdrAdapter.requested == _days(today - timedelta(days=1), today)
+    assert _FakeCdrAdapter.requested == _days(today - timedelta(days=1), today + timedelta(days=1))
     _calls, settings = _read(pbx["id"])
     assert settings["cdr_sync"]["read_through"] == today.isoformat()
 
@@ -588,7 +591,7 @@ def test_a_successful_state_from_before_resumes_from_its_through(pbx):
 
     tasks.sync_cdr.run(str(pbx["id"]))
 
-    assert _FakeCdrAdapter.requested == _days(today - timedelta(days=6), today)
+    assert _FakeCdrAdapter.requested == _days(today - timedelta(days=6), today + timedelta(days=1))
 
 
 def _busy_day(day, count):
@@ -796,3 +799,201 @@ async def test_the_ring_time_is_the_part_before_the_answer(times, ringing):
     call = await service.create_call_log(pbx_id=uuid4(), src="101", dst="102", **times)
 
     assert call.ring_duration_seconds == ringing
+
+
+def test_a_page_that_overlaps_the_one_before_stores_no_call_twice(pbx, monkeypatch):
+    """E1498: a call written while a busy day is read pushes the end of one page onto the
+    next, and that call was stored twice. The legs of one call, which share its id, stay."""
+    monkeypatch.setattr(tasks, "CDR_PAGE_SIZE", 3)
+    busy = datetime.now(UTC).date() - timedelta(days=2)
+    rows = _busy_day(busy, 5)
+    rows[4] = {**rows[4], "uniqueid": rows[3]["uniqueid"], "dst": "102"}  # another leg
+    real = _FakeCdrAdapter.search_call_logs
+
+    async def _one_more_call_meanwhile(self, *, start_date, end_date, limit, offset=0):
+        got = await real(self, start_date=start_date, end_date=end_date, limit=limit, offset=offset)
+        if start_date == busy.isoformat() and not offset:
+            when = datetime(busy.year, busy.month, busy.day, 10, tzinfo=UTC)
+            _FakeCdrAdapter.by_day = {start_date: [_cdr("meanwhile", when, "101", "555"), *rows]}
+        return got
+
+    _FakeCdrAdapter.by_day = {busy.isoformat(): rows}
+    monkeypatch.setattr(_FakeCdrAdapter, "search_call_logs", _one_more_call_meanwhile)
+
+    result = tasks.sync_cdr.run(str(pbx["id"]))
+
+    calls, _settings = _read(pbx["id"])
+    assert sorted((c.unique_id, c.callee_number) for c in calls) == sorted(
+        (r["uniqueid"], r["dst"]) for r in rows
+    )
+    assert result["new_records"] == 5
+
+
+def test_stored_calls_are_looked_up_a_page_at_a_time(pbx, monkeypatch):
+    """E1499: each record read had a query of its own over a table that only grows and has
+    no index for it, so a busy PBX's import took longer every week, then its whole time."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    monkeypatch.setattr(tasks, "CDR_PAGE_SIZE", 4)
+    busy = datetime.now(UTC).date() - timedelta(days=2)
+    _FakeCdrAdapter.by_day = {busy.isoformat(): _busy_day(busy, 10)}
+    looked_up: list[str] = []
+
+    def _count(_conn, _cursor, statement, *_a):
+        by_id = ("call_logs.unique_id =", "call_logs.unique_id IN")
+        if statement.startswith("SELECT") and any(where in statement for where in by_id):
+            looked_up.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", _count)
+    try:
+        assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 10
+    finally:
+        event.remove(Engine, "before_cursor_execute", _count)
+
+    assert len(looked_up) == 3
+    indexed = [[c.name for c in index.columns] for index in CallLog.__table__.indexes]
+    assert ["pbx_id", "unique_id"] in indexed
+
+
+def test_a_run_that_is_cut_off_goes_on_where_it_stopped(pbx, monkeypatch):
+    """E1499: nothing was committed before the last day, so a run stopped at its time limit
+    kept nothing, and every later run began at the same day and was stopped again."""
+    today = datetime.now(UTC).date()
+    first = today - timedelta(days=tasks.CDR_BACKFILL_DAYS)
+    second, third = first + timedelta(days=1), first + timedelta(days=2)
+    _set_state(pbx["id"], {"status": "error", "error": "the run before"})
+    _FakeCdrAdapter.by_day = {second.isoformat(): _busy_day(second, 2)}
+    real = _FakeCdrAdapter.search_call_logs
+
+    async def _stopped(self, *, start_date, end_date, limit, offset=0):
+        if start_date == third.isoformat():
+            raise asyncio.CancelledError  # what the time limit does to the running read
+        return await real(
+            self, start_date=start_date, end_date=end_date, limit=limit, offset=offset
+        )
+
+    with monkeypatch.context() as m:
+        m.setattr(_FakeCdrAdapter, "search_call_logs", _stopped)
+        with pytest.raises(asyncio.CancelledError):
+            tasks.sync_cdr.run(str(pbx["id"]))
+
+    calls, settings = _read(pbx["id"])
+    assert len(calls) == 2
+    assert settings["cdr_sync"]["read_through"] == second.isoformat()
+    # The run before is still the last one that ended.
+    assert settings["cdr_sync"]["error"] == "the run before"
+
+    _FakeCdrAdapter.requested = []
+    assert tasks.sync_cdr.run(str(pbx["id"]))["status"] == "ok"
+    assert _FakeCdrAdapter.requested[0] == first.isoformat()  # the day before it, as always
+    assert len(_read(pbx["id"])[0]) == 2
+
+
+def test_a_call_that_cannot_be_stored_leaves_the_days_before_and_says_so(pbx):
+    """E1499: the failed write left the session unusable, and the run ended with neither the
+    calls it had read nor an outcome."""
+    today = datetime.now(UTC).date()
+    good, bad = today - timedelta(days=4), today - timedelta(days=3)
+    broken = {**_busy_day(bad, 1)[0], "src": "10\x001"}  # no text column takes it
+    _FakeCdrAdapter.by_day = {good.isoformat(): _busy_day(good, 2), bad.isoformat(): [broken]}
+
+    result = tasks.sync_cdr.run(str(pbx["id"]))
+
+    assert (result["status"], result["new_records"]) == ("error", 2)
+    calls, settings = _read(pbx["id"])
+    assert len(calls) == 2
+    assert settings["cdr_sync"]["status"] == "error"
+    assert settings["cdr_sync"]["read_through"] == good.isoformat()
+
+
+def test_todays_calls_of_a_pbx_east_of_utc_are_imported(pbx):
+    """E1503: such a PBX is in the next day already for up to fourteen hours; its calls of
+    that day came in only once UTC reached it."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    today = now.date()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    _FakeCdrAdapter.by_day = {tomorrow: [_cdr("east", now, "101", "102")]}
+
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 1
+
+    calls, settings = _read(pbx["id"])
+    assert [c.unique_id for c in calls] == ["east"]
+    # A day that is not over is not read through: it is read again.
+    assert settings["cdr_sync"]["read_through"] == today.isoformat()
+
+
+def test_a_pbx_that_gives_nothing_for_tomorrow_has_been_read(pbx, monkeypatch):
+    """E1503: the extra day is only a look ahead; what it answers is no fault of the run."""
+    today = datetime.now(UTC).date()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    real = _FakeCdrAdapter.search_call_logs
+    asked: list[str] = []
+
+    async def _no_future(self, *, start_date, end_date, limit, offset=0):
+        asked.append(start_date)
+        if start_date == tomorrow:
+            return AdapterResult.fail(error="No Data Found")
+        return await real(
+            self, start_date=start_date, end_date=end_date, limit=limit, offset=offset
+        )
+
+    monkeypatch.setattr(_FakeCdrAdapter, "search_call_logs", _no_future)
+
+    assert tasks.sync_cdr.run(str(pbx["id"]))["status"] == "ok"
+
+    assert asked[-1] == tomorrow
+    _calls, settings = _read(pbx["id"])
+    assert settings["cdr_sync"]["read_through"] == today.isoformat()
+
+
+def _a_zone_in_another_day():
+    """A time zone whose date is not UTC's now, and the time there."""
+    now = datetime.now(UTC)
+    name = "Etc/GMT-14" if now.hour >= 10 else "Etc/GMT+12"
+    there = now.astimezone(ZoneInfo(name))
+    assert there.date() != now.date()
+    return name, there
+
+
+def _put_site_in(pbx_id, zone):
+    async def _go():
+        async with CelerySessionLocal() as db:
+            row = await db.get(PBX, pbx_id)
+            await db.execute(update(Site).where(Site.id == row.site_id).values(timezone=zone))
+            await db.commit()
+
+    asyncio.run(_go())
+
+
+def test_the_days_read_are_those_of_the_pbxs_site(pbx):
+    """E1503: "today" was UTC's, whatever the site's clock said."""
+    zone, there = _a_zone_in_another_day()
+    _put_site_in(pbx["id"], zone)
+
+    tasks.sync_cdr.run(str(pbx["id"]))
+
+    assert _FakeCdrAdapter.requested == _days(
+        there.date() - timedelta(days=tasks.CDR_BACKFILL_DAYS), there.date() + timedelta(days=1)
+    )
+    _calls, settings = _read(pbx["id"])
+    assert settings["cdr_sync"]["read_through"] == there.date().isoformat()
+
+
+def test_calls_today_begin_at_the_sites_midnight(pbx, monkeypatch):
+    """E1503: the PBX page counted from UTC's midnight."""
+    from app.modules.voip.service import VoIPService
+
+    zone, there = _a_zone_in_another_day()
+    _put_site_in(pbx["id"], zone)
+    midnight = there.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    _store_call(pbx["id"], "last night", midnight - timedelta(minutes=1))
+    _store_call(pbx["id"], "today", midnight + timedelta(minutes=1))
+
+    async def _count():
+        async with CelerySessionLocal() as db:
+            row = await db.get(PBX, pbx["id"])
+            row.pbx_type = "other"  # counted here only, no PBX is asked
+            return (await VoIPService(db).get_pbx_dashboard(pbx["id"]))["calls_today"]
+
+    assert asyncio.run(_count()) == 1

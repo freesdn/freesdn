@@ -357,7 +357,7 @@ const sited = <T>(rows: Sited<T>[], q: Record<string, unknown>) =>
   page(rows.filter((r) => !q.site_id || r.site === q.site_id).map((r) => r.row), q);
 
 export const orchestrationRoutes = (path: string, q: Record<string, unknown>): unknown => {
-  const bySite = <T extends { site_id: string }>(rows: T[]) => rows.filter((r) => !q.site_id || r.site_id === q.site_id);
+  const bySite = <T extends { site_id: string | null }>(rows: T[]) => rows.filter((r) => !q.site_id || r.site_id === q.site_id);
   switch (path) {
     case '/firewall/dashboard/overview': return orchestrationOverview(q);
     case '/firewall/drift/summary': return driftSummary(q);

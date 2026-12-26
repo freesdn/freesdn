@@ -98,6 +98,25 @@ describe('ControllersPage bulk sync', () => {
     await waitFor(() => expect(lastToast()?.description).toBe('Sync initiated for 1 controller. Left out because disabled: 1.'));
     expect(vi.mocked(controllersApi.sync).mock.calls.map(([id]) => id)).toEqual(['a']);
   });
+
+  // The row that ties a PBX's pending changes to it has no login; the server refuses to sync or test it (409).
+  it('leaves the row of a PBX out, and offers it neither a sync nor a test', async () => {
+    const user = userEvent.setup();
+    vi.mocked(controllersApi.sync).mockResolvedValue({ data: {} } as never);
+    mount([row('a', 'HQ Omada', 'omada', 'connected'), { ...row('b', 'Voice', 'freepbx', 'unknown'), config: { paired_from: 'voip.pbx' } } as never]);
+    await selectAll(user);
+    expect(screen.getByText('Managed under VoIP')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sync HQ Omada' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sync Voice' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Actions for Voice' }));
+    expect(await screen.findByRole('menuitem', { name: 'Edit settings' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Sync now' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Test connection' })).toBeNull();
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('button', { name: 'Sync all' }));
+    await waitFor(() => expect(lastToast()?.description).toBe('Sync initiated for 1 controller. Left out because managed under VoIP: 1.'));
+    expect(vi.mocked(controllersApi.sync).mock.calls.map(([id]) => id)).toEqual(['a']);
+  });
 });
 
 describe('ControllersPage bulk delete', () => {
@@ -154,6 +173,34 @@ describe('ControllersPage counts and filters', () => {
   it('does not count a device nobody has asked yet as not online', async () => {
     mount([{ ...row('a', 'HQ Omada', 'omada', 'connected'), device_count: 5, unknown_device_count: 2 } as never]);
     expect((await screen.findAllByText('2 online, 1 not online, 2 unknown')).length).toBeGreaterThan(0);
+  });
+
+  it('takes no share of the row of a PBX, which is never connected here', async () => {
+    mount([
+      row('a', 'HQ Omada', 'omada', 'connected'),
+      { ...row('p', 'PBX', 'freepbx', 'unknown'), config: { paired_from: 'voip.pbx' } } as ReturnType<typeof row>,
+    ]);
+    await screen.findByRole('button', { name: 'HQ Omada' });
+    expect(screen.getByText('100% online')).toBeInTheDocument();
+    // As the dashboard counts them: 1, not 2 of which 1 is connected and none is disconnected.
+    expect(card('Total controllers')).toHaveTextContent(/^1Total controllers/);
+  });
+
+  it('finds a controller by the type its row shows', async () => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole('button', { name: 'HQ Omada' });
+    await user.type(screen.getByPlaceholderText('Search controllers by name, host, or type…'), 'tp-link omada ');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Voice' })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'HQ Omada' })).toBeInTheDocument();
+  });
+
+  it('says what a connected controller did not tell, and still counts it as connected', async () => {
+    const said = 'The devices were read, but not their ports, networks, Wi-Fi and clients. The next sync asks again.';
+    mount([{ ...row('a', 'HQ Omada', 'omada', 'connected'), last_error: said } as unknown as ReturnType<typeof row>]);
+    const line = (await screen.findByText(said)).closest('tr') as HTMLElement;
+    expect(within(line).getByText('Connected')).toBeInTheDocument();
+    expect(card('Disconnected')).toHaveTextContent('0');
   });
 
   it('asks for no attention when nothing is down', async () => {

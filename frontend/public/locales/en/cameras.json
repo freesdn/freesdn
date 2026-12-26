@@ -100,10 +100,25 @@
         "motionDetection": "Motion detection",
         "recording": "Recording"
       },
+      "address": {
+        "title": "Address and login",
+        "keepsStored": "Keeps the stored one",
+        "loginHint": "Fill in the user name or the password only to replace the stored one.",
+        "passwordAgain": "Type the password again: the stored one is not sent to a new address or port.",
+        "passwordMissing": "Nothing was changed. This camera has a stored password, and it is not sent to a new address or port. Type the password and save again.",
+        "save": "Save address",
+        "savedToast": "Address and login saved",
+        "streamsStay": "A stream URL with a login in it was not moved to the new address or port. Change it under Stream URLs."
+      },
       "streamUrls": {
         "title": "Stream URLs",
         "mainStream": "Main stream",
-        "subStream": "Sub stream"
+        "subStream": "Sub stream",
+        "description": "The addresses that the live picture is read from. FreeSDN knows them for Hikvision cameras; for another brand, enter at least the main stream. Leave the login out: the stored one of the camera is used.",
+        "hiddenPart": "The stored address holds a login or another secret, which is not shown. If you change the address, type that part again.",
+        "save": "Save addresses",
+        "savedToast": "Stream addresses saved",
+        "saveFailedToast": "Could not save the stream addresses"
       },
       "encryption": {
         "title": "Stream encryption",
@@ -115,6 +130,7 @@
         "saved": "Saved",
         "keyConfigured": "Encryption key configured",
         "savedToast": "Encryption key saved",
+        "removedToast": "Encryption key removed",
         "saveFailedToast": "Failed to save encryption key",
         "removeConfirm": {
           "title": "Remove the encryption key?",
@@ -137,6 +153,7 @@
       "mainStreamHd": "Main stream (HD)",
       "subStreamSd": "Sub stream (SD)",
       "unavailable": "Stream unavailable",
+      "noAddress": "No stream address is stored for this camera. Enter it on the Overview tab.",
       "retry": "Retry",
       "offline": "Camera offline",
       "unableToConnect": "Unable to connect to stream",
@@ -648,6 +665,7 @@
       "held_one": "Evidence hold created for {{count}} camera, archiving in the background",
       "failed": "Could not create evidence holds",
       "releaseFailed": "Could not release evidence hold",
+      "viewOnlySite": "Your access to the site of at least one of these cameras is view only, so nothing can be held here.",
       "holdsTitle": "Holds for these cameras",
       "downloadBundle": "Download bundle ({{count}})",
       "holdsUnavailable": "FreeSDN could not load the holds for these cameras, so a hold may exist that is not shown here. {{reason}}"
@@ -718,6 +736,7 @@
       "rebootSent": "Reboot command sent",
       "rebootFailed": "Reboot command failed",
       "encKeySaved": "Encryption key saved",
+      "encKeyRemoved": "Encryption key removed",
       "encKeySaveFailed": "Failed to save encryption key",
       "searchFailed": "Recording search failed",
       "redactedUrlCopied": "Redacted URL copied to clipboard",
@@ -820,7 +839,7 @@
     "encryption": {
       "title": "Stream encryption",
       "configured": "Configured",
-      "description": "Encryption key shared by all cameras on this NVR. Applied to RTSP stream URLs.",
+      "description": "FreeSDN cannot play a stream that has Hikvision stream encryption turned on. To view these cameras here, turn stream encryption off on the cameras or the NVR. A key saved below is stored but not used yet.",
       "placeholder": "Enter hex encryption key",
       "saveKey": "Save key",
       "remove": "Remove",
@@ -902,24 +921,6 @@
       "noStatusFor_other": "The recorder does not say if {{count}} disks are healthy.",
       "noDisks": "The recorder listed no disks.",
       "reading": "Reading the disks…"
-    },
-    "forecast": {
-      "title": "Storage forecast",
-      "dailyRateLabel": "Estimated daily rate",
-      "dailyRateValue": "~{{value}} GB/day",
-      "daysRemainingLabel": "Days remaining",
-      "daysRemainingValue": "~{{n}} days",
-      "daysRemainingValue_one": "~{{n}} day",
-      "criticalTitle": "Storage critically low",
-      "criticalBody": "Consider enabling motion-only recording or expanding storage capacity.",
-      "mediumTip": "Tip: Enable motion-only recording to extend storage life to approximately {{n}} days.",
-      "mediumTip_one": "Tip: Enable motion-only recording to extend storage life to approximately {{n}} day.",
-      "estimateBadge": "Estimate",
-      "estimateDisclaimer": "Estimated from a single usage snapshot, not a measured trend. Treat as a rough guide.",
-      "fullNoEstimate": "No estimate while the disks are full. An NVR that overwrites its oldest recordings stays full; check that it records, rather than how long space lasts.",
-      "daysRemainingValueEstimate": "~{{n}} days",
-      "daysRemainingValueEstimate_one": "~{{n}} day",
-      "watchBody": "Estimated free space is getting low. Keep an eye on utilisation over the next few days before acting."
     },
     "disks": {
       "noNumber": "Disk without a number",

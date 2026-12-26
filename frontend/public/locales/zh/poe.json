@@ -19,7 +19,8 @@
     "stats": {
       "totalPower": {
         "title": "总功率",
-        "description": "共 {{budget}}W（{{percent}}%）"
+        "description": "共 {{budget}}W（{{percent}}%）",
+        "answered_other": "已读取 {{answered}}/{{total}} 台 PoE 交换机"
       },
       "activePorts": {
         "title": "活动端口",

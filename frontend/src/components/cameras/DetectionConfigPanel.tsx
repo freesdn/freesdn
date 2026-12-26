@@ -56,6 +56,7 @@ import {
   Pencil,
   Plus,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { isNativeVendor } from '@/lib/cameraVendors';
 import { RegionEditDialog } from './RegionEditDialog';
 import { VendorCapabilityNote } from './VendorCapabilityNote';
@@ -116,10 +117,11 @@ function SaveStatus({ status, error }: { status: 'idle' | 'saving' | 'success' |
  */
 function AddSlotButton({ slots, label, onAdd }: { slots: { enabled: boolean }[]; label: string; onAdd: () => void }) {
   const { t } = useTranslation('common');
+  const mayManage = useMayWrite('cameras.manage');
   const free = slots.some((s) => !s.enabled);
   return (
     <div className="space-y-1.5">
-      <Button type="button" variant="outline" size="sm" onClick={onAdd} disabled={!free}>
+      <Button type="button" variant="outline" size="sm" onClick={onAdd} disabled={!mayManage || !free}>
         <Plus className="h-4 w-4 mr-1" /> {label}
       </Button>
       {!free && (
@@ -144,6 +146,8 @@ function unchangedFrom(saved: unknown, draft: unknown): boolean {
 
 function MotionDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayManage = useMayWrite('cameras.manage');
   const qc = useQueryClient();
 
   const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
@@ -196,11 +200,11 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
         <GridOverlay
           gridMap={config.grid_map || ''}
           onChange={(newMap) => setConfig({ ...config, grid_map: newMap })}
-          editable={config.enabled}
+          editable={mayManage && config.enabled}
           visible={config.enabled}
         />
       </CameraCanvasOverlay>
-      {config.enabled && (
+      {mayManage && config.enabled && (
         <p className="text-xs text-muted-foreground text-center">
           {t('DetectionConfigPanel.motion.gridHint')}
         </p>
@@ -217,6 +221,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
         <Switch aria-label={t('DetectionConfigPanel.motion.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
+          disabled={!mayManage}
         />
       </div>
 
@@ -237,7 +242,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
           aria-label={t('DetectionConfigPanel.sensitivity')}
           value={[config.sensitivity_level]}
           onValueChange={([v]) => setConfig({ ...config, sensitivity_level: v })}
-          disabled={!config.enabled}
+          disabled={!mayManage || !config.enabled}
           className="w-full"
         />
         <div className="flex justify-between text-[10px] text-muted-foreground">
@@ -253,7 +258,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
         <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
+          disabled={!mayManage || saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -274,6 +279,7 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
 
 function LineCrossingTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
+  const mayManage = useMayWrite('cameras.manage');
   const qc = useQueryClient();
 
   const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
@@ -354,6 +360,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
         <Switch aria-label={t('DetectionConfigPanel.lineCrossing.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
+          disabled={!mayManage}
         />
       </div>
 
@@ -381,7 +388,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
                   aria-label={t('DetectionConfigPanel.lineCrossing.rule', { id: rule.id })}
                   checked={rule.enabled}
                   onCheckedChange={(v) => updateRule(idx, { enabled: v })}
-                  disabled={!config.enabled}
+                  disabled={!mayManage || !config.enabled}
                 />
               </div>
 
@@ -399,7 +406,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
                   aria-label={t('DetectionConfigPanel.sensitivityOf', { name: t('DetectionConfigPanel.lineCrossing.rule', { id: rule.id }) })}
                   value={[rule.sensitivity]}
                   onValueChange={([v]) => updateRule(idx, { sensitivity: v })}
-                  disabled={!config.enabled || !rule.enabled}
+                  disabled={!mayManage || !config.enabled || !rule.enabled}
                   className="w-full"
                 />
               </div>
@@ -410,6 +417,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
                 variant="outline"
                 className="w-full"
                 onClick={() => setEditingIdx(idx)}
+                disabled={!mayManage}
               >
                 <Pencil className="h-3.5 w-3.5 mr-1" />
                 {t('DetectionConfigPanel.editArea', { count: rule.coordinates.length })}
@@ -440,7 +448,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
         <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
+          disabled={!mayManage || saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -461,6 +469,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
 
 function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
+  const mayManage = useMayWrite('cameras.manage');
   const qc = useQueryClient();
 
   const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
@@ -541,6 +550,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
         <Switch aria-label={t('DetectionConfigPanel.intrusion.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
+          disabled={!mayManage}
         />
       </div>
 
@@ -562,7 +572,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
                   aria-label={t('DetectionConfigPanel.intrusion.zone', { id: rule.id })}
                   checked={rule.enabled}
                   onCheckedChange={(v) => updateRule(idx, { enabled: v })}
-                  disabled={!config.enabled}
+                  disabled={!mayManage || !config.enabled}
                 />
               </div>
 
@@ -581,7 +591,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
                   aria-label={t('DetectionConfigPanel.sensitivityOf', { name: t('DetectionConfigPanel.intrusion.zone', { id: rule.id }) })}
                   value={[rule.sensitivity]}
                   onValueChange={([v]) => updateRule(idx, { sensitivity: v })}
-                  disabled={!config.enabled || !rule.enabled}
+                  disabled={!mayManage || !config.enabled || !rule.enabled}
                   className="w-full"
                 />
               </div>
@@ -594,7 +604,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
                   max={10}
                   value={rule.time_threshold}
                   onValueChange={(n) => updateRule(idx, { time_threshold: n })}
-                  disabled={!config.enabled || !rule.enabled}
+                  disabled={!mayManage || !config.enabled || !rule.enabled}
                   className="w-24"
                 />
               </div>
@@ -605,6 +615,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
                 variant="outline"
                 className="w-full"
                 onClick={() => setEditingIdx(idx)}
+                disabled={!mayManage}
               >
                 <Pencil className="h-3.5 w-3.5 mr-1" />
                 {t('DetectionConfigPanel.editArea', { count: rule.coordinates.length })}
@@ -635,7 +646,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
         <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
+          disabled={!mayManage || saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -656,6 +667,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
 
 function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
+  const mayManage = useMayWrite('cameras.manage');
   const qc = useQueryClient();
 
   const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
@@ -736,6 +748,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
         <Switch aria-label={t('DetectionConfigPanel.privacy.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
+          disabled={!mayManage}
         />
       </div>
 
@@ -762,7 +775,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
                   aria-label={t('DetectionConfigPanel.privacy.region', { id: region.id })}
                   checked={region.enabled}
                   onCheckedChange={(v) => updateRegion(idx, { enabled: v })}
-                  disabled={!config.enabled}
+                  disabled={!mayManage || !config.enabled}
                 />
               </div>
               <Button
@@ -771,6 +784,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
                 variant="outline"
                 className="w-full mt-3"
                 onClick={() => setEditingIdx(idx)}
+                disabled={!mayManage}
               >
                 <Pencil className="h-3.5 w-3.5 mr-1" />
                 {t('DetectionConfigPanel.editArea', { count: region.coordinates.length })}
@@ -803,7 +817,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
         <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
+          disabled={!mayManage || saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (
@@ -824,6 +838,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
 
 function FaceDetectionTab({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
+  const mayManage = useMayWrite('cameras.manage');
   const qc = useQueryClient();
 
   const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery({
@@ -881,6 +896,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
         <Switch aria-label={t('DetectionConfigPanel.face.enableLabel')}
           checked={config.enabled}
           onCheckedChange={(v) => setConfig({ ...config, enabled: v })}
+          disabled={!mayManage}
         />
       </div>
 
@@ -901,7 +917,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
           aria-label={t('DetectionConfigPanel.sensitivity')}
           value={[config.sensitivity]}
           onValueChange={([v]) => setConfig({ ...config, sensitivity: v })}
-          disabled={!config.enabled}
+          disabled={!mayManage || !config.enabled}
           className="w-full"
         />
       </div>
@@ -914,7 +930,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
           step={100}
           value={config.snap_interval}
           onValueChange={(n) => setConfig({ ...config, snap_interval: n })}
-          disabled={!config.enabled}
+          disabled={!mayManage || !config.enabled}
           className="w-28"
         />
       </div>
@@ -934,7 +950,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
           aria-label={t('DetectionConfigPanel.face.generationSpeed')}
           value={[config.generation_speed]}
           onValueChange={([v]) => setConfig({ ...config, generation_speed: v })}
-          disabled={!config.enabled}
+          disabled={!mayManage || !config.enabled}
           className="w-full"
         />
         <p className="text-[11px] text-muted-foreground">{t('DetectionConfigPanel.face.generationSpeedHint')}</p>
@@ -947,7 +963,7 @@ function FaceDetectionTab({ cameraId }: { cameraId: string }) {
         <SaveStatus status={saveStatus} error={mutation.error} />
         <Button
           size="sm"
-          disabled={saveStatus === 'saving' || unchangedFrom(data, config)}
+          disabled={!mayManage || saveStatus === 'saving' || unchangedFrom(data, config)}
           onClick={() => mutation.mutate(config)}
         >
           {saveStatus === 'saving' ? (

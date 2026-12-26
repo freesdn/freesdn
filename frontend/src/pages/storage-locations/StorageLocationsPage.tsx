@@ -37,7 +37,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { EmptyState, SearchEmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, SearchEmptyState, NoResultsState, ErrorState } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -350,6 +350,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
     data: locations = [],
     isLoading,
     isError,
+    error,
     refetch,
   } = useQuery({
     queryKey: locationsKey,
@@ -589,10 +590,13 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
           <Skeleton className="h-48 w-full rounded-xl" />
         </div>
       ) : isError ? (
-        <ErrorState onRetry={() => refetch()} />
+        <ErrorState error={error} onRetry={() => refetch()} />
       ) : filteredLocations.length === 0 ? (
         search.trim() ? (
           <SearchEmptyState query={search} onClear={() => setSearch('')} variant="card" />
+        ) : locations.length > 0 ? (
+          // The type filter hides them; it is remembered between visits.
+          <NoResultsState onClear={() => setFilterType('all')} />
         ) : (
           <EmptyState
             icon={FolderSync}
@@ -726,7 +730,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
       )}
 
       {/* Supported types cards (when empty, show what's available) */}
-      {!isLoading && locations.length === 0 && supportedTypes?.types && (
+      {!isLoading && !isError && locations.length === 0 && supportedTypes?.types && (
         <div className="space-y-4 mt-4">
           <h2 className="text-lg font-semibold">{t('StorageLocationsPage.supportedBackends.heading')}</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
@@ -1251,11 +1255,12 @@ function DynamicConfigField({ field, storageType, mode, idPrefix, showSecrets, f
                     checked={value === 'true'}
                     onCheckedChange={(v) => rhfField.onChange(String(v))}
                   />
-                  {mode === 'create' && (
-                    <Label htmlFor={`${idPrefix}-${field.name}`} className="text-sm text-muted-foreground">
-                      {value === 'true' ? t('StorageLocationsPage.dynamicField.enabled') : t('StorageLocationsPage.dynamicField.disabled')}
-                    </Label>
-                  )}
+                  {/* The server does not send the stored value, so an untouched switch in an edit is not "off". */}
+                  <Label htmlFor={`${idPrefix}-${field.name}`} className="text-sm text-muted-foreground">
+                    {mode === 'edit' && value === ''
+                      ? t('StorageLocationsPage.dynamicField.kept')
+                      : value === 'true' ? t('StorageLocationsPage.dynamicField.enabled') : t('StorageLocationsPage.dynamicField.disabled')}
+                  </Label>
                 </div>
               ) : (
                 <Input

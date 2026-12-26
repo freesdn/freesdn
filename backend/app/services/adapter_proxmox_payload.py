@@ -20,6 +20,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.adapters.proxmox.adapter import PRUNE_KEEP_OPTIONS
+from app.services.adapter_preflight_common import payload_flag
 from app.services.adapter_proxmox_container import _CT_CLONE_KEYS, takes_ct_setting
 from app.services.adapter_proxmox_vm import (
     _VM_CLONE_KEYS,
@@ -57,8 +58,44 @@ _KEYS: dict[str, frozenset[str]] = {
 }
 
 
+#: The yes-or-no keys, asked for when the change is staged as well as in its applier.
+_FLAGS: dict[str, tuple[str, ...]] = {
+    "proxmox.vm.clone": ("full",),
+    "proxmox.container.clone": ("full",),
+    "proxmox.vm.migrate": ("online",),
+    "proxmox.vm.remote_migrate": ("online", "delete_source"),
+    "proxmox.container.migrate": ("online", "restart"),
+    "proxmox.container.remote_migrate": ("restart", "delete_source"),
+    "proxmox.snapshot.create": ("vmstate",),
+    "proxmox.backup.restore": ("start", "unique"),
+}
+
+
+def refuse_two_guests(feature: str, payload: dict[str, Any], target_id: str | None) -> None:
+    """Refuse a change of a guest that names two (400): its applier takes ``target_id``,
+    while what looks for another operation on the guest reads the payload's ``vmid``, and so
+    may whoever reviews the change (E1394)."""
+    named = payload.get("vmid")
+    if (
+        feature.startswith(("proxmox.vm.", "proxmox.container."))
+        and target_id is not None
+        and named is not None
+        and str(target_id).strip() != str(named).strip()
+    ):
+        raise HTTPException(
+            400,
+            detail=(
+                f"the change names two guests, {str(target_id)[:16]!r} and {str(named)[:16]!r}; "
+                "nothing was staged"
+            ),
+        )
+
+
 def refuse_unknown_keys(feature: str, payload: dict[str, Any], *, staged: bool) -> None:
-    """Refuse a staged Proxmox change with a key its applier would leave out (400)."""
+    """Refuse a staged Proxmox change with a key its applier would leave out, or with a
+    yes or no that is neither (400)."""
+    for key in _FLAGS.get(feature, ()):
+        payload_flag(payload, key, False)
     if payload.get("guest_change_version") is not None:
         return  # A reviewed guest change: its plan is checked as a whole.
     takes = _SETTINGS.get(feature)

@@ -52,7 +52,7 @@ async def test_a_write_takes_its_session_only_when_its_turn_begins(
 
     monkeypatch.setattr(unifi_deps, "shared_unifi_adapter", shared)
     controller = SimpleNamespace(id="ctrl-1", type="unifi")
-    adapter = controllers._UniFiSessionAtTurn(controller)  # type: ignore[arg-type]
+    adapter = unifi_deps.UniFiSessionAtTurn(controller)  # type: ignore[arg-type]
 
     assert taken == []  # loading the controller logged nothing in
     assert not hasattr(adapter, "set_active_site")
@@ -66,7 +66,7 @@ async def test_a_write_takes_its_session_only_when_its_turn_begins(
 
 def test_a_unifi_write_is_still_refused_802_1x() -> None:
     controller = SimpleNamespace(id="ctrl-1", type="unifi")
-    adapter = controllers._UniFiSessionAtTurn(controller)  # type: ignore[arg-type]
+    adapter = unifi_deps.UniFiSessionAtTurn(controller)  # type: ignore[arg-type]
 
     with pytest.raises(HTTPException) as refused:
         controllers._require_dot1x(controller, adapter)  # type: ignore[arg-type]
@@ -124,7 +124,7 @@ async def test_a_login_that_timed_out_at_the_turn_leaves_nothing_unknown(
 
     monkeypatch.setattr(unifi_deps, "shared_unifi_adapter", shared)
     controller = SimpleNamespace(id="ctrl-1", type="unifi")
-    adapter = controllers._UniFiSessionAtTurn(controller)  # type: ignore[arg-type]
+    adapter = unifi_deps.UniFiSessionAtTurn(controller)  # type: ignore[arg-type]
 
     with counting_device_writes() as ledger:
         with pytest.raises(AdapterConnectionError) as raised:

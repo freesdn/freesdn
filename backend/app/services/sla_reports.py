@@ -53,6 +53,11 @@ logger = logging.getLogger(__name__)
 REPORTS_BASE_DIR = os.environ.get("SLA_REPORTS_DIR", "/data/sla_reports")
 
 
+def _measured(percent: Any) -> Any:
+    """A percentage as the PDF says it: an empty cell did not tell why it is empty (E1417)."""
+    return "Not measured" if percent is None else percent
+
+
 class SLAReportRenderError(RuntimeError):
     """The report data was computed but could not be written to disk.
 
@@ -352,7 +357,7 @@ class SLAReportGenerator:
                         csv_safe(p.get("name", "")),
                         csv_safe(p.get("status", "")),
                         csv_safe(p.get("scope", "")),
-                        p.get("current_compliance_percent", ""),
+                        _measured(p.get("current_compliance_percent")),
                     ]
                 )
             writer.writerow([])
@@ -361,13 +366,13 @@ class SLAReportGenerator:
             compliance = data.get("compliance", {})
             writer.writerow(["Compliance Metric", "Value"])
             writer.writerow(
-                ["Average Compliance %", compliance.get("avg_compliance_percent", "N/A")]
+                ["Average Compliance %", _measured(compliance.get("avg_compliance_percent"))]
             )
             writer.writerow(
-                ["Minimum Compliance %", compliance.get("min_compliance_percent", "N/A")]
+                ["Minimum Compliance %", _measured(compliance.get("min_compliance_percent"))]
             )
             writer.writerow(
-                ["Maximum Compliance %", compliance.get("max_compliance_percent", "N/A")]
+                ["Maximum Compliance %", _measured(compliance.get("max_compliance_percent"))]
             )
             writer.writerow(["Snapshot Count", compliance.get("snapshot_count", 0)])
             writer.writerow([])

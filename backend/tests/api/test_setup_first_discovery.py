@@ -5,6 +5,8 @@ Found on a fresh install (2026-12-10): ``/setup/complete`` accepted
 ``start_discovery`` and nothing read it, so a controller added in the wizard
 showed no devices until its first scheduled sync. It now queues what the
 controller page's Sync button queues.
+
+And what the last step says of the sample data and the devices (E1529).
 """
 
 from __future__ import annotations
@@ -12,8 +14,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import pytest
+
 from app.models.core import Controller, Organization, Site
-from app.setup.schemas import SetupCompleteRequest
+from app.models.devices import Device
+from app.setup.schemas import SampleDataResponse, SetupCompleteRequest
 from app.setup.service import SetupService
 
 
@@ -123,3 +128,51 @@ async def test_complete_setup_starts_discovery_only_when_asked(db_session, monke
 
     on = await SetupService(db_session).complete_setup(SetupCompleteRequest(start_discovery=True))
     assert on.success and calls == [True]
+
+
+async def test_the_last_step_counts_the_devices(db_session):
+    """E1529: always 0, also with the sample data's devices there."""
+
+    async def _total() -> int:
+        done = await SetupService(db_session).complete_setup(
+            SetupCompleteRequest(start_discovery=False)
+        )
+        return done.summary.total_devices
+
+    before = await _total()
+    site_id = (await _controllers(db_session))["opnsense"].site_id
+    db_session.add_all(
+        Device(
+            name=f"d{n}",
+            site_id=site_id,
+            device_type="switch",
+            mac_address=f"02:00:5E:00:15:0{n}",
+            deleted_at=datetime.now(UTC) if n == 3 else None,
+        )
+        for n in (1, 2, 3)
+    )
+    await db_session.commit()
+
+    assert await _total() == before + 2
+
+
+@pytest.mark.parametrize("installed", [True, False])
+async def test_sample_data_that_failed_is_not_logged_as_installed(
+    db_session, monkeypatch, caplog, installed: bool
+):
+    """E1529: the log said "installed" after a failure too. The reply has the error."""
+    answer = SampleDataResponse(success=installed, error=None if installed else "no space left")
+
+    async def _install(*_args) -> SampleDataResponse:
+        return answer
+
+    monkeypatch.setattr("app.setup.sample_data.install_sample_data", _install)
+    asked = SetupCompleteRequest(
+        install_sample_data=True, organization_id=uuid4(), site_id=uuid4(), start_discovery=False
+    )
+    with caplog.at_level("INFO", logger="app.setup.service"):
+        done = await SetupService(db_session).complete_setup(asked)
+
+    said = [r.getMessage() for r in caplog.records if "sample data" in r.getMessage()]
+    assert said == [f"Setup wizard: sample data {'installed' if installed else 'not installed'}"]
+    assert done.success and done.sample_data == answer

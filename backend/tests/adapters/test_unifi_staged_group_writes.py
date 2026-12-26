@@ -127,10 +127,19 @@ def test_an_adapter_built_from_a_controller_writes_to_its_configured_site() -> N
 
 async def test_the_network_routes_build_it_for_the_configured_site_too(monkeypatch) -> None:
     import app.services.device_live_read as device_live_read
+    from app.adapters.pool import adapter_pool
+    from app.api.v1.endpoints import unifi_deps
     from app.api.v1.endpoints.network import _get_adapter_for_controller
 
     monkeypatch.setattr(device_live_read, "take_device_turn", AsyncMock())
+    # They take the console's shared session (E1535), built when the write's turn begins.
+    monkeypatch.setattr(unifi_deps, "_refuse_older_settings", AsyncMock())
+    taken = AsyncMock(return_value=SimpleNamespace(_connected=True))
+    monkeypatch.setattr(unifi_deps, "_bind_relogin_guard", lambda *_args: None)
+    monkeypatch.setattr(adapter_pool, "get_or_create_shared", taken)
 
-    adapter = await _get_adapter_for_controller(_BRANCH)  # type: ignore[arg-type]
+    controller = SimpleNamespace(id="ctrl-1", **vars(_BRANCH))
+    adapter = await _get_adapter_for_controller(controller)  # type: ignore[arg-type]
+    await unifi_deps.shared_unifi_adapter(adapter._controller)
 
-    assert adapter._default_site == "branch"
+    assert taken.await_args is not None and taken.await_args.kwargs["site"] == "branch"

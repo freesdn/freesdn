@@ -164,6 +164,47 @@ async def test_onvif_snapshot_offers_basic_auth_only_to_a_checked_address(
     assert http.auth == expected
 
 
+@pytest.mark.parametrize(
+    ("reported", "answers_on", "asked"),
+    [
+        ("http://10.0.0.5/snap.jpg", 80, ["http://10.1.2.8:80/snap.jpg"]),
+        ("http://10.0.0.5:8899/snap.jpg", 8899, ["http://10.1.2.8:8899/snap.jpg"]),
+        (
+            "http://10.0.0.5/snap.jpg",
+            8000,
+            ["http://10.1.2.8:80/snap.jpg", "http://10.1.2.8:8000/snap.jpg"],
+        ),
+    ],
+)
+async def test_an_onvif_snapshot_is_fetched_on_the_port_the_camera_names(
+    reported: str, answers_on: int, asked: list[str]
+) -> None:
+    """E1469: it was always asked for on the ONVIF port (8000 here), where many cameras
+    have no pictures. The ONVIF port is still tried after it: a camera behind a forwarded
+    port names a port that cannot be reached."""
+    adapter = ONVIFAdapter(host="10.1.2.8", username="admin", password="pw", port=8000)
+    adapter._connected = True
+    urls: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        urls.append(f"http://{request.url.host}:{request.url.port or 80}{request.url.path}")
+        if (request.url.port or 80) != answers_on:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=b"picture")
+
+    adapter._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    async def snapshot_uri(*_a: Any) -> str:
+        return reported
+
+    adapter._get_snapshot_uri = snapshot_uri  # type: ignore[method-assign]
+    try:
+        assert await adapter.get_snapshot(channel=1) == b"picture"
+    finally:
+        await adapter._http.aclose()
+    assert urls == asked
+
+
 @pytest.mark.parametrize("ask", ["two-way audio", "thermal data", "thermal limits"])
 async def test_a_stored_name_is_looked_up_outside_the_event_loop(monkeypatch, ask) -> None:
     """E883: these three looked the name up in the event loop: a name server that does not

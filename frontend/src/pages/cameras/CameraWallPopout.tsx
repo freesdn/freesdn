@@ -80,8 +80,9 @@ export default function CameraWallPopout() {
 
   return (
     <TooltipProvider>
-      {/* A pop-out window without MainLayout: its own main landmark and page heading. */}
-      <div role="main" className="h-screen w-screen on-dark bg-black p-2 flex flex-col">
+      {/* A pop-out window without MainLayout: its own main landmark and page heading. Black in both themes, so the
+          toolbar takes the dark colours too. */}
+      <div role="main" className="h-screen w-screen dark on-dark text-foreground bg-black p-2 flex flex-col">
         <h1 className="sr-only">{t('CameraWallPopout.documentTitle')}</h1>
         <CameraWall
           cameras={cameras}

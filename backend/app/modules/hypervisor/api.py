@@ -235,6 +235,14 @@ _RE_UPID_SAFE = re.compile(r"^[^/]+$")  # UPIDs must not contain slashes
 _SENSITIVE_CONFIG_KEYS = {"cipassword", "sshkeys", "args", "hookscript"}
 
 
+def _hidden_in_a_guest(key: str) -> bool:
+    """A setting the guest's configuration does not show either: the pending changes showed
+    the address and the rest of its names (E1391)."""
+    from app.core.redaction import key_is_sensitive
+
+    return key in _SENSITIVE_CONFIG_KEYS or key_is_sensitive(key)
+
+
 def _validate_path_param(value: str, pattern: re.Pattern[str], name: str) -> str:
     """Validate a path parameter against a regex pattern."""
     if not pattern.match(value):
@@ -2777,8 +2785,8 @@ async def get_sdn_zones(
         svc = HypervisorService(session)
         result = await svc.get_sdn_zones(ctrl)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get SDN zones"
+            raise HTTPException(  # Proxmox's failure, not the caller's (E1443)
+                status_code=502, detail=reply_text(result.error) or "Failed to get SDN zones"
             )
         return result.data
     except HTTPException:
@@ -2807,8 +2815,8 @@ async def get_sdn_vnets(
         svc = HypervisorService(session)
         result = await svc.get_sdn_vnets(ctrl)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get SDN vnets"
+            raise HTTPException(  # Proxmox's failure, not the caller's (E1443)
+                status_code=502, detail=reply_text(result.error) or "Failed to get SDN vnets"
             )
         return result.data
     except HTTPException:
@@ -2837,8 +2845,8 @@ async def get_sdn_controllers(
         svc = HypervisorService(session)
         result = await svc.get_sdn_controllers(ctrl)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get SDN controllers"
+            raise HTTPException(  # Proxmox's failure, not the caller's (E1443)
+                status_code=502, detail=reply_text(result.error) or "Failed to get SDN controllers"
             )
         # a Proxmox SDN controller of type bgp/evpn carries a `password`
         # (BGP MD5 / TCP-AO neighbor auth secret). Redact before returning to a
@@ -3039,7 +3047,7 @@ async def get_vm_pending_config(
             data = [
                 e
                 for e in data
-                if not (isinstance(e, dict) and e.get("key") in _SENSITIVE_CONFIG_KEYS)
+                if not (isinstance(e, dict) and _hidden_in_a_guest(str(e.get("key") or "")))
             ]
         return data
     except HTTPException:
@@ -3079,7 +3087,7 @@ async def get_container_pending_config(
             data = [
                 e
                 for e in data
-                if not (isinstance(e, dict) and e.get("key") in _SENSITIVE_CONFIG_KEYS)
+                if not (isinstance(e, dict) and _hidden_in_a_guest(str(e.get("key") or "")))
             ]
         return data
     except HTTPException:

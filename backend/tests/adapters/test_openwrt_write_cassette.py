@@ -953,7 +953,12 @@ class _LabOpenWrt:
         self.refuse_load = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        call = json.loads(request.content)
+        sent = json.loads(request.content)
+        if isinstance(sent, list):  # several calls in one request: an answer to each
+            return httpx.Response(200, json=[self.reply(call) for call in sent])
+        return httpx.Response(200, json=self.reply(sent))
+
+    def reply(self, call: dict[str, Any]) -> dict[str, Any]:
         sid, obj, method, args = call["params"]
         if (obj, method) == ("session", "login"):
             reply: list[Any] = [0, {"ubus_rpc_session": _SID, "timeout": 300}]
@@ -962,7 +967,7 @@ class _LabOpenWrt:
         else:
             self.calls.append((obj, method))
             reply = self._answer(obj, method, args)
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": reply})
+        return {"jsonrpc": "2.0", "id": call["id"], "result": reply}
 
     def _answer(self, obj: str, method: str, args: dict[str, Any]) -> list[Any]:
         if obj == "uci":

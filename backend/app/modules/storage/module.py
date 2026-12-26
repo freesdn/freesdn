@@ -71,6 +71,9 @@ async def _fabric_storage_health_handler(ctx: Any) -> Any:
         .where(
             Controller.controller_type.in_(storage_controller_types()),
             Controller.deleted_at.is_(None),
+            # As the monitor: one that was switched off was still signed in to, and its
+            # silence made the whole answer "error" (E1424).
+            Controller.is_active.is_(True),
             Site.organization_id == ctx.organization_id,
             Site.deleted_at.is_(None),
         )

@@ -95,12 +95,24 @@ export function clearableCloudInit(value: string, current: unknown): string | un
 /** What a guest is called in a title or question, as Proxmox names it. */
 export const guestKind = (vmType: string | undefined): 'CT' | 'VM' => (vmType === 'lxc' ? 'CT' : 'VM');
 
-/** The disks of a guest's configuration that can grow: those with a known size, an EFI disk last (it never needs it). */
+/** The disks of a guest's configuration that can grow: those with a known size. The server refuses an EFI disk, which never needs it. */
 export function resizableDisks(config: Record<string, unknown>): string[] {
-  const rank = (disk: string) => (disk.startsWith('efidisk') ? 1 : 0);
   return Object.keys(config)
-    .filter((key) => /^(scsi|virtio|ide|sata|efidisk|mp)\d+$|^rootfs$/.test(key) && reviewedDiskBytes(config, key) !== null)
-    .sort((a, b) => rank(a) - rank(b) || Number(b === 'rootfs') - Number(a === 'rootfs') || a.localeCompare(b, 'en', { numeric: true }));
+    .filter((key) => /^(scsi|virtio|ide|sata|mp)\d+$|^rootfs$/.test(key) && reviewedDiskBytes(config, key) !== null)
+    .sort((a, b) => Number(b === 'rootfs') - Number(a === 'rootfs') || a.localeCompare(b, 'en', { numeric: true }));
+}
+
+/**
+ * What is wrong with a typed disk size, null when the server takes it (services/hypervisor_guest_changes.py): a whole
+ * number of K, M, G or T (G when none is typed), "+" to add, and the disk has to grow.
+ */
+export function diskSizeProblem(size: string, currentBytes: number): 'format' | 'noGrowth' | null {
+  const match = /^(\+?)(\d+)([KMGT]?)$/.exec(size);
+  if (!match || size.length < 2) return 'format';
+  const amount = Number(match[2]) * 1024 ** (' KMGT'.indexOf(match[3] || 'G'));
+  const target = match[1] ? currentBytes + amount : amount;
+  if (!Number.isSafeInteger(target)) return 'format';
+  return target > currentBytes ? null : 'noGrowth';
 }
 
 /** A disk's own verdict as Proxmox passes it on: smartctl says "PASSED" for ATA and NVMe, "OK" for SAS. */

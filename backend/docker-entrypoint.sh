@@ -71,6 +71,22 @@ if [ "$FORWARDED_ALLOW_IPS" = "*" ]; then
     exit 1
 fi
 
+# Each server process needs up to 550 MB in use. Over the container's limit the kernel
+# kills one in the middle of a request, a device write included, and nothing on a page
+# says so. An env file keeps its old API_MEM_LIMIT over an update, so it is said here.
+warn_if_memory_is_short() {
+    limit=$(cat "$1" 2>/dev/null) || return 0
+    case "$limit$WEB_CONCURRENCY" in *[!0-9]*|"") return 0 ;; esac
+    need=$((WEB_CONCURRENCY * 550 + 150))
+    have=$((limit / 1048576))
+    [ "$have" -lt "$need" ] || return 0
+    echo "[entrypoint] WARNING: this container may use $have MB, and $WEB_CONCURRENCY server" \
+        "process(es) need up to $need MB. When the limit is reached, one is killed in the" \
+        "middle of a request. Set API_MEM_LIMIT to ${need}M or more in your env file, or" \
+        "lower WEB_CONCURRENCY." >&2
+}
+warn_if_memory_is_short /sys/fs/cgroup/memory.max
+
 echo "[entrypoint] Gunicorn: workers=$WEB_CONCURRENCY, max-requests=$GUNICORN_MAX_REQUESTS, timeout=$GUNICORN_TIMEOUT"
 echo "[entrypoint] Trusting X-Forwarded-* from: $FORWARDED_ALLOW_IPS"
 echo "[entrypoint] Starting application..."

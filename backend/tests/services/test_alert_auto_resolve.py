@@ -498,6 +498,24 @@ async def _set_pending(alert: Alert, value: float) -> None:
         await db.commit()
 
 
+async def test_announcements_that_take_all_the_time_do_not_stop_the_resolving(org, monkeypatch):
+    """E1401: the sweep ran before the organizations' own tasks were sent. A mail server that
+    does not answer used up the task's time limit there, and nothing was resolved."""
+    await _rule(org)
+    sent: list[str] = []
+    monkeypatch.setattr(
+        alert_tasks.auto_resolve_alerts, "apply_async", lambda *, args, **_kw: sent.extend(args)
+    )
+
+    async def _cut(_self: AlertRuleService) -> None:
+        raise asyncio.CancelledError  # what the time limit does to the pass
+
+    monkeypatch.setattr(AlertRuleService, "deliver_pending_announcements", _cut)
+    with pytest.raises(asyncio.CancelledError):
+        await alert_tasks._auto_resolve_all()
+    assert str(getattr(org, "id", org)) in sent
+
+
 async def test_an_announcement_never_made_is_made_by_the_sweep(org, announced, monkeypatch):
     """the resolutions were committed, then announced from a list held
     in memory; a worker stopped in between (its 60-second limit) lost them for good."""
@@ -1672,7 +1690,8 @@ async def test_a_rule_a_check_holds_is_left_to_the_next_pass(org, announced):
         evaluator = AlertRuleService(check)
         assert await evaluator._take_rule(rule, due_only=False, filters=[])
         await evaluator._mark_checking(rule.id)
-        assert await alert_tasks._auto_resolve_for_org(str(org)) == {"resolved": 0}
+        answer = await alert_tasks._auto_resolve_for_org(str(org))
+        assert answer == {"resolved": 0, "passed_over": 1}
         await check.rollback()
 
     assert await _status(alert) == AlertStatus.FIRING

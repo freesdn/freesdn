@@ -30,7 +30,7 @@ from sqlalchemy import delete, select, text, update
 from app.db.base import LogBase
 from app.db.session import CelerySessionLocal, get_logdb_celery_factory
 from app.models.analytics import MetricDataPoint
-from app.models.core import Organization, Site
+from app.models.core import Controller, Organization, Site
 from app.models.devices import Device, DeviceClient, DeviceStatus
 from app.services.analytics import PersistentAnalyticsService
 from app.tasks import analytics as analytics_tasks
@@ -199,6 +199,91 @@ def test_synced_device_metrics_land_with_tenant_and_one_series_per_metric(estate
     assert by_device[estate["offline"]] == {"device.status": 0.0}
     # One point per series per run (sane cardinality).
     assert len(rows) == sum(len(m) for m in by_device.values())
+
+
+@pytest.mark.parametrize(
+    ("interval", "enabled", "read_ago", "counted"),
+    [
+        (3600, True, 40, 2.0),  # the next read is due in 20 minutes: these are the clients
+        (3600, True, 90, None),  # the read is overdue: nobody knows
+        (300, True, 18, 2.0),  # the floor between two syncs is ten minutes
+        (300, True, 40, None),
+        (86400, True, 180, None),  # once a day says nothing about now
+        (3600, False, 40, None),  # synced by hand only
+    ],
+)
+def test_the_clients_of_the_last_read_count_until_the_next(
+    estate, interval, enabled, read_ago, counted
+):
+    """E1400: a controller synced once an hour: its clients were counted for 15 minutes, and
+    the access point had 0 for the other 45."""
+    controller = uuid4()
+
+    async def _pair() -> None:
+        async with CelerySessionLocal() as db:
+            db.add(
+                Controller(
+                    id=controller,
+                    site_id=estate["site"],
+                    name="Hourly",
+                    controller_type="omada",
+                    host="192.0.2.31",
+                    port=8043,
+                    config={},
+                    sync_interval_seconds=interval,
+                    sync_enabled=enabled,
+                    is_active=True,
+                )
+            )
+            await db.flush()
+            await db.execute(
+                update(Device).where(Device.id == estate["ap"]).values(controller_id=controller)
+            )
+            await db.execute(
+                update(DeviceClient)
+                .where(
+                    DeviceClient.device_id == estate["ap"],
+                    DeviceClient.mac_address != "02:00:00:00:00:09",
+                )
+                .values(last_seen=datetime.now(UTC) - timedelta(minutes=read_ago))
+            )
+            await db.commit()
+
+    async def _unpair() -> None:
+        async with CelerySessionLocal() as db:
+            await db.execute(
+                update(Device).where(Device.id == estate["ap"]).values(controller_id=None)
+            )
+            await db.execute(delete(Controller).where(Controller.id == controller))
+            await db.commit()
+
+    asyncio.run(_pair())
+    try:
+        analytics_tasks.collect_device_metrics.run()
+        points = [r.value for r in _landed([estate["ap"]]) if r.metric_name == "device.clients"]
+    finally:
+        asyncio.run(_unpair())
+    assert points == ([] if counted is None else [counted])
+
+
+def test_a_degraded_device_answers_and_is_read(estate):
+    """E1447: one that came back with a warning had no status and no figures, so the alert
+    that it was offline stayed open."""
+
+    async def _warn() -> None:
+        async with CelerySessionLocal() as db:
+            await db.execute(
+                update(Device)
+                .where(Device.id == estate["switch"])
+                .values(status=DeviceStatus.DEGRADED)
+            )
+            await db.commit()
+
+    asyncio.run(_warn())
+    analytics_tasks.collect_device_metrics.run()
+
+    figures = {row.metric_name: row.value for row in _landed([estate["switch"]])}
+    assert (figures.get("device.status"), figures.get("device.cpu_usage")) == (1.0, 12.0)
 
 
 def test_the_health_score_reads_what_the_collector_stored(estate):

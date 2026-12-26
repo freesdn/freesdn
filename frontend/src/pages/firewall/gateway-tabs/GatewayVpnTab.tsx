@@ -260,6 +260,8 @@ export function GatewayVpnTab({
     { id: 'protocol', header: t('GatewayVpnTab.columns.protocol'), accessorFn: (r: any) => ipFamilyLabel(r.protocol) },
     { id: 'status', header: t('GatewayVpnTab.columns.status'), cell: (r: any) => {
       const connected = r.connected || r.status === 'connected' || r.status === 'established';
+      // OPNsense's own tunnel table does not say whether a tunnel is up.
+      if (r.connected == null && !r.status) return <Badge variant="outline">{t('GatewayVpnTab.status.unknown')}</Badge>;
       return <Badge variant={connected ? 'default' : 'secondary'}>{connected ? t('GatewayVpnTab.status.connected') : t('GatewayVpnTab.status.disconnected')}</Badge>;
     }},
     { id: 'actions', header: '', cell: (r: any) => {

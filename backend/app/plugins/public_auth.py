@@ -234,7 +234,8 @@ async def verify_public_plugin_request(
         organization_id=organization_id,
         body=body,
     )
-    if not hmac.compare_digest(expected_signature, signature):
+    # As bytes: compare_digest refuses text that is not ASCII with an error of its own.
+    if not hmac.compare_digest(expected_signature.encode(), signature.encode()):
         raise PublicPluginAuthError("Plugin request signature verification failed")
 
     replay_key = f"{PLUGIN_PUBLIC_REPLAY_PREFIX}{plugin_id}:{organization_id}:{nonce}"
@@ -243,7 +244,8 @@ async def verify_public_plugin_request(
         accepted = await redis.set(
             replay_key,
             "1",
-            ex=PLUGIN_PUBLIC_MAX_SKEW_SECONDS,
+            # A request stamped ahead of this clock stays valid for twice the skew.
+            ex=2 * PLUGIN_PUBLIC_MAX_SKEW_SECONDS + 1,
             nx=True,
         )
     except Exception as exc:

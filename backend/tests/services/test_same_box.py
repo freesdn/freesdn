@@ -324,6 +324,12 @@ async def test_a_controller_moved_to_another_spelling_of_a_saved_box_is_refused(
         port=8043,
         use_ssl=True,
         verify_ssl=False,
+        status="unknown",
+        sync_enabled=True,
+        sync_interval_seconds=300,
+        is_active=True,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
         config={"connection_mode": "local", "password": encrypt_credential("kept")},
     )
     session = MagicMock()

@@ -168,6 +168,11 @@ class SLAPolicy(Base, UUIDMixin, AuditMixin):
 # ==========================================================================
 
 
+#: In a breach's ``context`` until its notification and its event went out: since when (an
+#: epoch second). The server's own; the reply leaves it out.
+BREACH_UNTOLD_KEY = "_untold_since"
+
+
 class SLABreach(Base, UUIDMixin):
     """
     Records an SLA breach event.

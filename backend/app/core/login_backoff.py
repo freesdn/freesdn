@@ -24,6 +24,12 @@ it succeeded. Without it every worker's first poll sent wrong credentials at onc
 the first refusal was stored, which alone can lock a console's account (the security review
 follow-up of the UniFi backoff, 2026-12-15).
 
+A login the console answered with 429 is no refused login (E1535): the console counts
+logins and took none for now, whoever sent it. It has a wait of its own, 60 seconds or
+what the console's ``Retry-After`` says, doubling on each further 429 in a row up to 15
+minutes, and it counts no refusal. The console's limit was taken for a wrong password
+before, and a few pages opened in a row kept a console away for 15 minutes and more.
+
 Valkey trouble never blocks a login: every operation fails open, as the device breaker's
 (``app/core/device_breaker.py``) do. The store is a blocking client, so async callers
 use :meth:`LoginBackoff.admit_or_wait` and the ``a``-prefixed methods, which run its
@@ -57,6 +63,17 @@ PROBE_LEASE = 120.0
 #: How long a first-round caller waits for the trying caller's answer before it goes
 #: ahead anyway (a login takes seconds; a caller that crashed holds its turn longer).
 FIRST_WAIT = 20.0
+#: The wait after a 429 that says no time of its own, and the bounds of one that does.
+LIMIT_WAIT = 60.0
+LIMIT_WAIT_MIN = 10.0
+LIMIT_WAIT_MAX = 15 * 60.0
+
+#: What an error says of it. A fixed sentence: the pages that show none of an error's own
+#: text show this one (:func:`login_limit_words_in`).
+LOGIN_LIMIT_WORDS = (
+    "The console allows only a few logins per minute, so FreeSDN waits before it logs in "
+    "again. The credentials are not the cause, and nothing that needed this login was sent."
+)
 
 _operator_test: ContextVar[bool] = ContextVar("login_backoff_operator_test", default=False)
 
@@ -76,6 +93,21 @@ def operator_login_test() -> Iterator[None]:
 def in_operator_login_test() -> bool:
     """Whether the current task is inside ``operator_login_test()``."""
     return _operator_test.get()
+
+
+class LoginLimitedError(Exception):
+    """The console took a login of this key as one too many (429): none may be sent for
+    ``wait`` more seconds. Not an answer about the credentials."""
+
+    def __init__(self, wait: float) -> None:
+        super().__init__(LOGIN_LIMIT_WORDS)
+        self.wait = wait
+
+
+def login_limit_words_in(text: object) -> str | None:
+    """The fixed sentence when ``text`` (an error, or its text as stored) holds it, for a
+    reply that shows none of the text itself."""
+    return LOGIN_LIMIT_WORDS if LOGIN_LIMIT_WORDS in str(text or "") else None
 
 
 def _default_redis() -> Any:
@@ -153,14 +185,29 @@ class LoginBackoff:
             logger.debug("login backoff unavailable; the login goes ahead", exc_info=True)
             return (0.0, 0)
 
+    def limit_left(self, key: str) -> float:
+        """Seconds the console's login limit (429) still holds this key back, 0 if none."""
+        try:
+            until = float(self._load(key + ":limit").get("until", 0.0))
+            return max(0.0, until - self._clock())
+        except Exception:
+            logger.debug("login backoff unavailable; the login goes ahead", exc_info=True)
+            return 0.0
+
+    def _stop_while_limited(self, key: str) -> None:
+        if (left := self.limit_left(key)) > 0:
+            raise LoginLimitedError(left)
+
     def admit(self, key: str) -> tuple[float, int]:
         """Whether a login with this key may try now: ``(0.0, refusals)`` when it may,
         else the seconds to wait and the refusals in a row. Only the caller that takes
         the probe lease tries, after a wait has ended and in the first round alike; the
-        others are told to wait for its answer."""
+        others are told to wait for its answer. :class:`LoginLimitedError` while the
+        console's login limit holds."""
         wait, refusals = self.wait_left(key)
         if wait > 0:
             return (wait, refusals)
+        self._stop_while_limited(key)
         try:
             taken = self._redis_factory().set(
                 _PREFIX + key + ":probe", "1", nx=True, ex=int(self.probe_lease)
@@ -168,7 +215,16 @@ class LoginBackoff:
         except Exception:
             logger.debug("login backoff unavailable; the login goes ahead", exc_info=True)
             return (0.0, refusals)
-        return (0.0, refusals) if taken else (self.probe_lease, refusals)
+        if not taken:
+            return (self.probe_lease, refusals)
+        try:
+            # The caller before had its 429 stored after the look above, and then let its
+            # turn go to this one.
+            self._stop_while_limited(key)
+        except LoginLimitedError:
+            self.release(key)
+            raise
+        return (0.0, refusals)
 
     def _turn_taken(self, key: str) -> bool:
         """Whether a caller holds the probe lease of this key (False when the store
@@ -190,6 +246,7 @@ class LoginBackoff:
         of sending the same credentials too: its backoff once it was refused, ``(0.0,
         0, False)`` once it succeeded or released its turn, and a wait with no refusal
         while it still has no answer after ``first_wait``: this caller sends nothing.
+        :class:`LoginLimitedError` once the console answered 429.
 
         Cancelled while :meth:`admit` runs in its thread, the turn it takes is released
         once it ends: the caller never reaches the code that releases it, and every
@@ -205,19 +262,22 @@ class LoginBackoff:
         if refusals:
             return (wait, refusals, False)
         deadline = time.monotonic() + max(0.0, first_wait)
-        while time.monotonic() < deadline:
-            await asyncio.sleep(poll)
+        while True:
+            if in_time := time.monotonic() < deadline:
+                await asyncio.sleep(poll)
+            # The turn is read first: its holder stores the answer, then lets it go.
+            taken = await asyncio.to_thread(self._turn_taken, key)
             wait, refusals = await asyncio.to_thread(self.wait_left, key)
             if refusals:
                 return (wait if wait > 0 else self.probe_lease, refusals, False)
-            if not await asyncio.to_thread(self._turn_taken, key):
+            await asyncio.to_thread(self._stop_while_limited, key)
+            if not taken:
                 return (0.0, 0, False)
-        if await asyncio.to_thread(self._turn_taken, key):
-            # The first login still has no answer (a console slower than ``first_wait``,
-            # within its own request timeout): this one does not send the same
-            # credentials meanwhile. The lease bounds it.
-            return (self.probe_lease, 0, False)
-        return (0.0, 0, False)
+            if not in_time:
+                # The first login still has no answer (a console slower than
+                # ``first_wait``, within its own request timeout): this one does not send
+                # the same credentials meanwhile. The lease bounds it.
+                return (self.probe_lease, 0, False)
 
     def _release_taken(self, admitted: asyncio.Future[tuple[float, int]], key: str) -> None:
         """Release the turn ``admitted`` took for a caller cancelled meanwhile."""
@@ -255,6 +315,35 @@ class LoginBackoff:
         """:meth:`succeeded` off the event loop."""
         await asyncio.to_thread(self.succeeded, key)
 
+    async def alimited(self, key: str, retry_after: float | None = None) -> float:
+        """:meth:`limited` off the event loop."""
+        return await asyncio.to_thread(self.limited, key, retry_after)
+
+    def limited(self, key: str, retry_after: float | None = None) -> float:
+        """Record a login the console answered with 429, ``retry_after`` being the seconds
+        it asked for; returns the wait it starts (0 when it could not be stored)."""
+        wait = 0.0
+        try:
+            data = self._load(key + ":limit")
+            # Ten doublings reach the longest wait from the shortest.
+            count = min(int(data.get("count", 0)) + 1, 10)
+            first = LIMIT_WAIT if retry_after is None else max(retry_after, LIMIT_WAIT_MIN)
+            left = max(0.0, float(data.get("until", 0.0)) - self._clock())
+            # An operator's test tries during a wait: its 429 never makes the wait shorter.
+            length = max(left, min(first * 2.0 ** (count - 1), LIMIT_WAIT_MAX))
+            self._redis_factory().set(
+                _PREFIX + key + ":limit",
+                json.dumps({"count": count, "until": self._clock() + length}),
+                # Kept past its end, so the next 429 counts as one more in a row; one much
+                # later starts anew.
+                ex=int(length + LIMIT_WAIT_MAX),
+            )
+            wait = length
+        except Exception:
+            logger.debug("login backoff unavailable; the 429 is not recorded", exc_info=True)
+        self.release(key)  # last: who gets the turn next finds the wait
+        return wait
+
     def refused(self, key: str) -> float:
         """Record a refused login; returns the wait it starts."""
         try:
@@ -280,6 +369,7 @@ class LoginBackoff:
                 json.dumps({"refusals": refusals, "until": self._clock() + wait}),
                 ex=_STATE_TTL,
             )
+            store.delete(_PREFIX + key + ":limit")  # the console took this login and judged it
             # The new wait now governs; the next try after it takes a fresh lease.
             store.delete(_PREFIX + key + ":probe")
             return wait
@@ -288,11 +378,12 @@ class LoginBackoff:
             return 0.0
 
     def succeeded(self, key: str) -> None:
-        """A login with this key worked: forget its refusals."""
+        """A login with this key worked: forget its refusals and the console's limit."""
         try:
             store = self._redis_factory()
             store.delete(_PREFIX + key)
             store.delete(_PREFIX + key + ":n")
+            store.delete(_PREFIX + key + ":limit")
             store.delete(_PREFIX + key + ":probe")
         except Exception:
             logger.debug("login backoff unavailable; nothing to clear", exc_info=True)

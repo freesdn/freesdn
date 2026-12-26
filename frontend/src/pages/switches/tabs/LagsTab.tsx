@@ -4,10 +4,10 @@
  * LagsTab · Link Aggregation Group cards for the switch detail view.
  *
  * Extracted from SwitchesPage as part of the monolith breakup. Receives all
- * data and edit/delete callbacks via props; the parent owns the LAG dialog
- * and mutations.
+ * data and the delete callback via props; the parent owns the dialog
+ * and the mutation.
  */
-import { Edit, Link2, MoreVertical, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Link2, MoreVertical, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { formatSpeed } from './_formatters';
@@ -43,26 +43,23 @@ export interface LagsTabLAG {
   aggregate_speed: number;
 }
 
+/** FreeSDN reads the LAGs of Omada switches only (get_switch_lag_groups, controller_sync.py). */
+export const readsLags = (vendor?: string | null): boolean => /^(omada|tp-?link)$/i.test(vendor ?? '');
+
 export interface LagsTabProps {
   lags: LagsTabLAG[] | undefined;
   lagsLoading: boolean;
-  onCreate: () => void;
-  onEdit: (lag: LagsTabLAG) => void;
   onDelete: (lag: LagsTabLAG) => void;
 }
 
-export function LagsTab({ lags, lagsLoading, onCreate, onEdit, onDelete }: LagsTabProps) {
+export function LagsTab({ lags, lagsLoading, onDelete }: LagsTabProps) {
   const { t } = useTranslation('switches');
   // The server's own rule for every change here (switches.py).
   const mayWrite = useMayWrite('network:write');
   return (
     <>
-      <div className="flex justify-end">
-        <Button disabled={!mayWrite} onClick={onCreate}>
-          <Plus className="mr-2 h-4 w-4" />
-          {t('LagsTab.actions.createLag')}
-        </Button>
-      </div>
+      {/* No adapter makes or changes a LAG: Omada keeps one as a mode of its ports and FreeSDN refuses both. */}
+      {!!lags?.length && <p className="text-sm text-muted-foreground">{t('LagsTab.onController')}</p>}
 
       {lagsLoading && (
         <div className="flex items-center justify-center py-8">
@@ -75,7 +72,7 @@ export function LagsTab({ lags, lagsLoading, onCreate, onEdit, onDelete }: LagsT
           <EmptyState
             icon={Link2}
             title={t('LagsTab.empty.title')}
-            description={t('LagsTab.empty.description')}
+            description={t('LagsTab.onController')}
           />
         </Card>
       )}
@@ -103,10 +100,6 @@ export function LagsTab({ lags, lagsLoading, onCreate, onEdit, onDelete }: LagsT
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem disabled={!mayWrite} onClick={() => onEdit(lag)}>
-                        <Edit className="mr-2 h-4 w-4" />
-                        {t('LagsTab.actions.edit')}
-                      </DropdownMenuItem>
                       <DropdownMenuItem className="text-destructive" disabled={!mayWrite} onClick={() => onDelete(lag)}>
                         <Trash2 className="mr-2 h-4 w-4" />
                         {t('LagsTab.actions.delete')}

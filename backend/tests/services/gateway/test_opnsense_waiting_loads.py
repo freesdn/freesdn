@@ -1475,7 +1475,9 @@ async def test_an_ipsec_apply_is_asked_about_after_its_alert_was_resolved(box) -
     assert "on the gateway's own page" in str(refused.value.detail)
     assert "/api/ipsec/service/reconfigure" not in box.firewall.calls
     assert box.firewall.lets_freesdn_in()
-    await box.pages.apply_live_ipsec_changes(box.id, box.org.id, confirm_cut_off=True)
+    # Confirmed, it is applied, and that FreeSDN is out after it is said (E1375).
+    with pytest.raises(AdapterError, match="since an IPsec change"):
+        await box.pages.apply_live_ipsec_changes(box.id, box.org.id, confirm_cut_off=True)
     assert "/api/ipsec/service/reconfigure" in box.firewall.calls
 
 
@@ -4860,6 +4862,24 @@ async def test_a_start_that_cuts_freesdn_off_is_said(
     assert "Nothing was put back" in text and "WireGuard" not in text
     (alert,) = await _firing(box)
     assert alert.severity == "critical" and f"since a start of {said}" in alert.message
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["on-the-page", "staged"])
+async def test_an_ipsec_apply_that_cuts_freesdn_off_is_said(box, staged: bool) -> None:
+    """E1375: as with WireGuard, whose apply alone was looked after."""
+    _admin_blocks(box)()
+
+    with pytest.raises((AdapterError, HTTPException)) as failed:
+        if staged:
+            await _press_apply(box, await _stage(box, IPSEC, {}))
+        else:
+            await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+
+    text = str(getattr(failed.value, "detail", failed.value))
+    assert "over a new connection since an IPsec change. OPNsense loads" in text
+    assert "or the tunnel of this change itself" in text and "Nothing was put back" in text
+    (alert,) = await _firing(box)
+    assert alert.severity == "critical" and "since an IPsec change" in alert.message
 
 
 @pytest.mark.parametrize("service", ["pf", "openvpn"])

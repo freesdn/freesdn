@@ -150,8 +150,8 @@ class FreePBXExtensionsService(FreePBXServiceBase):
         change device state. The PBX REST API is hit directly.
         """
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        result = await client.list_extensions()
+        async with self._pbx_client(ctrl) as client:
+            result = await client.list_extensions()
         if isinstance(result, AdapterResult):
             if not result.success:
                 raise HTTPException(
@@ -177,8 +177,8 @@ class FreePBXExtensionsService(FreePBXServiceBase):
         validate_id(ext_number, label="ext_number")
 
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        data = self._one(await client.get_extension(ext_number), f"extension {ext_number!r}")
+        async with self._pbx_client(ctrl) as client:
+            data = self._one(await client.get_extension(ext_number), f"extension {ext_number!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes (always safe — never touches the PBX) ──────────────
@@ -306,36 +306,35 @@ class FreePBXExtensionsService(FreePBXServiceBase):
             self._refuse_switching_off(payload)
 
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
-            client = await self._get_client(ctrl)
-
-            feature = c.feature
-            # ``force=True`` is correct here: this closure runs ONLY inside
-            # AdapterStagingService.apply_change, which already enforced the
-            # env half of the dual-gate (ADAPTER_READ_ONLY → 403 before any
-            # applier runs). The adapter's own _check_write_allowed is the
-            # defence-in-depth backstop.
-            if feature == "pbx.extension.create":
-                ext_number = target_id or payload.get("extension") or payload.get("ext_number")
-                if not ext_number:
-                    raise HTTPException(
-                        400,
-                        detail=("extension create needs target_id or payload.extension"),
+            async with self._pbx_client(ctrl) as client:
+                feature = c.feature
+                # ``force=True`` is correct here: this closure runs ONLY inside
+                # AdapterStagingService.apply_change, which already enforced the
+                # env half of the dual-gate (ADAPTER_READ_ONLY → 403 before any
+                # applier runs). The adapter's own _check_write_allowed is the
+                # defence-in-depth backstop.
+                if feature == "pbx.extension.create":
+                    ext_number = target_id or payload.get("extension") or payload.get("ext_number")
+                    if not ext_number:
+                        raise HTTPException(
+                            400,
+                            detail=("extension create needs target_id or payload.extension"),
+                        )
+                    result = await client.create_extension(ext_number, payload, force=True)
+                elif feature == "pbx.extension.update":
+                    if not target_id:
+                        raise HTTPException(400, detail="extension update requires target_id")
+                    result = await told_when_lost(
+                        c.controller_id, client.update_extension(target_id, payload, force=True)
                     )
-                result = await client.create_extension(ext_number, payload, force=True)
-            elif feature == "pbx.extension.update":
-                if not target_id:
-                    raise HTTPException(400, detail="extension update requires target_id")
-                result = await told_when_lost(
-                    c.controller_id, client.update_extension(target_id, payload, force=True)
-                )
-                if isinstance(result, AdapterResult):
-                    self.waits_for_a_reload = waits_for_a_reload(result)
-            elif feature == "pbx.extension.delete":
-                if not target_id:
-                    raise HTTPException(400, detail="extension delete requires target_id")
-                result = await client.delete_extension(target_id, force=True)
-            else:
-                raise HTTPException(400, detail=f"no applier for feature={feature!r}")
+                    if isinstance(result, AdapterResult):
+                        self.waits_for_a_reload = waits_for_a_reload(result)
+                elif feature == "pbx.extension.delete":
+                    if not target_id:
+                        raise HTTPException(400, detail="extension delete requires target_id")
+                    result = await client.delete_extension(target_id, force=True)
+                else:
+                    raise HTTPException(400, detail=f"no applier for feature={feature!r}")
 
             if isinstance(result, AdapterResult):
                 if not result.success:

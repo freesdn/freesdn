@@ -11,6 +11,7 @@ import { renderWithProviders } from '@/test-utils';
 import { expectDisabled, signInAs, VIEW_ONLY_NOTE } from '@/pages/voip/__tests__/viewOnly';
 import AgentsPage from '../AgentsPage';
 
+const ADMIN_ONLY = 'Approving and removing agents needs an organization administrator.';
 const WAIT = { timeout: 15_000 };
 const oldAdapter = api.defaults.adapter;
 const oldAuth = useAuthStore.getState();
@@ -41,4 +42,20 @@ it('a site admin can disable an agent, but not remove it', async () => {
   expectDisabled(['Remove agent'], 'menuitem');
   expect(screen.getByRole('menuitem', { name: 'Disable agent' })).not.toHaveAttribute('aria-disabled', 'true');
   expect(screen.queryByText(VIEW_ONLY_NOTE)).not.toBeInTheDocument();
+  expect(screen.getByText(ADMIN_ONLY)).toBeInTheDocument();
+});
+
+it('an organization admin can do both, and reads no note', async () => {
+  signInAs('org_admin', ['agent:*']);
+  await openMenu();
+  expect(screen.getByRole('menuitem', { name: 'Remove agent' })).not.toHaveAttribute('aria-disabled', 'true');
+  expect(screen.queryByText(ADMIN_ONLY)).not.toBeInTheDocument();
+});
+
+it('at a site where the account may only read, the menu of the agent says so', async () => {
+  signInAs('site_admin', ['agent:read', 'agent:create', 'agent:write']);
+  useAuthStore.setState((s) => ({ user: { ...s.user!, site_access: { elsewhere: 'write' } } }));
+  await openMenu();
+  expectDisabled(['Disable agent', 'Remove agent'], 'menuitem');
+  expect(screen.getByText('Your access lets you view this agent, but not change it.')).toBeInTheDocument();
 });

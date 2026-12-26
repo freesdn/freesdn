@@ -241,28 +241,6 @@ def test_fabric_run_dict_redacts_for_non_author():
     assert redacted["success"] is True  # non-sensitive fields preserved
 
 
-@pytest.mark.asyncio
-async def test_disabled_agent_release_download_rejected(monkeypatch):
-    """A disabled (is_enabled=False) approved agent cannot download releases."""
-    from app.api.v1.endpoints.agent_release_upload import _authenticate_release_download
-
-    disabled = SimpleNamespace(id=uuid4(), is_approved=True, is_enabled=False)
-    session = MagicMock()
-    session.execute = AsyncMock(
-        return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=disabled))
-    )
-    with pytest.raises(HTTPException) as exc:
-        await _authenticate_release_download(session, str(disabled.id), "k")
-    assert exc.value.status_code == 401
-
-    enabled = SimpleNamespace(id=uuid4(), is_approved=True, is_enabled=True)
-    session2 = MagicMock()
-    session2.execute = AsyncMock(
-        return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=enabled))
-    )
-    assert await _authenticate_release_download(session2, str(enabled.id), "k") is enabled
-
-
 # ── site-subnet CIDR safety + fabric site-grant plumbing ────────────────────
 
 
@@ -318,7 +296,7 @@ async def test_collector_reload_restricted_to_super_admin(monkeypatch):
     )
 
     def _session():
-        cfg = SimpleNamespace(organization_id=uuid4())
+        cfg = SimpleNamespace(organization_id=uuid4(), **capi.CollectorConfigSchema().model_dump())
         s = MagicMock()
         s.execute = AsyncMock(
             return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=cfg))
@@ -699,7 +677,7 @@ def test_mikrotik_tool_fetch_blocks_metadata_allows_rfc1918():
         with pytest.raises(HTTPException):
             _validate_tool_fetch_payload({"url": bad, "mode": "http"})
     # RFC1918 LAN target is allowed (no raise)
-    _validate_tool_fetch_payload({"url": "http://192.168.1.10/firmware.npk", "mode": "http"})
+    _validate_tool_fetch_payload({"url": "http://192.168.1.10/branding.dpk", "mode": "http"})
     # an unresolvable hostname fails CLOSED (RouterOS does the final fetch; we
     # can't verify it isn't an internal/metadata target).
     with pytest.raises(HTTPException):
@@ -891,12 +869,12 @@ def test_mikrotik_tool_fetch_pins_hostname_to_ip(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
 
     out = _validate_tool_fetch_payload(
-        {"url": "http://artifacts.lan.example:8080/fw.npk?x=1", "mode": "http"}
+        {"url": "http://artifacts.lan.example:8080/fw.dpk?x=1", "mode": "http"}
     )
-    assert out["url"] == "http://192.168.50.5:8080/fw.npk?x=1"  # host pinned to IP
+    assert out["url"] == "http://192.168.50.5:8080/fw.dpk?x=1"  # host pinned to IP
     # an IP-literal url is returned unchanged (RouterOS performs no DNS lookup)
-    out2 = _validate_tool_fetch_payload({"url": "http://192.168.1.10/fw.npk", "mode": "http"})
-    assert out2["url"] == "http://192.168.1.10/fw.npk"
+    out2 = _validate_tool_fetch_payload({"url": "http://192.168.1.10/fw.dpk", "mode": "http"})
+    assert out2["url"] == "http://192.168.1.10/fw.dpk"
 
 
 def test_remote_migrate_request_defaults_no_delete_source():

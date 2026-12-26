@@ -766,3 +766,15 @@ async def test_a_rule_type_proxmox_does_not_have_stays_refused(system):
     with pytest.raises(HTTPException) as refused:
         await reviewed(system)
     assert refused.value.status_code == 502
+
+
+async def test_a_rule_of_a_long_list_is_changed(system):
+    """E1428: with about 900 rules no rule of the list could be changed any more."""
+    c = system
+    c.state.rules.extend(
+        {"action": "ACCEPT", "type": "in", "enable": 1, "source": f"192.0.2.{n % 250}"}
+        | {"proto": "tcp", "dport": str(1000 + n), "comment": f"a rule of a long list, no {n} " * 4}
+        for n in range(1500)
+    )
+    receipt = await submit(c, await reviewed(c))
+    assert receipt.status == "applied" and len(c.state.writes) == 1

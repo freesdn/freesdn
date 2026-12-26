@@ -384,7 +384,7 @@ export function OAuth2AppsTab() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <CardTitle>{t('OAuth2AppsTab.header.title')}</CardTitle>
             <CardDescription>
@@ -434,18 +434,18 @@ export function OAuth2AppsTab() {
                       )}
                     </div>
                     {app.description && (
-                      <p title={app.description} className="text-xs text-muted-foreground mt-0.5 truncate">
+                      <p className="text-xs text-muted-foreground mt-0.5 wrap-break-word">
                         {app.description}
                       </p>
                     )}
                     <div className="mt-2 space-y-1">
-                      <div className="flex items-center gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                         <span className="text-muted-foreground">{t('OAuth2AppsTab.fields.clientIdLabel')}</span>
                         <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs min-w-0 break-all">
                           {app.client_id}
                         </code>
                       </div>
-                      <div className="flex items-center gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                         <span className="text-muted-foreground">{t('OAuth2AppsTab.fields.secretLabel')}</span>
                         <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs">
                           {app.client_secret_prefix}…
@@ -522,6 +522,7 @@ export function OAuth2AppsTab() {
                 {t('OAuth2AppsTab.rotateDialog.description')}
               </DialogDescription>
             </DialogHeader>
+            <p className="text-sm font-medium wrap-break-word">{apps.find((a) => a.id === rotatingId)?.name}</p>
             <DialogFooter>
               <Button variant="outline" onClick={() => setRotatingId(null)}>
                 {t('OAuth2AppsTab.actions.cancel')}
@@ -548,6 +549,7 @@ export function OAuth2AppsTab() {
                 {t('OAuth2AppsTab.deleteDialog.description')}
               </DialogDescription>
             </DialogHeader>
+            <p className="text-sm font-medium wrap-break-word">{apps.find((a) => a.id === deletingId)?.name}</p>
             <DialogFooter>
               <Button variant="outline" onClick={() => setDeletingId(null)}>
                 {t('OAuth2AppsTab.actions.cancel')}

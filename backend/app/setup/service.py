@@ -42,6 +42,7 @@ from app.models.core import (
     User,
     UserRole,
 )
+from app.models.devices import Device
 from app.modules.models import OrganizationModule
 from app.services.adapter_preflight_common import ConfirmationRequiredError
 from app.services.public_host import ask_about_a_public_host, look_up
@@ -1269,7 +1270,12 @@ class SetupService:
                 sample_result = await install_sample_data(
                     self.db, request.organization_id, request.site_id
                 )
-                logger.info("Setup wizard: sample data installed")
+                # It answers a failure instead of raising it, and that was logged as
+                # installed too (E1529).
+                if sample_result.success:
+                    logger.info("Setup wizard: sample data installed")
+                else:
+                    logger.error("Setup wizard: sample data not installed")
 
             # Mark setup as complete in Organization settings.
             # NOTE: This flag is a UX hint only (used to display a
@@ -1306,13 +1312,16 @@ class SetupService:
 
             controllers = await self.db.execute(select(func.count()).select_from(Controller))
             ctrl_count = controllers.scalar() or 0
+            devices = await self.db.scalar(
+                select(func.count()).select_from(Device).where(Device.deleted_at.is_(None))
+            )
 
             summary = SetupSummary(
                 admin_email=admin_user.email if admin_user else "",
                 organization_name=org_row.name if org_row else "",
                 enabled_modules=enabled,
                 controllers_added=ctrl_count,
-                total_devices=0,
+                total_devices=devices or 0,
             )
 
             # Audit log: record that an anonymous actor completed the

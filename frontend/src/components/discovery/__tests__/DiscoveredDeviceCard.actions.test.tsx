@@ -18,6 +18,30 @@ it('adopts a host that no driver matched, and shows no button that does nothing'
   expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument();
 });
 
+it('has no menu entry that does nothing', async () => {
+  const user = userEvent.setup();
+  const onIgnore = vi.fn();
+  // The scan page takes no "ignore", the VPN's list has no details: both entries were there and did nothing.
+  const { unmount } = renderWithProviders(<DiscoveredDeviceCard device={host} onViewDetails={vi.fn()} />);
+  await user.click(screen.getByRole('button', { name: 'More actions' }));
+  expect(await screen.findByRole('menuitem', { name: 'View details' })).toBeInTheDocument();
+  expect(screen.queryByRole('menuitem', { name: 'Ignore device' })).not.toBeInTheDocument();
+  unmount();
+
+  renderWithProviders(<DiscoveredDeviceCard device={host} onIgnore={onIgnore} />);
+  await user.click(screen.getByRole('button', { name: 'More actions' }));
+  expect(screen.queryByRole('menuitem', { name: 'View details' })).not.toBeInTheDocument();
+  await user.click(await screen.findByRole('menuitem', { name: 'Ignore device' }));
+  expect(onIgnore).toHaveBeenCalledWith(host);
+});
+
+it('names the state that its small icon shows', () => {
+  const { rerender } = renderWithProviders(<DiscoveredDeviceCard device={host} />);
+  expect(screen.getByRole('img', { name: 'Discovered' })).toBeInTheDocument();
+  rerender(<DiscoveredDeviceCard device={{ ...host, status: 'ignored' }} />);
+  expect(screen.getByRole('img', { name: 'Ignored' })).toBeInTheDocument();
+});
+
 it('opens the details where the page has them', async () => {
   const user = userEvent.setup();
   const onViewDetails = vi.fn();

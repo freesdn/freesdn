@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_db
 from app.core.dependencies import CurrentUser, require_permissions
-from app.core.site_access import assert_can_access_site
+from app.core.site_access import assert_can_access_site, assert_can_change_org_wide
 from app.core.url_secrets import exception_text, reply_text
 from app.db.session import get_logdb_session
 from app.services.vpn_orchestration import (
@@ -403,6 +403,8 @@ async def create_template(
     user: CurrentUser = Depends(require_permissions("vpn:write")),
 ) -> Any:
     """Create a new VPN tunnel template."""
+    # It belongs to no site, and every tunnel made from it takes its settings.
+    assert_can_change_org_wide(user)
     org_id = _org_id(user)
     # A copy of a template that was read: its hidden values are not in it.
     _restore_hidden(body.config_template)
@@ -850,6 +852,7 @@ async def update_template(
 
     from app.models.vpn import VPNTunnelTemplate
 
+    assert_can_change_org_wide(user)
     org_id = _org_id(user)
     result = await db.execute(
         select(VPNTunnelTemplate).where(

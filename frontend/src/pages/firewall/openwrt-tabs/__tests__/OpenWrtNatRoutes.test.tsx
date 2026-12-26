@@ -6,8 +6,9 @@
  * The shared edit dialogs open with the row's values; a new route names its interface (OpenWrtRouteDialog.test).
  */
 import { describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { renderWithProviders } from '@/test-utils';
+import { SourceNATFormDialog } from '../../GatewayResourceDialogs';
 import { OpenWrtSourceNat, OpenWrtStaticRoutes } from '../OpenWrtNatRoutes';
 import { maskPrefix, openWrtRouteNetwork, sourceNatFormFromRow, staticRouteFormFromRow } from '../../gateway-tabs/gatewayRowForms';
 
@@ -32,6 +33,37 @@ describe('OpenWrt row forms', () => {
     expect(openWrtRouteNetwork({ target: '10.10.0.9' })).toBe('10.10.0.9/32');
     expect(staticRouteFormFromRow({ target: '198.51.100.128', netmask: '255.255.255.192', gateway: '198.51.100.33', description: 'Partner', enabled: false }))
       .toEqual({ network: '198.51.100.128/26', gateway: '198.51.100.33', description: 'Partner', enabled: false });
+  });
+});
+
+/**
+ * fw4 leaves out a source NAT rule without the address to rewrite to, so the server refuses one ("source NAT on
+ * OpenWrt needs the translated address"). The dialog called the field optional ("interface address") and offered Create.
+ */
+describe('the source NAT dialog of an OpenWrt', () => {
+  const dialog = (vendor?: 'openwrt', item?: typeof snat) => renderWithProviders(<SourceNATFormDialog open onOpenChange={vi.fn()} gatewayId="gw-1" vendor={vendor} item={item} />);
+  const target = () => screen.getByLabelText('NAT target (IP)');
+
+  it('asks for the address to rewrite to', () => {
+    dialog('openwrt');
+    const create = screen.getByRole('button', { name: 'Create' });
+    expect(target()).toBeRequired();
+    expect(target()).not.toHaveAttribute('placeholder', 'interface address');
+    expect(create).toBeDisabled();
+    fireEvent.change(target(), { target: { value: '198.51.100.36' } });
+    expect(create).toBeEnabled();
+  });
+
+  it('does not offer to save an edit that takes it away', () => {
+    dialog('openwrt', snat);
+    fireEvent.change(target(), { target: { value: '' } });
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled();
+  });
+
+  it('stays optional on a gateway that uses the address of its interface', () => {
+    dialog();
+    expect(target()).toHaveAttribute('placeholder', 'interface address');
+    expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
   });
 });
 

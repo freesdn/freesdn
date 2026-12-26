@@ -120,9 +120,10 @@ export function TailnetDetails({ tailnet }: { tailnet: Tailnet | null | undefine
     return <p className="text-sm text-muted-foreground">{t('GatewayVpnTab.tailnet.unread')}</p>;
   }
   const self = tailnet.self;
-  // A stopped client names its state only: that is no tailnet without other devices.
-  const listed = tailnet.peers !== undefined;
+  // A stopped client names its state only, and one without a login an empty list: neither is a tailnet without other
+  // devices.
   const peers = tailnet.peers ?? [];
+  const listed = tailnet.peers !== undefined && (tailnet.backend_state === 'Running' || peers.length > 0);
   const total = tailnet.peer_count ?? peers.length;
   const path = (n: TailnetNode) => (n.direct ? t('GatewayVpnTab.mesh.direct') : n.relay ? t('GatewayVpnTab.mesh.relayedVia', { relay: n.relay }) : t('GatewayVpnTab.mesh.relayed'));
   return (

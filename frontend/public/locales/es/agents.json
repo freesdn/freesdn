@@ -1,4 +1,7 @@
 {
+  "AgentSchedulesPanel": {
+    "viewOnly": "Tu acceso te permite ver estas programaciones, pero no cambiarlas."
+  },
   "AgentDetailPage": {
     "troubles": {
       "clockAhead": "El reloj de este agente está {{time}} adelantado respecto al del servidor. Los dispositivos que encuentra pueden quedar fuera de línea. Ajusta la hora en ambos equipos, preferiblemente con NTP.",
@@ -33,12 +36,12 @@
       "connected": "Conectado",
       "disconnected": "Desconectado",
       "schedules": "Programaciones",
-      "pinnedCount": "{{n}} fijadas",
+      "pinnedCount": "Fijadas: {{n}}",
       "runs24h": "Ejecuciones (24 h)",
       "failedCount": "{{n}} fallidas",
       "allSucceeded": "Todas correctas",
       "discoveries": "Descubrimientos",
-      "adoptedCount": "{{n}} adoptados",
+      "adoptedCount": "Adoptados: {{n}}",
       "noRuns": "Sin ejecuciones en 24 h"
     },
     "tabs": {
@@ -200,6 +203,8 @@
     }
   },
   "AgentsPage": {
+    "adminOnly": "Solo un administrador de la organización puede aprobar y eliminar agentes.",
+    "viewOnlyAgent": "Tu acceso te permite ver este agente, pero no cambiarlo.",
     "title": "Agentes remotos",
     "description": "Administra los agentes de sitio remotos para el descubrimiento de red distribuido.",
     "loadError": "No se pudieron cargar los agentes",

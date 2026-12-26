@@ -42,6 +42,9 @@ export function LoginPage() {
   const from = returnPathAfterLogin(location.state, location.search);
   const notice = signInNotice(location.state);
 
+  // The register page shows the same store message: what was refused here says nothing there.
+  useEffect(() => () => clearError(), [clearError]);
+
   // Check if setup is needed · redirect to /setup on fresh install
   useEffect(() => {
     const checkSetup = async () => {
@@ -134,7 +137,7 @@ export function LoginPage() {
                 </div>
                 
                 {error && (
-                  <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+                  <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
                     <AlertCircle className="h-4 w-4 flex-shrink-0" />
                     <span>{typeof error === 'string' ? error : t('LoginPageComponent.errors.generic')}</span>
                   </div>
@@ -220,7 +223,7 @@ export function LoginPage() {
               )}
               
               {error && (
-                <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+                <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   <span>{typeof error === 'string' ? error : t('LoginPageComponent.errors.generic')}</span>
                 </div>
@@ -313,7 +316,7 @@ export function LoginPage() {
             </form>
 
             {ssoError && (
-              <div className="mt-4 flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+              <div role="alert" className="mt-4 flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
                 <span>{ssoError}</span>
               </div>

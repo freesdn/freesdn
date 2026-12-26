@@ -664,7 +664,12 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
           </div>
         </CardHeader>
         <CardContent>
-          {staticLeases.length === 0 && !leases.isLoading ? (
+          {leases.isError ? (
+            <ErrorState
+              message={getApiErrorMessage(leases.error, t('MikroTikDhcpTab.leases.loadError'))}
+              onRetry={() => leases.refetch()}
+            />
+          ) : staticLeases.length === 0 && !leases.isLoading ? (
             <EmptyState
               variant="compact"
               title={t('MikroTikDhcpTab.static.emptyTitle')}

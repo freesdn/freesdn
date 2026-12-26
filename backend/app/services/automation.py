@@ -2206,10 +2206,10 @@ class AutomationEngine:
         # Subscribe to event bus with correct Event-object handler signature.
         # The event bus calls handlers as: await handler(event: Event)
         # Pass event.id for idempotency protection across workers.
-        from app.core.events import event_bus
+        from app.core.events import event_bus, is_personal
 
         async def handle_event(event: Any) -> None:
-            if not self._running:
+            if not self._running or is_personal(event.event_type):
                 return
             try:
                 await self.process_event(

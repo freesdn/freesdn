@@ -185,7 +185,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
         <div>
           <CardTitle className="flex items-center gap-2">
             <Ticket className="h-4 w-4" /> {t('UniFiHotspotTab.title')}
-            <Badge variant="default">{rows.length}</Badge>
+            {query.data && <Badge variant="default">{rows.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiHotspotTab.siteLabel')}{' '}
@@ -342,7 +342,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
           <div className="flex items-center justify-center py-8 text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin mr-2" /> {t('UniFiHotspotTab.loading')}
           </div>
-        ) : rows.length === 0 ? (
+        ) : !query.data ? null : rows.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiHotspotTab.empty')}
           </div>

@@ -53,7 +53,7 @@
     },
     "confirmApply": {
       "title": "¿Aplicar al controlador en vivo?",
-      "description": "Esto enviará el cambio al controlador Omada. Mientras el modo de solo lectura esté activado (en Configuración o con ADAPTER_READ_ONLY=true en el entorno del servidor), la aplicación se rechaza. No se puede deshacer: comprueba antes los datos.",
+      "description": "Esto envía el cambio al controlador o firewall para el que se hizo. Mientras el modo de solo lectura esté activado (en Configuración o con ADAPTER_READ_ONLY=true en el entorno del servidor), la aplicación se rechaza. No se puede deshacer: comprueba antes los datos.",
       "cancel": "Cancelar",
       "apply": "Aplicar"
     },

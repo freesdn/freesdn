@@ -156,6 +156,14 @@ function LogDetailRow({ log }: { log: LogEntry }) {
           </div>
           {log.source_type === 'snmp_trap' ? (
             <div className="space-y-1.5">
+              {log.message && (
+                <div>
+                  <p className="font-medium mb-1">{t('LogExplorerPage.detail.fullMessage')}</p>
+                  <div className="rounded border bg-background p-2 font-mono text-xs whitespace-pre-wrap break-all">
+                    {log.message}
+                  </div>
+                </div>
+              )}
               {log.enterprise_oid && (
                 <p><span className="font-medium">{t('LogExplorerPage.detail.enterpriseOid')}</span> <span className="font-mono text-xs">{log.enterprise_oid}</span></p>
               )}
@@ -168,9 +176,9 @@ function LogDetailRow({ log }: { log: LogEntry }) {
                   <div className="rounded border bg-background p-2 font-mono text-xs space-y-0.5">
                     {Object.entries(log.varbinds).map(([oid, val]) => (
                       <div key={oid} className="flex gap-2">
-                        <span title={oid} className="text-muted-foreground min-w-0 truncate">{oid}</span>
+                        <span className="min-w-0 break-all text-muted-foreground">{oid}</span>
                         <span>=</span>
-                        <span title={val} className="truncate">{val}</span>
+                        <span className="min-w-0 break-all">{val}</span>
                       </div>
                     ))}
                   </div>
@@ -228,7 +236,7 @@ export default function LogExplorerPage() {
       })
       .then((r) => r.data);
 
-  const { data, isLoading, isError, isFetching, refetch } = useQuery<LogSearchResult>({
+  const { data, isLoading, isError, error, isFetching, refetch } = useQuery<LogSearchResult>({
     queryKey: ['collector-logs', filters, page],
     queryFn: () => search(filters, page, 50),
   });
@@ -463,7 +471,7 @@ export default function LogExplorerPage() {
               ))}
             </div>
           ) : isError && !data?.logs.length ? (
-            <ErrorState onRetry={() => void refetch()} variant="compact" />
+            <ErrorState error={error} onRetry={() => void refetch()} variant="compact" />
           ) : data && data.logs.length > 0 ? (
             <>
               <Table>
@@ -509,7 +517,7 @@ export default function LogExplorerPage() {
                           <SeverityBadge severity={log.severity} />
                         </TableCell>
                         <TableCell className="font-mono text-xs">{log.source_ip}</TableCell>
-                        <TableCell className="max-w-0 truncate text-sm">
+                        <TableCell className="min-w-60 max-w-0 truncate text-sm">
                           {log.hostname && (
                             <span className="mr-2 font-medium">{log.hostname}</span>
                           )}

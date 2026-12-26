@@ -30,6 +30,27 @@ beforeEach(() => {
   reads.unsupported.clear();
 });
 
+/** "IDS alerts (0)" stood over "Not supported on this gateway", over a failed read and while the alerts were read. */
+describe('the number of IDS alerts', () => {
+  const unread = 'GatewayIdsTab.alerts.titleUnread';
+  it.each([
+    ['the read failed', () => { reads.failed.add('ids-alerts'); }, {}],
+    ['the gateway cannot read them', () => { reads.unsupported.add('ids-alerts'); }, {}],
+    ['they are being read', () => {}, { idsAlertsLoading: true }],
+  ])('is not named while %s', (_name, given, extra) => {
+    given();
+    render(<GatewayIdsTab {...props} {...extra} />);
+    expect(screen.getByText(unread)).toBeInTheDocument();
+    expect(screen.queryByText(/^GatewayIdsTab\.alerts\.title .*0$/)).toBeNull();
+  });
+
+  it('is 0 when the gateway answered with none', () => {
+    render(<GatewayIdsTab {...props} />);
+    expect(screen.getByText(/^GatewayIdsTab\.alerts\.title .*0$/)).toBeInTheDocument();
+    expect(screen.queryByText(unread)).toBeNull();
+  });
+});
+
 describe('IDS rulesets', () => {
   it('lists enabled rule sets first, with download time and documentation link', () => {
     render(

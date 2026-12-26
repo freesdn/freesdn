@@ -265,6 +265,7 @@ async def _run() -> None:
             pass
 
     current_key: tuple = ()
+    tried_key: tuple[Any, ...] = ()
     started = False
 
     while not stop_event.is_set():
@@ -280,11 +281,15 @@ async def _run() -> None:
                     current_key = new_key
                     logger.info("collector.run listen profile applied: (idle)")
                 else:
-                    if started:
+                    # The same profile again: only what did not bind is started. All were
+                    # stopped every 30 s for one that never could, and NetFlow forgot
+                    # its templates each time (E1454).
+                    if started and new_key != tried_key:
                         await manager.reload_config(merged)
                     else:
                         await manager.start(merged)
-                        started = True
+                    started = True
+                    tried_key = new_key
                     # Commit the new profile only if every enabled receiver
                     # actually bound; otherwise leave current_key unchanged so the
                     # next poll retries. A transient bind failure (a UDP rebind

@@ -210,6 +210,7 @@
         "uploadLimit": "Upload limit (Mbps)"
       },
       "controllerFieldsReadOnly": "This SSID is on a controller. FreeSDN cannot set client isolation, band steering, fast roaming or rate limits there yet; change them on the controller itself.",
+      "controllerFieldsNotSent": "A controller does not get client isolation, band steering, fast roaming or rate limits from FreeSDN yet. Set them on the controller itself.",
       "enabledOnController": "This SSID is on a controller, which turns an SSID on or off per access point. Turn it on or off there.",
       "problems": {
         "ssid": "Enter a network name.",
@@ -320,7 +321,6 @@
       "uploaded": "Uploaded"
     },
     "timeAgo": {
-      "never": "Never",
       "justNow": "Just now",
       "minutes": "{{value}}m ago",
       "hours": "{{value}}h ago",
@@ -520,7 +520,7 @@
     "alignment": {
       "scoreTitle": "VLAN alignment score",
       "scoreSummary": "{{vlans}} across {{controllers}}",
-      "matrixTitle": "VLAN x Controller Matrix",
+      "matrixTitle": "VLAN x controller matrix",
       "matrixDescription": "Shows which VLANs are present on which controllers. A copy takes only the VLAN ID and name.",
       "syncAll": "Sync all",
       "columnVlan": "VLAN",
@@ -533,7 +533,11 @@
       "copy": "Copy",
       "noSiteTitle": "Choose a site",
       "noSiteDescription": "Alignment compares the VLANs of the controllers at one site. Select a site in the top bar.",
-      "nothingToCopy": "Nothing to copy. “Sync all” only adds VLANs a controller lacks; VLANs whose settings differ stay as they are."
+      "nothingToCopy": "Nothing to copy. “Sync all” only adds VLANs a controller lacks; VLANs whose settings differ stay as they are.",
+      "noVlansTitle": "No VLANs at this site",
+      "noVlansDescription": "There is nothing to compare yet.",
+      "aligned": "The same on every controller",
+      "notAligned": "Missing or different on a controller"
     },
     "deleteDialog": {
       "title": "Delete VLAN?",

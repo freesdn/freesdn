@@ -67,6 +67,21 @@ describe('WiFi edit: fields a controller does not take from FreeSDN', () => {
   });
 });
 
+// The create sends the controller the name, security, band, VLAN and visibility only, and answers "synced": who turned
+// client isolation on here believed that guests were kept apart.
+it('says on a new SSID that a controller does not get the advanced settings', async () => {
+  vi.mocked(networkApi.wifi.list).mockResolvedValue({ data: { items: [BASE], total: 1 } } as never);
+  const user = userEvent.setup();
+  renderWithProviders(<WifiNetworksPage />);
+  await user.click(await screen.findByRole('button', { name: 'Add network' }));
+  const dialog = await screen.findByRole('dialog');
+  for (const tab of ['Advanced', 'QoS']) {
+    await user.click(within(dialog).getByRole('tab', { name: tab }));
+    expect(within(dialog).getByRole('note')).toHaveTextContent(/A controller does not get client isolation/);
+  }
+  expect(within(dialog).getByRole('switch', { name: /rate limiting/i })).toBeEnabled();
+}, 20_000);
+
 it('offers no change to an account that may only look', async () => {
   const before = useAuthStore.getState().user;
   const user = userEvent.setup();

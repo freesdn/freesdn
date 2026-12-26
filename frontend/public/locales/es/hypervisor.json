@@ -942,6 +942,9 @@
     "status": {
       "active": "Activa",
       "expired": "Expirada",
+      "invalid": "No válida",
+      "suspended": "Suspendida",
+      "notUsable": "Expirada, no válida o suspendida",
       "none": "Sin suscripción",
       "unknown": "Desconocido"
     },
@@ -970,7 +973,7 @@
     },
     "empty": {
       "title": "No se encontraron plantillas",
-      "description": "Convierte una VM o un contenedor en plantilla para usarla aquí. Haz clic derecho en cualquier VM/CT detenida y selecciona 'Convertir en plantilla'."
+      "description": "Convierte una VM o un contenedor en plantilla para usarla aquí. Hazlo en Proxmox: haz clic derecho en un invitado detenido y selecciona 'Convertir en plantilla'."
     },
     "card": {
       "fallbackName": "Plantilla {{vmid}}",
@@ -1038,6 +1041,7 @@
     }
   },
   "HypervisorPage": {
+    "viewOnlyHere": "Tu acceso te permite ver este hipervisor, pero no cambiar nada en él.",
     "header": {
       "title": "Hipervisor",
       "subtitle": "Gestión de clúster Proxmox VE"
@@ -1298,7 +1302,7 @@
       "resizeDisk": "Redimensionar disco",
       "backupNow": "Copia ahora",
       "editConfig": "Editar configuración",
-      "console": "Consola (VNC)",
+      "console": "Consola en Proxmox",
       "delete": "Eliminar",
       "rollback": "Revertir"
     },
@@ -1496,10 +1500,12 @@
       "firewallRuleDeleted": "Regla de firewall eliminada",
       "restoreStarted": "Restauración iniciada",
       "restoreFailed": "Error en la restauración",
-      "consoleOpened": "Consola abierta en una nueva ventana",
+      "consoleOpened": "Consola abierta en Proxmox",
+      "consoleSignIn": "Está en una ventana nueva. Inicia sesión en Proxmox si te lo pide.",
+      "consoleDemo": "La demo no tiene servidor Proxmox, así que no hay consola que abrir.",
       "consoleFailed": "Error en la consola",
       "consolePopupBlocked": "El navegador bloqueó la ventana de la consola. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.",
-      "consoleNoTicket": "Proxmox no devolvió un ticket de consola para este invitado.",
+      "consoleNoAddress": "FreeSDN no conoce la dirección de este servidor Proxmox.",
       "restoreStaged": {
         "title": "Restauración preparada",
         "description": "Revísala y aplícala en Cambios pendientes. FreeSDN no pide a Proxmox que sobrescriba: un VMID en uso se rechaza."
@@ -1569,6 +1575,8 @@
       "title": "Redimensionar disco · {{kind}} {{vmid}}",
       "description": "Ampliar el tamaño del disco en {{node}}",
       "sizeHint": "Usa +10G para añadir 10GB, o 50G para un tamaño absoluto",
+      "format": "Escribe un número entero y K, M, G o T, por ejemplo +10G o 150G.",
+      "noGrowth": "Un disco solo puede crecer: escribe más de {{size}}, o + y la cantidad que quieres añadir.",
       "resizing": "Redimensionando…",
       "resize": "Redimensionar",
       "reviewedSize": "Tamaño actual: {{size}}. El sistema de archivos del invitado puede requerir una ampliación aparte.",
@@ -1683,6 +1691,9 @@
     "limit": "Proxmox no puede comparar atómicamente la configuración revisada al eliminar. Evita cambios simultáneos fuera de FreeSDN. No se purgan tareas de copia ni discos sin referencia.",
     "loading": "Leyendo las configuraciones para esta revisión…",
     "reviewFailed": "Revisión no disponible, invitado protegido o bloqueado, o controlador cambiado. Cierra y revisa de nuevo.",
+    "protected": "Protegido en Proxmox. Desactiva allí primero la protección.",
+    "locked": "Bloqueado por Proxmox ({{lock}}). Espera a que termine esa tarea.",
+    "unverified": "No se pudo verificar su configuración.",
     "readOnly": "Las escrituras están deshabilitadas en modo de solo lectura.",
     "accepted": "Solicitudes registradas. Consulta Cambios pendientes para comprobar la finalización; aceptado no significa eliminado.",
     "notAccepted": "Solicitud no aceptada",
@@ -1760,7 +1771,7 @@
     "restartWarning": "Reiniciar el proxy puede interrumpir la API y las consolas. Sin reinicio, los cambios guardados pueden permanecer inactivos.",
     "acmeForce": "Renovar antes del período normal de vencimiento",
     "review": "Validar y revisar",
-    "reviewFailed": "La revisión falló. No se envió ninguna escritura. Reintenta o cierra y corrige el certificado, la clave o las opciones.",
+    "reviewFailed": "La revisión falló. No se envió ninguna escritura. Corrige aquí el certificado, la clave o las opciones y vuelve a revisar.",
     "endpoint": "Nodo del punto de conexión configurado",
     "options": "Sobrescribir: {{overwrite}} · Reiniciar: {{restart}} · Renovación anticipada: {{acmeForce}}",
     "candidate": "Certificado candidato validado",
@@ -1885,7 +1896,8 @@
       "denied": "Permiso denegado",
       "unsupported_or_missing": "No compatible o ausente",
       "unavailable": "No disponible",
-      "invalid": "Respuesta del proveedor no válida"
+      "invalid": "Respuesta del proveedor no válida",
+      "too_large": "Más objetos de los que FreeSDN muestra"
     },
     "failed": "No se pudo leer la configuración SDN. No te fíes de lo que se mostraba antes.",
     "empty": "No hay objetos visibles. Los permisos pueden ocultar otros objetos.",

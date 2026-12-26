@@ -54,6 +54,8 @@ import {
   formatTimeAgo, formatUptime,
 } from './components';
 import type { VoIPPhone, PhoneConnectionTestResult } from './types';
+import { isOutcomeUnknownError } from '@/lib/queryClient';
+import { rebootOutcomeKey } from './rebootOutcome';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
@@ -211,7 +213,7 @@ export default function PhoneDetailPage() {
       // The config is written, but a phone that refused the reboot only
       // fetches it if it restarts inside the 15-minute provisioning window.
       if (res?.data?.rebooted === false) {
-        toast({ title: t('PhoneDetailPage.toasts.rebootRefused'), variant: 'destructive' });
+        toast({ title: t(rebootOutcomeKey(res.data.reboot_error)), variant: 'destructive' });
       }
       // The configuration was written, but without the password the phone registers with.
       if (res?.data?.sip_password_note) {
@@ -356,12 +358,17 @@ export default function PhoneDetailPage() {
   const rebootMutation = useMutation({
     mutationFn: () => voipApi.rebootPhone(id!),
     onSuccess: (res) => {
+      // A phone that refuses it is a 200 too, with status "failed" and the reason.
+      if (res.data?.status === 'failed') {
+        toast({ title: t('PhoneDetailPage.toasts.rebootFailed'), description: res.data.message, variant: 'destructive' });
+        return;
+      }
       toast({ title: t('PhoneDetailPage.toasts.rebootSent'), description: res.data?.message });
       setShowRebootDialog(false);
       invalidatePhone();
     },
     onError: (err: any) => toast({
-      title: t('PhoneDetailPage.toasts.rebootFailed'),
+      title: t(isOutcomeUnknownError(err) ? 'PhoneDetailPage.toasts.outcomeUnknown' : 'PhoneDetailPage.toasts.rebootFailed'),
       description: getApiErrorMessage(err),
       variant: 'destructive',
     }),
@@ -369,12 +376,16 @@ export default function PhoneDetailPage() {
   const factoryResetMutation = useMutation({
     mutationFn: () => voipApi.factoryResetPhone(id!),
     onSuccess: (res) => {
+      if (res.data?.status === 'failed') {
+        toast({ title: t('PhoneDetailPage.toasts.factoryResetFailed'), description: res.data.message, variant: 'destructive' });
+        return;
+      }
       toast({ title: t('PhoneDetailPage.toasts.factoryResetSent'), description: res.data?.message });
       setShowFactoryResetDialog(false);
       invalidatePhone();
     },
     onError: (err: any) => toast({
-      title: t('PhoneDetailPage.toasts.factoryResetFailed'),
+      title: t(isOutcomeUnknownError(err) ? 'PhoneDetailPage.toasts.outcomeUnknown' : 'PhoneDetailPage.toasts.factoryResetFailed'),
       description: getApiErrorMessage(err),
       variant: 'destructive',
     }),
@@ -449,7 +460,7 @@ export default function PhoneDetailPage() {
                 <Upload className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.actions.onboard')}
               </Button>
             )}
-            {phone.lifecycle_state === 'managed' && (
+            {(phone.lifecycle_state === 'managed' || phone.lifecycle_state === 'onboarding') && (
               <Button disabled={!mayWrite || provisionMutation.isPending} size="sm" onClick={() => void provision()}>
                 {provisionMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Settings className="h-4 w-4 mr-2" />} {t('PhoneDetailPage.actions.provision')}
               </Button>

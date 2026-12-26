@@ -7,12 +7,14 @@
       "result": "结果"
     },
     "message": {
-      "usingTools": "正在使用工具…"
+      "usingTools": "已使用工具",
+      "noAnswer": "最后一个问题没有回答。助手可能仍在处理，也可能在回答之前就已停止。"
     },
     "conversation": {
       "untitled": "新对话",
       "empty": "暂无对话",
       "loadError": "加载对话失败",
+      "gone": "此对话已不存在。",
       "retry": "重试",
       "showList": "对话列表"
     },

@@ -19,6 +19,12 @@ interface Props {
   open: boolean; onClose: () => void; onTracked: () => void; controllerId: string;
   nodes: HypervisorNode[]; editJob?: HypervisorBackupJob | null; deleteJob?: HypervisorBackupJob | null;
 }
+/** "" is a mode or compression the job itself does not set: it takes the node's. */
+type Draft = Omit<BackupJobSettings, 'mode' | 'compress'> & { mode: BackupJobSettings['mode'] | ''; compress: BackupJobSettings['compress'] | '' };
+/** What is sent: the server keeps what is left out, and refuses "". */
+const sentSettings = ({ mode, compress, ...rest }: Draft) =>
+  ({ ...rest, ...(mode && { mode }), ...(compress && { compress }) }) as BackupJobSettings;
+
 export function BackupJobDialog(props: Props) {
   return props.open ? <ReviewedBackupJob {...props} /> : null;
 }
@@ -31,11 +37,11 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
     const request_id = newHypervisorRequestId();
     return { controllerId, action, job_id: job?.id ?? `freesdn-${request_id}`, request_id };
   });
-  const [settings, setSettings] = useState<BackupJobSettings>(() => ({
+  const [settings, setSettings] = useState<Draft>(() => ({
     node: job?.node ?? nodes[0]?.node ?? '', storage: job?.storage ?? 'local',
     schedule: job?.schedule ?? 'sat 02:00', vmid: job?.vmid ?? '',
-    mode: (job?.mode ?? 'snapshot') as BackupJobSettings['mode'],
-    compress: (job?.compress === 'none' ? '0' : job?.compress ?? 'zstd') as BackupJobSettings['compress'],
+    mode: (job ? job.mode || '' : 'snapshot') as Draft['mode'],
+    compress: (job ? (job.compress === 'none' ? '0' : job.compress || '') : 'zstd') as Draft['compress'],
     enabled: job?.enabled ?? false,
   }));
   const [confirmation, setConfirmation] = useState('');
@@ -48,13 +54,15 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
       if (!intent.current || changed) throw new Error('Backup job target changed');
       return hypervisorApi.reviewBackupJob(target.controllerId, intent.current);
     },
+    // Nothing was approved, so the settings can be corrected and reviewed again.
+    onError: () => { intent.current = null; setFrozen(false); },
   });
   const reviewed = review.data?.data;
   const desired = reviewed?.snapshot.desired;
   const valid = Boolean(!!reviewed && /^[a-f0-9]{64}$/.test(reviewed.expected_digest)
     && reviewed.snapshot.action === target.action && reviewed.snapshot.job_id === target.job_id
     && (action === 'delete' ? desired === null : desired && typeof desired === 'object'
-      && Object.entries(settings).every(([key, value]) => {
+      && Object.entries(sentSettings(settings)).every(([key, value]) => {
         const actual = (desired as Record<string, unknown>)[key];
         return key === 'enabled' ? actual === Number(value) : key === 'vmid'
           ? actual === String(value).split(',').sort((a, b) => Number(a) - Number(b)).join(',') : actual === value;
@@ -73,7 +81,7 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
   const pending = review.isPending || mutation.isPending;
   const startReview = () => {
     if (!intent.current) {
-      intent.current = { action: target.action, job_id: target.job_id, settings: target.action === 'delete' ? null : { ...settings } };
+      intent.current = { action: target.action, job_id: target.job_id, settings: target.action === 'delete' ? null : sentSettings(settings) };
       setFrozen(true);
     }
     review.mutate();
@@ -89,11 +97,13 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
           <Input id={`backup-${key}`} value={settings[key]} onChange={(e) => setSettings({ ...settings, [key]: e.target.value })} />
         </div>)}
         <div><Label htmlFor="backup-mode">{t('BackupJobDialog.fields.mode.label')}</Label>
-          <NativeSelect id="backup-mode" className="w-full" value={settings.mode} onChange={(e) => setSettings({ ...settings, mode: e.target.value as BackupJobSettings['mode'] })}>
+          <NativeSelect id="backup-mode" className="w-full" value={settings.mode} onChange={(e) => setSettings({ ...settings, mode: e.target.value as Draft['mode'] })}>
+            {job && !job.mode && <option value="">{t('ReviewedBackupJob.inherited')}</option>}
             {(['snapshot', 'suspend', 'stop'] as const).map((v) => <option key={v} value={v}>{t(`BackupJobDialog.fields.mode.${v}`)}</option>)}
           </NativeSelect></div>
         <div><Label htmlFor="backup-compress">{t('BackupJobDialog.fields.compress.label')}</Label>
-          <NativeSelect id="backup-compress" className="w-full" value={settings.compress} onChange={(e) => setSettings({ ...settings, compress: e.target.value as BackupJobSettings['compress'] })}>
+          <NativeSelect id="backup-compress" className="w-full" value={settings.compress} onChange={(e) => setSettings({ ...settings, compress: e.target.value as Draft['compress'] })}>
+            {job && !job.compress && <option value="">{t('ReviewedBackupJob.inherited')}</option>}
             {['zstd', 'lzo', 'gzip', '0'].map((v) => <option key={v} value={v}>{v === '0' ? t('BackupJobDialog.fields.compress.none') : v}</option>)}
           </NativeSelect></div>
         <label className="flex items-center gap-2"><Checkbox checked={settings.enabled} onCheckedChange={(v) => setSettings({ ...settings, enabled: v === true })} />{t('BackupJobDialog.fields.enabled.label')}</label>
@@ -106,6 +116,7 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
       </>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {(review.isError || mutation.isError || changed || (reviewed && !valid)) && <p role="alert" className="text-sm text-destructive">{t('ReviewedBackupJob.error')}</p>}
+      {review.isError && <p className="text-sm">{getApiErrorMessage(review.error)}</p>}
       {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
       {mutation.data && isRefusedReceipt(mutation.data.data) && <RefusedReceipt controllerId={target.controllerId} receipt={mutation.data.data} />}
       <DialogFooter>

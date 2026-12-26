@@ -18,7 +18,7 @@ import {
   FileText, Plus, Pencil, Trash2, Copy, Settings, AlertTriangle,
   Loader2,
 } from 'lucide-react';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -77,6 +77,8 @@ export default function TemplatesPage() {
   const { t } = useTranslation('voip');
   // The server's own rule for every change here (modules/voip/api.py).
   const mayWrite = useMayWrite('voip.manage_phones');
+  // A row goes by its own site; a copy is made at the site of its original.
+  const mayWriteAt = useMayWriteAt();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -230,10 +232,10 @@ export default function TemplatesPage() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={!mayWrite} onClick={() => openEdit(row)}>
+            <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id)} onClick={() => openEdit(row)}>
               <Pencil className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.edit')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!mayWrite} onClick={() => {
+            <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id)} onClick={() => {
               setEditingId(null);
               setCopyOf(row);
               setForm({
@@ -250,7 +252,7 @@ export default function TemplatesPage() {
               <Copy className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.duplicate')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={!mayWrite || deleteMutation.isPending} onClick={async () => {
+            <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || deleteMutation.isPending} onClick={async () => {
               const ok = await confirm({
                 title: t('VoipTemplatesPage.confirmDelete.title', { name: row.name }),
                 description: t('VoipTemplatesPage.confirmDelete.description'),
@@ -352,7 +354,7 @@ export default function TemplatesPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 items-start gap-4">
               <div className="grid gap-2">
                 <Label>{t('VoipTemplatesPage.form.modelPatternLabel')}</Label>
                 <Input aria-label={t('VoipTemplatesPage.form.modelPatternLabel')} placeholder="GRP26*" value={form.model_pattern}

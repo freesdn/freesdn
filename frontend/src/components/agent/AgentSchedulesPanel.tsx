@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { LostAuthorBadge } from '@/components/auth/LostAuthorBadge';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { Clock, Plus, Trash2, Pause, Play, RefreshCw, History, CheckCircle2, XCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -210,7 +211,7 @@ const EMPTY_FORM: FormState = {
 };
 
 export function AgentSchedulesPanel({ siteId }: Props) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'agents']);
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -327,7 +328,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2">
-            <Clock className="h-5 w-5 text-indigo-600" />
+            <Clock className="h-5 w-5 text-primary" />
             {t('AgentSchedulesPanel.title')}
             <Badge variant="secondary">{schedules.length}</Badge>
           </CardTitle>
@@ -479,6 +480,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
         </div>
       </CardHeader>
       <CardContent>
+        {!mayWrite && <p className="mb-3 text-sm text-muted-foreground">{t('agents:AgentSchedulesPanel.viewOnly')}</p>}
         <ReadProblem read={read} message={t('AgentSchedulesPanel.loadError')} className="mb-3" />
         {read.isError && !read.data ? null : isLoading ? (
           <div className="text-sm text-muted-foreground p-4">{t('AgentSchedulesPanel.loading')}</div>
@@ -502,7 +504,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
               {schedules.map((s) => (
                 <TableRow key={s.id}>
                   <TableCell className="font-medium">
-                    {s.name}
+                    {s.name} <LostAuthorBadge show={s.author_lost_access} />
                     {!s.enabled ? (
                       <Badge variant="outline" className="ml-2 text-xs">
                         {t('AgentSchedulesPanel.disabled')}

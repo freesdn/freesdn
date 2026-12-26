@@ -154,3 +154,12 @@ describe('SiteRankingTable', () => {
     expect(screen.getByText(/99\.9/)).toBeInTheDocument();
   });
 });
+
+it('gives the whole name of a device in the top issues, which is cut on a phone', async () => {
+  const name = 'Warehouse north aisle distribution switch 14';
+  vi.mocked(enterpriseApi.getTopIssues).mockResolvedValue({
+    data: { issues: [{ device_id: 'd-1', device_name: name, device_type: 'switch', site_name: 'HQ', site_id: 's-1', health_score: 40, health_status: 'critical', worst_component: 'drift', worst_component_score: 0 }] },
+  } as never);
+  renderWithProviders(<TopIssuesPanel />);
+  expect(await screen.findByRole('link', { name })).toHaveAttribute('title', name);
+});

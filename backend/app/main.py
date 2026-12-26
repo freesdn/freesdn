@@ -679,12 +679,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 await task
         await shutdown_coordinator(permanent=True)
         async with HLSStreamService._lock:
-            _svc = HLSStreamService()
-            for _sid in list(HLSStreamService._sessions.keys()):
-                _meta = HLSStreamService._sessions.get(_sid)
-                if _meta is not None:
-                    with _contextlib.suppress(Exception):
-                        await _svc._kill_session(_sid, _meta)
+            await HLSStreamService()._kill_all()
     except Exception:
         logger.debug("Error stopping HLS reaper / draining sessions", exc_info=True)
 

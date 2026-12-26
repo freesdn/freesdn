@@ -616,8 +616,11 @@ const emptySNAT: SourceNatForm = {
   interface: 'wan', source_net: '', destination_net: '', target: '', description: '', enabled: true,
 };
 
-export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item }: EditableDialogProps<any>) {
+export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item, vendor }: EditableDialogProps<any> & { vendor?: string }) {
   const { t } = useTranslation('firewall');
+  // fw4 leaves out a rule without the address to rewrite to, so the server refuses one; elsewhere empty means the
+  // address of the interface.
+  const targetNeeded = vendor === 'openwrt';
   const isEdit = !!item;
   const enabledId = useId();
   const initial = useMemo(() => (item ? sourceNatFormFromRow(item) : { ...emptySNAT }), [item]);
@@ -650,7 +653,7 @@ export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item }: Edi
           <div><Label>{t('GatewayResourceDialogs.fields.interface')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="wan" value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.sourceNetwork')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.sourceNetwork')} placeholder="192.168.1.0/24" value={form.source_net} onChange={(e) => set('source_net', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.destinationNetwork')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.destinationNetwork')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination_net} onChange={(e) => set('destination_net', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.natTarget')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.natTarget')} placeholder={t('GatewayResourceDialogs.placeholders.interfaceAddress')} value={form.target} onChange={(e) => set('target', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.natTarget')}{targetNeeded && <RequiredMark />}</Label><CheckedInput required={targetNeeded} check="address" aria-label={t('GatewayResourceDialogs.fields.natTarget')} placeholder={targetNeeded ? '198.51.100.10' : t('GatewayResourceDialogs.placeholders.interfaceAddress')} value={form.target} onChange={(e) => set('target', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description} onChange={(e) => set('description', e.target.value)} /></div>
           <div className="flex items-center gap-2">
             <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
@@ -659,7 +662,7 @@ export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item }: Edi
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button type="submit" disabled={mutation.isPending || unchanged || netProblem('address', form.source_net) || netProblem('address', form.destination_net) || netProblem('address', form.target) || !form.interface.trim()}>
+          <Button type="submit" disabled={mutation.isPending || unchanged || netProblem('address', form.source_net) || netProblem('address', form.destination_net) || netProblem('address', form.target) || !form.interface.trim() || (targetNeeded && !form.target.trim())}>
             {mutation.isPending
               ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {isEdit ? t('GatewayResourceDialogs.actions.saving') : t('GatewayResourceDialogs.actions.creating')}</>
               : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}

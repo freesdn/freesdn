@@ -295,8 +295,12 @@ async def test_a_rule_retargeted_while_a_manual_run_waits_is_not_run(
         evaluated.append(rule.name.split("-")[1])
         return []
 
+    async def _there(_self, _rule):  # these sites have no row, as deleted ones (E1436)
+        return True
+
     monkeypatch.setattr(AlertRuleService, "_take_rule", _take)
     monkeypatch.setattr(AlertRuleService, "evaluate_rule", _evaluate)
+    monkeypatch.setattr(AlertRuleService, "_has_a_target", _there)
     token = request_need_var.set("write")
     try:
         async with CelerySessionLocal() as db:

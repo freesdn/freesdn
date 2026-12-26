@@ -18,6 +18,7 @@ import {
   Loader2, CheckCircle, XCircle, X,
 } from 'lucide-react';
 import { useMayOperate } from '../../useMayOperate';
+import { useUIStore } from '@/stores';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -55,6 +56,7 @@ interface MigrateFormValues {
 export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }: BulkActionBarProps) {
   const { t } = useTranslation('hypervisor');
   const mayOperate = useMayOperate();
+  const readOnly = useUIStore((s) => s.readOnlyMode);
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -165,25 +167,25 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
 
         <div className="hidden h-6 border-l sm:block" />
 
-        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('start')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || readOnly || isPending} onClick={() => runPowerAction('start')}>
           <Play className="h-3.5 w-3.5 mr-1 text-success" /> {t('BulkActionBar.actions.start')}
         </Button>
-        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('shutdown')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || readOnly || isPending} onClick={() => runPowerAction('shutdown')}>
           <Power className="h-3.5 w-3.5 mr-1 text-warning" /> {t('BulkActionBar.actions.shutdown')}
         </Button>
-        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('stop')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || readOnly || isPending} onClick={() => runPowerAction('stop')}>
           <Square className="h-3.5 w-3.5 mr-1 text-destructive" /> {t('BulkActionBar.actions.forceStop')}
         </Button>
-        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('reboot')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || readOnly || isPending} onClick={() => runPowerAction('reboot')}>
           <RotateCcw className="h-3.5 w-3.5 mr-1 text-info" /> {t('BulkActionBar.actions.reboot')}
         </Button>
-        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => { migrationIds.current.clear(); setMigrateOpen(true); }}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || readOnly || isPending} onClick={() => { migrationIds.current.clear(); setMigrateOpen(true); }}>
           <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> {t('BulkActionBar.actions.migrate')}
         </Button>
         <Button
           size="sm"
           variant="outline"
-          disabled={!mayOperate || isPending}
+          disabled={!mayOperate || readOnly || isPending}
           className="text-destructive"
           onClick={() => setDeleteConfirmOpen(true)}
         >
@@ -197,6 +199,7 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
         <Button aria-label={t('common:clearSelection')} title={t('common:clearSelection')} size="sm" variant="ghost" onClick={onClear}>
           <X className="h-3.5 w-3.5" />
         </Button>
+        {readOnly && <p className="w-0 min-w-full text-center text-xs text-muted-foreground">{t('DeleteGuestDialog.readOnly')}</p>}
       </div>
 
       {deleteConfirmOpen && <DeleteGuestDialog

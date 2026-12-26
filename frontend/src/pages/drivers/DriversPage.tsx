@@ -130,13 +130,11 @@ export default function DriversPage() {
 
   // Filter
   const filteredDrivers = allDrivers.filter((driver) => {
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      const matches =
-        driver.name.toLowerCase().includes(q) ||
-        driver.vendor.toLowerCase().includes(q) ||
-        driver.device_types.some((dt) => dt.toLowerCase().includes(q));
-      if (!matches) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      // The words on the page as well as the server's own ("VoIP phone", "voip_phone").
+      const words = [driver.name, driver.vendor, typeLabel(driver.vendor), ...driver.device_types, ...driver.device_types.map((dt) => deviceTypeText(t, dt))];
+      if (!words.some((word) => word.toLowerCase().includes(q))) return false;
     }
     if (deviceTypeFilter !== 'all' && !driver.device_types.includes(deviceTypeFilter)) return false;
     if (vendorFilter !== 'all' && driver.vendor !== vendorFilter) return false;

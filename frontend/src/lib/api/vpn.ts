@@ -37,6 +37,8 @@ export interface OverlayDiscoveryResult {
   mode: string; // 'off' | 'sidecar' | 'userspace'
   /** The networks in use that did not answer: their devices are missing from the list. */
   unread?: string[];
+  /** The networks in use that this node is not connected to: nobody asked them. */
+  disconnected?: string[];
 }
 
 /** The plain fields of a connection: null (or an empty list) in an update clears the stored value, a missing one keeps it. */

@@ -1483,6 +1483,31 @@ async def test_a_removed_vlan_does_not_apply_somebody_elses_changes(writes_on, u
     assert box.writes()[-1] == ("DELETE", "/interface/vlan")
 
 
+async def test_a_renamed_vlan_does_not_apply_somebody_elses_changes(writes_on) -> None:
+    """E1485: the rename applies its interface's new name, and with it whatever waited for
+    another interface. Refused before the VLAN's own name is written; a rename that leaves
+    the interface's name alone applies nothing and is made."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [{**_vlan("igb1", 100), "descr": "Guest WiFi"}]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest_WiFi")
+    box.waiting = ["opt1", "opt3"]
+
+    refused = await make_adapter(box).update_vlan(100, {"name": "Visitors"})
+
+    assert not refused.success and refused.error_code == "CONFLICT", refused
+    assert "Changes to opt3" in (refused.error or "")
+    assert box.writes() == [] and box.waiting == ["opt1", "opt3"]
+    box.waiting = ["opt1"]
+    assert (await make_adapter(box).update_vlan(100, {"name": "Visitors"})).success
+    assert box.writes()[-1] == ("POST", "/interface/apply")
+
+    box.waiting = ["opt3"]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "GUESTS_DMZ")
+    done = len(box.writes())
+    assert (await make_adapter(box).update_vlan(100, {"name": "Guests"})).success
+    assert box.writes()[done:] == [("PATCH", "/interface/vlan")]
+
+
 async def test_an_interface_removed_by_its_id_does_not_apply_others_changes(writes_on) -> None:
     """E642."""
     box = _lab_box()

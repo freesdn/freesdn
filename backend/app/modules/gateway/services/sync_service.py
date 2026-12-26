@@ -588,6 +588,7 @@ class SyncService:
             return {"status": "not_found"}
 
         synced: dict[str, int] = {}
+        unstored: dict[str, str] = {}
         if reads.connected:
             # Resilience (audit): every _upsert_* below does a delete-all-then-
             # insert "replace". A device that is reachable but momentarily
@@ -622,7 +623,7 @@ class SyncService:
                                 rows += await self._old_page_rules_kept(gw, reads.data[name])
                             synced[name] = await upsert(gw, rows)
                     except Exception as exc:
-                        reads.errors[name] = failure_name(exc)
+                        unstored[name] = failure_name(exc)
                         logger.warning("Failed to store %s for %s: %s", name, gateway_id, exc)
             _apply_identity(gw, reads.identity)
             tunnels = _normalize_vpn_tunnels(reads.data.get("vpn_tunnels"))
@@ -634,7 +635,7 @@ class SyncService:
                     async with self.db.begin_nested():
                         synced["vpn_tunnels"] = await self._upsert_vpn_tunnels(gw, tunnels, unread)
                 except Exception as exc:
-                    reads.errors["vpn_tunnels"] = failure_name(exc)
+                    unstored["vpn_tunnels"] = failure_name(exc)
                     logger.warning("Failed to store vpn_tunnels for %s: %s", gateway_id, exc)
             elif "vpn_tunnels" in reads.data and "vpn_tunnels" not in reads.errors:
                 # The answer names no tunnel. OPNsense's was checked to be complete, so it
@@ -666,10 +667,20 @@ class SyncService:
             gw.sync_status = GatewaySyncStatus.SUCCESS
             gw.last_sync_at = finished
             gw.last_sync_error = None
+        if unstored and not failed:
+            # The device answered and FreeSDN could not keep it: the pages show the rows of
+            # an earlier sync, or none. That read as a good sync, for good (E1482, E1483).
+            gw.sync_status = GatewaySyncStatus.FAILED
+            named = ", ".join(f"{name} ({why})" for name, why in unstored.items())
+            gw.last_sync_error = f"read, but not stored: {named}"[:500]
+        reads.errors.update(unstored)
         if reads.connected:
             gw.is_online = True
             gw.last_seen_at = finished
-        log_status = "failed" if not synced and failed else ("partial" if failed else "success")
+        # A section that was not read or not stored is named in ``details``.
+        log_status = "partial" if failed or reads.errors else "success"
+        if not synced and (failed or unstored):
+            log_status = "failed"
         details: dict[str, Any] = dict(synced)
         if reads.errors:
             details["errors"] = dict(reads.errors)

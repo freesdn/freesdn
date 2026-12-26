@@ -12,6 +12,7 @@ Pydantic request/response models for:
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -246,6 +247,25 @@ def named_metric(conditions: Any) -> str | None:
     return metric
 
 
+THRESHOLD_UNREADABLE = (
+    "A threshold rule compares the reading with a number (conditions.value) by >, >=, <, "
+    "<=, == or != (conditions.operator); written otherwise it would never fire"
+)
+
+
+def threshold_reads(conditions: Any) -> bool:
+    """Whether the worker can compare a reading as ``conditions`` say. A rule with ``=``
+    looked active and never fired."""
+    from app.services.alert_rules import AlertRuleService
+
+    if not isinstance(conditions, dict):
+        return False
+    limit = AlertRuleService._float_limit(
+        conditions.get("operator", ">"), conditions.get("value", 0)
+    )
+    return limit is not None and not (isinstance(limit, tuple) and math.isnan(limit[1]))
+
+
 # A site, device or device-group rule names what it watches: one naming nothing was
 # saved and then never fired (a device rule) or fired organization-wide (a site rule).
 TARGETED_SCOPES = ("site", "device", "device_group")
@@ -326,6 +346,8 @@ class AlertRuleCreate(BaseModel):
     def _metric_named(self) -> AlertRuleCreate:
         if self.rule_type in METRIC_RULE_TYPES and named_metric(self.conditions) is None:
             raise ValueError(METRIC_REQUIRED)
+        if self.rule_type == "threshold" and not threshold_reads(self.conditions):
+            raise ValueError(THRESHOLD_UNREADABLE)
         return self
 
     @model_validator(mode="after")
@@ -511,14 +533,23 @@ class AlertRuleResponse(BaseModel):
     is_system: bool
     created_at: datetime
     updated_at: datetime | None
-    #: Why the worker leaves this rule alone (its author can no longer act on it,
-    #: G05-4); null when it runs. An administrator's save runs it again. The code is
-    #: for the UI to translate, the text its English fallback; the site name is set
-    #: for ``author_lacks_site`` only. A pattern rule on events that are never recorded
-    #: has the text alone (E548).
+    #: Why the worker leaves this rule alone; null when it runs. The ``author_`` codes:
+    #: its author can no longer act on it (G05-4), and an administrator's save runs it
+    #: again. The others: the rule itself is the reason, and the text says what to change
+    #: before a save runs it (E1531). The code is for the UI to translate, the text its
+    #: English fallback; the site name is set for ``author_lacks_site`` only.
     paused_reason: str | None = None
     paused_reason_code: (
-        Literal["author_cannot_edit", "author_lacks_all_sites", "author_lacks_site"] | None
+        Literal[
+            "author_cannot_edit",
+            "author_lacks_all_sites",
+            "author_lacks_site",
+            "conditions_unreadable",
+            "comparison_unreadable",
+            "targets_gone",
+            "event_never_recorded",
+        ]
+        | None
     ) = None
     paused_site_name: str | None = None
 

@@ -69,3 +69,19 @@ it('a SMART attribute follows the verdict of the disk, and no threshold is not a
   expect(await verdict('Attribute_184')).toHaveTextContent('Failed in the past');
   expect(await verdict('Attribute_190')).toHaveTextContent('Failing now');
 });
+
+it('a node that is off has no figures: the zeros the server fills in are not shown as measured', async () => {
+  const none = { cpu_count: 0, cpu_percent: 0, memory_total: 0, memory_used: 0, memory_percent: 0, storage_total: 0, storage_used: 0, storage_percent: 0, uptime: 0 };
+  state.answers[NODE.replace('/pve1', '')] = [node('pve1', { ...none, status: 'offline' })];
+  await openNode(/^Overview/);
+  expect(screen.getByText('Offline')).toBeInTheDocument();
+  for (const text of [/0 cores/, /0\.0\s?%/, /^0 B/, /\(0%\)/]) expect(screen.queryAllByText(text)).toHaveLength(0);
+});
+
+it('the sensors read as numbers of this language, not as Proxmox writes them ("2400.000")', async () => {
+  state.answers[`${NODE}/sensors`] = { cpu_temp: 45.678, cpu_temps: [], loadavg: ['6.1', '5.72', '5.41'], cpuinfo: { mhz: '2400.000', cpus: 32 } };
+  await openNode(/^Sensors/);
+  expect(await screen.findByText(/MHz$/)).toHaveTextContent('2,400 MHz');
+  expect(screen.getByText('45.7 °C')).toBeInTheDocument();
+  expect(screen.getByText('6.10')).toBeInTheDocument();
+});

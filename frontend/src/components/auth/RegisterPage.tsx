@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
@@ -17,6 +17,8 @@ export function RegisterPage() {
   // The page names itself in the browser tab and history (it sits outside MainLayout).
   useDocumentTitle(t('RegisterPage.heading'));
   const { register, isLoading, error, clearError } = useAuthStore();
+  // The sign-in page shows the same store message: what was refused here says nothing there.
+  useEffect(() => () => clearError(), [clearError]);
 
   const [formData, setFormData] = useState({
     email: '',
@@ -130,7 +132,7 @@ export function RegisterPage() {
               </div>
               
               {error && (
-                <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+                <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   <span>{error}</span>
                 </div>

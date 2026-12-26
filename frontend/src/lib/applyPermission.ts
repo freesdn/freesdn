@@ -27,6 +27,7 @@ export const FIRMWARE_FEATURES: ReadonlySet<string> = new Set([
   'opnsense.system.firmware_upgrade',
   'pfsense.system.firmware_update',
   'pfsense.system.firmware_upgrade',
+  'system.maintenance', // Omada's maintenance window can install firmware
   'unifi.devices.upgrade',
 ]);
 

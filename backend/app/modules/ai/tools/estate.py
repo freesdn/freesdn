@@ -171,7 +171,7 @@ async def _get_site_health(
     unattached = 0
     for alert in alert_rows:
         if alert.alert_site is None:
-            unattached += 1
+            unattached += not user.is_site_limited
             continue
         entry = by_site.get(alert.alert_site)
         if entry is None:
@@ -254,8 +254,8 @@ async def _get_estate_summary(user: Any, db: AsyncSession, **kwargs: Any) -> dic
         )
     ).all()
 
-    # The caller's sites, and the alerts of no site, as in the alert list: a site-limited
-    # caller was told the whole organization's count (E428).
+    # The caller's sites, as in the alert list: a site-limited caller was told the whole
+    # organization's count (E428). An alert of no site is counted for the others (E1459).
     alert_site = func.coalesce(Alert.site_id, Device.site_id)
     by_severity = (
         await db.execute(
@@ -264,7 +264,9 @@ async def _get_estate_summary(user: Any, db: AsyncSession, **kwargs: Any) -> dic
             .where(
                 Alert.organization_id == user.organization_id,
                 Alert.status == "firing",
-                or_(alert_site.is_(None), alert_site.in_(site_ids)),
+                alert_site.in_(site_ids)
+                if user.is_site_limited
+                else or_(alert_site.is_(None), alert_site.in_(site_ids)),
             )
             .group_by(Alert.severity)
         )

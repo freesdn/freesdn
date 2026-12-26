@@ -450,3 +450,10 @@ async def test_the_dashboard_numbers_leave_out_what_is_gone(db_session):
     assert (stats.sites, stats.controllers) == (1, 1)
     assert (stats.devices.total, stats.devices.online, stats.devices.offline) == (2, 1, 1)
     assert (stats.alerts.total, stats.alerts.critical) == (2, 2)
+
+    # E1459: these alerts have no site, and the Alerts page does not show them to a person
+    # limited to sites.
+    limited = CurrentUser(user=user.user, permissions=["*"], accessible_site_ids={uuid4()})
+    limited.user.role = "site_admin"
+    stats = await dashboard.get_dashboard_stats(limited, db_session, site_id=None)
+    assert stats.alerts.total == 0

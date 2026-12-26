@@ -56,7 +56,6 @@ class _Res:
         ("system.admin", "delete", Risk.CATASTROPHIC),
         ("system.backup", "delete", Risk.CATASTROPHIC),
         ("site.template.delete", "delete", Risk.CATASTROPHIC),
-        ("switch.mirror_session", "delete", Risk.CATASTROPHIC),
         ("firmware.schedule", "delete", Risk.CATASTROPHIC),
         # Destructive → warn, not block
         ("bulk.device.reboot", "create", Risk.DESTRUCTIVE),

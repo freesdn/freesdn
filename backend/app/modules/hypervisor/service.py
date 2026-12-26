@@ -12,6 +12,7 @@ Bridges API endpoints to the Proxmox adapter.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
 import time
@@ -397,6 +398,14 @@ def _remote_migration_record(node: str, vmid: int, request: Any, **how: bool) ->
 #: A node a complete cluster read no longer lists is marked offline once it has not
 #: been listed for this long (the stale sweep's window for its device).
 NODE_ABSENT_GRACE = timedelta(minutes=30)
+
+
+def _ip_address(value: Any) -> str | None:
+    """``value`` when it is an address, None for a name."""
+    try:
+        return str(ipaddress.ip_address(str(value or "").strip("[]")))
+    except ValueError:
+        return None
 
 
 class HypervisorService:
@@ -1235,6 +1244,13 @@ class HypervisorService:
         console_type: str = "vnc",
     ) -> ConsoleProxyResponse:
         """Get console proxy ticket."""
+        if console_type == "spice":
+            # Proxmox answers with the settings of a SPICE viewer, not with a ticket: the
+            # reply was a success with nothing in it (E1397).
+            raise ValueError(
+                "FreeSDN does not open SPICE consoles. Use the VNC console, or open SPICE in "
+                "Proxmox itself"
+            )
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_console_proxy(node, vmid, vm_type, console_type)
             if not result.success:
@@ -2224,6 +2240,9 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_nodes()
             if not result.success:
+                # Raises when nobody answers: the poll told the shared breaker that the
+                # host was there (E1437).
+                await adapter.answers()
                 return 0
 
             # Proxmox's /nodes list carries no pveversion / kversion /
@@ -2305,11 +2324,13 @@ class HypervisorService:
                 # management address, so stamp it. (Multi-node clusters
                 # each have distinct IPs we can't attribute from here, so
                 # we only do this when there's exactly one node.)
-                if not getattr(row, "ip_address", None):
-                    nodes = result.data or []
-                    ctrl_host = getattr(controller, "host", None)
-                    if len(nodes) == 1 and ctrl_host:
-                        row.ip_address = ctrl_host
+                # Its address, not a name: a name was stored as one, dropped again for the
+                # device, and a long one failed the row. And as it is now: a controller
+                # that moved left the first address here for good (E1441).
+                if len(listed) == 1:
+                    row.ip_address = _ip_address(getattr(controller, "host", None)) or (
+                        _ip_address(getattr(row, "ip_address", None))
+                    )
                 count += 1
 
             # A node the cluster no longer lists kept its last status: nothing aged it,

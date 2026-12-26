@@ -166,7 +166,8 @@
     },
     "done": {
       "heading": "¡Configuración completada!",
-      "subtitle": "FreeSDN está listo para usar"
+      "subtitle": "FreeSDN está listo para usar",
+      "sampleDataFailed": "No se instalaron los datos de muestra. Consulta el motivo en el registro del servidor."
     },
     "summary": {
       "title": "Resumen de la configuración",

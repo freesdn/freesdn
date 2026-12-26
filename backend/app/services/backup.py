@@ -537,6 +537,28 @@ def _validate_endpoint_url(url: str | None) -> str | None:
     return url
 
 
+GOOGLE_TOKEN_ADDRESS = "https://oauth2.googleapis.com/token"
+
+
+def _google_service_account(value: Any) -> dict[str, Any]:
+    """The service account file of a Google Drive destination, or why it is refused.
+
+    Google's library signs in at the ``token_uri`` the file names: another address there
+    made this server post to it. A vault's own upload has always held it to Google's.
+    """
+    try:
+        info = json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        info = None
+    if not isinstance(info, dict):
+        raise StorageConfigurationError("The Google service account file is not valid JSON.")
+    if info.get("token_uri") != GOOGLE_TOKEN_ADDRESS:
+        raise StorageConfigurationError(
+            f"The Google service account file must have {GOOGLE_TOKEN_ADDRESS} as its token_uri."
+        )
+    return info
+
+
 def _ssrf_validate_storage_cfg(storage_type: str, cfg: dict[str, Any]) -> None:
     """validate the destination field(s) used by each
     storage backend type at create/update time (DNS-resolving, rebinding-safe).
@@ -1295,13 +1317,8 @@ class GoogleDriveStorageBackend(_BlockingSdk, BackupStorageBackend):
         from googleapiclient.discovery import build
 
         if self.credentials_json:
-            creds_data = (
-                json.loads(self.credentials_json)
-                if isinstance(self.credentials_json, str)
-                else self.credentials_json
-            )
             creds = service_account.Credentials.from_service_account_info(
-                creds_data,
+                _google_service_account(self.credentials_json),
                 scopes=["https://www.googleapis.com/auth/drive.file"],
             )
         else:
@@ -1312,7 +1329,7 @@ class GoogleDriveStorageBackend(_BlockingSdk, BackupStorageBackend):
                 refresh_token=self.refresh_token,
                 client_id=self.client_id,
                 client_secret=self.client_secret,
-                token_uri="https://oauth2.googleapis.com/token",
+                token_uri=GOOGLE_TOKEN_ADDRESS,
             )
         self._service = build("drive", "v3", credentials=creds)
         return self._service
@@ -3665,6 +3682,14 @@ class BackupService:
                 data["automation_rules"] = [
                     _export_columns(r, include_secrets=include_secrets) for r in rules
                 ]
+                if include_secrets:
+                    # A webhook's address and an operation's parameters are sealed with
+                    # this system's key, which another one does not have: opened into the
+                    # sealed vault, and sealed again by the restore (E1327).
+                    from app.core.channel_secrets import open_channels
+
+                    for rule in data["automation_rules"]:
+                        rule["actions"] = open_channels(rule["actions"])
             except Exception:
                 # Raise, never store []: an archive that says "no automation rules"
                 # while the read failed would count as complete and could take the
@@ -5169,6 +5194,8 @@ class BackupService:
         )
 
         _BLOCKED_FIELDS |= {"created_at", "updated_at", "created_by", "updated_by", "deleted_at"}
+        # No export of ours has it (``_NOT_EXPORTED``); a file made by hand could.
+        _BLOCKED_FIELDS |= {"voip_zero_touch_provisioning"}
 
         user_profile_fields = {"full_name", "language", "preferences"}
         user_create_fields = user_profile_fields | {"email", "username"}
@@ -5439,6 +5466,10 @@ class BackupService:
                         if isinstance(v, str) and v and not is_encrypted(v):
                             fixed[field] = encrypt_credential(v)
                     record = fixed
+                elif include_secrets and key == "automation_rules" and record.get("actions"):
+                    from app.api.v1.endpoints.automation import _sealed_actions
+
+                    record = {**record, "actions": _sealed_actions(record["actions"])}
 
                 # NOTE H4: reject any record claiming a foreign org.
                 rec_org = record.get("organization_id")
@@ -6030,6 +6061,7 @@ class BackupService:
             raise HTTPException(
                 409, "Remote write outcome requires explicit recovery; the record is retained"
             )
+        await self._refuse_while_restoring(backup_id, "delete")
 
         # Delete from storage
         if backup.storage_path:
@@ -6174,6 +6206,13 @@ class BackupService:
                 status.HTTP_409_CONFLICT,
                 detail="This backup is still being written; forget it once it has finished.",
             )
+        await self._refuse_while_restoring(backup_id, "forget")
+        await self.db.delete(backup)
+        return True
+
+    async def _refuse_while_restoring(self, backup_id: UUID, what: str) -> None:
+        """Deleting the record takes the restore's own row with it, which it still writes,
+        and deleting the file takes what it still reads."""
         restoring = await self.db.scalar(
             select(RestoreJob.id)
             .where(
@@ -6185,10 +6224,8 @@ class BackupService:
         if restoring is not None:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                detail="A restore from this backup is running; forget it once it has finished.",
+                detail=f"A restore from this backup is running; {what} it once it has finished.",
             )
-        await self.db.delete(backup)
-        return True
 
     async def local_download_source(
         self, backup: Backup, *, backend: BackupStorageBackend | None = None
@@ -6557,6 +6594,8 @@ class BackupService:
         if any(key not in self._SENSITIVE_STORAGE_FIELDS for key in explicit_creds):
             raise StorageConfigurationError("Credentials contain unsupported fields.")
         sensitive.update(self._without_blanks(None, explicit_creds))
+        if sensitive.get("credentials_json"):
+            _google_service_account(sensitive["credentials_json"])
 
         if sensitive:
             kwargs["encrypted_credentials"] = encrypt_credential(
@@ -6820,6 +6859,8 @@ class BackupService:
         if any(key not in self._SENSITIVE_STORAGE_FIELDS for key in explicit_creds or {}):
             raise StorageConfigurationError("Credentials contain unsupported fields.")
         sensitive.update(self._without_blanks(None, explicit_creds or {}))
+        if sensitive.get("credentials_json"):
+            _google_service_account(sensitive["credentials_json"])
 
         credentials: dict[str, Any] = {}
         if (sensitive or address_changed) and loc.encrypted_credentials and not clear:

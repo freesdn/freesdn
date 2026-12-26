@@ -93,8 +93,21 @@ def _service(camera: Any) -> CameraService:
     return svc
 
 
+def _stored() -> SimpleNamespace:
+    return SimpleNamespace(
+        ip_address="192.0.2.30",
+        port=554,
+        web_port=None,
+        password_encrypted="sealed",
+        nvr_id=None,
+        rtsp_main_stream=None,
+        rtsp_sub_stream=None,
+        snapshot_url=None,
+    )
+
+
 async def test_an_update_sets_and_clears_the_web_port() -> None:
-    camera = SimpleNamespace(web_port=None, port=554)
+    camera = _stored()
     await _service(camera).update_camera(uuid4(), {"web_port": 8080})
     assert (camera.web_port, camera.port) == (8080, 554)
     await _service(camera).update_camera(uuid4(), {"web_port": None})
@@ -102,7 +115,7 @@ async def test_an_update_sets_and_clears_the_web_port() -> None:
 
 
 async def test_an_update_refuses_a_web_port_out_of_range() -> None:
-    camera = SimpleNamespace(web_port=None, port=554)
+    camera = _stored()
     with pytest.raises(CameraError):
         await _service(camera).update_camera(uuid4(), {"web_port": 70000})
     assert camera.web_port is None

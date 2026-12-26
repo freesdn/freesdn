@@ -34,14 +34,22 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 
 class _Recorder:
-    def __init__(self) -> None:
+    """Keeps the deletes; the question for the oldest reading gets ``oldest``."""
+
+    def __init__(self, oldest: datetime | None = datetime(2026, 1, 1, tzinfo=UTC)) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.oldest = oldest
 
     async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
-        self.calls.append((str(statement), params))
+        if str(statement).startswith("DELETE"):
+            self.calls.append((str(statement), params))
+        oldest = self.oldest
 
         class _Result:
             rowcount = 1
+
+            def scalar(self) -> datetime | None:
+                return oldest
 
         return _Result()
 
@@ -58,8 +66,8 @@ async def test_each_defined_metric_is_purged_at_its_own_retention() -> None:
 
     assert deleted == 4
     (default_sql, default), *own = session.calls
-    assert "<> ALL(:named)" in default_sql
-    assert default["named"] == ["also.1d", "kept.long", "noisy.1d", "trend.30d"]
+    assert "<> ALL(:names)" in default_sql
+    assert default["names"] == ["also.1d", "kept.long", "noisy.1d", "trend.30d"]
     assert abs(began - timedelta(hours=168) - default["cutoff"]) < timedelta(minutes=1)
     assert [
         (params["names"], round((began - params["cutoff"]) / timedelta(hours=1)))
@@ -78,7 +86,21 @@ async def test_no_definitions_purges_every_metric_at_the_default() -> None:
     await PersistentAnalyticsService.purge_old_metrics(session, retention_hours=168)  # type: ignore[arg-type]
 
     assert len(session.calls) == 1
-    assert session.calls[0][1]["named"] == []
+    assert session.calls[0][1]["names"] == []
+
+
+async def test_a_purge_starts_at_the_oldest_reading_it_takes() -> None:
+    """TimescaleDB unpacks every reading in the range of a delete, kept ones too (E1412)."""
+    session: Any = _Recorder()
+    await PersistentAnalyticsService.purge_old_metrics(session, kept_for={"trend.30d": 720})
+    assert len(session.calls) == 2
+    for sql, params in session.calls:
+        assert "time >= :oldest AND time < :cutoff" in sql
+        assert params["oldest"] == session.oldest
+
+    nothing_old: Any = _Recorder(oldest=None)
+    assert await PersistentAnalyticsService.purge_old_metrics(nothing_old) == 0
+    assert nothing_old.calls == []
 
 
 def test_a_definition_asks_for_at_most_the_logdb_retention() -> None:

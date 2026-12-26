@@ -34,6 +34,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.adapters.base import AdapterResult
 from app.modules.storage.health import summarize_health
 from app.modules.storage.providers import (
     STORAGE_PROVIDERS,
@@ -374,15 +375,18 @@ def test_both_readers_summarise_through_the_same_function():
         assert "summarize_health(" in src
 
 
-async def _read_proxmox(monkeypatch, nodes_result, storage_result=None):
+async def _read_proxmox(monkeypatch, nodes_result, storage_result=None, limited=None):
     import app.services.adapter_proxmox_vm as vm
 
     class _Adapter:
         async def get_nodes(self):
             return nodes_result
 
-        async def get_storage(self, _node):
-            return storage_result
+        async def get_storage(self, node):
+            return storage_result(node) if callable(storage_result) else storage_result
+
+        async def get_storage_nodes(self):
+            return limited
 
         async def disconnect(self):
             return None
@@ -408,6 +412,102 @@ async def test_a_node_whose_storage_cannot_be_read_is_unavailable_not_absent(mon
     reading = await _read_proxmox(monkeypatch, nodes, failed)
     assert [(pool.name, pool.status) for pool in reading.pools] == [("pve1/*", "UNAVAIL")]
     assert summarize_health(reading.pools, reading.alerts, reading.disk_temps)["status"] != "ok"
+
+
+@pytest.mark.parametrize(
+    ("limited", "pools", "status"),
+    [
+        # The disk of pve1: pve2 lists it as not enabled, and it is not missing there.
+        (AdapterResult.ok({"zfs1": {"pve1"}}), [("pve1/zfs1", "ONLINE")], "ok"),
+        # Switched off by somebody, on the nodes it is meant for: still said.
+        (
+            AdapterResult.ok({"zfs1": {"pve1", "pve2"}}),
+            [("pve1/zfs1", "ONLINE"), ("pve2/zfs1", "OFFLINE")],
+            "error",
+        ),
+        (AdapterResult.ok({}), [("pve1/zfs1", "ONLINE"), ("pve2/zfs1", "OFFLINE")], "error"),
+        # Not told which nodes it is meant for: as before.
+        (
+            AdapterResult.fail("403", error_code="AUTH"),
+            [("pve1/zfs1", "ONLINE"), ("pve2/zfs1", "OFFLINE")],
+            "error",
+        ),
+    ],
+)
+async def test_a_storage_of_one_node_is_not_missing_on_the_others(
+    monkeypatch, limited, pools, status
+):
+    """E1423: Proxmox lists it for every node, enabled only where it is meant for. The health of
+    such a cluster was "error" for good, with an event for each other node."""
+    nodes = SimpleNamespace(success=True, data=[{"node": "pve1"}, {"node": "pve2"}])
+
+    def _storage(node):
+        here = node == "pve1"
+        return AdapterResult.ok([_proxmox_row(storage="zfs1", enabled=here, active=here)])
+
+    reading = await _read_proxmox(monkeypatch, nodes, _storage, limited)
+    assert [(pool.name, pool.status) for pool in reading.pools] == pools
+    summary = summarize_health(reading.pools, reading.alerts, reading.disk_temps)
+    assert summary["status"] == status
+
+
+async def test_a_controller_that_is_switched_off_is_not_asked(db_session, monkeypatch):
+    """E1424: it was signed in to, and as it did not answer the whole health was "error"."""
+    from uuid import uuid4
+
+    from app.models.core import Controller, Organization, Site
+    from app.modules.storage import module as fabric_mod
+    from app.modules.storage import providers
+
+    org = Organization(name="Storage", slug="st-" + uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    site = Site(name="Storage", slug="st-" + uuid4().hex, organization_id=org.id)
+    db_session.add(site)
+    await db_session.flush()
+    for name, on in (("in use", True), ("retired", False)):
+        db_session.add(
+            Controller(
+                name=name,
+                controller_type="truenas",
+                host="192.0.2.40",
+                port=443,
+                site_id=site.id,
+                is_active=on,
+                config={},
+            )
+        )
+    await db_session.flush()
+    asked: list[str] = []
+
+    async def _read(controller):
+        asked.append(controller.name)
+
+    monkeypatch.setattr(providers, "read_controller_storage", _read)
+    context = SimpleNamespace(
+        db=db_session, organization_id=org.id, accessible_site_ids=None, params={}
+    )
+    result = await fabric_mod._fabric_storage_health_handler(context)
+    assert asked == ["in use"]
+    assert len(result.output["appliances"]) == 1
+
+
+async def test_the_nodes_of_a_storage_are_read_from_its_configuration():
+    from app.adapters.proxmox.adapter import ProxmoxAdapter
+
+    class _Client:
+        async def get(self, path):
+            assert path == "/storage"
+            return [
+                {"storage": "local", "type": "dir"},
+                {"storage": "zfs1", "type": "zfspool", "nodes": "pve1, pve3"},
+            ]
+
+    adapter = object.__new__(ProxmoxAdapter)
+    adapter._client = _Client()
+    adapter._ensure_connected = lambda: None
+    result = await adapter.get_storage_nodes()
+    assert result.success and result.data == {"zfs1": {"pve1", "pve3"}}
 
 
 class _RaidzNas:

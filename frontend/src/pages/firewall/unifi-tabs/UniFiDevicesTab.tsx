@@ -174,7 +174,7 @@ export function UniFiDevicesTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             {t('UniFiDevicesTab.title')}
-            <Badge variant="default">{devices.length}</Badge>
+            {query.data && <Badge variant="default">{devices.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiDevicesTab.subtitle.sitePrefix')}{' '}
@@ -202,12 +202,12 @@ export function UniFiDevicesTab({
           <Label className="text-sm font-medium">
             {t('UniFiDevicesTab.stageByMac.label')}
           </Label>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <CheckedInput check="mac" aria-label={t('UniFiDevicesTab.stageByMac.label')}
               placeholder="aa:bb:cc:dd:ee:ff"
               value={manualMac}
               onChange={(e) => setManualMac(e.target.value)}
-              className="flex-1 font-mono text-sm"
+              className="min-w-48 flex-1 font-mono text-sm"
             />
             <Button
               size="sm"
@@ -239,8 +239,8 @@ export function UniFiDevicesTab({
               <Power className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.disable')}
             </Button>
           </div>
-          <div className="flex items-end gap-2 pt-2 border-t border-border">
-            <div className="flex-1 space-y-1">
+          <div className="flex flex-wrap items-end gap-2 pt-2 border-t border-border">
+            <div className="min-w-24 flex-1 space-y-1">
               <Label className="text-xs">{t('UniFiDevicesTab.fields.port')}</Label>
               <IntegerInput aria-label={t('UniFiDevicesTab.fields.port')}
                 min={1}
@@ -250,7 +250,7 @@ export function UniFiDevicesTab({
                 className="text-sm"
               />
             </div>
-            <div className="flex-1 space-y-1">
+            <div className="min-w-24 flex-1 space-y-1">
               <Label className="text-xs">{t('UniFiDevicesTab.fields.poeMode')}</Label>
               <Select value={poeMode} onValueChange={setPoeMode}>
                 <SelectTrigger aria-label={t('UniFiDevicesTab.fields.poeMode')} className="text-sm">
@@ -295,7 +295,7 @@ export function UniFiDevicesTab({
           <div className="flex items-center justify-center py-8 text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin mr-2" /> {t('UniFiDevicesTab.loading')}
           </div>
-        ) : devices.length === 0 ? (
+        ) : !query.data ? null : devices.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiDevicesTab.empty')}
           </div>
@@ -306,9 +306,9 @@ export function UniFiDevicesTab({
               return (
                 <li
                   key={d.mac}
-                  className="flex items-center justify-between border border-border rounded-lg p-3"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-border rounded-lg p-3"
                 >
-                  <div className="space-y-1 min-w-0">
+                  <div className="min-w-0 flex-1 basis-48 space-y-1 break-words">
                     <div className="text-sm font-medium">{label}</div>
                     <div className="text-xs text-muted-foreground font-mono">
                       {d.mac}

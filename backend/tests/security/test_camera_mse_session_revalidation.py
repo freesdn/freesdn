@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -151,6 +152,73 @@ async def test_control_a_live_session_gets_as_far_as_the_camera(real_db: AsyncSe
         await live_mse_ws(ws, camera_id, _camera_session(camera_id), token=None, quality="main")
 
     credentials.assert_awaited()
+
+
+async def test_the_browser_only_asks_for_the_picture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1316: go2rtc's socket also takes a WebRTC offer, which can send sound to the camera
+    and names servers to connect to. Whoever may only watch sent one, past the permission to
+    talk and past read-only mode."""
+    from app.api.v1.endpoints import websocket as realtime
+    from app.modules.cameras import api as cameras_api
+
+    asked = [
+        {"text": '{"type": "webrtc/offer", "value": "v=0 sendonly audio"}'},
+        {"text": '{"type": "webrtc", "value": {"ice_servers": [{"urls": "stun:192.0.2.9"}]}}'},
+        {"text": '{"type": "mjpeg"}'},
+        {"text": '{"type": "mse", "value": {"sdp": "v=0"}}'},
+        {"text": '{"type": "mse", "value": "%s"}' % ("a" * 5000)},
+        {"text": "not json"},
+        {"text": '["mse"]'},
+        {"bytes": b'{"type": "webrtc/offer", "value": "v=0"}'},
+        {"text": '{"type": "mse", "value": "avc1.640029,mp4a.40.2", "sdp": "v=0"}'},
+        {"text": '{"type": "mse"}'},
+        {"type": "websocket.disconnect"},
+    ]
+    sent: list[Any] = []
+
+    class _Upstream:
+        async def recv(self) -> bytes:
+            await asyncio.Event().wait()
+            return b""
+
+        async def send(self, message: Any) -> None:
+            sent.append(message)
+
+    @contextlib.asynccontextmanager
+    async def _connect(*_args: Any, **_kwargs: Any) -> AsyncIterator[_Upstream]:
+        yield _Upstream()
+
+    monkeypatch.setattr(realtime, "_revalidate_ws_session", AsyncMock(return_value=True))
+    monkeypatch.setattr("websockets.connect", _connect)
+    monkeypatch.setattr(cameras_api._nvr_limiter, "acquire", AsyncMock(return_value=True))
+    monkeypatch.setattr(cameras_api._nvr_limiter, "release", AsyncMock())
+    ws = _socket()
+    ws.receive = AsyncMock(side_effect=asked)
+    camera_id = uuid4()
+    auth = {
+        "user_id": str(uuid4()),
+        "organization_id": str(uuid4()),
+        "role": "viewer",
+        "token_version": 0,
+        "access_jti": None,
+    }
+    credentials = AsyncMock(return_value=("192.0.2.30", 554, "viewer", "not-a-secret"))
+
+    with (
+        _relay_up_to_credentials(auth, credentials),
+        patch("app.modules.cameras.api._ensure_go2rtc_stream", new=AsyncMock()),
+    ):
+        await asyncio.wait_for(
+            cameras_api.live_mse_ws(
+                ws, camera_id, _camera_session(camera_id), token=None, quality="main"
+            ),
+            timeout=5,
+        )
+
+    assert [json.loads(message) for message in sent] == [
+        {"type": "mse", "value": "avc1.640029,mp4a.40.2"},
+        {"type": "mse", "value": ""},
+    ]
 
 
 @pytest.mark.parametrize(("interval", "told"), [(0.05, False), (300, True)])

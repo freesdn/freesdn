@@ -736,6 +736,27 @@ def _verdict_words(body: Any) -> list[str]:
     ]
 
 
+#: The model actions that change what the box holds: ``addRule``, ``setItem``, ``delroute``.
+#: Not the core's: deleting a backup judges its own answers.
+_MODEL_WRITE = re.compile(r"/api/(?!core/)[^/]+/[^/]+/(?:add|set|del)", re.IGNORECASE)
+
+
+def _settled(path: str, answer: Any) -> Any:
+    """The answer to a write of the model, which says that it was done (``saved``,
+    ``deleted``; ``ok`` for a job). A refusal is raised by the parser; an empty object, or
+    ``pending``, was taken as done for rules, NAT, DNS, DHCP, routes, the shaper, cron and
+    VLANs (E1415)."""
+    if _MODEL_WRITE.match(path):
+        words = _verdict_words(answer)
+        if not words or not set(words) <= _DONE_WORDS | {"saved", "deleted"}:
+            said = ", ".join(words)[:60] or "nothing"
+            raise OPNsenseUnsettledWriteError(
+                f"OPNsense did not confirm the change (it answered {said!r}); it may have "
+                "been made, check the device"
+            )
+    return answer
+
+
 def _verdicts_disagree(body: Any) -> bool:
     """Whether a write's answer refuses in one verdict and says anything else in the
     other, or names the id of what it made: a refusal is one only when every verdict
@@ -1703,7 +1724,8 @@ class OPNsenseClient:
         """POST to ``path``. ``force`` propagates to the read-only gate;
         callers that need to write (typically a staging applier on the
         apply path) pass ``force=True``."""
-        return await self._request("POST", path, data=data, force=force, text_reply=text_reply)
+        answer = await self._request("POST", path, data=data, force=force, text_reply=text_reply)
+        return answer if text_reply else _settled(path, answer)
 
     async def put(
         self,
@@ -3652,6 +3674,9 @@ class OPNsenseClient:
         )
 
     async def apply_openvpn_changes(self, *, force: bool = False) -> dict[str, Any]:
+        """A server or client that comes up makes OPNsense load every saved rule
+        (``ovpn-linkup``, ``rc.newwanip``), as with a change to WireGuard."""
+        self.look_due = "an OpenVPN change"
         return _applied("OpenVPN", await self.post("/api/openvpn/service/reconfigure", force=force))
 
     async def get_openvpn_sessions(self) -> dict[str, Any]:
@@ -3750,6 +3775,9 @@ class OPNsenseClient:
     async def apply_ipsec_changes(self, *, force: bool = False) -> dict[str, Any]:
         # Only an ok says it loaded (the lab's 26.7 answered {"status": "ok"},
         # read 2026-12-15); any other answer was taken as applied.
+        # A policy that takes FreeSDN's own traffic in ends its
+        # connection, and nothing looked whether it still gets in (E1375).
+        self.look_due = "an IPsec change"
         return _applied("IPsec", await self.post("/api/ipsec/service/reconfigure", force=force))
 
     # ═══════════════════════════════════════════════════════════════════════

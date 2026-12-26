@@ -2376,7 +2376,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Alert Rule
-         * @description Soft-delete an alert rule.
+         * @description Delete an alert rule. Its open alerts are resolved with it.
          */
         delete: operations["delete_alert_rule_api_v1_alert_rules_rules__rule_id__delete"];
         options?: never;
@@ -3686,7 +3686,7 @@ export interface paths {
         put?: never;
         /**
          * Create SSO provider
-         * @description Create a new SSO provider configuration.
+         * @description Create a new SSO provider configuration. This needs a signed-in session.
          */
         post: operations["create_provider_api_v1_auth_sso_providers_post"];
         delete?: never;
@@ -3745,7 +3745,7 @@ export interface paths {
         head?: never;
         /**
          * Update SSO provider
-         * @description Update an existing SSO provider.
+         * @description Update an existing SSO provider. An API key may change how it is shown, no more.
          */
         patch: operations["update_provider_api_v1_auth_sso_providers__provider_id__patch"];
         trace?: never;
@@ -5190,7 +5190,8 @@ export interface paths {
         };
         /**
          * Get Time Drift Summary
-         * @description Check NVR time synchronization drift across all NVRs.
+         * @description Check NVR time synchronization drift across all NVRs. ``unread`` names those whose
+         *     clock is not known: they did not answer, or it is not read from their kind.
          */
         get: operations["get_time_drift_summary_api_v1_cameras_nvrs_health_time_drift_get"];
         put?: never;
@@ -21641,74 +21642,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/gateway-switch-advanced/{controller_id}/sites/{site_id}/changes/{feature}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Stage Switch Advanced */
-        post: operations["stage_switch_advanced_api_v1_gateway_switch_advanced__controller_id__sites__site_id__changes__feature__post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/gateway-switch-advanced/{controller_id}/sites/{site_id}/switches/{mac}/configs/{config_name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Switch Config */
-        get: operations["get_switch_config_api_v1_gateway_switch_advanced__controller_id__sites__site_id__switches__mac__configs__config_name__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/gateway-switch-advanced/{controller_id}/sites/{site_id}/switches/{mac}/mirror-sessions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Mirror Sessions */
-        get: operations["list_mirror_sessions_api_v1_gateway_switch_advanced__controller_id__sites__site_id__switches__mac__mirror_sessions_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/gateway-switch-advanced/{controller_id}/sites/{site_id}/switches/{mac}/ports/{port_id}/jumbo-frame": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Per Port Jumbo */
-        get: operations["get_per_port_jumbo_api_v1_gateway_switch_advanced__controller_id__sites__site_id__switches__mac__ports__port_id__jumbo_frame_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/gateway-system/{controller_id}/admins": {
         parameters: {
             query?: never;
@@ -29621,30 +29554,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/switches/{switch_id}/mirror": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Mirror Config
-         * @description Get port mirror config for a switch.
-         */
-        get: operations["get_mirror_config_api_v1_switches__switch_id__mirror_get"];
-        /**
-         * Update Mirror Config
-         * @description Update port mirror config (session/source/dest).
-         */
-        put: operations["update_mirror_config_api_v1_switches__switch_id__mirror_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/switches/{switch_id}/oui-vlan/apply": {
         parameters: {
             query?: never;
@@ -33180,8 +33089,9 @@ export interface paths {
          *     docs.freesdn.org.
          *
          *     ``mode`` is "off" only when there is no overlay to read here and no connection to one is
-         *     saved. ``unread`` names the meshes in use whose daemon did not answer: their peers are
-         *     missing from the list.
+         *     saved. ``unread`` names the meshes in use whose daemon did not answer, ``disconnected``
+         *     those whose daemon says that this node is off the mesh (disconnected, logged out or not
+         *     approved yet): the peers of both are missing from the list.
          */
         get: operations["discover_overlay_api_v1_vpn_discovery_get"];
         put?: never;
@@ -34642,7 +34552,7 @@ export interface paths {
         };
         /**
          * List Profiles
-         * @description List provisioning profiles.
+         * @description List provisioning profiles. A secret in ``config_payload`` reads ``***REDACTED***``.
          */
         get: operations["list_profiles_api_v1_ztp_profiles_get"];
         put?: never;
@@ -35847,6 +35757,11 @@ export interface components {
             /** Agent Id */
             agent_id: string | null;
             /**
+             * Author Lost Access
+             * @default false
+             */
+            author_lost_access: boolean;
+            /**
              * Created At
              * Format: date-time
              */
@@ -36288,7 +36203,7 @@ export interface components {
             /** Paused Reason */
             paused_reason?: string | null;
             /** Paused Reason Code */
-            paused_reason_code?: ("author_cannot_edit" | "author_lacks_all_sites" | "author_lacks_site") | null;
+            paused_reason_code?: ("author_cannot_edit" | "author_lacks_all_sites" | "author_lacks_site" | "conditions_unreadable" | "comparison_unreadable" | "targets_gone" | "event_never_recorded") | null;
             /** Paused Site Name */
             paused_site_name?: string | null;
             /** Rule Type */
@@ -38855,6 +38770,11 @@ export interface components {
             location?: string | null;
             /** Name */
             name?: string | null;
+            /**
+             * Password
+             * @description Needed again in the same request when the address or port changes; empty or left out keeps the stored one.
+             */
+            password?: string | null;
             /** Port */
             port?: number | null;
             /** Rtsp Main Stream */
@@ -38862,12 +38782,14 @@ export interface components {
             /** Rtsp Sub Stream */
             rtsp_sub_stream?: string | null;
             /** Status */
-            status?: string | null;
+            status?: ("online" | "offline" | "recording" | "error" | "unknown" | "maintenance") | null;
             /**
              * Stream Encryption Key
              * @description Hikvision stream encryption key (hex). Required when stream encryption is enabled on the camera/NVR.
              */
             stream_encryption_key?: string | null;
+            /** Username */
+            username?: string | null;
             /**
              * Web Port
              * @description The camera's web API port (Hikvision ISAPI, ONVIF); `port` is its RTSP port.
@@ -40995,6 +40917,11 @@ export interface components {
         };
         /** CorrelationRuleResponse */
         CorrelationRuleResponse: {
+            /**
+             * Author Lost Access
+             * @default false
+             */
+            author_lost_access: boolean;
             /** Auto Resolve Seconds */
             auto_resolve_seconds: number | null;
             /** Conditions */
@@ -42044,6 +41971,7 @@ export interface components {
             total_devices: number;
             /**
              * Total Rx Bytes 24H
+             * @description Of the clients seen in the last 24 hours, since each of them connected.
              * @default 0
              */
             total_rx_bytes_24h: number;
@@ -42054,6 +41982,7 @@ export interface components {
             total_sites: number;
             /**
              * Total Tx Bytes 24H
+             * @description Of the clients seen in the last 24 hours, since each of them connected.
              * @default 0
              */
             total_tx_bytes_24h: number;
@@ -47596,6 +47525,8 @@ export interface components {
             created: number;
             /** Errors */
             errors: string[];
+            /** Orphaned */
+            orphaned?: components["schemas"]["OrphanedVlanResponse"][];
             /** Unchanged */
             unchanged: number;
             /** Updated */
@@ -47798,11 +47729,8 @@ export interface components {
              * Format: uuid
              */
             organization_id: string;
-            /**
-             * Site Id
-             * Format: uuid
-             */
-            site_id: string;
+            /** Site Id */
+            site_id: string | null;
             /** Status */
             status: string | null;
         };
@@ -47903,11 +47831,8 @@ export interface components {
             name: string;
             /** Parent Interface */
             parent_interface: string | null;
-            /**
-             * Site Id
-             * Format: uuid
-             */
-            site_id: string;
+            /** Site Id */
+            site_id: string | null;
             /** Stats */
             stats: {
                 [key: string]: unknown;
@@ -47959,11 +47884,8 @@ export interface components {
             name: string;
             /** Nat Type */
             nat_type: string;
-            /**
-             * Site Id
-             * Format: uuid
-             */
-            site_id: string;
+            /** Site Id */
+            site_id: string | null;
             /** Source */
             source: {
                 [key: string]: unknown;
@@ -48025,11 +47947,8 @@ export interface components {
             protocol: string;
             /** Rule Index */
             rule_index: number;
-            /**
-             * Site Id
-             * Format: uuid
-             */
-            site_id: string;
+            /** Site Id */
+            site_id: string | null;
             /** Source */
             source: {
                 [key: string]: unknown;
@@ -48077,11 +47996,8 @@ export interface components {
             remote_config: {
                 [key: string]: unknown;
             };
-            /**
-             * Site Id
-             * Format: uuid
-             */
-            site_id: string;
+            /** Site Id */
+            site_id: string | null;
             /** Stats */
             stats: {
                 [key: string]: unknown;
@@ -49406,7 +49322,10 @@ export interface components {
             retention_hours: number;
             /** Unit */
             unit?: string | null;
-            /** Warning Threshold */
+            /**
+             * Warning Threshold
+             * @description Kept and shown; only critical_threshold is checked and opens an alert.
+             */
             warning_threshold?: {
                 [key: string]: unknown;
             } | null;
@@ -49479,7 +49398,10 @@ export interface components {
             retention_hours?: number | null;
             /** Unit */
             unit?: string | null;
-            /** Warning Threshold */
+            /**
+             * Warning Threshold
+             * @description Kept and shown; only critical_threshold is checked and opens an alert.
+             */
             warning_threshold?: {
                 [key: string]: unknown;
             } | null;
@@ -49544,7 +49466,10 @@ export interface components {
             metric_name: string;
             /** Site Id */
             site_id?: string | null;
-            /** Timestamp */
+            /**
+             * Timestamp
+             * @description Now when left out; at most five minutes ahead.
+             */
             timestamp?: string | null;
             /** Value */
             value: number;
@@ -50799,7 +50724,7 @@ export interface components {
             /** Port */
             port?: number | null;
             /** Status */
-            status?: string | null;
+            status?: ("online" | "offline" | "recording" | "error" | "unknown" | "maintenance") | null;
             /**
              * Stream Encryption Key
              * @description Hikvision stream encryption key (hex). Shared by all cameras on this NVR.
@@ -50946,11 +50871,8 @@ export interface components {
             last_seen?: string | null;
             /** Mac Address */
             mac_address: string;
-            /**
-             * Rx Bytes
-             * @default 0
-             */
-            rx_bytes: number;
+            /** Rx Bytes */
+            rx_bytes?: number | null;
             /** Signal Strength */
             signal_strength?: number | null;
             /** Ssid */
@@ -50960,11 +50882,8 @@ export interface components {
              * @default unknown
              */
             status: string;
-            /**
-             * Tx Bytes
-             * @default 0
-             */
-            tx_bytes: number;
+            /** Tx Bytes */
+            tx_bytes?: number | null;
         };
         /**
          * NetworkClientResponse
@@ -51957,6 +51876,19 @@ export interface components {
              * @description Extension to call from
              */
             extension: string;
+        };
+        /** OrphanedVlanResponse */
+        OrphanedVlanResponse: {
+            /** Canonical Vlan Uuid */
+            canonical_vlan_uuid: string;
+            /** Name */
+            name: string;
+            /** Reason */
+            reason: string;
+            /** Subnet */
+            subnet?: string | null;
+            /** Vlan Id */
+            vlan_id: number;
         };
         /**
          * OwnUserResponse
@@ -55667,6 +55599,11 @@ export interface components {
         };
         /** SLAPolicyResponse */
         SLAPolicyResponse: {
+            /**
+             * Author Lost Access
+             * @default false
+             */
+            author_lost_access: boolean;
             /** Breach After Consecutive */
             breach_after_consecutive: number;
             /**
@@ -56274,6 +56211,19 @@ export interface components {
             status: string;
         };
         /**
+         * SSOProviderExtras
+         * @description The further settings of a provider that the settings page shows.
+         */
+        SSOProviderExtras: {
+            /** Allowed Redirect Uris */
+            allowed_redirect_uris?: string[];
+            /**
+             * Trust Idp Mfa
+             * @default false
+             */
+            trust_idp_mfa: boolean;
+        };
+        /**
          * SSOProviderPublic
          * @description Minimal info shown on the login page for SSO buttons.
          */
@@ -56314,6 +56264,7 @@ export interface components {
             description: string | null;
             /** Display Order */
             display_order: number;
+            extra_settings: components["schemas"]["SSOProviderExtras"];
             /** Icon Url */
             icon_url: string | null;
             /**
@@ -57059,7 +57010,7 @@ export interface components {
             /** Selection Limit */
             selection_limit: number;
             /** Status */
-            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid") | "not_observed";
+            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large") | "not_observed";
             /**
              * Visibility Complete
              * @default false
@@ -57086,7 +57037,7 @@ export interface components {
             /** Reason */
             reason?: ("inspection_deadline" | "response_limit") | null;
             /** Status */
-            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid") | "not_observed";
+            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large") | "not_observed";
             /**
              * View
              * @enum {string}
@@ -57113,7 +57064,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid";
+            status: "available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large";
         };
         /** SdnDependencyCollection */
         SdnDependencyCollection: {
@@ -57147,7 +57098,7 @@ export interface components {
              */
             resource: "zones" | "vnets" | "controllers" | "subnets" | "ipams" | "dns" | "fabrics" | "fabric-nodes" | "prefix-lists" | "route-maps" | "prefix-list-entries" | "route-map-entries";
             /** Status */
-            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid") | "not_observed";
+            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large") | "not_observed";
             /**
              * View
              * @enum {string}
@@ -57306,7 +57257,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid";
+            status: "available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large";
         };
         /** SdnGuestAttachments */
         SdnGuestAttachments: {
@@ -57332,7 +57283,7 @@ export interface components {
             /** Reason */
             reason?: ("inspection_deadline" | "response_limit") | null;
             /** Status */
-            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid") | "not_observed";
+            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large") | "not_observed";
             /**
              * View
              * @enum {string}
@@ -57381,7 +57332,7 @@ export interface components {
             /** Reason */
             reason?: ("inspection_deadline" | "response_limit") | null;
             /** Status */
-            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid") | "not_observed";
+            status: ("available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large") | "not_observed";
             /**
              * View
              * @default native_report
@@ -57426,7 +57377,7 @@ export interface components {
              * Permissions Status
              * @enum {string}
              */
-            permissions_status: "available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid";
+            permissions_status: "available" | "denied" | "unsupported_or_missing" | "unavailable" | "invalid" | "too_large";
             /** Resources */
             resources: components["schemas"]["SdnResourceObservation"][];
             /**
@@ -59972,11 +59923,8 @@ export interface components {
             connected_clients: number;
             /** Controller Connection Ip */
             controller_connection_ip?: string | null;
-            /**
-             * Cpu Usage
-             * @default 0
-             */
-            cpu_usage: number;
+            /** Cpu Usage */
+            cpu_usage?: number | null;
             /** Fan Status */
             fan_status?: string | null;
             /** Firmware Version */
@@ -59991,32 +59939,23 @@ export interface components {
             ipv6_address?: string | null;
             /** Mac Address */
             mac_address?: string | null;
-            /**
-             * Memory Usage
-             * @default 0
-             */
-            memory_usage: number;
+            /** Memory Usage */
+            memory_usage?: number | null;
             /** Model */
             model?: string | null;
             /** Model Version */
             model_version?: string | null;
             /** Name */
             name: string;
-            /**
-             * Poe Budget
-             * @default 0
-             */
-            poe_budget: number;
+            /** Poe Budget */
+            poe_budget?: number | null;
             /**
              * Poe Ports
              * @default 0
              */
             poe_ports: number;
-            /**
-             * Poe Used
-             * @default 0
-             */
-            poe_used: number;
+            /** Poe Used */
+            poe_used?: number | null;
             /**
              * Ports Disabled
              * @default 0
@@ -60060,11 +59999,8 @@ export interface components {
              * @default false
              */
             update_available: boolean;
-            /**
-             * Uptime
-             * @default 0
-             */
-            uptime: number;
+            /** Uptime */
+            uptime?: number | null;
             /** Vendor */
             vendor?: string | null;
             /**
@@ -60435,6 +60371,7 @@ export interface components {
             peer_count: number;
             /**
              * State
+             * @description not_installed, daemon_stopped, starting, needs_login, awaiting_auth, needs_approval (logged in; an admin of the tailnet must approve this node), disconnected, connected or error
              * @default not_installed
              */
             state: string;
@@ -60997,6 +60934,8 @@ export interface components {
              * @default 0
              */
             total_nvrs: number;
+            /** Unread */
+            unread?: components["schemas"]["NVRRef"][];
         };
         /**
          * TimelineSegment
@@ -61222,8 +61161,12 @@ export interface components {
          * @description A node in the topology graph (device or gateway).
          */
         TopologyNode: {
+            /** Controller Id */
+            controller_id?: string | null;
             /** Device Type */
             device_type: string;
+            /** External Id */
+            external_id?: string | null;
             /** Health Score */
             health_score?: number | null;
             /** Health Status */
@@ -61241,6 +61184,8 @@ export interface components {
             layer?: string | null;
             /** Mac Address */
             mac_address?: string | null;
+            /** Manufacturer */
+            manufacturer?: string | null;
             /** Metadata */
             metadata?: {
                 [key: string]: unknown;
@@ -109203,146 +109148,6 @@ export interface operations {
             };
         };
     };
-    stage_switch_advanced_api_v1_gateway_switch_advanced__controller_id__sites__site_id__changes__feature__post: {
-        parameters: {
-            query: {
-                operation: string;
-            };
-            header?: never;
-            path: {
-                controller_id: string;
-                site_id: string;
-                feature: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PendingChangeRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PendingChangeResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_switch_config_api_v1_gateway_switch_advanced__controller_id__sites__site_id__switches__mac__configs__config_name__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                controller_id: string;
-                site_id: string;
-                mac: string;
-                config_name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_mirror_sessions_api_v1_gateway_switch_advanced__controller_id__sites__site_id__switches__mac__mirror_sessions_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                controller_id: string;
-                site_id: string;
-                mac: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_per_port_jumbo_api_v1_gateway_switch_advanced__controller_id__sites__site_id__switches__mac__ports__port_id__jumbo_frame_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                controller_id: string;
-                site_id: string;
-                mac: string;
-                port_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_admins_api_v1_gateway_system__controller_id__admins_get: {
         parameters: {
             query?: {
@@ -124626,74 +124431,6 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_mirror_config_api_v1_switches__switch_id__mirror_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                switch_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_mirror_config_api_v1_switches__switch_id__mirror_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                switch_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
         responses: {
             /** @description Successful Response */
             200: {

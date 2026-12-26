@@ -134,15 +134,18 @@ class TestOmadaApiClient:
         with pytest.raises(OmadaValidationError), apply_window():
             await client._request("POST", "/sites/site-1/setting/wlans", json_data={"x": "bad"})
 
-    @pytest.mark.asyncio
-    async def test_request_with_fallback_uses_next_endpoint_on_not_found(self):
+    async def test_a_device_whose_firmware_is_not_read_keeps_its_reason(self):
+        """E1449: a second address was asked after any failure. No version has it, so a device
+        that is gone, or a refusal, came out as "not offered"."""
         client, _ = _make_client()
-        client._request = AsyncMock(side_effect=[OmadaNotFoundError("not found"), {"ok": True}])
+        client._request = AsyncMock(side_effect=OmadaNotFoundError("no such device"))
 
-        result = await client._request_with_fallback("GET", ["/primary", "/fallback"])
+        with pytest.raises(OmadaNotFoundError):
+            await client.get_firmware_info("site-1", "AA-BB-CC-DD-EE-FF")
 
-        assert result == {"ok": True}
-        assert client._request.await_count == 2
+        assert [call.args[1] for call in client._request.await_args_list] == [
+            "/sites/site-1/devices/AA-BB-CC-DD-EE-FF/firmware"
+        ]
 
     @pytest.mark.asyncio
     async def test_trigger_firmware_upgrade_asks_the_address_there_is(self):

@@ -50,6 +50,7 @@ from app.adapters.validation import validate_id
 from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_preflight_common import payload_flag
 from app.services.adapter_proxmox_vm import (
     build_proxmox_adapter,
     clone_options,
@@ -375,10 +376,8 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
                     return await method(node, vmid, force=True)
                 if f == "proxmox.container.migrate":
                     target = validate_id(str(payload.get("target", "")), label="target")
-                    online = bool(payload.get("online", False))
-                    restart = payload.get("restart", False)
-                    if not isinstance(restart, bool):
-                        raise HTTPException(400, detail="restart must be a boolean")
+                    online = payload_flag(payload, "online", False)
+                    restart = payload_flag(payload, "restart", False)
                     return await method(node, vmid, target, online, restart=restart, force=True)
                 if f == "proxmox.container.remote_migrate":
                     target_endpoint = payload.get("target_endpoint", "")
@@ -401,8 +400,8 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
                         target_bridge=target_bridge,
                         # Keep the source unless asked: the direct route's default and
                         # Proxmox's own (2026-12-10; this defaulted to deleting it).
-                        delete_source=bool(payload.get("delete_source", False)),
-                        restart=bool(payload.get("restart", False)),
+                        delete_source=payload_flag(payload, "delete_source", False),
+                        restart=payload_flag(payload, "restart", False),
                         force=True,
                     )
                 if f == "proxmox.container.resize_disk":

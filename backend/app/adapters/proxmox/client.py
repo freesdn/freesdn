@@ -809,6 +809,13 @@ class ProxmoxClient:
                 raise ValueError("Invalid authentication fields")
         except ValueError:
             raise ProxmoxApiError("Invalid authentication response") from None
+        if data.get("NeedTFA"):
+            # Half a ticket: it opens nothing, and every read failed without a reason (E1392).
+            raise ProxmoxApiError(
+                "This Proxmox account asks for a second factor at sign-in, which FreeSDN cannot "
+                "answer. Use an API token, or an account without one",
+                status_code=401,
+            )
         self._ticket = ticket
         self._csrf_token = csrf
 

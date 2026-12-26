@@ -8,10 +8,11 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it } from 'vitest';
 import { expectDisabled, signInAs, VIEW_ONLY_NOTE } from '@/pages/voip/__tests__/viewOnly';
+import { useAuthStore } from '@/stores/authStore';
 import { guest, guests, installHypervisorFixture } from './hypervisorPageFixture';
 
 const { state, mount } = installHypervisorFixture();
-const ACTIONS = ['Shutdown', 'Reboot', 'Create snapshot', 'Clone', 'Migrate', 'Resize disk', 'Back up now', 'Edit config', 'Console (VNC)', 'Delete'];
+const ACTIONS = ['Shutdown', 'Reboot', 'Create snapshot', 'Clone', 'Migrate', 'Resize disk', 'Back up now', 'Edit config', 'Console in Proxmox', 'Delete'];
 
 beforeEach(() => {
   state.answers['GET /hypervisor/controllers/c1/vms'] = guests([guest(101)]);
@@ -40,4 +41,14 @@ it('a site admin can use them', async () => {
   await openMenu();
   expect(screen.getByRole('menuitem', { name: 'Clone' })).not.toHaveAttribute('aria-disabled', 'true');
   expect(screen.queryByText(VIEW_ONLY_NOTE)).not.toBeInTheDocument();
+});
+
+it('a site admin with "read" at the site of the hypervisor reads why its controls are off; adding one stays possible', async () => {
+  state.controllers = [{ id: 'c1', name: 'Main cluster', controller_type: 'proxmox', site_id: 'dc' }];
+  signInAs('site_admin', ['hypervisor:*', 'hypervisor.*', 'controller:*']);
+  useAuthStore.setState((s) => ({ user: { ...s.user!, site_access: { hq: 'write', dc: 'read' } } }));
+  await openMenu();
+  expectDisabled(['Clone'], 'menuitem');
+  expect(screen.getByText('Your access lets you view this hypervisor, but not change anything on it.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add hypervisor', hidden: true })).toBeEnabled();
 });

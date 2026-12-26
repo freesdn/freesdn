@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { ViewOnlyNote } from '@/components/auth/writeAccess';
-import { useMayKeepEvidence, useMayReadEvidence } from './cameraPermissions';
+import { useMayChangeEvidence, useMayKeepEvidence, useMayReadEvidence } from './cameraPermissions';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
 import { toLocalInput } from '@/lib/localInput';
@@ -44,15 +44,21 @@ const DURATIONS = [
 export function EvidenceExportPanel({
   cameraIds,
   playheadMs,
+  siteOf,
 }: {
   cameraIds: string[];
   playheadMs: number;
+  /** The site of a camera, for an account with another level at each site. */
+  siteOf?: (cameraId: string) => string | undefined;
 }) {
   const { t } = useTranslation('cameras');
   const qc = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
-  const mayHold = useMayKeepEvidence();
+  const mayKeep = useMayKeepEvidence();
+  const mayChange = useMayChangeEvidence();
+  // One hold for all cameras of the grid: the server refuses it whole when one of them is at a view-only site.
+  const mayHold = mayKeep && cameraIds.every((cid) => mayChange('write', siteOf?.(cid)));
   const mayRead = useMayReadEvidence();
 
   const [open, setOpen] = useState(false);
@@ -130,7 +136,10 @@ export function EvidenceExportPanel({
 
       {open && (
         <div className="space-y-3 border-t px-3 py-3">
-          <ViewOnlyNote show={!mayHold} />
+          <ViewOnlyNote show={!mayKeep} />
+          {mayKeep && !mayHold && (
+            <p className="text-sm text-muted-foreground">{t('MultiPlaybackPage.evidence.viewOnlySite')}</p>
+          )}
           {/* Window controls */}
           <div className="flex flex-wrap items-end gap-2">
             <div className="flex flex-col gap-1">
@@ -197,7 +206,7 @@ export function EvidenceExportPanel({
                 <span className="text-xs font-medium">
                   {t('MultiPlaybackPage.evidence.holdsTitle')}
                 </span>
-                {mayHold && readyIds.length > 1 && (
+                {mayKeep && readyIds.length > 1 && (
                   <Button asChild size="sm" variant="outline" className="h-7 gap-1.5 text-xs"><a href={evidenceApi.bundleUrl(readyIds)}>
                       <FileArchive className="h-3.5 w-3.5" />
                       {t('MultiPlaybackPage.evidence.downloadBundle', { count: readyIds.length })}
@@ -238,7 +247,7 @@ export function EvidenceExportPanel({
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {mayHold && h.status === 'ready' && (
+                      {mayKeep && h.status === 'ready' && (
                         <Button asChild variant="ghost" size="icon" className="h-7 w-7">
                           <a
                             href={evidenceApi.downloadUrl(h.id)}
@@ -254,7 +263,7 @@ export function EvidenceExportPanel({
                         size="icon"
                         className="h-7 w-7 text-destructive"
                         aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
-                        disabled={!mayHold || deleteMut.isPending}
+                        disabled={!mayChange('admin', siteOf?.(h.camera_id)) || deleteMut.isPending}
                         onClick={async () => {
                           const timeWindow = `${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}`;
                           const ok = await confirm({

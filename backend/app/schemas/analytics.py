@@ -8,6 +8,7 @@ Pydantic schemas for the analytics API endpoints.
 Matches frontend types in api.ts (DashboardSummary, MetricDefinition, etc.)
 """
 
+import math
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -45,6 +46,10 @@ class TimestampSchema(BaseSchema):
 # =============================================================================
 
 
+#: The comparisons the threshold check knows (``app.tasks.analytics``).
+THRESHOLD_OPERATORS = (">", "<", ">=", "<=")
+
+
 def _validate_threshold(v: dict[str, Any] | None) -> dict[str, Any] | None:
     """Cap threshold JSONB to a small shape (operator/value only)."""
     if v is None:
@@ -59,7 +64,23 @@ def _validate_threshold(v: dict[str, Any] | None) -> dict[str, Any] | None:
             raise ValueError("threshold keys must be strings <= 64 chars")
         if isinstance(val, str) and len(val) > 256:
             raise ValueError(f"threshold['{key}'] exceeds 256 chars")
+    # One the check cannot compare with was taken, shown, and never checked (E1406).
+    if v.get("operator", ">") not in THRESHOLD_OPERATORS:
+        raise ValueError(f"threshold['operator'] is one of {', '.join(THRESHOLD_OPERATORS)}")
+    value = v.get("value")
+    try:
+        limit = math.nan if isinstance(value, bool) or value is None else float(value)
+    except (TypeError, ValueError):
+        limit = math.nan
+    if not math.isfinite(limit):
+        raise ValueError("threshold['value'] is the number to compare a reading with")
     return v
+
+
+#: What the byte totals of the dashboard count, in the API's own description.
+_CLIENT_BYTES = "Of the clients seen in the last 24 hours, since each of them connected."
+#: What a warning threshold does, in the API's own description.
+_WARNING_THRESHOLD = "Kept and shown; only critical_threshold is checked and opens an alert."
 
 
 #: The longest a metric definition can keep its points: analytics.metric_data's LogDB
@@ -79,7 +100,7 @@ class MetricDefinitionCreate(BaseSchema):
     labels: list[str] | None = Field(default=None, max_length=32)
     default_aggregation: AggregationType = AggregationType.AVG
     retention_hours: int = Field(default=168, ge=1, le=METRIC_RETENTION_MAX_HOURS)
-    warning_threshold: dict[str, Any] | None = None
+    warning_threshold: dict[str, Any] | None = Field(None, description=_WARNING_THRESHOLD)
     critical_threshold: dict[str, Any] | None = None
 
     @field_validator("warning_threshold", "critical_threshold")
@@ -95,7 +116,7 @@ class MetricDefinitionUpdate(BaseSchema):
     unit: str | None = Field(default=None, max_length=50)
     default_aggregation: AggregationType | None = None
     retention_hours: int | None = Field(default=None, ge=1, le=METRIC_RETENTION_MAX_HOURS)
-    warning_threshold: dict[str, Any] | None = None
+    warning_threshold: dict[str, Any] | None = Field(None, description=_WARNING_THRESHOLD)
     critical_threshold: dict[str, Any] | None = None
     is_active: bool | None = None
 
@@ -183,10 +204,12 @@ class MetricQueryResponse(BaseSchema):
 class MetricRecordRequest(BaseSchema):
     """Record a metric data point."""
 
-    metric_name: str
-    value: float
+    metric_name: str = Field(min_length=1, max_length=255)
+    value: float = Field(allow_inf_nan=False)
     labels: dict[str, str] | None = None
-    timestamp: datetime | None = None
+    timestamp: datetime | None = Field(
+        default=None, description="Now when left out; at most five minutes ahead."
+    )
     site_id: UUID | None = None
     device_id: UUID | None = None
 
@@ -207,8 +230,8 @@ class DashboardSummaryResponse(BaseSchema):
     total_clients: int = 0
     active_alerts: int = 0
     critical_alerts: int = 0
-    total_rx_bytes_24h: int = 0
-    total_tx_bytes_24h: int = 0
+    total_rx_bytes_24h: int = Field(default=0, description=_CLIENT_BYTES)
+    total_tx_bytes_24h: int = Field(default=0, description=_CLIENT_BYTES)
     health_score_avg: float = 0.0
     metrics_summary: dict[str, Any] = Field(default_factory=dict)
     top_issues: list[dict[str, Any]] = Field(default_factory=list)
@@ -335,6 +358,15 @@ class AlertCreateRequest(BaseSchema):
 class AlertUpdateRequest(BaseSchema):
     status: AlertStatus | None = None
     notes: str | None = None
+
+    @field_validator("status")
+    @classmethod
+    def _no_suppressing(cls, v: Any) -> Any:
+        """Nothing holds a metric alert back: a suppressed one was opened again within five
+        minutes, and stayed for good (E1405)."""
+        if v == AlertStatus.SUPPRESSED:
+            raise ValueError("a metric alert is acknowledged or resolved, not suppressed")
+        return v
 
 
 class AlertResponse(TimestampSchema):

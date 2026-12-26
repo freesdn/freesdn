@@ -27,7 +27,7 @@ vi.mock('@/lib/api', async () => {
   };
 });
 
-const ap = (id: string, name: string, clients: number, over: Record<string, unknown> = {}) => ({
+const ap = (id: string, name: string, clients: number | null, over: Record<string, unknown> = {}) => ({
   id, name, model: 'EAP670', vendor: 'omada', mac_address: `aa:bb:cc:00:00:0${id}`, ip_address: `10.0.0.${id}`,
   site_id: 's1', site_name: 'HQ', controller_id: null, status: 'online', firmware_version: '1.0', clients,
   uptime: 7200, cpu_usage: 1, memory_usage: 2, mesh_enabled: false, led_enabled: true, update_available: false,
@@ -41,6 +41,11 @@ beforeEach(() => {
 });
 
 const render = () => renderWithProviders(<AccessPointsPage />, { initialPath: '/access-points', routePath: '/access-points/:deviceId?/:tab?' });
+
+const COLUMN = (table: HTMLElement, name: RegExp) =>
+  within(table).getAllByRole('columnheader').findIndex((h) => name.test(h.textContent ?? ''));
+/** The figure card with this title: from its title up to the card. */
+const card = (title: string) => screen.getAllByText(title).map((el) => el.closest('[data-slot="card"]')).find(Boolean) as HTMLElement;
 
 describe('AccessPointsPage list', () => {
   it('lists access points as compact rows with clients aligned right', async () => {
@@ -82,6 +87,29 @@ describe('AccessPointsPage list', () => {
     expect(await screen.findByText('Omada controller did not answer')).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('button', { name: /try again|retry/i }));
     expect(await screen.findByText('Lobby')).toBeInTheDocument();
+  });
+
+  it('shows a dash, not 0, for clients the controller did not report', async () => {
+    api.list.mockResolvedValue({ data: { items: [ap('1', 'Lobby', null), ap('2', 'Warehouse', 0)] } });
+    const { unmount } = render();
+    const table = await screen.findByRole('table');
+    const clients = (name: string) => within(table).getByText(name).closest('tr')!.querySelectorAll('td')[COLUMN(table, /Clients/)];
+    expect(clients('Lobby')).toHaveTextContent(/^-$/);
+    expect(clients('Warehouse')).toHaveTextContent(/^0$/);
+    unmount();
+    // None of them known: the total is not known either.
+    api.list.mockResolvedValue({ data: { items: [ap('1', 'Lobby', null)] } });
+    render();
+    await screen.findByText('Lobby');
+    expect(card('Total clients')).toHaveTextContent(/^-Total clients/);
+  });
+
+  it('claims no figures when the list could not be read', async () => {
+    api.list.mockRejectedValue(new Error('Request failed'));
+    render();
+    await screen.findByRole('button', { name: /try again|retry/i });
+    expect(screen.queryByText('No APs')).toBeNull();
+    for (const title of ['Total APs', 'Online', 'Offline', 'Total clients']) expect(card(title)).toHaveTextContent('Could not be read');
   });
 
   it('opens an access point from its row', async () => {

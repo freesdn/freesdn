@@ -32,7 +32,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import TypeDecorator
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
-from app.core.redaction import _key_is_sensitive
+from app.core.redaction import _key_is_sensitive, hidden_beside
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +68,10 @@ def seal_secrets(value: Any, _depth: int = 0) -> Any:
         return value
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
+        beside = hidden_beside(value)
         for key, item in value.items():
-            if isinstance(key, str) and _key_is_sensitive(key) and _sealable(item):
+            hidden = isinstance(key, str) and (_key_is_sensitive(key) or key in beside)
+            if hidden and _sealable(item):
                 if isinstance(item, str):
                     out[key] = SEALED + encrypt_credential(item)
                 else:

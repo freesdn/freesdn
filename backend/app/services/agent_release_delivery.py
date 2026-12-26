@@ -14,19 +14,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
 from email.utils import formatdate
 from functools import partial
-from secrets import token_hex
+from secrets import randbelow, token_hex
 from typing import Protocol, cast
 from uuid import UUID
 
 import anyio
 from fastapi import HTTPException
 from sqlalchemy import case, func, select, text, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import (
@@ -46,7 +46,9 @@ from app.services.agent_release_artifact_store import (
     ArtifactLease,
     ArtifactUnavailable,
     PreparedArtifact,
+    transfer_seconds,
 )
+from app.services.agent_release_authority import ReleaseBusy
 from app.services.agent_release_cleanup import _record
 from app.services.agent_release_delete_request import ReleaseDeletionRequest
 from app.services.agent_release_legacy_storage import (
@@ -73,6 +75,10 @@ logger = logging.getLogger(__name__)
 _READERS = threading.BoundedSemaphore(8)
 _AUTHORITY_TYPES = (ReleaseAgentReadAuthority, ReleaseOperatorReadAuthority)
 _CHUNK = 65536
+#: While a file is on its way: how often its reader's rights and the release are looked at
+#: again, and for how long a look waits for a lock that somebody else holds.
+_RECHECK_SECONDS = 2.0
+_BUSY_SECONDS = 15.0
 
 type ReadAuthority = ReleaseAgentReadAuthority | ReleaseOperatorReadAuthority
 type ReadIntent = ArtifactIntent | LegacyReleaseFile
@@ -103,6 +109,27 @@ class ManagedReleaseSnapshot:
         # _observe constructed these bytes through ReleasePublicationRequest's
         # complete metadata validator before creating this internal snapshot.
         return cast(ReleaseMetadata, json.loads(self.metadata_bytes))
+
+
+def _lock_is_held(error: BaseException) -> bool:
+    """Whether PostgreSQL refused a lock because somebody else holds it (NOWAIT)."""
+    return isinstance(error, DBAPIError) and getattr(error.orig, "sqlstate", None) == "55P03"
+
+
+async def _when_free[T](observe: Callable[[], Awaitable[T]]) -> T:
+    """``observe()``, asked again for some seconds while another holds what it locks.
+
+    The agent's own heartbeat, a second download by the same person or the counter of another
+    agent's download was enough to break one off in the middle of the file (E1372).
+    """
+    until = anyio.current_time() + _BUSY_SECONDS
+    while True:
+        try:
+            return await observe()
+        except ReleaseBusy:
+            if anyio.current_time() >= until:
+                raise
+        await anyio.sleep(0.05 + randbelow(100) / 1000)
 
 
 async def _current(authority: ReadAuthority) -> None:
@@ -263,11 +290,12 @@ async def _observe(
     except HTTPException:
         await _current(authority)
         raise
-    except (SQLAlchemyError, TimeoutError, RuntimeError, ValueError):
+    except (SQLAlchemyError, TimeoutError, RuntimeError, ValueError) as error:
         await _current(authority)
-        raise HTTPException(
-            503, "Managed release state unavailable; no bytes are authorized"
-        ) from None
+        reason = "Managed release state unavailable; no bytes are authorized"
+        if _lock_is_held(error):
+            raise ReleaseBusy(503, reason) from None
+        raise HTTPException(503, reason) from None
 
 
 class _ReadStorage:
@@ -277,8 +305,9 @@ class _ReadStorage:
     def _acquire(self, root: str, intent: ReadIntent) -> ReadReceipt:
         # The managed response supplies ArtifactIntent. The legacy subclass
         # overrides this factory while sharing the same read/close lifetime.
+        artifact = cast(ArtifactIntent, intent)
         self.lease = ArtifactLease.acquire(
-            root, cast(ArtifactIntent, intent), mode="shared", create=False
+            root, artifact, mode="shared", create=False, seconds=transfer_seconds(artifact.size)
         )
         return self.lease.verify_prepared()
 
@@ -353,7 +382,8 @@ class ManagedReleaseResponse(FileResponse):
 
     The pinned FileResponse range parser/header helpers are reused. Its path-opening
     and pathsend handlers are never invoked. This component does not register GET or
-    HEAD routes, adopt legacy files, or relax the store's120second lease bound.
+    HEAD routes or adopt legacy files. A delivery ends when its reader takes nothing for ten
+    seconds, or after the time its size allows on a slow line.
     """
 
     _storage_errors: tuple[type[Exception], ...] = (
@@ -381,20 +411,27 @@ class ManagedReleaseResponse(FileResponse):
         self._storage = _ReadStorage()
         self._snapshot: ReleaseSnapshot | None = None
         self._identity: TrustedSigningIdentity | None = None
+        self._looked = float("-inf")
 
     async def _check(self, *, attest: bool = False) -> ReleaseSnapshot:
-        return await _observe(
-            self.authority,
-            self.release_id,
-            expected=self._snapshot,
-            identity=self._identity,
-            attest=attest,
+        return await _when_free(
+            lambda: _observe(
+                self.authority,
+                self.release_id,
+                expected=self._snapshot,
+                identity=self._identity,
+                attest=attest,
+            )
         )
 
     async def _send(self, send: Send, message: Message) -> None:
-        # Recheck after every file read and preceding send wait. This does not
-        # retract a chunk already handed to the network before a later revocation.
-        await self._check()
+        # Look again every few seconds, and always before the headers and before the end
+        # (``_run``). It was before every 64 KB: a thousand connections and rounds of locks
+        # for one file. What was handed to the network before is not taken back.
+        first = message["type"] == "http.response.start"
+        if first or anyio.current_time() - self._looked >= _RECHECK_SECONDS:
+            await self._check()
+            self._looked = anyio.current_time()
         with anyio.fail_after(10):
             if message["type"] == "http.response.start":
                 self._started = True
@@ -412,7 +449,9 @@ class ManagedReleaseResponse(FileResponse):
 
     async def _prepare(self) -> tuple[str | None, int, str, int]:
         """Verify managed history, retained bytes and original signing policy."""
-        self._snapshot = await _observe(self.authority, self.release_id, attest=True)
+        self._snapshot = await _when_free(
+            lambda: _observe(self.authority, self.release_id, attest=True)
+        )
         # This response's constructor selects the managed lease factory.
         prepared = cast(
             PreparedArtifact, await self._storage.acquire(self.root, self._snapshot.intent)
@@ -444,16 +483,21 @@ class ManagedReleaseResponse(FileResponse):
         )
 
     async def _record_download(self) -> None:
-        await _observe(
-            self.authority,
-            self.release_id,
-            expected=self._snapshot,
-            identity=self._identity,
-            count=True,
+        await _when_free(
+            lambda: _observe(
+                self.authority,
+                self.release_id,
+                expected=self._snapshot,
+                identity=self._identity,
+                count=True,
+            )
         )
 
-    async def _run(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _run(
+        self, scope: Scope, receive: Receive, send: Send, limit: anyio.CancelScope
+    ) -> None:
         filename, size, digest, modified_ns = await self._prepare()
+        limit.deadline = anyio.current_time() + transfer_seconds(size)
         headers = FileResponse(
             path="", media_type="application/octet-stream", filename=filename
         ).headers
@@ -545,7 +589,7 @@ class ManagedReleaseResponse(FileResponse):
                 503, "Managed binary delivery capacity is busy", headers={"Retry-After": "1"}
             )
         try:
-            with anyio.fail_after(120), _collapse_delivery_errors():
+            with anyio.fail_after(120) as limit, _collapse_delivery_errors():
                 async with anyio.create_task_group() as group:
 
                     async def disconnected() -> None:
@@ -558,7 +602,7 @@ class ManagedReleaseResponse(FileResponse):
 
                     group.start_soon(disconnected)
                     try:
-                        await self._run(scope, receive, send)
+                        await self._run(scope, receive, send, limit)
                     finally:
                         group.cancel_scope.cancel()
         except HTTPException:

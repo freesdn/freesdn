@@ -45,7 +45,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { HealthRing } from '@/components/ui/health-ring';
 import { MetricBar } from '@/components/ui/metric-bar';
@@ -202,6 +202,7 @@ export default function StoragePage() {
     isLoading: devicesLoading,
     isError: devicesError,
     error: devicesFailure,
+    dataUpdatedAt: devicesUpdatedAt,
     refetch: refetchDevices,
   } = useQuery({
     queryKey: ['controllers', 'storage', selectedSiteId],
@@ -218,6 +219,7 @@ export default function StoragePage() {
     isFetching: invFetching,
     isError: invIsError,
     error: invError,
+    dataUpdatedAt: invUpdatedAt,
     refetch: refetchInv,
   } = useQuery({
     queryKey: ['storage-inventory', activeId],
@@ -258,12 +260,14 @@ export default function StoragePage() {
         refreshing={invFetching}
       />
       <ViewOnlyNote show={!mayAdd && !mayWrite} />
+      {/* An account limited to sites may add one elsewhere and still change nothing on this one. */}
+      {mayAdd && !mayWrite && <p className="text-sm text-muted-foreground">{t('writes.viewOnlyHere')}</p>}
 
       {devicesLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-28 rounded-xl" />)}
         </div>
-      ) : devicesError ? (
+      ) : devicesError && devices.length === 0 ? (
         <ErrorState error={devicesFailure} message={t('errors.loadAppliances')} onRetry={() => refetchDevices()} />
       ) : devices.length === 0 ? (
         <EmptyState
@@ -274,6 +278,8 @@ export default function StoragePage() {
         />
       ) : (
         <>
+          {/* A failed refresh keeps the view: the write dialogs live in it, with what was typed. */}
+          <StaleReadBanner show={devicesError} updatedAt={devicesUpdatedAt} onRetry={() => void refetchDevices()} />
           {devices.length > 1 && (
             <div className="flex flex-wrap gap-2">
               {devices.map((d) => (
@@ -304,10 +310,13 @@ export default function StoragePage() {
               </div>
               <Skeleton className="h-48 rounded-xl" />
             </div>
-          ) : invIsError ? (
+          ) : invIsError && !inv ? (
             <ErrorState error={invError} message={invErrorDetail} onRetry={() => refetchInv()} />
           ) : inv ? (
-            <StorageDashboard inv={inv} controllerId={activeId!} onStaged={() => setPendingOpen(true)} />
+            <>
+              <StaleReadBanner show={invIsError} updatedAt={invUpdatedAt} onRetry={() => void refetchInv()} />
+              <StorageDashboard inv={inv} controllerId={activeId!} onStaged={() => setPendingOpen(true)} />
+            </>
           ) : null}
         </>
       )}
@@ -354,7 +363,7 @@ function StorageDashboard({
   const mayWriteRole = useAuthStore((s) => s.hasPermission('storage.write'));
   const mayWrite = useSiteAllows('write') && mayWriteRole;
   const canWrite = overWs && mayWrite;
-  const writeDisabledReason = !mayWrite ? t('writes.needPermission') : !overWs ? t('writes.needWs') : undefined;
+  const writeDisabledReason = !mayWriteRole ? t('writes.needPermission') : !mayWrite ? t('writes.viewOnlyHere') : !overWs ? t('writes.needWs') : undefined;
 
   // One piece of dialog state; only one storage action is ever open at a time.
   const [snapshotTarget, setSnapshotTarget] = useState<StorageDataset | null>(null);
@@ -394,8 +403,8 @@ function StorageDashboard({
       title: t('stats.pools'),
       value: inv.pools.length,
       icon: Database,
-      variant: healthyPools === inv.pools.length ? ('success' as const) : ('destructive' as const),
-      description: t('stats.poolsHealthy', { healthy: healthyPools, total: inv.pools.length }),
+      variant: inv.pools.length === 0 ? ('default' as const) : healthyPools === inv.pools.length ? ('success' as const) : ('destructive' as const),
+      description: inv.pools.length === 0 ? t('stats.poolsNone') : t('stats.poolsHealthy', { healthy: healthyPools, total: inv.pools.length }),
     },
     {
       title: t('stats.disks'),
@@ -461,12 +470,11 @@ function StorageDashboard({
                   {inv.host}
                   {inv.system.product ? ` · ${inv.system.product}` : ''}
                 </div>
-                <div className={cn('flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm font-medium', health.cls)}>
+                <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium', health.cls)}>
                   <health.Icon className="h-4 w-4" />
                   {t(health.labelKey)}
                   <span className="text-muted-foreground font-normal">
-                    {/* On a phone the line wraps here, and a dot would start the second one. */}
-                    <span className="hidden sm:inline">· </span>
+                    {/* No dot in between: the line can wrap here at any width, and it would start the second one. */}
                     {t('capacity.summary', {
                       used: formatBytes(totalUsed),
                       total: formatBytes(totalSize),
@@ -540,6 +548,7 @@ function StorageDashboard({
           </div>
         }
       >
+        {inv.pools.length === 0 && <p className="text-sm text-muted-foreground">{t('stats.poolsNoneYet')}</p>}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
           {inv.pools.map((p) => (
             <PoolCard

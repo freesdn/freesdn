@@ -131,6 +131,13 @@ export function PluginSettingsForm({
       // are already stored, and a remote being briefly down must not read as a
       // failed save.
       setWarning(res?.warning ?? null);
+      // The next read masks a replaced secret like the old one, so nothing changes there and the form is not filled
+      // again: the field said "Not set" right after the save.
+      setValues((v) => {
+        const next = { ...v };
+        for (const name of touchedSecrets) if (next[name] !== '' && next[name] != null) next[name] = SECRET_MASK;
+        return next;
+      });
       setTouchedSecrets(new Set());
       queryClient.invalidateQueries({ queryKey: ['plugin-settings', pluginId] });
       queryClient.invalidateQueries({ queryKey: ['plugin-supervision'] });

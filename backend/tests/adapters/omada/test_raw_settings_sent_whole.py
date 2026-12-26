@@ -38,13 +38,6 @@ OBJECTS = [
     "update_switch_arp_inspection",
     "update_port_dot1x_config",
     "update_port_mac_auth_config",
-    "update_switch_sflow_config",
-    "update_switch_lldp_med_config",
-    "update_switch_qinq_config",
-    "update_switch_per_port_jumbo",
-    "update_switch_poe_budget",
-    "update_switch_voice_vlan_per_switch",
-    "update_switch_mstp_config",
     "update_hotspot_config",
     "update_captive_portal_config",
     "update_wids_wips_config",
@@ -70,7 +63,6 @@ OBJECTS = [
 #: Writes of one row of a list.
 ROWS = [
     "update_switch_acl_rule",
-    "update_switch_mirror_session",
     "update_poe_schedule",
     "update_ppsk_profile",
     "update_ldap_profile",

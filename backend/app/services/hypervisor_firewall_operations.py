@@ -43,9 +43,14 @@ CONTROL = {"request_id", "expected_digest", "force", "confirmed", "recovery_conf
 FLAGS = {"enable", "dhcp", "ipfilter", "macfilter", "ndp", "radv", "ebtables"}
 
 
+#: The longest list a review takes: about 7,000 rules, some 300 bytes each. With 256 KiB no
+#: rule of a list of 900 could be changed, added or removed (E1428).
+_REVIEW_CHARS = 2 * 1024 * 1024
+
+
 def digest(value: Any) -> str:
     data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    if len(data) > 262144:
+    if len(data) > _REVIEW_CHARS:
         raise HTTPException(502, detail="Firewall review is too large")
     return hashlib.sha256(data.encode()).hexdigest()
 

@@ -1139,6 +1139,23 @@ class ControllerUpdate(BaseSchema):
     def _cap_mappings(cls, v: dict[str, str] | None) -> dict[str, str] | None:
         return _validate_site_mappings(v)
 
+    @field_validator(
+        "name",
+        "host",
+        "port",
+        "use_ssl",
+        "verify_ssl",
+        "sync_enabled",
+        "sync_interval_seconds",
+        "is_active",
+    )
+    @classmethod
+    def _left_out_not_null(cls, v: Any) -> Any:
+        """A field that is sent has a value: null reached the column and answered 500 (E1429)."""
+        if v is None:
+            raise ValueError("leave the field out to keep its value; null is not one")
+        return v
+
     # Cloud mode updatable fields
     connection_mode: str | None = Field(None, pattern=r"^(local|cloud)$")
     client_id: str | None = Field(None, max_length=255)

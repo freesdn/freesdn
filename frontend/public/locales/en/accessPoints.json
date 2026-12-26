@@ -9,6 +9,7 @@
       "no": "No",
       "unknown": "Unknown",
       "unknownLower": "unknown",
+      "notServed": "This controller does not serve this.",
       "auto": "Auto",
       "ch": "Ch",
       "cancel": "Cancel",
@@ -44,7 +45,7 @@
     },
     "stats": {
       "totalApsTitle": "Total APs",
-      "totalApsDescription": "Configured radios",
+      "totalApsDescription": "All statuses",
       "onlineTitle": "Online",
       "onlineDescription": "{{pct}}% reachable",
       "noAps": "No APs",
@@ -100,8 +101,8 @@
       "forgetDevice": "Forget device",
       "viewDetails": "View details",
       "adopt": "Adopt",
-      "ledOn": "LED On",
-      "ledOff": "LED off"
+      "ledOn": "Turn LED on",
+      "ledOff": "Turn LED off"
     },
     "summary": {
       "clients": "Clients",
@@ -157,6 +158,7 @@
       "colSsid": "SSID",
       "colGlobalName": "Global name",
       "colSecurity": "Security",
+      "securityOpen": "Open",
       "colBands": "Bands",
       "colVlan": "VLAN",
       "colStatus": "Status"
@@ -234,7 +236,7 @@
       "colBand": "Band",
       "colSignal": "Signal",
       "colSecurity": "Security",
-      "colDetectedBy": "Detected By",
+      "colDetectedBy": "Detected by",
       "colLastSeen": "Last seen",
       "hidden": "Hidden",
       "classification": {

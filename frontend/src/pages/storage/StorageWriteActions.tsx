@@ -48,6 +48,7 @@ import type { StorageDataset, StorageDisk, StoragePool, StorageSnapshot } from '
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatBytes } from '@/lib/bytes';
+import { ErasedDisks } from '@/components/gateways/ErasedDisks';
 import { candidateDisks, diskChoice, exportedPoolDisks, layoutMin, MAX_POOL_DISKS, POOL_LAYOUTS, poolNameProblem } from './poolCreate';
 
 // A ZFS snapshot/dataset name segment: TrueNAS accepts a conservative set, and
@@ -442,6 +443,7 @@ export function CreatePoolDialog({
                 )}
                 <FormDescription>{t('poolDialog.disksHelp')}</FormDescription>
                 <FormMessage />
+                <ErasedDisks names={field.value} />
               </FormItem>
             )}
           />

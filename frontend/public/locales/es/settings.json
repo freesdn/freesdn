@@ -591,7 +591,7 @@
       "disableTitle": "¿Deshabilitar {{name}}?",
       "enableTitle": "¿Habilitar {{name}}?",
       "disableDescription": "Para tu organización, se ocultan las páginas de este módulo, se cierra su API y se detiene su sondeo. Sus datos y su configuración se conservan.",
-      "enableDescription": "Esto activará el módulo y registrará sus rutas, elementos de navegación y permisos.",
+      "enableDescription": "Para tu organización, se muestran las páginas de este módulo, se abre su API y comienza su sondeo.",
       "dependentsWarningPrefix": "Los siguientes módulos habilitados dependen de",
       "dependentsWarningSuffix": ":",
       "missingDepsWarning": "Dependencias requeridas faltantes: {{deps}}"
@@ -665,7 +665,7 @@
       "titleDisable": "Deshabilitar {{module}}",
       "titleEnable": "Habilitar {{module}}",
       "descriptionDisable": "Para tu organización, se ocultan las páginas de este módulo, se cierra su API y se detiene su sondeo. Sus datos y su configuración se conservan.",
-      "descriptionEnable": "Esto habilitará el módulo y registrará sus rutas y elementos de navegación."
+      "descriptionEnable": "Para tu organización, se muestran las páginas de este módulo, se abre su API y comienza su sondeo."
     }
   },
   "NotificationsSettingsTab": {
@@ -1020,7 +1020,14 @@
       "issuerUrl": "URL del emisor",
       "scopes": "Ámbitos",
       "discoveryUrl": "URL de descubrimiento (opcional)",
-      "discoveryUrlHint": "Solo hace falta si el proveedor no publica su configuración bajo la URL del emisor."
+      "discoveryUrlHint": "Solo hace falta si el proveedor no publica su configuración bajo la URL del emisor.",
+      "callbackHint": "Introduce esta dirección de retorno en el proveedor:",
+      "allowedAddresses": "Otras direcciones con las que se abre FreeSDN (opcional)",
+      "allowedAddressesHint": "El inicio de sesión funciona con la dirección pública de FreeSDN. Para cada una de las demás, introduce su dirección de retorno, una por línea: la dirección y después /auth/sso/callback. También debe estar registrada en el proveedor.",
+      "allowedAddressesInvalid": "Cada línea necesita una dirección completa que empiece por https:// o http://.",
+      "trustMfa": "Confiar en la MFA del proveedor",
+      "trustMfaOff": "Una cuenta con MFA en FreeSDN también introduce aquí su código, después del proveedor.",
+      "trustMfaOn": "Una cuenta con MFA en FreeSDN inicia sesión con este proveedor sin su código. Actívalo solo si el proveedor pide un segundo factor a todo el mundo."
     },
     "saml": {
       "legend": "Configuración de SAML",
@@ -1045,7 +1052,10 @@
       "userFilter": "Filtro de usuarios",
       "useSsl": "Usar SSL/TLS y comprobar el certificado",
       "userFilterHint": "Active Directory: (&(objectClass=user)(sAMAccountName={username})). OpenLDAP: (uid={username}). FreeSDN pone el nombre de inicio de sesión en lugar de {username}. Déjalo vacío para usar la forma de Active Directory.",
-      "userFilterInvalid": "El filtro necesita {username}, con llaves simples, en el lugar del nombre de inicio de sesión."
+      "userFilterInvalid": "El filtro necesita {username}, con llaves simples, en el lugar del nombre de inicio de sesión.",
+      "groupFilter": "Filtro de grupos (opcional)",
+      "groupFilterHint": "Solo hace falta si el directorio no indica los grupos en la persona, y solo se usa con un rol para un grupo. Ejemplo: (&(objectClass=groupOfNames)(member={user_dn})). FreeSDN pone el nombre completo (DN) de la persona en lugar de {user_dn}, o el nombre de inicio de sesión en lugar de {username}.",
+      "groupFilterInvalid": "El filtro necesita {user_dn} o {username}, con llaves simples: si no, encuentra los mismos grupos para todo el mundo."
     },
     "provisioning": {
       "siteAdminHint": "Administra los dispositivos y controladores de los sitios concedidos, o de todos los sitios si no se concede ninguno.",
@@ -1070,6 +1080,26 @@
       "deleteFailed": "Error al eliminar el proveedor"
     },
     "confirmDeleteDescription": "Después nadie podrá iniciar sesión con él. FreeSDN rechaza la eliminación mientras alguna cuenta siga vinculada a él.",
-    "confirmDeleteAction": "Eliminar proveedor"
+    "confirmDeleteAction": "Eliminar proveedor",
+    "mapping": {
+      "rolesLegend": "Rol según el grupo",
+      "rolesHint": "El rol se asigna una sola vez, al crear la cuenta en el primer inicio de sesión. Cada rol admite un solo grupo. Si coinciden varios, cuenta el rol más alto. Sin coincidencia, se aplica el rol predeterminado.",
+      "groupHint": {
+        "oidc": "Escribe el grupo exactamente como lo envía el proveedor en «groups» o «roles».",
+        "ldap": "Escribe el nombre completo (DN) del grupo exactamente como lo da el directorio."
+      },
+      "locked": "Esta asignación da un rol que no está por debajo del tuyo, así que solo puede cambiarla un rol superior.",
+      "groupFor": "Grupo para {{role}}",
+      "attributesLegend": "Datos de la cuenta",
+      "attributesHint": {
+        "oidc": "Los datos del token con la dirección de correo, el nombre de usuario y el nombre completo.",
+        "ldap": "Los atributos con la dirección de correo, el nombre de usuario y el nombre completo. Active Directory: mail, sAMAccountName, displayName. OpenLDAP: mail, uid, cn."
+      },
+      "attributes": {
+        "email": "Correo electrónico de",
+        "username": "Nombre de usuario de",
+        "full_name": "Nombre completo de"
+      }
+    }
   }
 }

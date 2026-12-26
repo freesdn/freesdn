@@ -91,6 +91,7 @@ import { relativeTime } from '@/lib/relativeTime';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { applyPermission } from '@/lib/applyPermission';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { disksErasedBy, ErasedDisks } from './ErasedDisks';
 import { ProviderTaskDetailText } from './ProviderTaskDetailText';
 
 // ── Catastrophic feature prefixes ─────────────────────────────────────
@@ -144,6 +145,7 @@ const CATASTROPHIC_FEATURE_PREFIXES: readonly string[] = [
   'mikrotik.system.package.uninstall',
   'mikrotik.system.backup.restore',
   'mikrotik.system.backup.upload',
+  'mikrotik.security.certificate_revoke',
   // OPNsense / pfSense
   'opnsense.system.reboot',
   'opnsense.system.halt',
@@ -168,6 +170,7 @@ const CATASTROPHIC_FEATURE_PREFIXES: readonly string[] = [
   'firmware.upgrade',
   'bulk.device.factory_reset',
   'bulk.device.reboot',
+  'site.reboot_schedule',
   'bulk.device.forget',
   'system.admin',
   'system.backup.restore',
@@ -185,7 +188,7 @@ const CLUSTER_CRITICAL_SERVICES: readonly string[] = ['corosync', 'pve-cluster',
  * What the server adds to a change that was made: "FreeSDN could not look at the rule afterwards: check on the router
  * that ...". Such an answer holds the device's reply and the note, nothing else; every other answer has more in it.
  */
-function noteOf(change: PendingChangeResponse): string | undefined {
+export function noteOf(change: PendingChangeResponse): string | undefined {
   const answer = change.applied_response;
   if (!answer || Object.keys(answer).sort().join() !== 'data,message') return undefined;
   return typeof answer.message === 'string' && answer.message ? answer.message : undefined;
@@ -199,6 +202,8 @@ export function isCatastrophic(change: PendingChangeResponse): boolean {
     // An action that cannot be read is asked about, too.
     return !['start', 'reload'].includes(String(change.payload?.action));
   }
+  // A new TrueNAS pool erases its disks. No prefix: `storage.pool.scrub` erases nothing.
+  if (change.feature === 'storage.pool' || change.feature === 'truenas.storage.pool') return true;
   if (CATASTROPHIC_FEATURE_PREFIXES.some((p) => change.feature.startsWith(p))) {
     return true;
   }
@@ -960,6 +965,7 @@ export function PendingChangesDrawer({
                   {t('PendingChangesDrawer.confirmApply.bodyAfter')}
                 </p>
                 {confirmTarget && <StagedChangeSummary change={confirmTarget} />}
+                {confirmTarget && <ErasedDisks names={disksErasedBy(confirmTarget)} />}
                 {question && <ServerQuestion text={question} />}
                 {confirmRequiresTyped && (
                   <TypedApplyConfirm

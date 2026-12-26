@@ -14,8 +14,10 @@ import { Button } from '@/components/ui/button';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { StatsGrid, type StatItem } from '@/components/ui/stats-grid';
+import { parseApiError } from '@/lib/api/errors';
 import type { SwitchClient } from '@/lib/api';
 import { formatActivity, formatBytes, formatTimeAgo, formatUptime } from './_formatters';
+import { ReadState } from './ReadState';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { humanizeValue } from '@/lib/statusText';
@@ -187,7 +189,7 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
           const ul = row.upload || 0;
           if (!dl && !ul) return <span className="text-xs text-muted-foreground">-</span>;
           return (
-            <div className="text-xs tabular-nums space-y-0.5">
+            <div className="text-xs tabular-nums whitespace-nowrap space-y-0.5">
               <div className="flex items-center justify-end gap-1 text-blue-500" /* received series */>
                 <ArrowDownToLine className="h-3 w-3" />
                 {formatBytes(dl)}
@@ -223,6 +225,10 @@ export function SwitchClientsTab({ clients, isLoading, error, onRetry }: SwitchC
   // A failed load with nothing to show: the table says why; zero counters and
   // filter chips would only claim the switch has no clients.
   const failedEmpty = !!error && clients.length === 0;
+  // Not offered by this controller (HTTP 501) is no failure: said once, with no retry.
+  if (failedEmpty && parseApiError(error).status === 501) {
+    return <ReadState read={{ error, isLoading: false, refetch: () => onRetry?.() }}>{null}</ReadState>;
+  }
 
   return (
     <div className="space-y-4">

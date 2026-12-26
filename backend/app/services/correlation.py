@@ -423,11 +423,15 @@ class EventCorrelationService:
         await self.db.flush()
         return rule
 
-    async def update_rule(self, rule_id: UUID, data: dict[str, Any]) -> CorrelationRule | None:
+    async def update_rule(
+        self, rule_id: UUID, data: dict[str, Any], updated_by: UUID | None = None
+    ) -> CorrelationRule | None:
         rule = await self.get_rule(rule_id)
         if not rule:
             return None
         _apply_edit(rule, data)
+        if updated_by is not None:
+            rule.updated_by = updated_by
         await self.db.flush()
         # The flush expired ``updated_at`` (set by the database on update); the
         # response read it outside the async session and every edit answered 500,

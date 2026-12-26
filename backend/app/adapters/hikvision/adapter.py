@@ -644,6 +644,26 @@ def _isapi_unsupported(response: Any) -> str | None:
     return reason if reason.lower() in _UNSUPPORTED_REASONS else None
 
 
+def _isapi_absent(response: Any) -> bool:
+    """Whether a refusal says that the device has no such read at all: it gives that
+    reason, or knows no such address. Any other refusal says nothing about the device."""
+    return getattr(response, "status_code", 200) in (404, 405, 501) or bool(
+        _isapi_unsupported(response)
+    )
+
+
+def _isapi_list(response: Any) -> ET.Element | None:
+    """The document of a list read, None when the device has no such list. Raises when it
+    gave neither: a refusal (ISAPI also puts one in a ResponseStatus with HTTP 200), or
+    something that is not XML."""
+    if _isapi_absent(response):
+        return None
+    root = _parse_xml(response.text) if response.status_code == 200 else None
+    if root is None or _strip_ns(root.tag) == "ResponseStatus":
+        raise AdapterError(f"answered HTTP {response.status_code} without a list")
+    return root
+
+
 def _isapi_read_error(response: Any) -> dict[str, Any]:
     """What a refused ISAPI read returns: the HTTP status, plus ``unsupported`` (the
     camera's reason) when the camera says it does not offer the feature. The API answers
@@ -1074,6 +1094,9 @@ class HikvisionAdapter(BaseAdapter):
         _validate_host_not_ssrf(host_to_check, resolve=False)  # the lookup: at the connect
 
         super().__init__(host, username, password, **kwargs)
+        #: Where the RTSP addresses below point. ISAPI's port says nothing of it: the caller
+        #: sets it where the device is known to have another one (``known_rtsp_port``).
+        self.rtsp_port = 554
         self._checked_host = host_to_check
         # ``port`` is the device's web port (an NVR's ``port``; 80 for a standalone
         # camera, whose stored port is its RTSP port): it was ignored, so an NVR on
@@ -1583,7 +1606,10 @@ class HikvisionAdapter(BaseAdapter):
 
         user = quote(self.username or "", safe="")
         pwd = quote(self.password or "", safe="")
-        url = f"rtsp://{user}:{pwd}@{url_host(self.host)}:554/Streaming/channels/{isapi_ch}"
+        url = (
+            f"rtsp://{user}:{pwd}@{url_host(self.host)}:{self.rtsp_port}"
+            f"/Streaming/channels/{isapi_ch}"
+        )
         if encryption_key:
             url += f"?key={encryption_key}"
         return url
@@ -1598,7 +1624,7 @@ class HikvisionAdapter(BaseAdapter):
         """Return a credential-masked RTSP URL safe for display."""
         channel = _validate_channel(channel)
         isapi_ch = channel * 100 + (1 if stream == "main" else 2)
-        url = f"rtsp://***:***@{url_host(self.host)}:554/Streaming/channels/{isapi_ch}"
+        url = f"rtsp://***:***@{url_host(self.host)}:{self.rtsp_port}/Streaming/channels/{isapi_ch}"
         if encryption_key:
             url += f"?key={encryption_key}"
         return url
@@ -1945,17 +1971,16 @@ class HikvisionAdapter(BaseAdapter):
         Query ``/ISAPI/System/Network/interfaces`` for NIC configuration.
 
         Returns a list of interface dicts with IP, mask, gateway, DNS, etc.
+
+        Raises:
+            AdapterError: they could not be read (E1474, as for the recording tracks).
         """
         if not self._connected or not self._client:
             await self.connect()
 
         try:
             url = urljoin(self.base_url, "/ISAPI/System/Network/interfaces")
-            response = await self._http.get(url, timeout=10.0)
-            if response.status_code != 200:
-                return []
-
-            root = _parse_xml(response.text)
+            root = _isapi_list(await self._http.get(url, timeout=10.0))
             if root is None:
                 return []
 
@@ -2004,7 +2029,9 @@ class HikvisionAdapter(BaseAdapter):
             return interfaces
         except Exception as exc:
             logger.warning("Failed to get network interfaces: %s", exc)
-            return []
+            raise AdapterError(
+                "The network interfaces could not be read", adapter_id="hikvision"
+            ) from exc
 
     async def get_recording_tracks(self) -> list[dict[str, Any]]:
         """
@@ -2199,7 +2226,11 @@ class HikvisionAdapter(BaseAdapter):
         2. ``/ISAPI/System/Video/inputs/channels``      ← some models
         3. ``/ISAPI/Streaming/channels``                ← fallback
 
-        Returns a list of dicts, each describing one channel.
+        Returns a list of dicts, each describing one channel. The lists are not the
+        same: the second names the recorder's own inputs, without the cameras on the
+        network. ``channel_list_read`` is therefore False when a list before the one
+        that answered failed, or when none answered: what is not in the list may be
+        there all the same (E1471).
         """
         if not self._connected or not self._client:
             await self.connect()
@@ -2211,16 +2242,20 @@ class HikvisionAdapter(BaseAdapter):
         ]
 
         self.channel_list_read = False
+        answered = failed = False
         for path, parser in _ENDPOINTS:
             try:
                 url = urljoin(self.base_url, path)
                 resp = await self._http.get(url, timeout=15.0)
                 root = _parse_xml(resp.text) if resp.status_code == 200 else None
                 # ISAPI also puts a refusal in a ResponseStatus with HTTP 200.
-                if root is not None and _strip_ns(root.tag) != "ResponseStatus":
-                    self.channel_list_read = True
+                if root is None or _strip_ns(root.tag) == "ResponseStatus":
+                    failed = failed or not _isapi_absent(resp)
+                else:
+                    answered = True
                     channels = parser(resp.text)
                     if channels:
+                        self.channel_list_read = not failed
                         logger.info(
                             "Discovered %d channels via %s",
                             len(channels),
@@ -2228,8 +2263,10 @@ class HikvisionAdapter(BaseAdapter):
                         )
                         return channels
             except Exception as exc:
+                failed = True
                 logger.debug("Channel discovery via %s failed: %s", path, exc)
 
+        self.channel_list_read = answered and not failed
         logger.warning("No channel discovery endpoint succeeded for %s", self.host)
         return []
 
@@ -2286,6 +2323,7 @@ class HikvisionAdapter(BaseAdapter):
                 "name": _clamp_name(_findtext(ch_el, "name"), f"Channel {_cid}"),
                 "enabled": _findtext(ch_el, "videoInputEnabled", "true").lower() == "true",
                 "online": True,  # if returned, presumed online
+                "online_reported": False,  # presumed is not said: a sync keeps its own
             }
 
             res_el = _find(ch_el, "resDesc")
@@ -2323,6 +2361,7 @@ class HikvisionAdapter(BaseAdapter):
                     "name": _findtext(sc, "channelName", f"Channel {ch_num}"),
                     "enabled": _findtext(sc, "enabled", "true").lower() == "true",
                     "online": True,
+                    "online_reported": False,
                 }
             # Mark sub stream availability
             if stream_type == 2:
@@ -2486,7 +2525,12 @@ class HikvisionAdapter(BaseAdapter):
         device_id: str = "",
         channel: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Get all PTZ presets with positions."""
+        """Get all PTZ presets with positions; empty for a camera without presets.
+
+        Raises:
+            AdapterError: they could not be read. An empty list said that there are none
+                (E1474).
+        """
         if not self._connected or not self._client:
             await self.connect()
 
@@ -2497,11 +2541,7 @@ class HikvisionAdapter(BaseAdapter):
                 self.base_url,
                 f"/ISAPI/PTZCtrl/channels/{ch}/presets",
             )
-            response = await self._http.get(url)
-            if response.status_code != 200:
-                return []
-
-            root = _parse_xml(response.text)
+            root = _isapi_list(await self._http.get(url))
             if root is None:
                 return []
 
@@ -2523,7 +2563,7 @@ class HikvisionAdapter(BaseAdapter):
             return presets
         except Exception as exc:
             logger.error("Failed to get presets: %s", exc)
-            return []
+            raise AdapterError("The PTZ presets could not be read", adapter_id="hikvision") from exc
 
     # =========================================================================
     # Recording & Playback Methods
@@ -2864,7 +2904,7 @@ class HikvisionAdapter(BaseAdapter):
         st = _safe_time.sub("", str(start_time))
         et = _safe_time.sub("", str(end_time))
         return (
-            f"rtsp://***:***@{url_host(self.host)}:554/"
+            f"rtsp://***:***@{url_host(self.host)}:{self.rtsp_port}/"
             f"Streaming/tracks/{track_id}?starttime={st}&endtime={et}"
         )
 
@@ -2901,7 +2941,7 @@ class HikvisionAdapter(BaseAdapter):
         user = quote(self.username or "", safe="")
         pwd = quote(self.password or "", safe="")
         return (
-            f"rtsp://{user}:{pwd}@{url_host(self.host)}:554/"
+            f"rtsp://{user}:{pwd}@{url_host(self.host)}:{self.rtsp_port}/"
             f"Streaming/tracks/{track_id}?starttime={st}&endtime={et}"
         )
 
@@ -3241,9 +3281,12 @@ class HikvisionAdapter(BaseAdapter):
     # ``alertStream`` endpoint is long-poll, so a misbehaving device
     # (or a hostile man-in-the-middle) could stream unbounded text
     # back into our process. Cap (a) the total response size to
-    # 256 KB × 20 = 5 MB and (b) the number of XML blocks parsed to
-    # 20. Anything over that is silently truncated — a sane camera
-    # never emits that many alerts in one window.
+    # 256 KB × 20 = 5 MB and (b) the number of alerts parsed. A device
+    # repeats each alarm that goes on about once a second, for every
+    # channel: a 64 channel recorder may send 64 × 5 posts of two kinds
+    # in one window. The cap was 20, which four busy cameras filled, and
+    # the line crossing of a fifth was dropped (E1468).
+    _MAX_EVENT_STATE_ALERTS = 1000
     _MAX_EVENT_STATE_CHUNKS = 20
     _MAX_EVENT_STATE_CHUNK_BYTES = 256 * 1024  # 256 KB
 
@@ -3300,14 +3343,14 @@ class HikvisionAdapter(BaseAdapter):
     @classmethod
     def _parse_alert_stream(cls, text: str) -> list[dict[str, Any]]:
         """Every complete ``EventNotificationAlert`` in what the stream sent, at most
-        ``_MAX_EVENT_STATE_CHUNKS`` of them; a part cut off by the end of the window,
+        ``_MAX_EVENT_STATE_ALERTS`` of them; a part cut off by the end of the window,
         an oversize one or one that does not parse is skipped."""
         events: list[dict[str, Any]] = []
         for seen, match in enumerate(_ALERT_ELEMENT_RE.finditer(text)):
-            if seen >= cls._MAX_EVENT_STATE_CHUNKS:
+            if seen >= cls._MAX_EVENT_STATE_ALERTS:
                 logger.warning(
-                    "get_event_state: reached %d-chunk cap, truncating",
-                    cls._MAX_EVENT_STATE_CHUNKS,
+                    "get_event_state: reached the cap of %d alerts, truncating",
+                    cls._MAX_EVENT_STATE_ALERTS,
                 )
                 break
             xml = match.group(0)
@@ -5282,17 +5325,19 @@ class HikvisionAdapter(BaseAdapter):
 
     async def get_patrols(self, channel: int = 1) -> list[dict[str, Any]]:
         """
-        List PTZ patrols from ``/ISAPI/PTZCtrl/channels/{ch}/patrols``.
+        List PTZ patrols from ``/ISAPI/PTZCtrl/channels/{ch}/patrols``; empty for a
+        camera without patrols.
+
+        Raises:
+            AdapterError: they could not be read. The page said "no tours" for a camera
+                that did not answer (E1474).
         """
         if not self._connected or not self._client:
             await self.connect()
         channel = _validate_channel(channel)
         try:
             url = urljoin(self.base_url, f"/ISAPI/PTZCtrl/channels/{channel}/patrols")
-            resp = await self._http.get(url, timeout=10.0)
-            if resp.status_code != 200:
-                return []
-            root = _parse_xml(resp.text)
+            root = _isapi_list(await self._http.get(url, timeout=10.0))
             if root is None:
                 return []
             patrols: list[dict[str, Any]] = []
@@ -5321,7 +5366,7 @@ class HikvisionAdapter(BaseAdapter):
             return patrols
         except Exception as exc:
             logger.error("get_patrols failed: %s", exc)
-            return []
+            raise AdapterError("The PTZ patrols could not be read", adapter_id="hikvision") from exc
 
     async def get_patrol(self, patrol_id: int, channel: int = 1) -> dict[str, Any]:
         """

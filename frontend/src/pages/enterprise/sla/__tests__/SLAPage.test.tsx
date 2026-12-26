@@ -5,7 +5,7 @@
  * organization or a site, uptime for a camera or a recorder. The rest it answers with 422. Also: a failed read is no
  * zero, a policy that meets its targets is not "worst performing", and a breach names its policy and severity.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -197,6 +197,19 @@ describe('SLAPage reads', () => {
   });
 });
 
+it('marks a policy whose author lost access, and only that one', async () => {
+  vi.mocked(slaApi.listPolicies).mockResolvedValue({
+    data: { policies: [policy({ author_lost_access: true }), policy({ id: 'p-2', name: 'Branch health', author_lost_access: false })], total: 2 },
+  } as never);
+  const user = renderPage('/sla/policies');
+  const row = (await screen.findByText('HQ health')).closest('tr') as HTMLElement;
+  expect(screen.getAllByText('Author lost access')).toHaveLength(1);
+  // It says why, and does not open the policy it stands in.
+  await user.click(within(row).getByText('Author lost access'));
+  expect((await screen.findAllByText(/It goes on running all the same/)).length).toBeGreaterThan(0);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('offers no policy change to an account that may only look', async () => {
   const before = useAuthStore.getState().user;
   useAuthStore.setState({ user: { id: 'u-1', email: 'viewer@example.com', is_superuser: false, permissions: ['config:read'] } as unknown as User });
@@ -225,4 +238,35 @@ it('offers no breach change to an account that may only look', async () => {
   } finally {
     useAuthStore.setState({ user: before });
   }
+});
+
+describe('SLAPage after a change', () => {
+  const before = useAuthStore.getState().user;
+  beforeEach(() => {
+    useAuthStore.setState({ user: { id: 'u-1', is_org_admin: true, permissions: ['config:*'] } as unknown as User });
+    vi.mocked(slaApi.deletePolicy).mockResolvedValue({ data: undefined } as never);
+  });
+  afterEach(() => { useAuthStore.setState({ user: before }); });
+
+  // The server deletes the breaches of a policy with it: they stayed in the list, without a name.
+  it('reads the breaches again after a policy was deleted', async () => {
+    const user = renderPage('/sla/policies');
+    await screen.findAllByText('HQ health');
+    await waitFor(() => expect(slaApi.listBreaches).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole('button', { name: 'View HQ health' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Delete/ }));
+    await waitFor(() => expect(slaApi.deletePolicy).toHaveBeenCalledWith('p-1'));
+    await waitFor(() => expect(slaApi.listBreaches).toHaveBeenCalledTimes(2));
+  });
+
+  it('reads the breaches again after several policies were deleted at once', async () => {
+    const user = renderPage('/sla/policies');
+    await screen.findAllByText('HQ health');
+    await waitFor(() => expect(slaApi.listBreaches).toHaveBeenCalledTimes(1));
+    await user.click(screen.getAllByRole('checkbox')[1]);
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Delete/ }));
+    await waitFor(() => expect(slaApi.listBreaches).toHaveBeenCalledTimes(2));
+  });
 });

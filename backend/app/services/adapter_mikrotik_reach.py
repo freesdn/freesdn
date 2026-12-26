@@ -139,6 +139,8 @@ _INTERFACE_LISTS = "the interface lists"
 _LIST_MEMBERS = "the interface list members"
 _PEERS = "the WireGuard peers"
 _TUNNELS = "the WireGuard interfaces"
+_POLICIES = "the IPsec policies"
+_IPSEC_PEERS = "the IPsec peers"
 _BRIDGES = "the bridges"
 _VLANS = "the VLAN interfaces"
 _BRIDGE_PORTS = "the bridge ports"
@@ -161,6 +163,12 @@ _ROUTE = "mikrotik.routing.static_route"
 _IP_ADDRESS = "mikrotik.ip.address"
 _PEER = "mikrotik.vpn.wireguard.peer"
 _TUNNEL = "mikrotik.vpn.wireguard.interface"
+_IPSEC_POLICY = "mikrotik.vpn.ipsec.policy"
+_IPSEC_PEER = "mikrotik.vpn.ipsec.peer"
+_IPSEC_IDENTITY = "mikrotik.vpn.ipsec.identity"
+_IPSEC_PROFILE = "mikrotik.vpn.ipsec.profile"
+_IPSEC_PROPOSAL = "mikrotik.vpn.ipsec.proposal"
+_IPSEC = (_IPSEC_POLICY, _IPSEC_PEER, _IPSEC_IDENTITY, _IPSEC_PROFILE, _IPSEC_PROPOSAL)
 _BRIDGE = "mikrotik.interfaces.bridge"
 _BRIDGE_VLAN = "mikrotik.interfaces.bridge_vlan"
 _VLAN = "mikrotik.interfaces.vlan"
@@ -2687,7 +2695,73 @@ async def _address_problem(facts: _Facts, change: Any, router: str | None) -> st
     return await _route_problem(facts, made, router)
 
 
+async def _ipsec_problem(facts: _Facts, change: Any, router: str | None) -> str | None:
+    """An edit of the IPsec tunnel FreeSDN comes in by: its policy, or the peer, the
+    identity, the profile or the proposal it is built with. The router was looked at only
+    for a policy that would begin to hold FreeSDN's traffic; to change or switch off the one
+    that carries it was not asked about, and only its console brought it back (E1375)."""
+    from app.services.adapter_mikrotik_vpn import _describe, _matching
+
+    if router is None:
+        return None
+    policies = await facts.rows(_POLICIES, facts.client.get_ipsec_policies)
+    if policies is None:
+        return (
+            f"FreeSDN could not read {facts.unread[_POLICIES]}, so it cannot tell whether "
+            "its own connection goes through this tunnel"
+        )
+    port = getattr(facts.client, "port", None)
+    ours = _matching(
+        policies,
+        router,
+        port if isinstance(port, int) else None,
+        [source for source in facts.sources if source],
+        holding=True,
+    )
+    if not ours:
+        return None
+    carries = f"FreeSDN's own connection goes through the IPsec policy {_describe(ours[0])}"
+    if change.feature == _IPSEC_POLICY:
+        row = _listed(policies, change.target_id, "IPsec policy")
+        return f"{carries}, which this changes" if row in ours else None
+    if change.feature == _IPSEC_PROPOSAL:
+        proposals = await facts.rows("the IPsec proposals", facts.client.get_ipsec_proposals)
+        used = {_text(row.get("proposal")) or "default" for row in ours}
+        edited = _names_of(proposals, change, "name")
+        return f"{carries}, which uses this proposal" if used & edited or not edited else None
+    # A policy without a peer's name is one the router made from an identity.
+    peers = {_text(row.get("peer")) for row in ours}
+    if change.feature == _IPSEC_IDENTITY:
+        identities = await facts.rows("the IPsec identities", facts.client.get_ipsec_identities)
+        edited = _names_of(identities, change, "peer")
+        sure = "" not in peers and bool(edited)
+        return f"{carries}, whose peer this signs in" if peers & edited or not sure else None
+    rows = await facts.rows(_IPSEC_PEERS, facts.client.get_ipsec_peers)
+    if change.feature == _IPSEC_PEER:
+        edited = _names_of(rows, change, "name")
+        sure = "" not in peers and bool(edited)
+        return f"{carries}, which ends at this peer" if peers & edited or not sure else None
+    profiles = await facts.rows("the IPsec profiles", facts.client.get_ipsec_profiles)
+    edited = _names_of(profiles, change, "name")
+    used = {
+        _text(row.get("profile")) or "default"
+        for row in rows or []
+        if _text(row.get("name")) in peers
+    }
+    sure = "" not in peers and bool(edited) and bool(used)
+    return f"{carries}, whose peer uses this profile" if used & edited or not sure else None
+
+
+def _names_of(rows: list[dict[str, Any]] | None, change: Any, field: str) -> set[str]:
+    """What the row a change edits is called by, now; empty when it could not be read."""
+    if rows is None:
+        return set()
+    name = _text(_listed(rows, change.target_id, "IPsec entry").get(field))
+    return {name} if name else set()
+
+
 _JUDGES: dict[tuple[str, str], Callable[[_Facts, Any, str | None], Awaitable[str | None]]] = {
+    **{(feature, "update"): _ipsec_problem for feature in _IPSEC},
     (_FILTER_RULE, "create"): _rule_problem,
     (_FILTER_RULE, "update"): _rule_problem,
     (_FILTER_TOGGLE, "create"): _rule_problem,
@@ -2950,7 +3024,7 @@ async def _doubts(
     router = await service._management_address(client)
     if _version(router) == 6:
         # The other menus are IPv4 only.
-        both = (_PEER, _TUNNEL, _PPPOE_CLIENT, _BRIDGE, _BRIDGE_VLAN)
+        both = (_PEER, _TUNNEL, _PPPOE_CLIENT, _BRIDGE, _BRIDGE_VLAN, *_IPSEC)
         changes = [c for c in changes if _ends_an_interface(c) or c.feature in both]
     if not changes:
         return []

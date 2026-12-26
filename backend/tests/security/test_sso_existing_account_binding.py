@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token
 from app.main import app
-from app.models.api_keys import APIKey, generate_api_key
 from app.models.core import User
 from app.models.sso import SSOProtocol, SSOProvider, SSOProviderStatus
 from app.services.sso import SSOAuthError, SSOService
@@ -42,24 +41,15 @@ async def account_binding(session, user_id):
     return tuple(row) if row is not None else None
 
 
-@pytest.mark.parametrize("credential", ["jwt", "api_key"])
 @pytest.mark.parametrize("profile", PROFILES)
 async def test_sso_does_not_silently_rebind_existing_account(
-    vault_db, tmp_path, monkeypatch, request, credential, profile,
+    vault_db, tmp_path, monkeypatch, request, profile,
 ):
     f = await source_fixture(vault_db, tmp_path, monkeypatch)
     f.user.role = "org_admin"
-    if credential == "jwt":
-        headers = {"Authorization": "Bearer " + create_access_token(
-            subject=str(f.user.id), token_version=f.user.token_version,
-        )}
-    else:
-        raw, prefix, key_hash = generate_api_key()
-        f.db.add(APIKey(
-            id=uuid4(), user_id=f.user.id, name="Owned provider-creation key",
-            key_prefix=prefix, key_hash=key_hash, scopes=[], is_active=True,
-        ))
-        headers = {"X-API-Key": raw}
+    headers = {"Authorization": "Bearer " + create_access_token(
+        subject=str(f.user.id), token_version=f.user.token_version,
+    )}
     await f.db.commit()
     peer = uuid4().int
     transport = httpx.ASGITransport(

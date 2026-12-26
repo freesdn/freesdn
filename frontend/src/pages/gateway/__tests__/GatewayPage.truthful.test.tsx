@@ -16,9 +16,10 @@
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { canonicalVlans, distributions, driftEvents } from '@/demo/gatewayOrchFixtures';
+import { firewallGateways } from '@/demo/fixtures';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 import { fillIn } from '@/test-utils/fill';
@@ -107,6 +108,19 @@ describe('Import from brain', () => {
     await user.click(await screen.findByRole('button', { name: /Import from Brain/ }));
     expect(await screen.findByText('Import complete')).toBeInTheDocument();
     expect(screen.getByText(/2 created, 1 updated, 4 unchanged/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not on the brain/)).not.toBeInTheDocument();
+  });
+
+  it('names the VLANs that only FreeSDN has: a distribution sends them all the same', async () => {
+    reply('post', /reconciliation\/.*\/import$/, {
+      created: 0, updated: 0, unchanged: 4, vlans: [], errors: [],
+      orphaned: [{ canonical_vlan_uuid: 'v-40', vlan_id: 40, name: 'Guests', subnet: null, reason: 'exists in canonical state but not on brain' }],
+    });
+    const user = userEvent.setup();
+    open('reconciliation');
+    await user.click(await screen.findByRole('button', { name: /Import from Brain/ }));
+    expect(await screen.findByText('Import complete')).toBeInTheDocument();
+    expect(screen.getByText(/4 unchanged\. Not on the brain: VLAN 40 \(Guests\)\./)).toBeInTheDocument();
   });
 });
 
@@ -122,6 +136,25 @@ describe('Distribute to limbs', () => {
     expect(await screen.findByText('Distribution failed')).toBeInTheDocument();
     expect(screen.getByText(/Nothing was sent to the limbs: No limb devices assigned/)).toBeInTheDocument();
     expect(screen.queryByText(/0 failed/)).not.toBeInTheDocument();
+  });
+
+  it('counts VLAN writes, not devices, and says why the limb refused', async () => {
+    // One limb, four VLANs: the reply counts each write, stops at the first refusal and gives the reason in `details`.
+    reply('get', /\/alignment$/, ALIGNED);
+    const write = (vlan_id: number, action: string, error?: string) => ({ device_id: 'sw-1', vlan_id, action, error });
+    reply('post', /reconciliation\/.*\/distribute$/, {
+      distributed: 2, skipped: 1, failed: 1, errors: [], partial_failure: true, failed_devices: ['sw-1'],
+      details: [
+        write(10, 'created'), write(20, 'created'), write(30, 'failed', 'the port profile is in use'),
+        write(40, 'not_applied', 'not applied: sw-1:30 failed first'),
+      ],
+    });
+    const user = userEvent.setup();
+    open('reconciliation');
+    await user.click(await screen.findByRole('button', { name: /Distribute to Limbs/ }));
+    expect(await screen.findByText('Distribution incomplete')).toBeInTheDocument();
+    expect(screen.getByText('VLAN writes that landed and stay: 2. Not landed: 2. Reasons: the port profile is in use')).toBeInTheDocument();
+    expect(screen.queryByText(/2 limb devices/)).not.toBeInTheDocument();
   });
 });
 
@@ -157,6 +190,19 @@ describe('Alignment', () => {
     expect(screen.getByText('50%')).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'Modified' })).toBeInTheDocument();
     expect(screen.getAllByRole('cell', { name: 'Limb' })).toHaveLength(2);
+  });
+
+  // The reply names a device by its id only: two limbs read "dev-gw-h…" and "11111111…".
+  it('names the gateway or controller of each row', async () => {
+    const item = ALIGNED.items[0];
+    reply('get', /\/alignment$/, {
+      ...ALIGNED, aligned: 3,
+      items: [{ ...item, device_id: firewallGateways[0].id }, { ...item, device_id: demoIds.omada, device_type: 'controller', device_role: 'limb' }, { ...item, device_id: 'gone-0001-2', device_role: 'limb' }],
+    });
+    open('reconciliation');
+    expect(await screen.findByRole('cell', { name: firewallGateways[0].name })).toBeInTheDocument();
+    expect(await screen.findByRole('cell', { name: 'Omada OC300 - HQ' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'gone-000…' })).toBeInTheDocument();
   });
 
   it('points to the import wizard when the site has no role map', async () => {
@@ -239,6 +285,26 @@ describe('Drift', () => {
     await user.click(within(await reapply()).getByRole('button', { name: 'Continue' }));
     expect(await screen.findByText(/FreeSDN has not changed the device yet/)).toBeInTheDocument();
     expect(calls('post', /\/resolve$/).map((c) => c.params.confirmed)).toEqual([undefined, undefined, true]);
+  }, 20_000);
+
+  it.each([
+    ['resource_modified', 'vlan'], ['resource_added', 'dhcp_scope'], ['resource_missing', 'dns_record'],
+  ])('offers no re-apply for %s of a %s, which the server refuses', async (drift_type, resource_type) => {
+    const missing = driftEvents.find((e) => e.drift_type === 'resource_missing' && e.resolution === 'pending')!;
+    const other = { ...missing, id: 'c7300000-0000-4000-8000-0000000000aa', drift_type, resource_type, message: 'The other one.' };
+    reply('get', /\/drift\/events$/, { items: [missing, other], total: 2, limit: 100, offset: 0 });
+    const user = userEvent.setup();
+    open('drift');
+    const menuOf = async (message: string) => {
+      const row = (await screen.findByText(message)).closest('tr')!;
+      await user.click(within(row).getByRole('button', { name: 'More actions' }));
+      const names = (await screen.findAllByRole('menuitem')).map((item) => item.textContent?.trim());
+      await user.keyboard('{Escape}');
+      return names;
+    };
+    const offered = await menuOf(missing.message);
+    expect(offered).toHaveLength(3);
+    expect(await menuOf('The other one.')).toEqual(offered.filter((name) => !/Re-apply/.test(name!)));
   }, 20_000);
 
   it('does not say every device was checked when the check found nothing new', async () => {
@@ -418,4 +484,25 @@ describe('Imported lists', () => {
     expect(within(row).queryByText('Down')).not.toBeInTheDocument();
     expect(within(screen.getByText('wg-b').closest('tr')!).getByText('Down')).toBeInTheDocument();
   });
+});
+
+it('brings the steps of an opened run into view, named by its VLAN: their card stands under the whole list', async () => {
+  const user = userEvent.setup();
+  const shown: string[] = [];
+  const run = distributions.find((d) => d.action === 'update' && canonicalVlans.some((v) => v.id === d.resource_id && v.vlan_id === 30))!;
+  reply('get', new RegExp(`/firewall/distribution/${run.id}$`), {
+    ...run, plan: {}, step_results: [{ tier: 0, device_id: 'dev-fw-hq', action: 'verify_reachable', status: 'success', duration_ms: 4 }],
+  });
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+    shown.push(this.textContent ?? '');
+  });
+  try {
+    open('distribution');
+    const row = (await screen.findAllByText('30 Voice'))[0].closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'Expand row' }));
+    expect(await screen.findByText('Step details · Update VLAN 30 Voice')).toBeInTheDocument();
+    expect(shown[shown.length - 1] ?? 'nothing').toContain('Step details · Update VLAN 30 Voice');
+  } finally {
+    scroll.mockRestore();
+  }
 });

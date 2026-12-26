@@ -148,6 +148,8 @@ class CorrelationRuleResponse(BaseModel):
     last_fired_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    #: Whoever last saved it can no longer change it. It goes on all the same (E1374).
+    author_lost_access: bool = False
 
     model_config = {"from_attributes": True}
 

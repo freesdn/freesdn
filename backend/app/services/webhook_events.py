@@ -37,6 +37,8 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
+from app.core.events import is_personal
+
 logger = logging.getLogger(__name__)
 
 # How long the per-process subscription map is trusted before it is re-read.
@@ -70,9 +72,13 @@ def is_progress_event(event_type: str) -> bool:
 def webhook_wants(event_types: Iterable[str] | None, event_type: str) -> bool:
     """Does a webhook subscribed to ``event_types`` want ``event_type``?
 
+    Two kinds of event go to no webhook, whatever it subscribed to: one person's bell
+    messages (``notification.*``, :func:`~app.core.events.is_personal`) and the webhooks'
+    own events (``_NEVER_FORWARDED_PREFIXES``). Of the others:
+
     * empty / None -> every event except progress ticks (the UI promises
       "leave empty to receive all events");
-    * ``"*"`` or ``"#"`` -> every event, progress included;
+    * ``"*"`` or ``"#"`` -> all of them, progress included;
     * ``"device.*"`` or ``"device.#"`` -> every event under ``device.``, at any
       depth. This deliberately differs from the bus's single-segment ``*``:
       the n8n node offers ``device.*`` as "Any Device Event", and the event a
@@ -80,7 +86,7 @@ def webhook_wants(event_types: Iterable[str] | None, event_type: str) -> bool:
       deep;
     * anything else -> exact match.
     """
-    if any(event_type.startswith(p) for p in _NEVER_FORWARDED_PREFIXES):
+    if is_personal(event_type) or event_type.startswith(_NEVER_FORWARDED_PREFIXES):
         return False
     patterns = [p.strip() for p in (event_types or []) if p and p.strip()]
     if not patterns:

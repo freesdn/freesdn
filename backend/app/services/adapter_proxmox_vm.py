@@ -67,6 +67,7 @@ from app.core.device_address import reached_address
 from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_preflight_common import payload_flag
 from app.services.adapter_redaction import redact_list, redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,16 @@ async def build_proxmox_adapter(ctrl: Controller) -> ProxmoxAdapter:
     ``controller.config`` so API-token auth works alongside the
     legacy username/password mode.
     """
+    if ctrl.controller_type != "proxmox":
+        # Before anything is sent: a firewall got a sign-in it refuses for every page read,
+        # and may lock FreeSDN out for that (E1363).
+        raise HTTPException(
+            400,
+            detail=(
+                "this gateway feature requires a 'proxmox' controller; "
+                f"got {ctrl.controller_type!r}"
+            ),
+        )
     # A page's live read waits briefly for the cluster's turn, or is answered
     # with its last response (app/services/device_live_read.py).
     from app.core.device_slot import controller_slot_key
@@ -313,7 +324,8 @@ def _validate_guest_file_path(path: str) -> None:
             400,
             detail="guest file path must not contain path traversal (..)",
         )
-    lowered = path.lower()
+    # As the guest reads it: "/etc//shadow" and "/etc/./shadow" are /etc/shadow (E1395).
+    lowered = "/" + "/".join(part for part in path.lower().split("/") if part not in ("", "."))
     for forbidden in _GUEST_FILE_FORBIDDEN_PREFIXES:
         if lowered.startswith(forbidden):
             raise HTTPException(
@@ -438,6 +450,9 @@ def clone_options(options: dict[str, Any], allowed: frozenset[str]) -> dict[str,
             400,
             detail=f"a clone cannot set {', '.join(foreign)}; change the new guest afterwards",
         )
+    if "full" in options:
+        # "false" as text is true to Python: a linked clone became a full one (E1396).
+        return {**options, "full": payload_flag(options, "full", True)}
     return options
 
 
@@ -780,7 +795,7 @@ class GatewayProxmoxVmService(GatewayServiceBase):
                     return await method(node, vmid, force=True)
                 if f == "proxmox.vm.migrate":
                     target = validate_id(str(payload.get("target", "")), label="target")
-                    online = bool(payload.get("online", True))
+                    online = payload_flag(payload, "online", True)
                     return await method(node, vmid, target, online, force=True)
                 if f == "proxmox.vm.remote_migrate":
                     target_endpoint = payload.get("target_endpoint", "")
@@ -801,10 +816,10 @@ class GatewayProxmoxVmService(GatewayServiceBase):
                         target_endpoint,
                         target_storage,
                         target_bridge=target_bridge,
-                        online=bool(payload.get("online", True)),
+                        online=payload_flag(payload, "online", True),
                         # Keep the source unless asked: the direct route's default and
                         # Proxmox's own (2026-12-10; this defaulted to deleting it).
-                        delete_source=bool(payload.get("delete_source", False)),
+                        delete_source=payload_flag(payload, "delete_source", False),
                         force=True,
                     )
                 if f == "proxmox.vm.resize_disk":

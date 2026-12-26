@@ -12,8 +12,8 @@
  * engine in the test DOM); the classes that make it wrap are.
  */
 import type { AxiosResponse } from 'axios';
-import { cleanup, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
@@ -21,14 +21,20 @@ import NVRDetailPage from '../NVRDetailPage';
 
 const NVR_ID = '3c4d5e6f-1111-4222-8333-444455556666';
 const oldAdapter = api.defaults.adapter;
+let tokenRefused = false;
 
 beforeEach(() => {
+  tokenRefused = false;
   useAuthStore.setState({
     user: { id: 'u', username: 'u', organization_id: 'o', role: 'admin', is_active: true, permissions: ['*'], roles: ['admin'] } as unknown as User,
     isAuthenticated: true,
   });
   api.defaults.adapter = async (config) => {
     let data: unknown = {};
+    if (config.url?.endsWith('/stream-token')) {
+      if (tokenRefused) throw new Error('refused');
+      data = { token: 't' };
+    }
     if (config.url === `/cameras/nvrs/${NVR_ID}`) data = { id: NVR_ID, name: 'Main NVR', status: 'offline', vendor: 'hikvision', ip_address: '198.51.100.40' };
     if (config.url === `/cameras/nvrs/${NVR_ID}/channels`) {
       data = { items: [{ id: 'c1', name: 'Loading dock north entrance', channel_id: 1, ip_address: '198.51.100.101', status: 'online', has_ptz: true, has_audio: true, is_recording: true }] };
@@ -61,4 +67,37 @@ it('keeps a channel in the table a row: it holds a checkbox and a menu', async (
   expect(row).not.toHaveAttribute('role');
   expect(row).not.toHaveAttribute('aria-label');
   expect(row).toHaveAttribute('tabindex', '0');
+});
+
+describe('the picture of an online channel', () => {
+  // Every card is on screen.
+  beforeEach(() => {
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private seen: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe() { this.seen([{ isIntersecting: true }]); }
+      disconnect() {}
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const open = async () => {
+    renderWithProviders(<NVRDetailPage />, { initialPath: `/cameras/nvrs/${NVR_ID}/channels`, routePath: '/cameras/nvrs/:id/:tab' });
+    return (await screen.findByRole('img', { name: 'Loading dock north entrance' })) as HTMLImageElement;
+  };
+
+  // Walk of 2026-12-26: both left the card on its spinner for good.
+  it('says so when the recorder gives none, until one comes', async () => {
+    const img = await open();
+    await waitFor(() => expect(img.src).toContain('snapshot'));
+    expect(screen.queryByText('Snapshot unavailable')).toBeNull();
+    fireEvent.error(img);
+    expect(screen.getByText('Snapshot unavailable')).toBeInTheDocument();
+    fireEvent.load(img);
+    expect(screen.queryByText('Snapshot unavailable')).toBeNull();
+  });
+
+  it('says so when FreeSDN gives no address for it', async () => {
+    tokenRefused = true;
+    await open();
+    expect(await screen.findByText('Snapshot unavailable')).toBeInTheDocument();
+  });
 });

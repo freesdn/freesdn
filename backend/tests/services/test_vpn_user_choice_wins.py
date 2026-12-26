@@ -151,7 +151,7 @@ async def test_only_a_dropped_tailscale_node_is_brought_back_here(
 
 
 async def test_a_disconnect_during_an_attempt_wins(
-    db_session, org, alerts, monkeypatch: pytest.MonkeyPatch
+    db_session, org, commands, alerts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """E303: the attempt takes up to 30 seconds, and its success was then written over
     the user's Disconnect."""
@@ -176,6 +176,36 @@ async def test_a_disconnect_during_an_attempt_wins(
 
     assert rec.status == "disconnected"
     alerts.on_reconnect_success.assert_not_awaited()
+    # The node came up after its user had taken it down (E1383).
+    assert commands == [("tailscale", "down")]
+
+
+async def test_a_disconnect_before_its_turn_needs_no_attempt(
+    db_session, org, commands, alerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1383: the list is read once, and each attempt before this one takes up to 30 s."""
+    await _auto_connect_site(db_session, org)
+    first = await _conn(db_session, org, "tailscale", "error", name="first")
+    second = await _conn(db_session, org, "tailscale", "error", name="second")
+    tried: list[Any] = []
+
+    async def _attempt(self: Any, connection: Any) -> tuple[bool, str]:
+        from sqlalchemy import update
+
+        tried.append(connection.id)
+        other = second if connection.id == first.id else first
+        await db_session.execute(
+            update(VPNConnectionRecord)
+            .where(VPNConnectionRecord.id == other.id)
+            .values(status="disconnected")
+            .execution_options(synchronize_session=False)
+        )
+        return False, "no answer"
+
+    monkeypatch.setattr(VPNReconnectService, "_attempt_reconnect", _attempt)
+
+    assert await _two_cycles(db_session) == 1
+    assert len(tried) == 1 and commands == []
 
 
 @pytest.mark.parametrize("status", ["connected", "disconnected"])

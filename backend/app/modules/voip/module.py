@@ -596,7 +596,6 @@ class VoIPModule(BaseModule):
     def get_tasks(self) -> dict[str, Callable[..., Any]]:
         """Return Celery tasks for this module."""
         from app.modules.voip.tasks import (
-            bulk_reboot,
             check_firmware_compliance,
             generate_provisioning_files,
             health_check,
@@ -618,7 +617,6 @@ class VoIPModule(BaseModule):
             "voip.run_discovery_scan": run_discovery_scan_task,
             "voip.health_check": health_check,
             "voip.check_firmware_compliance": check_firmware_compliance,
-            "voip.bulk_reboot": bulk_reboot,
         }
 
     def get_operations(self):  # type: ignore[no-untyped-def]

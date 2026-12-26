@@ -121,6 +121,7 @@ def _change(feature: str, operation: str, **kw: Any) -> SimpleNamespace:
         target_id=kw.get("target_id"),
         controller_id=kw.get("controller_id", uuid4()),
         organization_id=kw.get("organization_id", uuid4()),
+        site_id=None,
         omada_site_id=kw.get("omada_site_id", "site-abc"),
     )
 

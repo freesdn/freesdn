@@ -234,7 +234,7 @@ export function AgentDetailPage() {
   if (agentError && !agentGone && !agent) {
     return (
       <div className="p-6">
-        <ErrorState onRetry={() => refetchAgent()} />
+        <ErrorState error={agentErrorObj} onRetry={() => refetchAgent()} />
       </div>
     );
   }
@@ -542,7 +542,7 @@ export function AgentDetailPage() {
                       <TableRow key={s.id}>
                         <TableCell className="font-medium">{s.name}</TableCell>
                         <TableCell>{scanTypeText(t, s.scan_type)}</TableCell>
-                        <TableCell className="font-mono text-xs">{s.cron}</TableCell>
+                        <TableCell className="whitespace-nowrap font-mono text-xs">{s.cron}</TableCell>
                         <TableCell className="text-xs">
                           {s.targets.join(', ') || '-'}
                         </TableCell>

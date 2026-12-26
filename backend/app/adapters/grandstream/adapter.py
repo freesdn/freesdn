@@ -31,6 +31,7 @@ import aiohttp
 import httpx
 
 from app.adapters.base import (
+    OUTCOME_UNKNOWN,
     AdapterManifest,
     AdapterResult,
     BaseAdapter,
@@ -49,6 +50,7 @@ from .exceptions import (
     GrandstreamConnectionError,
     GrandstreamError,
     GrandstreamTimeoutError,
+    GrandstreamUnsettledWriteError,
 )
 from .models import (
     LineKeyConfig,
@@ -475,15 +477,19 @@ class GrandstreamAdapter(BaseAdapter):
         """Get phone status by MAC address (or the key ``add_phone`` returned)."""
         mac = self._key(device_id)
         try:
-            client = await self._get_or_connect(mac)
-            status = await client.get_status()
-            return status.model_dump()
+            return await self.read_device_status(device_id)
         except Exception as exc:
             # Some exceptions (TimeoutError, etc.) have an empty
             # ``str()`` — fall back to the class name so the operator
             # sees something useful instead of ``error: ""``.
             err = exception_text(exc) or type(exc).__name__
             return {"mac": mac, "status": "offline", "error": err}
+
+    async def read_device_status(self, device_id: str) -> dict[str, Any]:
+        """``get_device_status``, raising what went wrong: a poll has to tell a refused login
+        from a phone that is away (E1497)."""
+        client = await self._get_or_connect(self._key(device_id))
+        return (await client.get_status()).model_dump()
 
     async def get_device_info(self, device_id: str) -> DiscoveredDevice | None:
         """Get device info for a specific phone."""
@@ -697,6 +703,8 @@ class GrandstreamAdapter(BaseAdapter):
             return AdapterResult.ok(message=f"Reboot sent to {mac}")
         except GrandstreamReadOnlyError as exc:
             return AdapterResult.fail(error=exception_text(exc))
+        except GrandstreamUnsettledWriteError as exc:
+            return AdapterResult.fail(error=exception_text(exc), error_code=OUTCOME_UNKNOWN)
         except GrandstreamError as exc:
             return AdapterResult.fail(error=exception_text(exc))
 
@@ -715,6 +723,8 @@ class GrandstreamAdapter(BaseAdapter):
             return AdapterResult.ok(message=f"Factory reset issued to {mac}")
         except GrandstreamReadOnlyError as exc:
             return AdapterResult.fail(error=exception_text(exc))
+        except GrandstreamUnsettledWriteError as exc:
+            return AdapterResult.fail(error=exception_text(exc), error_code=OUTCOME_UNKNOWN)
         except GrandstreamError as exc:
             return AdapterResult.fail(error=exception_text(exc))
 

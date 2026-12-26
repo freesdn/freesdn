@@ -21,6 +21,8 @@ import GatewayDetailPage from '../GatewayDetailPage';
 import UniFiControllerPage from '../UniFiControllerPage';
 
 const WAIT = { timeout: 15_000 };
+const ADMIN_NOTE = 'Only an organization administrator can reboot or halt this gateway.';
+const EXPORT_NOTE = 'Only a super administrator can download the configuration, because it holds the secrets of the gateway.';
 const oldAdapter = api.defaults.adapter;
 const oldAuth = useAuthStore.getState();
 beforeEach(() => {
@@ -67,6 +69,35 @@ it('an OPNsense for a site admin: rules and sync, but not reboot, halt or the co
   expect(screen.queryByText(VIEW_ONLY_NOTE)).not.toBeInTheDocument();
   expectDisabled(['Download config', 'Reboot', 'Halt']);
   expect(screen.getByRole('button', { name: 'Sync' })).toBeEnabled();
+  // The rest of the page is usable, so each of the three says who may press it.
+  expect(screen.getByText(ADMIN_NOTE)).toBeInTheDocument();
+  expect(screen.getByText(EXPORT_NOTE)).toBeInTheDocument();
+});
+
+it('an OPNsense for a site admin: the Backups tab says who may export the configuration', async () => {
+  signInAs('site_admin', ['firewall:*', 'network:*', 'controller:*', 'firewall.view', 'firewall.manage_rules']);
+  gateway(firewallDemoIds.gwOpnsense, 'backups');
+  expect(await screen.findByText(EXPORT_NOTE, undefined, WAIT)).toBeInTheDocument();
+  expectDisabled(['Export configuration']);
+});
+
+it('an OPNsense for a super admin: nothing is off, so no note', async () => {
+  signInAs('super_admin', ['*', 'controller:write', 'firewall.manage_rules', 'firewall.admin']);
+  gateway(firewallDemoIds.gwOpnsense, 'system');
+  expect(await screen.findByRole('button', { name: 'Halt' }, WAIT)).toBeEnabled();
+  expect(screen.queryByText(ADMIN_NOTE)).not.toBeInTheDocument();
+  expect(screen.queryByText(EXPORT_NOTE)).not.toBeInTheDocument();
+});
+
+it.each([
+  ['mtk-firmware', 'Install + reboot', 'Only an organization administrator can download or install an update.'],
+  ['mtk-backup', 'Download', EXPORT_NOTE],
+])('a MikroTik for a site admin: %s says who may use what is off', async (tab, name, note) => {
+  signInAs('site_admin', ['firewall:*', 'network:*', 'controller:*', 'firewall.view', 'firewall.manage_rules']);
+  gateway(firewallDemoIds.gwMikrotik, tab);
+  await screen.findAllByRole('button', { name }, WAIT);
+  expectDisabled([name]);
+  expect(screen.getByText(note)).toBeInTheDocument();
 });
 
 it('a MikroTik: no change to stage', async () => {

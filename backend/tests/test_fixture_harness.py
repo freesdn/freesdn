@@ -116,6 +116,25 @@ def test_a_private_key_in_a_form_field_is_never_stored() -> None:
     assert dict(urllib.parse.parse_qsl(query))["vmid"] == "201"
 
 
+def test_a_login_on_a_recorded_web_page_is_never_stored() -> None:
+    # E1506: FreePBX's trunk page has the login at the provider in its form fields.
+    from tests.fixtures_harness import REDACTED, sanitize_body
+
+    page = (
+        '<input type="text" name="trunk_name" value="carrier">'
+        '<input type="text" name="register" value="4930:pr0vider@sip.example.com/4930>1">'
+        "<input name='secret' id='secret' value='pr0vider'><input name='secret' value=''>"
+        '<input type="hidden" name="__csrf_token" value="abc123">'
+    )
+    assert sanitize_body(page.encode(), "text/html") == {
+        "text": page.replace("4930:pr0vider@sip.example.com/4930>1", REDACTED).replace(
+            "'pr0vider'", f'"{REDACTED}"'
+        )
+    }
+    stored = sanitize_body(b'{"register": "4930:pr0vider@sip.example.com"}')
+    assert stored == {"json": {"register": REDACTED}}
+
+
 def test_sanitizer_redacts_secret_fields_and_keeps_structure() -> None:
     from tests.fixtures_harness import REDACTED, sanitize_data
 

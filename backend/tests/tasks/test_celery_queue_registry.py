@@ -293,7 +293,6 @@ _UNDISPATCHED_BY_DESIGN: dict[str, str] = {
     # PERSISTS what it collects, so it is the only one that earned a beat entry
     # (voip-phone-health-check); the rest need per-entity arguments or discard
     # their result, and wiring those means editing app/modules/voip/.
-    "voip.bulk_reboot": "per-phone-list; needs a voip API route",
     "voip.check_firmware_compliance": (
         "returns a report it never stores; the API serves the same data on demand"
     ),

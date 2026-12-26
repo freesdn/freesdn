@@ -21,7 +21,7 @@
       "noOrganization": "没有组织，看不到任何内容",
       "active": "活跃",
       "inactive": "未激活",
-      "pending": "待处理"
+      "pending": "未激活，从未登录"
     },
     "mfa": {
       "enabled": "已启用",
@@ -182,6 +182,11 @@
     "ownAccount": {
       "skippedTitle": "已跳过您自己的账户",
       "reason": "您不能禁用或删除自己的账户。"
+    },
+    "roleNotBelow": {
+      "skippedTitle": "已跳过角色与您相同或更高的账户",
+      "reason": "您只能更改角色低于您的账户。",
+      "roleLocked": "您只能更改低于您自己的角色。"
     }
   }
 }

@@ -85,6 +85,10 @@ def native_flag(value: Any) -> bool:
     raise ValueError("Invalid native boolean")
 
 
+class TooLarge(ValueError):
+    """A good answer with more in it than an inspection takes (E1442)."""
+
+
 def _text(value: Any) -> str:
     if not isinstance(value, str) or len(value) > 1024 or any(ord(c) < 32 for c in value):
         raise ValueError("Invalid SDN text")
@@ -106,6 +110,13 @@ def _fields(raw: dict[str, Any], *, pending: bool = False) -> tuple[dict[str, An
             result[key] = native_flag(value)
         elif type(value) is int and 0 <= value <= 4294967295:
             result[key] = value
+        elif (
+            isinstance(value, str)
+            and re.fullmatch(r"[0-9]{1,10}", value)
+            and int(value) <= 4294967295
+        ):
+            # A number Proxmox has compared as text is sent as text (E1439).
+            result[key] = int(value)
         else:
             raise ValueError("Invalid SDN number")
     return result, omitted
@@ -114,10 +125,10 @@ def _fields(raw: dict[str, Any], *, pending: bool = False) -> tuple[dict[str, An
 def collection(raw: Any, resource: str) -> tuple[list[dict[str, Any]], int]:
     """Allowlist displayed fields; do not guess secret key spellings."""
     identity = {"zones": "zone", "vnets": "vnet", "controllers": "controller"}[resource]
-    if not isinstance(raw, list) or len(raw) > 512:
+    if not isinstance(raw, list):
         raise ValueError("Invalid SDN collection")
-    if len(json.dumps(raw, allow_nan=False)) > 262144:
-        raise ValueError("SDN collection too large")
+    if len(raw) > 512 or len(json.dumps(raw, allow_nan=False)) > 262144:
+        raise TooLarge("SDN collection too large")
     rows, seen, omitted = [], set(), 0
     for row in raw:
         if not isinstance(row, dict):
@@ -176,6 +187,8 @@ async def observe_collection(client: Any, resource: str, view: str) -> SdnCollec
     if status == "available":
         try:
             items, omitted = collection(raw, resource)
+        except TooLarge:
+            status = "too_large"
         except (ValueError, TypeError):
             status = "invalid"
     return SdnCollection(

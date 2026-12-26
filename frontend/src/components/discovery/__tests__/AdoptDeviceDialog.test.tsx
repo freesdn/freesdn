@@ -89,3 +89,25 @@ it('asks for a credential, except for a generic device', async () => {
   await user.click(await screen.findByRole('button', { name: 'Adopt device' }));
   await waitFor(() => expect(discoveryApi.adoptDevice).toHaveBeenCalledWith(expect.objectContaining({ driver_id: 'generic', credential_id: undefined })));
 });
+
+it('saves a new credential once when the first try to adopt is refused', async () => {
+  const user = userEvent.setup();
+  signIn(['discovery:write', 'settings:read', 'settings:write']);
+  devices();
+  const create = vi.spyOn(credentialsApi, 'create').mockResolvedValue({ data: { id: 'cred-1' } } as never);
+  vi.mocked(discoveryApi.adoptDevice).mockRejectedValueOnce(new Error('A device with this MAC address exists'));
+  show();
+  const next = () => user.click(screen.getByRole('button', { name: /Next/ }));
+  await user.click(await screen.findByText('Hikvision ISAPI'));
+  await next();
+  await user.click(await screen.findByRole('tab', { name: 'Create new' }));
+  await user.type(screen.getByLabelText('Username'), 'viewer');
+  await user.type(screen.getByLabelText('Password'), 'not-a-real-one');
+  await next();
+  await user.click(await screen.findByRole('button', { name: 'Adopt device' }));
+  await screen.findByText('A device with this MAC address exists');
+  await user.click(screen.getByRole('button', { name: 'Adopt device' }));
+  await waitFor(() => expect(discoveryApi.adoptDevice).toHaveBeenCalledTimes(2));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(discoveryApi.adoptDevice).toHaveBeenLastCalledWith(expect.objectContaining({ credential_id: 'cred-1' }));
+});

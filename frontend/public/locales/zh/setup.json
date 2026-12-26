@@ -166,7 +166,8 @@
     },
     "done": {
       "heading": "设置完成！",
-      "subtitle": "FreeSDN 已可使用"
+      "subtitle": "FreeSDN 已可使用",
+      "sampleDataFailed": "示例数据未安装。请在服务器日志中查看原因。"
     },
     "summary": {
       "title": "设置摘要",

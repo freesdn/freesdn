@@ -10,7 +10,7 @@ comparison counted phones as device type "phone", which no device has (they are
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -121,3 +121,32 @@ async def test_the_network_overview_tells_wired_from_wireless(db_session, no_log
     )
 
     assert (out.total_clients, out.wired_clients, out.wireless_clients) == (3, 2, 1)
+
+
+async def test_the_clients_of_a_site_are_told_apart(db_session):
+    """E1408: wired and wireless were always 0, the networks and the signal empty."""
+    org, site = await _site(db_session)
+    ap = _device(site, "ap", "access_point")
+    db_session.add(ap)
+    await db_session.flush()
+    now = datetime.now(UTC)
+    for n, seen in enumerate(
+        [
+            {"ssid": "Office", "signal_dbm": -50},
+            {"ssid": "Office", "signal_dbm": -60, "is_online": False},
+            {"ssid": "Guests"},
+            {},
+            {"ssid": "Office", "last_seen": now - timedelta(days=3)},
+            {"ssid": "Office", "last_seen": None},
+        ]
+    ):
+        row = {"is_online": True, "last_seen": now, **seen}
+        db_session.add(DeviceClient(device_id=ap.id, mac_address=f"AA:00:00:00:01:{n:02X}", **row))
+    await db_session.flush()
+
+    out = await ep.get_client_analytics(site.id, hours=24, session=db_session, user=_admin(org.id))
+
+    assert (out.total_clients, out.active_clients) == (4, 3)
+    assert (out.wired_clients, out.wireless_clients) == (1, 3)
+    assert out.clients_by_ssid == {"Office": 2, "Guests": 1}
+    assert out.avg_signal_strength == -55.0

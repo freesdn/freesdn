@@ -1041,7 +1041,8 @@ export function DataTable<T extends Record<string, any>>({
           {paginated && (
             <Pagination 
               table={table} 
-              pageSizeOptions={pageSizeOptions} 
+              // A list that starts with 15 rows offers 15: the box showed its first choice (10) instead.
+              pageSizeOptions={[...new Set([...pageSizeOptions, defaultPageSize])].sort((a, b) => a - b)}
               itemName={resolvedItemName}
               totalCount={totalCount}
             />

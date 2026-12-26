@@ -36,6 +36,9 @@ export interface Alert {
 
 interface AlertsWidgetProps {
   alerts: Alert[];
+  /** How many there are, and how many of them critical, when `alerts` holds only the newest. */
+  total?: number;
+  critical?: number;
   maxDisplay?: number;
   onAcknowledge?: (alertId: string) => void;
   onViewAll?: () => void;
@@ -77,6 +80,8 @@ const severityConfig = {
 
 export function AlertsWidget({
   alerts,
+  total = 0,
+  critical = 0,
   maxDisplay = 5,
   onAcknowledge,
   onViewAll,
@@ -85,7 +90,7 @@ export function AlertsWidget({
 }: AlertsWidgetProps) {
   const { t } = useTranslation('common');
   const unacknowledged = alerts.filter(a => !a.acknowledged);
-  const criticalCount = unacknowledged.filter(a => a.severity === 'critical').length;
+  const criticalCount = Math.max(critical, unacknowledged.filter(a => a.severity === 'critical').length);
   const displayAlerts = alerts.slice(0, maxDisplay);
 
   if (alerts.length === 0 && unreadable) {
@@ -152,7 +157,7 @@ export function AlertsWidget({
           className="w-full justify-between"
           onClick={onViewAll}
         >
-          <span>{t('AlertsWidget.viewAll', { count: alerts.length })}</span>
+          <span>{t('AlertsWidget.viewAll', { count: Math.max(total, alerts.length) })}</span>
           <ChevronRight className="h-4 w-4" />
         </Button>
       )}

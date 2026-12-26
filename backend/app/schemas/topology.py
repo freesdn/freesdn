@@ -32,6 +32,10 @@ class TopologyNode(BaseModel):
     ip_address: str | None = None
     mac_address: str | None = None
     model: str | None = None
+    manufacturer: str | None = None
+    # The controller that reported the device, and the device's id there.
+    controller_id: UUID | None = None
+    external_id: str | None = None
     site_id: UUID | None = None
     site_name: str | None = None
     health_score: float | None = None

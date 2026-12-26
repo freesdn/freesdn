@@ -55,7 +55,7 @@ import {
   GitMerge,
   Loader2,
 } from 'lucide-react';
-import { useMayWrite, useMayWriteAt, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, useSiteLimited, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -361,6 +361,9 @@ function AddGatewayDialog({
 }: AddGatewayDialogProps) {
   const { t } = useTranslation('firewall');
   const sites = useWritableSites(allSites);
+  // The server takes no gateway without a site from an account limited to sites.
+  const siteLimited = useSiteLimited();
+  const siteLabel = siteLimited ? t('FirewallPage.fields.siteLocation') : t('FirewallPage.fields.siteLocationOptional');
 
   const [form, setForm] = useState(INITIAL_GATEWAY_FORM);
   const [authMode, setAuthMode] = useState<GatewayAuthMode | null>(null);
@@ -442,7 +445,7 @@ function AddGatewayDialog({
   const isValidHost = gatewayHostValid(form.host);
   const isValidPort = gatewayPortValid(form.port);
   const canTest = form.vendor && form.host.trim() && isValidHost && isValidPort;
-  const canSubmit = form.name.trim() && form.vendor && form.host.trim() && isValidHost && isValidPort;
+  const canSubmit = form.name.trim() && form.vendor && form.host.trim() && isValidHost && isValidPort && (form.site_id || !siteLimited);
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
@@ -656,20 +659,20 @@ function AddGatewayDialog({
           {/* Site assignment */}
           {sites.length > 0 && (
             <div className="grid gap-2">
-              <Label>{t('FirewallPage.fields.siteLocationOptional')}</Label>
+              <Label>{siteLabel}</Label>
               <Select value={form.site_id} onValueChange={(v) => updateField('site_id', v === '__none__' ? '' : v)}>
-                <SelectTrigger aria-label={t('FirewallPage.fields.siteLocationOptional')}>
+                <SelectTrigger aria-label={siteLabel}>
                   <SelectValue placeholder={t('FirewallPage.fields.assignToSite')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__none__">{t('FirewallPage.fields.noSite')}</SelectItem>
+                  {!siteLimited && <SelectItem value="__none__">{t('FirewallPage.fields.noSite')}</SelectItem>}
                   {sites.map((s) => (
                     <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                {t('FirewallPage.fields.siteBindHint')}
+                {t(siteLimited && !form.site_id ? 'FirewallPage.fields.siteNeeded' : 'FirewallPage.fields.siteBindHint')}
               </p>
             </div>
           )}
@@ -754,9 +757,11 @@ function EditGatewayDialog({
   onTestSaved,
   onTestForm,
   isSubmitting,
-  sites,
+  sites: allSites,
 }: EditGatewayDialogProps) {
   const { t } = useTranslation('firewall');
+  // The server moves a gateway only to a site the account may write to: any other answers "Gateway not found".
+  const sites = useWritableSites(allSites);
   const syncFloor = useSyncFloor('gateway');
   const [form, setForm] = useState({
     name: gateway.name,
@@ -1107,7 +1112,8 @@ function EditGatewayDialog({
                   <SelectValue placeholder={t('FirewallPage.fields.assignToSite')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__none__">{t('FirewallPage.fields.noSite')}</SelectItem>
+                  {/* The server keeps the site when none is sent. */}
+                  {!gateway.site_id && <SelectItem value="__none__">{t('FirewallPage.fields.noSite')}</SelectItem>}
                   {sites.map((s) => (
                     <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
                   ))}

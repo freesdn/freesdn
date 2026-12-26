@@ -16,6 +16,7 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterError,
     AdapterOutcomeUnknownError,
+    AdapterRateLimitError,
 )
 from app.adapters.exceptions import (
     AdapterReadOnlyError as _BaseAdapterReadOnlyError,
@@ -57,6 +58,16 @@ class UniFiAPIError(AdapterError):
         self.meta_msg = meta_msg
 
 
+class UniFiRateLimitError(UniFiAPIError, AdapterRateLimitError):
+    """The console took a login as one too many (HTTP 429), or FreeSDN still waits after
+    such an answer. It says nothing about the credentials, so it is no
+    :class:`UniFiAuthError` (E1535). ``retry_after``: the seconds the console asked for."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message, status_code=429)
+        self.retry_after = retry_after
+
+
 class UniFiInputError(AdapterError):
     """Raised before anything is sent when a site name, id, MAC or value given by the
     caller is not one UniFi takes: the caller's mistake, answered 400."""
@@ -79,6 +90,7 @@ __all__ = [
     "UniFiAPIError",
     "UniFiConnectionError",
     "UniFiInputError",
+    "UniFiRateLimitError",
 ]
 
 

@@ -93,8 +93,8 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
     ) -> dict[str, Any]:
         """List inbound routes (DIDs) from the PBX."""
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        result = await client.list_dids()
+        async with self._pbx_client(ctrl) as client:
+            result = await client.list_dids()
         if isinstance(result, AdapterResult):
             if not result.success:
                 raise HTTPException(502, detail=reply_text(result.error) or "list_dids failed")
@@ -239,39 +239,39 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
                 self._refuse_an_unnamed_route(c.target_id, c.payload or {})
 
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
-            client = await self._get_client(ctrl)
-            method = getattr(client, method_name, None)
-            if method is None:
-                raise HTTPException(
-                    501,
-                    detail=(
-                        f"FreePBX adapter does not yet implement "
-                        f"{method_name!r}; staged intent preserved, "
-                        "retry after the adapter is updated"
-                    ),
-                )
+            async with self._pbx_client(ctrl) as client:
+                method = getattr(client, method_name, None)
+                if method is None:
+                    raise HTTPException(
+                        501,
+                        detail=(
+                            f"FreePBX adapter does not yet implement "
+                            f"{method_name!r}; staged intent preserved, "
+                            "retry after the adapter is updated"
+                        ),
+                    )
 
-            payload = c.payload or {}
-            target_id = c.target_id
+                payload = c.payload or {}
+                target_id = c.target_id
 
-            # force=True: runs only inside apply_change, post env-lock gate.
-            if c.feature == "pbx.inbound_route.create":
-                result = await method(payload, force=True)
-            elif c.feature == "pbx.inbound_route.update":
-                if not target_id and not self._is_catch_all(target_id, payload):
-                    raise HTTPException(400, detail="inbound_route update requires target_id")
-                # ``old_cidnum`` identifies the existing row; ``cidnum`` (if
-                # present in the payload) is the new value the adapter applies.
-                did_id = self._route_id(target_id or "", payload.get("old_cidnum"))
-                result = await method(did_id, payload, force=True)
-            else:  # delete
-                if self._is_catch_all(target_id, payload):
-                    did_id = await self._catch_all_id(client, payload.get("cidnum"))
-                elif not target_id:
-                    raise HTTPException(400, detail="inbound_route delete requires target_id")
-                else:
-                    did_id = self._route_id(target_id, payload.get("cidnum"))
-                result = await method(did_id, force=True)
+                # force=True: runs only inside apply_change, post env-lock gate.
+                if c.feature == "pbx.inbound_route.create":
+                    result = await method(payload, force=True)
+                elif c.feature == "pbx.inbound_route.update":
+                    if not target_id and not self._is_catch_all(target_id, payload):
+                        raise HTTPException(400, detail="inbound_route update requires target_id")
+                    # ``old_cidnum`` identifies the existing row; ``cidnum`` (if
+                    # present in the payload) is the new value the adapter applies.
+                    did_id = self._route_id(target_id or "", payload.get("old_cidnum"))
+                    result = await method(did_id, payload, force=True)
+                else:  # delete
+                    if self._is_catch_all(target_id, payload):
+                        did_id = await self._catch_all_id(client, payload.get("cidnum"))
+                    elif not target_id:
+                        raise HTTPException(400, detail="inbound_route delete requires target_id")
+                    else:
+                        did_id = self._route_id(target_id, payload.get("cidnum"))
+                    result = await method(did_id, force=True)
 
             if isinstance(result, AdapterResult):
                 if not result.success:

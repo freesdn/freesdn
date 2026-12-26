@@ -33,6 +33,7 @@ from app.schemas.sla import (
     SLAPolicyResponse,
     SLAPolicyUpdate,
 )
+from app.services.author_access import mark_lost_authors
 from app.services.sla import SLAMonitoringService, unmeasured_threshold_error
 
 router = APIRouter()
@@ -112,6 +113,19 @@ async def _assert_policy_site_access(
     # 404 for a site the caller does not see; 403 where its grant does not reach the
     # need (S3).
     assert_can_access_site(user, owning, detail=detail, need=need)
+
+
+async def _show_lost_authors(db: AsyncSession, policies: list[SLAPolicy]) -> None:
+    """Which policies' authors can no longer change them, by the check of an edit."""
+
+    async def may_change(author: CurrentUser, policy: SLAPolicy) -> bool:
+        try:
+            await _assert_policy_site_access(db, author, policy, need="write")
+        except HTTPException:
+            return False
+        return True
+
+    await mark_lost_authors(db, policies, "config:write", may_change)
 
 
 async def _assert_new_anchor(
@@ -350,7 +364,10 @@ async def get_compliance_summary(
     if site_id is not None:
         assert_can_access_site(user, site_id, detail="SLA compliance summary not found")
     service = SLAMonitoringService(db)
-    return await service.get_compliance_summary(org_id, site_id=site_id, current_user=user)
+    summary = await service.get_compliance_summary(org_id, site_id=site_id, current_user=user)
+    if summary["worst_policy"] is not None:
+        await _show_lost_authors(db, [summary["worst_policy"]])
+    return summary
 
 
 # ==========================================================================
@@ -382,6 +399,7 @@ async def list_sla_policies(
         offset=offset,
         current_user=user,
     )
+    await _show_lost_authors(db, policies)
     return SLAPolicyListResponse(policies=policies, total=total)
 
 
@@ -439,6 +457,7 @@ async def get_sla_policy(
     if not policy or policy.organization_id != org_id:
         raise HTTPException(status_code=404, detail="SLA policy not found")
     await _assert_policy_site_access(db, user, policy)
+    await _show_lost_authors(db, [policy])
     return policy
 
 
@@ -487,7 +506,7 @@ async def update_sla_policy(
         if unmeasured:
             raise HTTPException(status_code=422, detail=unmeasured)
 
-    policy = await service.update_policy(policy_id, update_data)
+    policy = await service.update_policy(policy_id, update_data, updated_by=user.id)
     if not policy:
         raise HTTPException(status_code=404, detail="SLA policy not found")
     await db.commit()

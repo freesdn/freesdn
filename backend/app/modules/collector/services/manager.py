@@ -221,20 +221,21 @@ class CollectorManager:
         Start enabled collector services according to *config*.
 
         If a service fails to bind (e.g. port already in use), a warning is
-        logged and the remaining services continue to start.
+        logged and the remaining services continue to start. One that runs already is
+        left alone, so a second call starts what is missing only.
         """
         self._running = True
         # NOTE(C3): compile the per-org CIDR allowlist once at start.
         # Empty list = block all (secure default).
         allowlist = build_allowlist(getattr(config, "allowed_source_ips", None))
 
-        if config.snmp_enabled:
+        if config.snmp_enabled and self._snmp_receiver is None:
             await self._start_snmp(config.snmp_port, config.snmp_community, allowlist)
 
-        if config.syslog_enabled:
+        if config.syslog_enabled and self._syslog_receiver is None:
             await self._start_syslog(config.syslog_port, allowlist)
 
-        if config.netflow_enabled:
+        if config.netflow_enabled and self._netflow_receiver is None:
             await self._start_netflow(config.netflow_port, allowlist)
 
     async def stop(self) -> None:
@@ -356,7 +357,7 @@ class CollectorManager:
             await receiver.start()
             self._snmp_receiver = receiver
             logger.info("SNMP trap receiver started on port %s/udp", port)
-        except OSError as exc:
+        except (OSError, OverflowError) as exc:  # the second: no such port
             logger.warning(
                 f"Could not bind SNMP trap receiver on port {port}: {exc}. "
                 "Service disabled — check port availability or run as root."
@@ -380,7 +381,7 @@ class CollectorManager:
             await receiver.start()
             self._syslog_receiver = receiver
             logger.info("Syslog receiver started on port %s/udp", port)
-        except OSError as exc:
+        except (OSError, OverflowError) as exc:  # the second: no such port
             logger.warning(
                 f"Could not bind syslog receiver on port {port}: {exc}. "
                 "Service disabled — check port availability."
@@ -403,7 +404,7 @@ class CollectorManager:
             await receiver.start()
             self._netflow_receiver = receiver
             logger.info("NetFlow receiver started on port %s/udp", port)
-        except OSError as exc:
+        except (OSError, OverflowError) as exc:  # the second: no such port
             logger.warning(
                 f"Could not bind NetFlow receiver on port {port}: {exc}. "
                 "Service disabled — check port availability."

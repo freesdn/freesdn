@@ -31,12 +31,15 @@ LOGDB_TABLE_SQL = re.compile(
 LOGDB_SESSION_MARKERS = ("logdb", "LogDB", "get_logdb")
 #: Service methods that run on the session they are given. Every caller passes a
 #: LogDB session (checked 2026-11-14: endpoints/analytics.py, modules/network/api.py,
-#: tasks/analytics.py, endpoints/vpn.py, tasks/vpn.py). Adding a name here needs
-#: the same check of its callers.
+#: tasks/analytics.py, endpoints/vpn.py, tasks/vpn.py; metric_window_totals and purge,
+#: the helper inside purge_old_metrics, 2026-12-26: endpoints/analytics.py and
+#: tasks/analytics.py). Adding a name here needs the same check of its callers.
 SESSION_FROM_CALLER = frozenset(
     {
         "app/services/analytics.py:query_metrics",
         "app/services/analytics.py:get_latest_metric",
+        "app/services/analytics.py:metric_window_totals",
+        "app/services/analytics.py:purge",
         "app/services/analytics.py:purge_old_metrics",
         "app/services/vpn_integration.py:get_health_history",
         "app/services/vpn_integration.py:purge_old_health_checks",

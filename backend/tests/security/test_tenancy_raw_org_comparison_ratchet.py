@@ -156,7 +156,7 @@ BASELINE: dict[str, int] = {
     "app/services/agent_release_promotion.py": 1,
     "app/services/agent_release_reservation.py": 1,
     "app/services/alert_rules.py": 10,
-    "app/services/analytics.py": 8,
+    "app/services/analytics.py": 6,
     "app/services/audit.py": 4,
     "app/services/auto_backup.py": 1,
     "app/services/automation.py": 12,

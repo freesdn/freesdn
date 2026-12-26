@@ -642,7 +642,7 @@
     },
     "reboot": {
       "title": "¿Reiniciar este teléfono?",
-      "description": "{{ip}} ({{model}}) quedará inaccesible durante ~30 segundos mientras se reinicia. Las llamadas activas en este dispositivo se cortarán.",
+      "description": "{{ip}} ({{model}}) quedará inaccesible durante unos dos minutos mientras se reinicia. Las llamadas activas en este dispositivo se cortarán.",
       "confirm": "Reiniciar"
     },
     "factoryReset": {
@@ -659,6 +659,8 @@
     "toasts": {
       "noSipPassword": "La nueva configuración del teléfono no tiene contraseña SIP.",
       "previewFailed": "La vista previa falló",
+      "outcomeUnknown": "Resultado desconocido",
+      "rebootUnknown": "No se sabe si el teléfono aceptó el reinicio. Si no se reinicia en unos minutos, apágalo y enciéndelo en los próximos 15 minutos para que descargue la nueva configuración.",
       "rebootRefused": "El teléfono no aceptó el reinicio. Apágalo y enciéndelo en los próximos 15 minutos para que descargue la nueva configuración.",
       "zeroTouchFailed": "No se pudo cambiar el aprovisionamiento sin intervención",
       "sipConfigPushed": "Configuración SIP enviada",
@@ -1261,6 +1263,7 @@
     }
   },
   "PhonesListPage": {
+    "readOnlyReboot": "El modo de solo lectura está activado: se rechaza reiniciar teléfonos.",
     "common": {
       "cancel": "Cancelar",
       "done": "Listo"
@@ -1283,6 +1286,7 @@
     },
     "stats": {
       "totalPhones": {
+        "filtered": "Coinciden con los filtros",
         "title": "Total de teléfonos",
         "description": "En la flota"
       },
@@ -1306,12 +1310,12 @@
       "lifecycle": {
         "firmwareUpdating": "Actualizando firmware",
         "placeholder": "Ciclo de vida",
-        "all": "Todos los estados",
+        "all": "Todo el ciclo de vida",
         "discovered": "Descubierto",
         "onboarding": "Incorporación",
         "managed": "Gestionado",
         "maintenance": "Mantenimiento",
-        "decommissioned": "Dado de baja"
+        "decommissioned": "Retirado"
       },
       "vendor": {
         "placeholder": "Fabricante",
@@ -1461,8 +1465,8 @@
         },
         "none": {
           "title": "No hay teléfonos para vincular",
-          "skipped": "{{skipped}} teléfonos omitidos, consulta los registros del servidor para conocer los motivos",
-          "skipped_one": "{{skipped}} teléfono omitido, consulta los registros del servidor para conocer el motivo",
+          "skipped": "{{skipped}} teléfonos omitidos (sin información SIP o sin extensión coincidente)",
+          "skipped_one": "{{skipped}} teléfono omitido (sin información SIP o sin extensión coincidente)",
           "noSip": "No hay teléfonos detectables con información SIP"
         },
         "failed": "Falló la vinculación automática"
@@ -1665,6 +1669,8 @@
       "devicesFound": "{{count}} dispositivos encontrados",
       "devicesFound_one": "{{count}} dispositivo encontrado",
       "empty": "No hay dispositivos en este escaneo",
+      "incomplete": "No se escaneó o guardó todo: {{reason}}",
+      "stillRunning": "El escaneo sigue en curso. Sus dispositivos aparecerán aquí cuando termine.",
       "failedReason": "El escaneo falló: {{reason}}",
       "failedNoReason": "El escaneo falló. No se registró ningún motivo."
     },
@@ -1773,7 +1779,7 @@
       "description": "Estado actual de todos los dispositivos de la flota",
       "discovered": "Descubiertos",
       "onboarding": "Incorporación",
-      "managed": "Administrados",
+      "managed": "Gestionados",
       "maintenance": "Mantenimiento",
       "decommissioned": "Retirados"
     },
@@ -1960,12 +1966,12 @@
   },
   "PBXActiveCallsTab": {
     "title": "Llamadas activas",
-    "subtitle": "Monitoreo de llamadas en tiempo real • Se actualiza cada 5 s",
+    "subtitle": "Una fila por canal: una llamada entre dos partes tiene dos • Se actualiza cada 5 s",
     "actions": {
       "refresh": "Actualizar",
       "originate": "Originar llamada"
     },
-    "itemName": "llamadas activas",
+    "itemName": "canales",
     "empty": {
       "title": "No hay llamadas activas",
       "monitoring": "Monitoreando…"

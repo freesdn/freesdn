@@ -47,5 +47,5 @@ it('motion detection Save waits for a change', async () => {
 
 it('every detection tab gates Save the same way', () => {
   const src = readFileSync(join(__dirname, '..', 'DetectionConfigPanel.tsx'), 'utf8');
-  expect(src.match(/disabled=\{saveStatus === 'saving' \|\| unchangedFrom\(data, config\)\}/g)).toHaveLength(5);
+  expect(src.match(/disabled=\{!mayManage \|\| saveStatus === 'saving' \|\| unchangedFrom\(data, config\)\}/g)).toHaveLength(5);
 });

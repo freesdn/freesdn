@@ -192,7 +192,7 @@ export function buildSections(
       items: [
         { name: L('items.Hypervisor'), href: '/hypervisor', icon: Cpu, moduleId: 'hypervisor', keywords: ['proxmox', 'vm', 'compute'] },
         { name: L('items.Storage'), href: '/storage', icon: HardDrive, keywords: ['truenas', 'nas', 'zfs', 'pools', 'disks', 'storage', 'ixsystems'] },
-        { name: L('items.Backups'), href: '/backups', icon: Archive, moduleId: 'backup', keywords: ['restore', 'snapshot'] },
+        { name: L('items.Backups'), href: '/backups', icon: Archive, moduleId: 'backup', permission: 'backup.view', keywords: ['restore', 'snapshot'] },
         { name: L('items.Access Control'), href: '/access', icon: DoorClosed, moduleId: 'access_control', keywords: ['doors', 'badges', 'rfid'] },
       ],
     },
@@ -230,7 +230,6 @@ export function buildSections(
         { name: L('items.Gateway Firewall'), href: '/gateway/firewall', icon: Shield, moduleId: 'firewall', keywords: ['dmz', 'upnp', 'attack defense', 'alg', 'ids ips'] },
         { name: L('items.Gateway Hotspot'), href: '/gateway/hotspot', icon: Wifi, moduleId: 'firewall', keywords: ['captive portal', 'operators', 'sms gateway', 'free auth'] },
         { name: L('items.Gateway Profiles'), href: '/gateway/profiles', icon: FileCode2, moduleId: 'firewall', keywords: ['mac groups', 'domain groups', 'time ranges', 'rate limit', 'radius', 'ldap', 'ppsk'] },
-        { name: L('items.Gateway Switch Advanced'), href: '/gateway/switch-advanced', icon: Network, moduleId: 'firewall', keywords: ['sflow', 'mirror', 'mstp', 'lldp med', 'qinq'] },
         { name: L('items.Gateway Diagnostics'), href: '/gateway/diagnostics', icon: Gauge, moduleId: 'firewall', keywords: ['speed test', 'session stats', 'active sessions', 'wan'] },
         { name: L('items.Gateway Insights'), href: '/gateway/insights', icon: TrendingUp, moduleId: 'firewall', keywords: ['top talkers', 'anomalies', 'ai suggestions', 'mesh topology'] },
         { name: L('items.Pending Changes'), href: '/gateway/pending', icon: Clock, keywords: ['staged', 'apply', 'discard', 'omada changes'] },
@@ -251,7 +250,7 @@ export function buildSections(
         { name: L('items.Integrations'), href: '/integrations', icon: Plug, orgAdminOnly: true, keywords: ['third-party', 'api'] },
         { name: L('items.Config Templates'), href: '/templates', icon: FileCode2, keywords: ['provisioning'] },
         { name: L('items.Site Groups'), href: '/groups', icon: FolderTree, keywords: ['hierarchy', 'organization'] },
-        { name: L('items.AI Assistant'), href: '/ai', icon: Brain, moduleId: 'ai', keywords: ['chat', 'llm', 'gpt'] },
+        { name: L('items.AI Assistant'), href: '/ai', icon: Brain, moduleId: 'ai', permission: 'ai.chat', keywords: ['chat', 'llm', 'gpt'] },
       ],
     },
 

@@ -16,6 +16,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Coroutine
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -72,6 +73,16 @@ def _error_texts_judged(value: Any, depth: int = 0) -> Any:
     return value
 
 
+def is_personal(event_type: str) -> bool:
+    """Whether an event carries one person's bell message, its text included.
+
+    It is for the pages of that person alone. Whoever subscribed to "every event" got the
+    messages of all users as well: a webhook without a list of events, a connection, a rule
+    or a plugin; and a connection that answers with a bell message answered itself (E1373).
+    """
+    return event_type.startswith("notification.")
+
+
 class EventNotDelivered(RuntimeError):
     """A publish that had to reach another process (``fanout_required``) reached none."""
 
@@ -100,6 +111,13 @@ class EventCategory(StrEnum):
     # time. There was no such member, so the field held a raw str and every
     # ``category.value`` downstream raised.
     VPN = "vpn"
+
+
+#: The Fabric connections whose steps are running here, first to last. The event of a change
+#: they stage carries them (``FABRIC_CONNECTIONS`` in its metadata), and none of them starts on
+#: it: one on every staged change answered its own, until no more changes could wait (E1451).
+running_connections: ContextVar[tuple[str, ...]] = ContextVar("running_connections", default=())
+FABRIC_CONNECTIONS = "fabric_connections"
 
 
 @dataclass

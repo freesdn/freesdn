@@ -33,17 +33,19 @@ class VPNRouteConflictService:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        # Which tunnel each source of the last ``_collect_sources`` describes, by
-        # position (None: not known). A site's VPN config that names a saved WireGuard
-        # connection's interface IS that connection, and its remote subnets cover the
-        # connection's allowed IPs: the report counted the tunnel against itself
-        # ("subset", a warning that never goes away; lab 2026-12-10).
-        self._tunnel_keys: list[str | None] = []
-        # The networks of the sites that site-to-site tunnels join, and each one's site.
-        # Compared with each other only: they are routed on the sites' gateways, and a
-        # connection of FreeSDN's own to one of these sites names the same networks.
+        # What each source of the last ``_collect_sources`` describes, by position: the
+        # tunnel, and the site whose config it is (empty: not known). A site's VPN config
+        # that names a saved WireGuard connection's interface IS that connection, and its
+        # remote subnets cover the connection's allowed IPs: the report counted the tunnel
+        # against itself ("subset", a warning that never goes away; lab 2026-12-10).
+        self._tunnel_keys: list[frozenset[str]] = []
+        # The networks of the sites, and each one's site: those that site-to-site tunnels
+        # join, and the local subnets of the sites' VPN configs. Compared with each other
+        # only: they are routed on the sites' gateways, and a connection of FreeSDN's own to
+        # one of these sites, or the config of the site at the other end, names the same
+        # networks as its far end (E1386).
         self._site_networks: list[tuple[str, str, str]] = []
-        self._site_keys: list[str | None] = []
+        self._site_keys: list[frozenset[str]] = []
 
     async def detect_conflicts(self, org_id: UUID) -> dict:
         """
@@ -74,8 +76,8 @@ class VPNRouteConflictService:
     async def _collect_sources(self, org_id: UUID) -> list[tuple[str, str, str]]:
         """
                Gather (subnet_cidr, source_label, source_type) from every VPN
-               data source.  Each query is wrapped in try/except so a single
-               table failure does not block the whole scan.
+               data source. A query that fails fails the report: with a source
+               missing it said that there are no conflicts (E1386).
 
                Site-scoped sources (site VPN configs, site-to-site tunnels) are
                additionally constrained to the request caller's granted sites
@@ -102,128 +104,105 @@ class VPNRouteConflictService:
         self._site_networks, self._site_keys = [], []
 
         # 1. VPN connections — allowed_ips JSONB
-        try:
-            result = await self._session.execute(
-                select(VPNConnectionRecord).where(
-                    VPNConnectionRecord.organization_id == org_id,
-                )
+        result = await self._session.execute(
+            select(VPNConnectionRecord).where(
+                VPNConnectionRecord.organization_id == org_id,
             )
-            for conn in result.scalars().all():
-                iface = (
-                    f"wireguard:{wireguard_interface_name(conn.id)}"
-                    if conn.vpn_type == "wireguard"
-                    else None
-                )
-                for cidr in conn.allowed_ips or []:
-                    cidr_s = str(cidr).strip()
-                    if cidr_s:
-                        label = f"{conn.vpn_type}:{conn.name}"
-                        sources.append((cidr_s, label, "connection"))
-                        keys.append(iface)
-        except Exception:
-            logger.exception(
-                "Failed to collect subnets from vpn_connections for org %s",
-                org_id,
-            )
+        )
+        for conn in result.scalars().all():
+            known = {f"connection:{conn.id}"}
+            if conn.vpn_type == "wireguard":
+                known.add(f"wireguard:{wireguard_interface_name(conn.id)}")
+            for cidr in conn.allowed_ips or []:
+                cidr_s = str(cidr).strip()
+                if cidr_s:
+                    label = f"{conn.vpn_type}:{conn.name}"
+                    sources.append((cidr_s, label, "connection"))
+                    keys.append(frozenset(known))
 
         # 2. Site VPN configs — remote_subnets + local_subnets JSONB
-        try:
-            from sqlalchemy.orm import selectinload
+        from sqlalchemy.orm import selectinload
 
-            cfg_q = (
-                select(SiteVPNConfiguration)
-                .where(
-                    SiteVPNConfiguration.organization_id == org_id,
-                )
-                .options(selectinload(SiteVPNConfiguration.site))
+        cfg_q = (
+            select(SiteVPNConfiguration)
+            .where(
+                SiteVPNConfiguration.organization_id == org_id,
             )
-            if granted_site_ids is not None:
-                cfg_q = cfg_q.where(SiteVPNConfiguration.site_id.in_(granted_site_ids))
-            result = await self._session.execute(cfg_q)
-            for cfg in result.scalars().all():
-                site_name = cfg.site.name if cfg.site else str(cfg.site_id)[:8]
-                label = f"site_config:{site_name}"
-                iface = (
-                    f"wireguard:{cfg.wireguard_interface}"
-                    if cfg.vpn_type == "wireguard" and cfg.wireguard_interface
-                    else None
-                )
-                for cidr in cfg.remote_subnets or []:
-                    cidr_s = str(cidr).strip()
-                    if cidr_s:
-                        sources.append((cidr_s, label, "site_config"))
-                        keys.append(iface)
-                for cidr in cfg.local_subnets or []:
-                    cidr_s = str(cidr).strip()
-                    if cidr_s:
-                        sources.append((cidr_s, label, "site_config"))
-                        # The site's own network is not the tunnel's far end.
-                        keys.append(None)
-        except Exception:
-            logger.exception(
-                "Failed to collect subnets from site_vpn_configs for org %s",
-                org_id,
-            )
+            .options(selectinload(SiteVPNConfiguration.site))
+        )
+        if granted_site_ids is not None:
+            cfg_q = cfg_q.where(SiteVPNConfiguration.site_id.in_(granted_site_ids))
+        result = await self._session.execute(cfg_q)
+        for cfg in result.scalars().all():
+            site_name = cfg.site.name if cfg.site else str(cfg.site_id)[:8]
+            label = f"site_config:{site_name}"
+            # A second way to a site leads to the same networks.
+            known = {f"site:{cfg.site_id}"}
+            if cfg.vpn_type == "wireguard" and cfg.wireguard_interface:
+                known.add(f"wireguard:{cfg.wireguard_interface}")
+            for cidr in cfg.remote_subnets or []:
+                cidr_s = str(cidr).strip()
+                if cidr_s:
+                    sources.append((cidr_s, label, "site_config"))
+                    keys.append(frozenset(known))
+            for cidr in cfg.local_subnets or []:
+                cidr_s = str(cidr).strip()
+                if cidr_s:
+                    # The site's own network is not the tunnel's far end.
+                    self._site_networks.append((cidr_s, label, "site_config"))
+                    self._site_keys.append(frozenset({f"site:{cfg.site_id}"}))
 
         # 3. Site-to-site tunnels — config_a / config_b "subnets" key
-        try:
-            from sqlalchemy import or_
+        from sqlalchemy import or_
 
-            granted_set = set(granted_site_ids) if granted_site_ids is not None else None
+        granted_set = set(granted_site_ids) if granted_site_ids is not None else None
 
-            tun_q = select(SiteToSiteTunnel).where(
-                SiteToSiteTunnel.organization_id == org_id,
-            )
-            if granted_set is not None:
-                # A tunnel spans two sites; surface it if the caller is granted
-                # either endpoint (so conflicts touching their own site remain
-                # visible) but never a tunnel between two ungranted sibling sites.
-                ids = list(granted_set)
-                tun_q = tun_q.where(
-                    or_(
-                        SiteToSiteTunnel.site_a_id.in_(ids),
-                        SiteToSiteTunnel.site_b_id.in_(ids),
-                    )
+        tun_q = select(SiteToSiteTunnel).where(
+            SiteToSiteTunnel.organization_id == org_id,
+        )
+        if granted_set is not None:
+            # A tunnel spans two sites; surface it if the caller is granted
+            # either endpoint (so conflicts touching their own site remain
+            # visible) but never a tunnel between two ungranted sibling sites.
+            ids = list(granted_set)
+            tun_q = tun_q.where(
+                or_(
+                    SiteToSiteTunnel.site_a_id.in_(ids),
+                    SiteToSiteTunnel.site_b_id.in_(ids),
                 )
-            result = await self._session.execute(tun_q)
-            seen: set[tuple[Any, str]] = set()
-            for tunnel in result.scalars().all():
-                tunnel_label = f"tunnel:{str(tunnel.id)[:8]}"
-                # config_a describes site_a's network, config_b describes
-                # site_b's. A site-limited caller may be granted only ONE endpoint
-                # of a tunnel (the or_ above surfaces it); emitting BOTH sides'
-                # subnets would leak the ungranted sibling site's network. So for
-                # a site-limited caller emit only the granted side(s); an admin /
-                # grant-less caller (granted_set is None) sees both sides.
-                for side_cfg, far_cfg, side_tag, side_site_id in [
-                    (tunnel.config_a, tunnel.config_b, "a", tunnel.site_a_id),
-                    (tunnel.config_b, tunnel.config_a, "b", tunnel.site_b_id),
-                ]:
-                    if granted_set is not None and side_site_id not in granted_set:
-                        continue
-                    # generate-keys: what the other side sends into the tunnel is this
-                    # site's networks. A site in several tunnels names them in each.
-                    far_ips = far_cfg.get("allowed_ips") if isinstance(far_cfg, dict) else None
-                    for cidr in far_ips or []:
-                        cidr_s = str(cidr).strip()
-                        if cidr_s and (side_site_id, cidr_s) not in seen:
-                            seen.add((side_site_id, cidr_s))
-                            self._site_networks.append(
-                                (cidr_s, f"{tunnel_label}:{side_tag}", "tunnel")
-                            )
-                            self._site_keys.append(f"site:{side_site_id}")
-                    if not isinstance(side_cfg, dict):
-                        continue
-                    for cidr in side_cfg.get("subnets", []):
-                        cidr_s = str(cidr).strip()
-                        if cidr_s:
-                            sources.append((cidr_s, f"{tunnel_label}:{side_tag}", "tunnel"))
-                            keys.append(None)
-        except Exception:
-            logger.exception(
-                "Failed to collect subnets from site_to_site_tunnels for org %s",
-                org_id,
             )
+        result = await self._session.execute(tun_q)
+        seen: set[tuple[Any, str]] = set()
+        for tunnel in result.scalars().all():
+            tunnel_label = f"tunnel:{str(tunnel.id)[:8]}"
+            # config_a describes site_a's network, config_b describes
+            # site_b's. A site-limited caller may be granted only ONE endpoint
+            # of a tunnel (the or_ above surfaces it); emitting BOTH sides'
+            # subnets would leak the ungranted sibling site's network. So for
+            # a site-limited caller emit only the granted side(s); an admin /
+            # grant-less caller (granted_set is None) sees both sides.
+            for side_cfg, far_cfg, side_tag, side_site_id in [
+                (tunnel.config_a, tunnel.config_b, "a", tunnel.site_a_id),
+                (tunnel.config_b, tunnel.config_a, "b", tunnel.site_b_id),
+            ]:
+                if granted_set is not None and side_site_id not in granted_set:
+                    continue
+                # generate-keys: what the other side sends into the tunnel is this
+                # site's networks. A site in several tunnels names them in each.
+                far_ips = far_cfg.get("allowed_ips") if isinstance(far_cfg, dict) else None
+                for cidr in far_ips or []:
+                    cidr_s = str(cidr).strip()
+                    if cidr_s and (side_site_id, cidr_s) not in seen:
+                        seen.add((side_site_id, cidr_s))
+                        self._site_networks.append((cidr_s, f"{tunnel_label}:{side_tag}", "tunnel"))
+                        self._site_keys.append(frozenset({f"site:{side_site_id}"}))
+                if not isinstance(side_cfg, dict):
+                    continue
+                for cidr in side_cfg.get("subnets", []):
+                    cidr_s = str(cidr).strip()
+                    if cidr_s:
+                        sources.append((cidr_s, f"{tunnel_label}:{side_tag}", "tunnel"))
+                        keys.append(frozenset())
 
         return sources
 
@@ -234,16 +213,16 @@ class VPNRouteConflictService:
     @staticmethod
     def _find_conflicts(
         sources: list[tuple[str, str, str]],
-        tunnel_keys: list[str | None] | None = None,
+        known_keys: list[frozenset[str]] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Compare every unique pair of sources and classify overlaps.
 
-        ``tunnel_keys`` (by position) names the tunnel each source describes; two
-        records of one tunnel are not a conflict.
+        ``known_keys`` (by position) name the tunnel and the site each source describes;
+        two records of one of them are not a conflict.
         """
-        keys = list(tunnel_keys or [])
-        keys += [None] * (len(sources) - len(keys))
+        keys = list(known_keys or [])
+        keys += [frozenset()] * (len(sources) - len(keys))
         # Pre-parse networks, skip malformed CIDRs
         parsed: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str, str, Any]] = []
         for (cidr, label, stype), key in zip(sources, keys, strict=False):
@@ -261,7 +240,7 @@ class VPNRouteConflictService:
             # Skip comparison across different address families
             if net_a.version != net_b.version:
                 continue
-            if key_a is not None and key_a == key_b:
+            if key_a & key_b:
                 continue
 
             if not net_a.overlaps(net_b):

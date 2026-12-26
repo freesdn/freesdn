@@ -306,6 +306,8 @@ async def _poll_hypervisor_health() -> dict[str, Any]:
                 status = await _read_cluster_status(adapter)
                 if status is None:
                     reachable = False
+                    # Refused, or nobody there? The second counts for the shared breaker.
+                    await adapter.answers()
             except Exception as exc:  # noqa: BLE001 — one bad cluster must not abort the rest
                 reachable = False
                 turn.failed(exc)

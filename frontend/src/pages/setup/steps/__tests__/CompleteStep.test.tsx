@@ -53,3 +53,23 @@ describe('CompleteStep', () => {
     expect(useSetupStore.getState().currentStep).toBe(0);
   });
 });
+
+describe('CompleteStep: sample data', () => {
+  const finish = async (sample_data: unknown) => {
+    completeSetup.mockResolvedValue({ success: true, summary: {}, sample_data });
+    renderWithProviders(<CompleteStep />);
+    await userEvent.click(screen.getByRole('checkbox', { name: /sample data/i }));
+    await userEvent.click(screen.getByRole('button', { name: /complete setup/i }));
+    await screen.findByRole('heading', { name: /setup complete/i });
+  };
+
+  it.each([['was refused by the server', { success: false }], ['was left out', null]])('says so when it %s', async (_how, answer) => {
+    await finish(answer);
+    expect(screen.getByRole('alert')).toHaveTextContent(/sample data was not installed/i);
+  });
+
+  it('says nothing when it is there', async () => {
+    await finish({ success: true });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});

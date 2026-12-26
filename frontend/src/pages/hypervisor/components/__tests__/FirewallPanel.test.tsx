@@ -42,6 +42,16 @@ describe('firewall scope selection', () => {
     expect(hypervisorApi.getGuestFirewallRules).toHaveBeenCalledWith('controller', 'pve2', 'lxc', 120);
     expect(JSON.parse(screen.getByLabelText('selected intent').textContent!)).toMatchObject({ target: { scope: 'guest', node: 'pve2', vm_type: 'lxc', vmid: 120 } });
   });
+  // The guest drawer is 576 px wide at most: three worded buttons in the pinned column left 60 px for the rule itself.
+  it('in the guest drawer the row buttons are icons that keep their names', async () => {
+    renderWithProviders(<FirewallPanel controllerId="controller" guest={{ node: 'pve2', vm_type: 'qemu', vmid: 120 }} />);
+    await screen.findByText('scope-rule');
+    for (const name of ['Review toggle', 'Review delete']) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveTextContent('');
+      expect(button).toHaveAttribute('title', name);
+    }
+  });
   it('refuses an unknown guest type instead of selecting QEMU implicitly', async () => {
     renderWithProviders(<FirewallPanel controllerId="controller" guest={{ node: 'pve1', vm_type: 'unknown', vmid: 101 }} />);
     expect(screen.getByRole('alert')).toBeVisible();

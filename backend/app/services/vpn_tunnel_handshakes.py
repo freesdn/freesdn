@@ -214,6 +214,8 @@ async def _plan(session: Any) -> tuple[dict[str, tuple[str, Any]], list[_Side]]:
 async def _read_box(box: str, slot_key: str, adapter: Any) -> list[dict[str, Any]] | None:
     """The box's WireGuard handshake rows; None when it was not read (busy, cooling
     down, unreachable, or the read is not supported)."""
+    if getattr(adapter, "shows_wireguard_handshakes", True) is False:
+        return None
     from app.adapters.base import AdapterResult
     from app.core.device_breaker import controller_breaker, controller_key
     from app.core.device_poll import device_poll
@@ -271,17 +273,22 @@ def _side_verdict(side: _Side, rows: list[dict[str, Any]], now: float) -> Handsh
 
 
 def verdicts(
-    sides: list[_Side], reads: dict[str, list[dict[str, Any]] | None], now: float
+    sides: list[_Side],
+    reads: dict[str, list[dict[str, Any]] | None],
+    now: float,
+    read_at: dict[str, float] | None = None,
 ) -> dict[UUID, HandshakeVerdict]:
     """One verdict per tunnel with at least one side read: up when either gateway saw a
-    live handshake. A box that answered no rows at all gives none (OpenWrt cannot read
-    handshakes over ubus), so its tunnel keeps its status, as before."""
+    live handshake. A box that was not read (None) gives none, so its tunnel keeps its
+    status; one without any peer has none for this tunnel either (E1387). ``read_at`` is
+    when each box answered, ``now`` for the rest."""
     by_tunnel: dict[UUID, list[HandshakeVerdict]] = {}
     observed: dict[UUID, tuple[str, Any] | None] = {}
     for side in sides:
         rows = reads.get(side.box)
-        if rows:
-            by_tunnel.setdefault(side.tunnel_id, []).append(_side_verdict(side, rows, now))
+        if rows is not None:
+            at = (read_at or {}).get(side.box, now)
+            by_tunnel.setdefault(side.tunnel_id, []).append(_side_verdict(side, rows, at))
             observed.setdefault(side.tunnel_id, side.observed)
     out: dict[UUID, HandshakeVerdict] = {}
     for tunnel_id, found in by_tunnel.items():
@@ -298,12 +305,17 @@ async def tunnel_handshake_verdicts(session_factory: Any) -> dict[UUID, Handshak
     if not sides:
         return {}
     sem = asyncio.Semaphore(_PARALLEL_READS)
+    # The age of a handshake counts from its own read: a live one was minutes old by the
+    # time the last of several slow boxes had answered (E1387).
+    read_at: dict[str, float] = {}
 
     async def _one(box: str, slot_key: str, adapter: Any) -> tuple[str, Any]:
         async with sem:
-            return box, await _read_box(box, slot_key, adapter)
+            rows = await _read_box(box, slot_key, adapter)
+            read_at[box] = time.time()
+            return box, rows
 
     reads = dict(
         await asyncio.gather(*(_one(box, key, adapter) for box, (key, adapter) in boxes.items()))
     )
-    return verdicts(sides, reads, time.time())
+    return verdicts(sides, reads, time.time(), read_at)

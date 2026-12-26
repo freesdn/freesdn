@@ -77,6 +77,19 @@ describe('the mesh panels', () => {
     expect(screen.queryByText('No other devices in the tailnet.')).not.toBeInTheDocument();
   });
 
+  // `tailscale status --json` names this node, and no devices, while the client waits for a login (2026-12-26).
+  it.each(['NeedsLogin', 'Stopped'])('counts no other devices for a client that is up and in no tailnet (%s)', (backend_state) => {
+    renderWithProviders(<TailnetDetails tailnet={{ backend_state, self: node('gw', true), magic_dns_suffix: '', peers: [], peer_count: 0, online_peers: 0 }} />);
+    expect(screen.getByText(backend_state)).toBeInTheDocument();
+    expect(screen.queryByText('0 of 0')).not.toBeInTheDocument();
+    expect(screen.queryByText('No other devices in the tailnet.')).not.toBeInTheDocument();
+  });
+
+  it('says that a tailnet has no other devices when the client is in one', () => {
+    renderWithProviders(<TailnetDetails tailnet={{ ...tailnet, peers: [], peer_count: 0, online_peers: 0 }} />);
+    expect(screen.getByText('No other devices in the tailnet.')).toBeInTheDocument();
+  });
+
   it('shows the tailnet: this gateway, peers online, each peer and its path', () => {
     renderWithProviders(<TailnetDetails tailnet={tailnet} />);
     expect(screen.getByText('gw.tailnet.example.test')).toBeInTheDocument();

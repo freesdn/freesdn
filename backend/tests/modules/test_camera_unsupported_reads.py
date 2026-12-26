@@ -15,14 +15,18 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import HTTPException
+from lxml.etree import QName
+from zeep.exceptions import Fault
 
 from app.adapters.exceptions import AdapterError
 from app.adapters.hikvision.adapter import HikvisionAdapter, _isapi_read_error
+from app.adapters.onvif.adapter import ONVIFAdapter
 from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, CurrentUser
 from app.models.core import User
 from app.modules.cameras import api
@@ -111,6 +115,65 @@ async def test_each_read_keeps_the_camera_s_reason(read: str) -> None:
 async def test_a_camera_without_the_feature_says_so(read: str, flag: str) -> None:
     got = await getattr(_camera_adapter(_answer(*URL_NOT_FOUND)), read)(channel=1)
     assert got[flag] is False and got["unsupported"] == "RequestUrlNotFound"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(503, ""), (200, _status(4, "deviceBusy")), (200, "<html>sign in</html"), (401, "")],
+    ids=["503", "refused with 200", "no XML", "401"],
+)
+@pytest.mark.parametrize("read", ["get_presets", "get_patrols", "get_network_interfaces"])
+async def test_a_list_that_was_not_read_is_no_empty_list(
+    read: str, answer: tuple[int, str]
+) -> None:
+    """E1474. Fails on the old reads: an empty list for both, so the page said that a camera
+    which did not answer has no tours."""
+    for absent in (NOT_SUPPORT, URL_NOT_FOUND):
+        assert await getattr(_camera_adapter(_answer(*absent)), read)() == []
+    with pytest.raises(AdapterError, match="could not be read"):
+        await getattr(_camera_adapter(_answer(*answer)), read)()
+
+
+@pytest.mark.parametrize(
+    ("read", "operation"),
+    [("get_presets", "GetPresets"), ("get_network_interfaces", "GetNetworkInterfaces")],
+)
+async def test_an_onvif_list_that_was_not_read_is_no_empty_list(read: str, operation: str) -> None:
+    """E1474, over ONVIF: only "not implemented" says that the device has none."""
+
+    def refused(exc: Exception) -> ONVIFAdapter:
+        adapter = ONVIFAdapter(host="192.0.2.9", username="u", password="p", port=80)
+        adapter._connected = adapter._onvif_caps.has_ptz = True
+        adapter._profile_token = "main"
+        asked = SimpleNamespace(**{operation: MagicMock(side_effect=exc)})
+        adapter._cam = SimpleNamespace(devicemgmt=asked)
+        adapter._ptz_service = asked
+        return adapter
+
+    absent = Fault("Optional Action Not Implemented", subcodes=[QName("t", "ActionNotSupported")])
+    assert await getattr(refused(absent), read)() == []
+    with pytest.raises(AdapterError, match="could not be read"):
+        await getattr(refused(OSError("no answer")), read)()
+
+
+async def test_tours_that_were_not_read_are_a_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1474, as the page sees it."""
+    adapter = _camera_adapter(_answer(503, ""))
+    camera = SimpleNamespace(id=uuid4(), site_id=uuid4())
+
+    async def reached(*_args: Any) -> Any:
+        return adapter, 1
+
+    async def stored(*_args: Any, **_kw: Any) -> Any:
+        return camera
+
+    monkeypatch.setattr(api, "_get_adapter_for_camera", reached)
+    monkeypatch.setattr(api, "assert_can_access_site", lambda *_a, **_kw: None)
+    user = SimpleNamespace(organization_id=uuid4(), is_superuser=False)
+    monkeypatch.setattr(api, "org_scope_or_platform", lambda _user: user.organization_id)
+    with pytest.raises(HTTPException) as failed:
+        await api.get_ptz_tours(camera.id, user, SimpleNamespace(get_camera=stored), None)
+    assert failed.value.status_code == 502
 
 
 DEVICE_ERROR = (403, _status(3, "deviceError"))  # thermometry on the DS-2CD2787G3T

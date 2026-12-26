@@ -273,6 +273,8 @@ export interface AgentSchedule {
   notification_channels?: Record<string, unknown>;
   notify_on_failure?: boolean;
   notify_on_new_devices?: number;
+  /** Whoever last saved it can no longer change it. It goes on all the same (E1374). */
+  author_lost_access?: boolean;
   created_at: string;
   updated_at: string;
 }

@@ -12,12 +12,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import delete, text
+from sqlalchemy.exc import DBAPIError
 
 from app.db.session import get_logdb_celery_factory
+from app.models.alert_rules import Alert, AlertRule
 from app.models.analytics import AlertStatus, AnalyticsAlert, MetricDataPoint
-from app.models.core import Organization
+from app.models.core import Organization, Site
 from app.services.analytics import PersistentAnalyticsService
 from app.tasks.analytics import _open_threshold_series
 from tests.tasks.test_metric_thresholds_per_series import _ensure_metric_table
@@ -114,14 +117,39 @@ async def test_a_percentile_is_not_the_average(readings):
                 "LANGUAGE sql AS $$ SELECT TIMESTAMPTZ '2000-01-01' $$"
             )
         )
-        for name in ("avg", "p50", "p90", "p95", "p99", "max"):
+        for name in ("avg", "p50", "p90", "p95", "p99", "max", "last"):
             [row] = await PersistentAnalyticsService.query_metrics(
                 logdb, readings, granularity="1h", aggregation=name
             )
             asked[name] = round(row["value"]["value"], 2)
         await logdb.rollback()
 
-    assert asked == {"avg": 4.5, "p50": 4.5, "p90": 8.1, "p95": 8.55, "p99": 8.91, "max": 9.0}
+    assert asked == {
+        "avg": 4.5,
+        "p50": 4.5,
+        "p90": 8.1,
+        "p95": 8.55,
+        "p99": 8.91,
+        "max": 9.0,
+        # E1407: the newest of each step; it answered all ten readings.
+        "last": 9.0,
+    }
+
+
+async def test_the_totals_of_a_window_are_of_its_readings(readings):
+    """E1407: they were taken of the chart's points, so a chart of one step said one reading,
+    and the average was one of averages."""
+    async with get_logdb_celery_factory()() as logdb:
+        totals = PersistentAnalyticsService.metric_window_totals
+        assert await totals(logdb, readings) == {
+            "min": 0.0,
+            "max": 9.0,
+            "avg": 4.5,
+            "count": 10,
+            "sum": 45.0,
+            "last": 9.0,
+        }
+        assert await totals(logdb, readings, filters={"site_id_in": []}) is None
 
 
 async def test_a_critical_alert_is_the_first_of_the_top_issues(db_session):
@@ -142,6 +170,112 @@ async def test_a_critical_alert_is_the_first_of_the_top_issues(db_session):
 
     first, second = [issue["severity"] for issue in summary["top_issues"]][:2]
     assert (first, second) == ("critical", "warning")
+
+
+async def _rule_alerts(db_session, *alerts: dict[str, Any]) -> tuple[Any, Any, Any]:
+    """An organization with two sites, a rule, and its alerts."""
+    org = Organization(name="Rule alerts", slug="ra-" + uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    here, there = (
+        Site(name=name, slug=f"{name}-" + uuid4().hex, organization_id=org.id)
+        for name in ("here", "there")
+    )
+    rule = AlertRule(
+        organization_id=org.id,
+        name="Devices offline",
+        rule_type="device_offline",
+        severity="warning",
+        conditions={},
+    )
+    db_session.add_all([here, there, rule])
+    await db_session.flush()
+    now = datetime.now(UTC)
+    for given in alerts:
+        at = {"here": here.id, "there": there.id, None: None}[given.get("site")]
+        db_session.add(
+            Alert(
+                organization_id=org.id,
+                rule_id=rule.id,
+                site_id=at,
+                severity=given.get("severity", "warning"),
+                title=given["title"],
+                message="offline",
+                details={},
+                status=given.get("status", "firing"),
+                suppressed=given.get("suppressed", False),
+                fired_at=now - timedelta(hours=given.get("ago", 1)),
+                fingerprint=uuid4().hex,
+            )
+        )
+    await db_session.flush()
+    return org, here, there
+
+
+async def test_the_summary_knows_the_alerts_of_rules(db_session):
+    """E1402: "Recent activity" and the counts read the metric alerts only."""
+    org, _here, _there = await _rule_alerts(
+        db_session,
+        {"title": "core switch is offline", "severity": "critical", "ago": 9, "site": "here"},
+        *({"title": f"ap {n} is offline", "ago": n, "site": "here"} for n in range(1, 6)),
+        {"title": "back again", "status": "resolved", "ago": 0},
+        {"title": "told to be quiet", "suppressed": True, "ago": 0},
+    )
+    metric = _alert("cpu", AlertStatus.ACTIVE, triggered=2.5)
+    metric.organization_id, metric.severity = org.id, "warning"
+    db_session.add(metric)
+    await db_session.flush()
+
+    summary = await PersistentAnalyticsService.get_dashboard_summary(
+        db_session, organization_id=org.id
+    )
+
+    assert (summary["active_alerts"], summary["critical_alerts"]) == (7, 1)
+    assert [a["title"] for a in summary["recent_alerts"]] == [
+        "ap 1 is offline",
+        "ap 2 is offline",
+        "CPU above 90",
+        "ap 3 is offline",
+        "ap 4 is offline",
+    ]
+    assert summary["top_issues"][0]["title"] == "core switch is offline"
+    assert len(summary["top_issues"]) == 5
+
+
+async def test_a_figure_that_was_not_read_is_no_zero(db_session, monkeypatch):
+    """E1460: a refused query was passed over, and with it every later one of the same
+    transaction: no alerts, no clients, no traffic, as if they had been counted."""
+    org, _here, _there = await _rule_alerts(db_session, {"title": "ours", "site": "here"})
+    execute = db_session.execute
+
+    async def _refused(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        if "FROM events.alerts" in str(statement):
+            statement = text("SELECT 1/0")
+        return await execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "execute", _refused)
+    with pytest.raises(DBAPIError):
+        await PersistentAnalyticsService.get_dashboard_summary(db_session, organization_id=org.id)
+
+
+async def test_a_person_limited_to_a_site_gets_its_alerts_only(db_session):
+    org, here, there = await _rule_alerts(
+        db_session,
+        {"title": "ours", "site": "here"},
+        {"title": "theirs", "site": "there"},
+        {"title": "of no site", "site": None},
+    )
+
+    async def _titles(**scope: Any) -> list[str]:
+        summary = await PersistentAnalyticsService.get_dashboard_summary(
+            db_session, organization_id=org.id, **scope
+        )
+        assert summary["active_alerts"] == len(summary["recent_alerts"])
+        return sorted(a["title"] for a in summary["recent_alerts"])
+
+    assert await _titles() == ["of no site", "ours", "theirs"]
+    assert await _titles(accessible_site_ids={here.id}) == ["ours"]
+    assert await _titles(site_id=there.id) == ["theirs"]
 
 
 async def test_the_bucketed_query_asks_for_the_newest_too():

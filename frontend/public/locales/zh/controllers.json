@@ -1,5 +1,6 @@
 {
   "ControllerDetailPage": {
+    "pbxPair": "此 PBX 在 VoIP 中管理，其登录信息也保存在那里。此条目仅用于关联它的待处理更改，因此无法在这里同步或测试。",
     "common": {
       "notAvailable": "不适用",
       "enabled": "已启用",
@@ -196,7 +197,8 @@
       "lastSync": "上次同步"
     },
     "status": {
-      "disabled": "已禁用"
+      "disabled": "已禁用",
+      "managedUnderVoip": "在 VoIP 中管理"
     },
     "statusLabels": {
       "connected": "已连接",
@@ -256,6 +258,7 @@
     },
     "toast": {
       "bulkSyncLeftOut": "因已停用而跳过：{{skipped}}。",
+      "bulkSyncLeftOutPbx": "因在 VoIP 中管理而跳过：{{skipped}}。",
       "syncStarted": {
         "title": "同步已开始",
         "description": "已启动控制器同步。"

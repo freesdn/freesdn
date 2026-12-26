@@ -90,8 +90,9 @@ def test_records_of_unknown_tunnels_are_compared_as_before() -> None:
         ("10.1.0.0/24", "b", "site_config"),
     ]
     assert len(VPNRouteConflictService._find_conflicts(sources)) == 1
-    assert len(VPNRouteConflictService._find_conflicts(sources, [None, None])) == 1
-    assert VPNRouteConflictService._find_conflicts(sources, ["wireguard:x", "wireguard:x"]) == []
+    unknown, one = frozenset[str](), frozenset({"wireguard:x"})
+    assert len(VPNRouteConflictService._find_conflicts(sources, [unknown, unknown])) == 1
+    assert VPNRouteConflictService._find_conflicts(sources, [one, one | {"site:y"}]) == []
 
 
 # ── site-to-site tunnels (E326) ──────────────────────────────────────────────
@@ -146,6 +147,62 @@ async def test_a_site_in_two_tunnels_does_not_conflict_with_itself(
     report = await VPNRouteConflictService(db_session).detect_conflicts(org_id)
 
     assert report["conflicts"] == []
+
+
+def _between(org_id: object, site_id: object, remote: list[str], local: list[str]) -> object:
+    config = _config(org_id, site_id, None, remote)
+    config.local_subnets = local  # type: ignore[attr-defined]
+    return config
+
+
+async def test_two_sites_that_name_each_other_do_not_conflict(db_session: AsyncSession) -> None:
+    """E1386: the network of one end is the far end of the other: an "error" for every pair
+    of sites whose configs were filled in as the form asks."""
+    org_id, branch, depot = await _org(db_session)
+    db_session.add(_between(org_id, branch, ["10.2.0.0/24"], ["10.1.0.0/24"]))
+    db_session.add(_between(org_id, depot, ["10.1.0.0/24"], ["10.2.0.0/24"]))
+    await db_session.flush()
+
+    assert (await VPNRouteConflictService(db_session).detect_conflicts(org_id))["conflicts"] == []
+
+
+async def test_a_second_way_to_a_site_does_not_conflict(db_session: AsyncSession) -> None:
+    """E1386: a primary and a backup config of one site lead to the same networks."""
+    org_id, branch, _depot = await _org(db_session)
+    for iface in ("wg-one", None):
+        config = _config(org_id, branch, iface, ["10.1.0.0/16"])
+        config.local_subnets = ["10.1.0.0/24"]  # type: ignore[attr-defined]
+        db_session.add(config)
+    await db_session.flush()
+
+    assert (await VPNRouteConflictService(db_session).detect_conflicts(org_id))["conflicts"] == []
+
+
+async def test_two_sites_with_one_local_network_conflict(db_session: AsyncSession) -> None:
+    """The control: both sites are 192.168.1.0/24, and only one of them can be reached."""
+    org_id, branch, depot = await _org(db_session)
+    db_session.add(_between(org_id, branch, [], ["192.168.1.0/24"]))
+    db_session.add(_between(org_id, depot, [], ["192.168.1.0/24"]))
+    await db_session.flush()
+
+    [conflict] = (await VPNRouteConflictService(db_session).detect_conflicts(org_id))["conflicts"]
+
+    assert {conflict["source_a"], conflict["source_b"]} == {
+        "site_config:Branch",
+        "site_config:Depot",
+    }
+
+
+async def test_a_report_that_could_not_be_made_is_no_clean_one(monkeypatch) -> None:
+    """E1386: an error of the database read as "no conflicts"."""
+    from types import SimpleNamespace
+
+    async def _fails(_stmt: object) -> object:
+        raise RuntimeError("the database is away")
+
+    service = VPNRouteConflictService(SimpleNamespace(execute=_fails))  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError):
+        await service.detect_conflicts(uuid4())
 
 
 async def test_a_site_limited_reader_does_not_learn_the_other_sites_networks(

@@ -876,6 +876,9 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
     is_default: false,
   });
   const [nameMissing, setNameMissing] = useState(false);
+  // The server refuses a role that holds more than the one who saves it; one it holds already can be taken away.
+  const mayGive = useAuthStore((s) => s.hasPermission);
+  const mayToggle = (permission: string) => formData.permissions.includes(permission) || mayGive(permission);
 
   useEffect(() => {
     if (open) {
@@ -918,14 +921,19 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
       setNameMissing(true);
       return;
     }
-    const data = { ...formData };
+    const data: Partial<typeof formData> & { name: string } = { ...formData };
     if (!data.slug) {
       data.slug = data.name.toLowerCase().replace(/\s+/g, '-');
+    }
+    // Sent back unchanged, permissions beyond one's own would refuse a new name too.
+    if (role && role.permissions.length === formData.permissions.length && role.permissions.every((p) => formData.permissions.includes(p))) {
+      delete data.permissions;
     }
     mutation.mutate(data);
   };
 
   const togglePermission = (permission: string) => {
+    if (!mayToggle(permission)) return;
     setFormData((prev) => ({
       ...prev,
       permissions: prev.permissions.includes(permission)
@@ -935,7 +943,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
   };
 
   const toggleCategory = (permissions: { value: string }[]) => {
-    const categoryPerms = permissions.map((p) => p.value);
+    const categoryPerms = permissions.map((p) => p.value).filter(mayToggle);
     const allSelected = categoryPerms.every((p) => formData.permissions.includes(p));
     setFormData((prev) => ({
       ...prev,
@@ -1047,6 +1055,9 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                     </div>
                   </div>
                 </div>
+                {!ALL_PERMISSIONS.every((p) => mayGive(p.value)) && (
+                  <p id="own-permissions-only" className="text-sm text-muted-foreground">{t('RolesPage.roleDialog.ownPermissionsOnly')}</p>
+                )}
 
                 <div className="space-y-3">
                   {Object.entries(PERMISSION_CATEGORIES).map(([category, permissions]) => {
@@ -1073,7 +1084,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                                   ? 'bg-primary border-primary'
                                   : chosen > 0
                                   ? 'bg-primary/50 border-primary'
-                                  : 'border-input'
+                                  : 'border-muted-foreground'
                               )}
                             >
                               {(allSelected || chosen > 0) && (
@@ -1082,18 +1093,21 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                             </div>
                           </div>
                         </div>
-                        <div className="grid grid-cols-2 gap-1 p-2">
+                        <div className="grid grid-cols-1 gap-1 p-2 sm:grid-cols-2">
                           {permissions.map((perm) => (
                             <div
                               key={perm.value}
                               className={cn(
-                                'flex items-center gap-2 p-2 rounded cursor-pointer transition-colors',
+                                'flex items-center gap-2 p-2 rounded transition-colors',
+                                mayToggle(perm.value) ? 'cursor-pointer' : 'cursor-not-allowed opacity-50',
                                 formData.permissions.includes(perm.value) ? 'bg-primary/5' : 'hover:bg-muted/50',
                                 PRESSABLE_FOCUS,
                               )}
                               onClick={(e) => { e.stopPropagation(); togglePermission(perm.value); }}
                               role="checkbox"
                               aria-checked={formData.permissions.includes(perm.value)}
+                              aria-disabled={mayToggle(perm.value) ? undefined : true}
+                              aria-describedby={mayToggle(perm.value) ? undefined : 'own-permissions-only'}
                               {...pressable(() => togglePermission(perm.value), { role: null })}
                             >
                               <div
@@ -1101,7 +1115,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                                   'w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors',
                                   formData.permissions.includes(perm.value)
                                     ? 'bg-primary border-primary'
-                                    : 'border-input'
+                                    : 'border-muted-foreground'
                                 )}
                               >
                                 {formData.permissions.includes(perm.value) && (

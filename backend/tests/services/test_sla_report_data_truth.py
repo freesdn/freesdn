@@ -137,3 +137,14 @@ async def test_large_incident_payloads_are_counted_without_loading_them(db_sessi
         "by_severity": {"warning": 513, "critical": 512},
         "by_status": {"acknowledged": 342, "active": 683},
     }
+
+
+async def test_a_policy_that_was_not_measured_says_so(db_session, report_data):
+    """E1417: the CSV left the cell empty, the PDF says it."""
+    gen, org, _policy, start = report_data
+    report = await gen.generate_report(
+        org.id, start, start + timedelta(days=1), report_format="csv"
+    )
+    lines = Path(report.file_path).read_text().splitlines()
+    assert "Service availability,active,organization,Not measured" in lines
+    assert "Average Compliance %,Not measured" in lines

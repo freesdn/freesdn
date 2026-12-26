@@ -64,11 +64,32 @@ def test_either_side_seeing_a_live_handshake_is_enough() -> None:
     assert hs.verdicts(sides, reads, NOW)[TUNNEL].healthy is True
 
 
-def test_a_box_that_cannot_read_handshakes_gives_no_verdict() -> None:
+async def test_a_box_that_cannot_read_handshakes_gives_no_verdict() -> None:
     """OpenWrt answers an empty list (not available over ubus), an unread box None:
     the tunnel keeps its status rather than turning "error"."""
-    assert hs.verdicts([_side("owrt", KEY_B)], {"owrt": []}, NOW) == {}
+    from app.adapters.openwrt.adapter import OpenWRTAdapter
+
+    router = OpenWRTAdapter.__new__(OpenWRTAdapter)
+    assert await hs._read_box("owrt", "slot", router) is None
     assert hs.verdicts([_side("opn", KEY_B)], {"opn": None}, NOW) == {}
+
+
+def test_a_box_whose_last_peer_was_removed_says_so() -> None:
+    """E1387: it answers without any peer, which counted as not read, and the tunnel
+    stayed "active" with nothing behind it."""
+    out = hs.verdicts([_side("opn", KEY_B)], {"opn": []}, NOW)
+    assert out[TUNNEL] == hs.HandshakeVerdict(
+        False, "lab-opnsense has no WireGuard peer for this tunnel"
+    )
+
+
+def test_the_age_counts_from_the_read_of_its_own_box() -> None:
+    """E1387: other boxes took two minutes to answer, and a handshake of ninety seconds was
+    three and a half minutes old by then: the tunnel turned "error"."""
+    sides, reads = [_side("opn", KEY_B)], {"opn": [_row(KEY_B, int(NOW) - 90)]}
+
+    assert hs.verdicts(sides, reads, NOW + 120, {"opn": NOW})[TUNNEL].healthy is True
+    assert hs.verdicts(sides, reads, NOW + 120, {"other": NOW})[TUNNEL].healthy is False
 
 
 # ── one read per box, through its breaker and slot ─────────────────────

@@ -7,7 +7,7 @@ import { usersApi } from '@/lib/api';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthStore } from '@/stores/authStore';
 
-/** An incident's assignee by name. Only an administrator may read other users; anyone else is told that it is somebody. */
+/** A person by name, from the id a record carries (an incident's assignee, who started a job). Only an administrator may read other users; anyone else is told that it is somebody. */
 export function AssigneeName({ userId }: { userId: string }) {
   const { t } = useTranslation('alerts');
   const me = useAuthStore((s) => s.user);

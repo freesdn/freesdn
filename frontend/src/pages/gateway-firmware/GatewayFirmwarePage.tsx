@@ -402,6 +402,7 @@ function HistoryTable({ items }: { items: Array<Record<string, unknown>> }) {
         {items.map((it, i) => {
           // The controller's words are success, fail and in-progress: an upgrade that runs is not a failure.
           const status = String(it.status ?? '').toLowerCase();
+          const word = ({ fail: 'failed', 'in-progress': 'in_progress' } as Record<string, string>)[status];
           const tone = status === 'success' ? 'default' : /fail|error/.test(status) ? 'destructive' : 'secondary';
           return (
             <TableRow key={i}>
@@ -416,7 +417,7 @@ function HistoryTable({ items }: { items: Array<Record<string, unknown>> }) {
               </TableCell>
               <TableCell>
                 <Badge variant={tone}>
-                  {statusText(t, it.status == null ? null : String(it.status))}
+                  {statusText(t, word ?? (it.status == null ? null : String(it.status)))}
                 </Badge>
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">

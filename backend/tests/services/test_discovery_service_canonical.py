@@ -152,10 +152,11 @@ async def test_discover_all_skips_disabled_and_deleted_controllers(db_session, m
     db_session.add_all([live, disabled, deleted])
     await db_session.flush()
 
-    called = []
+    called, held = [], []
 
     async def _record(self, controller_id):
         called.append(controller_id)
+        held.append(self.db.in_transaction())
         return {"total": 0, "new": 0, "updated": 0, "unchanged": 0, "errors": []}
 
     monkeypatch.setattr(DiscoveryService, "discover_controller", _record)
@@ -164,3 +165,5 @@ async def test_discover_all_skips_disabled_and_deleted_controllers(db_session, m
 
     assert called == [live.id]
     assert out["controllers"] == 1
+    # E1518: the transaction of the selection stayed open while every controller answered.
+    assert held == [False]

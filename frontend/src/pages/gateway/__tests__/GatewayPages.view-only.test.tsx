@@ -4,9 +4,11 @@
  * Orchestration for accounts that may not change it: every button was usable and ended in a 403. The server asks for
  * one permission per part (gateway.manage_vlans, .distribute, .import, .drift).
  */
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AxiosResponse } from 'axios';
+import { canonicalVlans, distributions, driftEvents } from '@/demo/gatewayOrchFixtures';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { demoIds } from '@/demo/identity';
 import { api } from '@/lib/api/client';
@@ -67,4 +69,58 @@ it('the import wizard says so before a site is chosen', async () => {
   renderWithProviders(<ImportWizardPage />, { initialPath: '/firewall/orchestration/import' });
   expect(await screen.findByText(VIEW_ONLY_NOTE, undefined, WAIT)).toBeInTheDocument();
   expectDisabled(['Start import']);
+});
+
+/** The same thing at both sites: the first row is HQ's, the second the branch's. */
+function answerWithBothSites() {
+  const pair = (row: object) => [demoIds.hq, demoIds.branch].map((site_id, i) => ({ ...row, id: `row-${i}`, site_id }));
+  const lists: Record<string, object[]> = {
+    '/firewall/vlans': pair(canonicalVlans[0]),
+    '/firewall/drift/events': pair({ ...driftEvents[1], resolution: 'pending' }),
+    '/firewall/distribution': pair({ ...distributions[2], status: 'failed' }),
+  };
+  api.defaults.adapter = async (config) => {
+    const items = config.method === 'get' ? lists[String(config.url).split('?')[0].replace(/\/$/, '')] : undefined;
+    if (!items) return demoAxiosAdapter(config);
+    return { config, status: 200, statusText: 'OK', headers: {}, data: { items, total: items.length, limit: 500, offset: 0 } } as AxiosResponse;
+  };
+}
+
+/**
+ * With all sites on screen the rows belong to different sites, and the server asks for the row's own
+ * (`assert_can_access_site`). Every row was open as soon as the account could write at one of them.
+ */
+describe('all sites on screen, for an account that may change one of two', () => {
+  beforeEach(() => {
+    signInAs('site_admin', ['gateway.view', 'gateway.manage_vlans', 'gateway.drift', 'gateway.distribute']);
+    useAuthStore.setState((st) => ({ user: { ...st.user!, site_access: { [demoIds.hq]: 'write', [demoIds.branch]: 'read' } } }));
+    useSiteStore.setState({ selectedSiteId: null });
+    answerWithBothSites();
+  });
+
+  it.each(['vlans', 'drift'])('%s: only the row of its own site can be changed', async (tab) => {
+    const user = userEvent.setup();
+    open(tab);
+    const usable = async (row: number) => {
+      await user.click((await screen.findAllByRole('button', { name: 'More actions' }, WAIT))[row]);
+      const items = (await screen.findAllByRole('menuitem')).map((i) => i.getAttribute('aria-disabled') !== 'true');
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('menuitem')).not.toBeInTheDocument());
+      return items;
+    };
+    expect(await usable(0)).toEqual([true, true, true]);
+    expect(await usable(1)).toEqual([false, false, false]);
+  });
+
+  it('distribution: only the run of its own site can be retried or rolled back', async () => {
+    open('distribution');
+    const usable = (await screen.findAllByRole('button', { name: /^(Retry|Rollback)$/ }, WAIT)).map((b) => !(b as HTMLButtonElement).disabled);
+    expect(usable).toEqual([true, true, false, false]);
+  });
+
+  it.each(['vlans', 'drift'])('%s: a row says which site it is about', async (tab) => {
+    open(tab);
+    expect(await screen.findByRole('cell', { name: 'HQ Campus' }, WAIT)).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Branch Office' })).toBeInTheDocument();
+  });
 });

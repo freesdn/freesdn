@@ -17,6 +17,7 @@ import { RECORDING_KIND_STYLE, recordingKind, recordingKindStyle } from "./recor
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { isNotSupportedError } from '@/lib/api/liveRead';
 import { CameraNotOffered } from './CameraNotOffered';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { formatLocale } from '@/lib/formatLocale';
 
 interface RecordingSchedulePanelProps {
@@ -149,6 +150,8 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
   const { t } = useTranslation("common");
   const queryClient = useQueryClient();
   const queryKey = ["cameras", cameraId, "recording-schedule"];
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayManage = useMayWrite("cameras.manage");
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey,
@@ -163,8 +166,10 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
   const mutation = useMutation({
     mutationFn: (config: RecordingScheduleConfig) =>
       camerasApi.setRecordingSchedule(cameraId, config),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey });
+    onSuccess: (saved) => {
+      // The answer is the schedule as the camera has it now: letting go first put the old one back until the next read.
+      if (Array.isArray(saved.data?.days)) queryClient.setQueryData(queryKey, saved);
+      else queryClient.invalidateQueries({ queryKey });
       setLocalEnabled(null);
     },
   });
@@ -234,7 +239,7 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
                 id="schedule-enabled"
                 checked={enabled}
                 onCheckedChange={handleToggle}
-                disabled={mutation.isPending}
+                disabled={!mayManage || mutation.isPending}
               />
               <Label htmlFor="schedule-enabled" className="text-sm">
                 {t("RecordingSchedulePanel.enableLabel")}
@@ -258,7 +263,7 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
               <Button
                 size="sm"
                 onClick={handleSave}
-                disabled={!isDirty || mutation.isPending}
+                disabled={!mayManage || !isDirty || mutation.isPending}
               >
                 {mutation.isPending ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -270,7 +275,7 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
             </div>
 
             {/* Mutation feedback */}
-            {mutation.isSuccess && (
+            {mutation.isSuccess && !isDirty && (
               <p className="text-xs text-success">{t("RecordingSchedulePanel.feedback.saveSuccess")}</p>
             )}
             {mutation.isError && (

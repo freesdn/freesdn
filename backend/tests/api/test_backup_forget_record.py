@@ -268,6 +268,9 @@ class _OneBackupDB:
     async def get(self, _model: object, _pk: object) -> Backup:
         return self._backup
 
+    async def scalar(self, _statement: object) -> None:
+        return None  # no restore reads from it
+
     async def delete(self, _obj: object) -> None:  # pragma: no cover - must not be reached
         self.deleted = True
 

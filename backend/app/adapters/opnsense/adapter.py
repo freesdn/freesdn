@@ -7305,17 +7305,7 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
                     theirs = await self._dhcp_of_others(interface, row, backend)
                     if theirs is not None:
                         return theirs
-            done: list[AdapterResult] = []
-            for backend in on:
-                result = await (
-                    self._delete_dhcp_scope_kea(interface)
-                    if backend == "kea"
-                    else self._delete_dhcp_scope_dnsmasq(interface)
-                )
-                if not result.success:
-                    return result
-                done.append(result)
-            return next((r for r in done if not r.data.get("already_absent")), done[0])
+            return await self._delete_scope_everywhere(interface, on)
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
@@ -7961,6 +7951,20 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
             message=f"Deleted FreeSDN's Kea DHCP subnet for {interface}",
         )
 
+    async def _delete_scope_everywhere(self, interface: str, on: list[str]) -> AdapterResult:
+        """Delete the scope FreeSDN made for ``interface`` on each server that is on."""
+        done: list[AdapterResult] = []
+        for backend in on:
+            result = await (
+                self._delete_dhcp_scope_kea(interface)
+                if backend == "kea"
+                else self._delete_dhcp_scope_dnsmasq(interface)
+            )
+            if not result.success:
+                return result
+            done.append(result)
+        return next((r for r in done if not r.data.get("already_absent")), done[0])
+
     async def delete_dhcp_scope(self, interface: str) -> AdapterResult:
         """
         Disable the DHCP scope on a specific interface.
@@ -7970,14 +7974,12 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
         DHCP, which has no settings API) nothing is written and the reason is said.
         """
         try:
-            backend = await self._detect_dhcp_backend()
-
-            if backend == "dnsmasq":
-                return await self._delete_dhcp_scope_dnsmasq(interface)
-            if backend == "kea":
-                return await self._delete_dhcp_scope_kea(interface)
-
-            return _no_dhcp_server(interface)
+            # With both on, only the first was looked at, and a scope on the other stayed
+            # and served on, reported as already absent (E1416).
+            on = await self._dhcp_backends()
+            if not on:
+                return _no_dhcp_server(interface)
+            return await self._delete_scope_everywhere(interface, on)
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:

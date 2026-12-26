@@ -122,3 +122,17 @@ it('a tile past the live limit says so instead of loading for ever', () => {
   wall({ initialLayout: '5x5', initialStreamMode: 'live' });
   expect(screen.getAllByText('Live limit reached (16)')).toHaveLength(5);
 });
+
+it('in fullscreen the toolbar takes the dark colours: the wall is black in the light theme too', () => {
+  // Walk of 2026-12-26: the light theme's near-black words and icons stood on black.
+  wall();
+  const fill = screen.getByRole('button', { name: 'Fill (16)' });
+  expect(fill.closest('.dark')).toBeNull();
+  Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: document.documentElement });
+  try {
+    fireEvent(document, new Event('fullscreenchange'));
+    expect(fill.closest('.dark')).toHaveClass('bg-black', 'text-foreground');
+  } finally {
+    delete (document as { fullscreenElement?: Element }).fullscreenElement;
+  }
+});

@@ -1,5 +1,7 @@
 {
   "AlertsPage": {
+    "viewOnly": "Your access lets you read alerts and mark them as read, but not evaluate rules or change an alert.",
+    "correlateNeeds": "Correlation runs over the whole organization. It needs the right to change incidents and access to every site.",
     "header": {
       "title": "Alerts",
       "description": "Unified alert console · rule-based alerts, correlated incidents, and security events"

@@ -33,10 +33,19 @@ def _require_http_url(v: str | None) -> str | None:
     return v
 
 
-def _require_boolean_mfa_trust(value: dict[str, Any]) -> dict[str, Any]:
-    """Keep explicit MFA trust aligned with portable security metadata."""
+def _require_usable_extras(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep explicit MFA trust aligned with portable security metadata, and the further
+    sign-in addresses a list of addresses: a single text was read letter by letter."""
     if "trust_idp_mfa" in value and type(value["trust_idp_mfa"]) is not bool:
         raise ValueError("trust_idp_mfa must be a boolean")
+    addresses = value.get("allowed_redirect_uris")
+    if addresses is not None:
+        if not isinstance(addresses, list) or len(addresses) > 50:
+            raise ValueError("allowed_redirect_uris must be a list of at most 50 addresses")
+        for address in addresses:
+            if not isinstance(address, str) or not address or len(address) > 2048:
+                raise ValueError("allowed_redirect_uris must hold addresses as text")
+            _require_http_url(address)
     return value
 
 
@@ -101,7 +110,7 @@ class SSOProviderBase(BaseModel):
     @field_validator("extra_settings")
     @classmethod
     def _validate_extra_settings(cls, v: dict[str, Any]) -> dict[str, Any]:
-        return _require_boolean_mfa_trust(v)
+        return _require_usable_extras(v)
 
     @field_validator("oidc_issuer", "oidc_discovery_url", "saml_sso_url", "saml_slo_url")
     @classmethod
@@ -190,12 +199,19 @@ class SSOProviderUpdate(BaseModel):
     @field_validator("extra_settings")
     @classmethod
     def _validate_extra_settings(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
-        return _require_boolean_mfa_trust(v) if v is not None else None
+        return _require_usable_extras(v) if v is not None else None
 
     @field_validator("oidc_issuer", "oidc_discovery_url", "saml_sso_url", "saml_slo_url")
     @classmethod
     def _validate_idp_urls(cls, v: str | None) -> str | None:
         return _require_http_url(v)
+
+
+class SSOProviderExtras(BaseModel):
+    """The further settings of a provider that the settings page shows."""
+
+    allowed_redirect_uris: list[str] = Field(default_factory=list)
+    trust_idp_mfa: bool = False
 
 
 class SSOProviderResponse(BaseModel):
@@ -239,11 +255,29 @@ class SSOProviderResponse(BaseModel):
     jit_provisioning: bool
     default_role: str
 
+    extra_settings: SSOProviderExtras
+
     # Timestamps
     created_at: datetime
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("extra_settings", mode="before")
+    @classmethod
+    def _shown_extras(cls, v: Any) -> Any:
+        """Only the two settings the page has fields for; a value stored before they were
+        checked is read as the sign-in reads it, and never fails the whole list."""
+        if isinstance(v, SSOProviderExtras):
+            return v
+        stored = v if isinstance(v, dict) else {}
+        addresses = stored.get("allowed_redirect_uris")
+        return {
+            "allowed_redirect_uris": [a for a in addresses if isinstance(a, str)]
+            if isinstance(addresses, list)
+            else [],
+            "trust_idp_mfa": stored.get("trust_idp_mfa") is True,
+        }
 
 
 class SSOProviderPublic(BaseModel):

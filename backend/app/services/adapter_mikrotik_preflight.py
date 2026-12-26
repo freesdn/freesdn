@@ -56,6 +56,7 @@ _CATASTROPHIC_FEATURES: frozenset[str] = frozenset(
         "mikrotik.system.backup_load",  # legacy restore verb (op is "create")
         "mikrotik.system.package.uninstall",  # delete op, but list explicitly for clarity
         "mikrotik.system.tool_fetch",  # the router asks any allowed address, writes a file
+        "mikrotik.security.certificate_revoke",  # a "create" that nothing takes back
     }
 )
 
@@ -63,6 +64,9 @@ _CATASTROPHIC_FEATURES: frozenset[str] = frozenset(
 _ASKED_FOR: dict[str, str] = {
     "mikrotik.system.tool_fetch": (
         "makes the router fetch from the given address and can write a file on the router"
+    ),
+    "mikrotik.security.certificate_revoke": (
+        "revokes the certificate for good: who signs in with it is refused from then on"
     ),
 }
 

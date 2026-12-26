@@ -50,6 +50,9 @@ export interface SSOProvider extends SSOProviderPublic {
   attribute_mapping: Record<string, string>;
   role_mapping: Record<string, string>;
 
+  /** Absent while the server does not send it: then the form cannot show or change either. */
+  extra_settings?: { allowed_redirect_uris?: string[]; trust_idp_mfa?: boolean };
+
   // JIT
   jit_provisioning: boolean;
   default_role: string;

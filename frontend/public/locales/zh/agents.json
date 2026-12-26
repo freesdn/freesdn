@@ -1,4 +1,7 @@
 {
+  "AgentSchedulesPanel": {
+    "viewOnly": "您的权限只允许查看这些计划，不能进行更改。"
+  },
   "AgentDetailPage": {
     "troubles": {
       "clockAhead": "此代理的时钟比服务器快 {{time}}。它发现的设备可能一直显示为离线。请校准两台机器的时间，最好使用 NTP。",
@@ -200,6 +203,8 @@
     }
   },
   "AgentsPage": {
+    "adminOnly": "批准和移除代理需要组织管理员。",
+    "viewOnlyAgent": "您的权限只允许查看此代理，不能进行更改。",
     "title": "远程代理",
     "description": "管理用于分布式网络发现的远程站点代理。",
     "loadError": "无法加载代理",

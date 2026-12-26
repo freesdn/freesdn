@@ -194,3 +194,12 @@ describe('DataTable column picker', () => {
     expect(screen.getAllByText('online').length).toBeGreaterThan(0);
   });
 });
+
+it('offers the page size the list starts with: the box said 10 above 15 rows', () => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({ id: String(i), name: `Row ${i}`, status: 'online' }));
+  render(<DataTable data={rows} columns={columns} paginated defaultPageSize={15} getRowId={(r) => r.id} />);
+  const box = screen.getByRole('combobox', { name: /rows per page|DataTable\.pagination\.rowsPerPage/i });
+  expect(box).toHaveValue('15');
+  expect(within(box).getAllByRole('option').map((o) => o.textContent)).toEqual(['10', '15', '25', '50', '100']);
+  expect(screen.getAllByRole('row')).toHaveLength(16);
+});

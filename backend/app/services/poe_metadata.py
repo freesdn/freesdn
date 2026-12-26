@@ -11,6 +11,7 @@ that has both.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from fastapi import HTTPException
@@ -39,6 +40,25 @@ def poe_value(metadata: dict[str, Any] | None, name: str) -> Any:
     stored under another spelling."""
     meta = metadata or {}
     return next((meta[key] for key in _NAMES[name] if meta.get(key)), None)
+
+
+def poe_power_draw(port: Any) -> float | None:
+    """What a port gives in watts, or None when that was not read. The sync leaves the
+    column empty for a 0, and the port's metadata has it."""
+    if port.poe_power_watts is not None:
+        return float(port.poe_power_watts)
+    draw: float | None = (port.port_metadata or {}).get("poe_power")
+    return draw
+
+
+def poe_power_used(poe_ports: Iterable[Any]) -> float | None:
+    """What the PoE ports of a switch take together, or None when no port's draw was read."""
+    draws = [
+        draw if p.is_poe_enabled else 0.0
+        for p in poe_ports
+        if (draw := poe_power_draw(p)) is not None
+    ]
+    return sum(draws) if draws else None
 
 
 def refuse_unwritable_poe(

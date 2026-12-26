@@ -49,3 +49,12 @@ describe('RegisterPage', () => {
     expect(await fill('Madeuptext123"')).toBeDisabled();
   });
 });
+
+it('announces a refused registration, and leaves its message behind when the page is left', () => {
+  useAuthStore.setState({ error: 'Email already registered' });
+  const view = renderWithProviders(<RegisterPage />);
+  expect(screen.getByRole('alert')).toHaveTextContent('Email already registered');
+  // The sign-in page reads the same message.
+  view.unmount();
+  expect(useAuthStore.getState().error).toBeNull();
+});

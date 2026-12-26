@@ -159,3 +159,12 @@ describe('LoginPage (routed)', () => {
     expect(screen.queryByTestId('sso-login-buttons')).not.toBeInTheDocument();
   });
 });
+
+it('announces a refused sign-in, and leaves its message behind when the page is left', async () => {
+  resetAuthStore({ error: 'Invalid credentials' });
+  const view = renderWithProviders(<LoginPage />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Invalid credentials');
+  // The register page reads the same message.
+  view.unmount();
+  expect(useAuthStore.getState().error).toBeNull();
+});

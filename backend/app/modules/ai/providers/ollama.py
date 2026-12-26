@@ -116,10 +116,10 @@ class OllamaProvider(BaseLLMProvider):
         tool_calls = None
         if msg.get("tool_calls"):
             tool_calls = [
-                ToolCall(
-                    id=tc.get("id", f"call_{i}"),
-                    name=tc["function"]["name"],
-                    arguments=json.loads(tc["function"].get("arguments", "{}") or "{}"),
+                ToolCall.read(
+                    tc.get("id", f"call_{i}"),
+                    tc["function"]["name"],
+                    tc["function"].get("arguments"),
                 )
                 for i, tc in enumerate(msg["tool_calls"])
             ]

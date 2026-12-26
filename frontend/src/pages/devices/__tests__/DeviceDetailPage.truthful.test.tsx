@@ -71,6 +71,13 @@ describe('DeviceDetailPage', () => {
     expect(screen.queryByText('3', { selector: '[tabindex]' })).not.toBeInTheDocument();
   });
 
+  it.each([['degraded', true], ['offline', false]])('offers a restart of a device that answers (%s)', async (status, offered) => {
+    device.status = status;
+    open();
+    const button = await screen.findByRole('button', { name: 'Reboot' });
+    expect((button as HTMLButtonElement).disabled).toBe(!offered);
+  });
+
   it('shows only the two counts when the ports cannot be read', async () => {
     ports = null;
     open('/ports');
@@ -123,6 +130,19 @@ it('offers no change to an account that may only look', async () => {
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
     await user.click(screen.getByRole('button', { name: 'More actions' }));
     for (const item of await screen.findAllByRole('menuitem')) expect(item).toHaveAttribute('data-disabled');
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+});
+
+it('says why an operator cannot restart a firewall', async () => {
+  const before = useAuthStore.getState().user;
+  Object.assign(device, { external_id: 'gateway:c1', controller_id: 'c1', manufacturer: 'OPNsense' });
+  useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['device:read', 'device:update', 'device:reboot'] }) });
+  try {
+    open();
+    expect(await screen.findByText(/Restarting a firewall takes its site off the network/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }

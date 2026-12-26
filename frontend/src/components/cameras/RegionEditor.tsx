@@ -135,25 +135,40 @@ export function RegionEditor({
               <polyline points={ptsStr} fill="none" stroke={color} strokeWidth={40} />
             ))}
           {points.map((p, i) => (
-            <circle
+            <g
               key={i}
-              cx={p.x}
-              cy={p.y}
-              r={selected === i ? 150 : 110}
-              fill={selected === i ? color : '#fff'}
-              stroke={color}
-              strokeWidth={40}
               style={{ cursor: 'grab' }}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 draggingRef.current = i;
                 setSelected(i);
               }}
-            />
+            >
+              <circle
+                cx={p.x}
+                cy={p.y}
+                r={selected === i ? 150 : 110}
+                fill={selected === i ? color : '#fff'}
+                stroke={color}
+                strokeWidth={40}
+              />
+              {/* On a phone the dot is 7 px wide: a finger beside it added a point. This ring takes the finger. */}
+              <circle
+                cx={p.x}
+                cy={p.y}
+                r={110}
+                fill="transparent"
+                stroke="transparent"
+                strokeWidth={28}
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="all"
+                className="hidden pointer-coarse:block"
+              />
+            </g>
           ))}
         </svg>
       </div>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
         <span className="text-xs text-muted-foreground">
           {mode === 'line'
             ? t('RegionEditor.lineHint', { count: points.length })

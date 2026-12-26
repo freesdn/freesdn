@@ -104,7 +104,9 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
   );
 
   // Auto-select first PBS storage (prefer PBS, fall back to any backup storage)
-  const effectiveStorage = selectedStorage || pbsStorages[0]?.storage || backupStorages[0]?.storage || '';
+  // A picked store counts only on a node that has it; on another node it read "not PBS".
+  const picked = backupStorages.some((s: any) => s.storage === selectedStorage) ? selectedStorage : '';
+  const effectiveStorage = picked || pbsStorages[0]?.storage || backupStorages[0]?.storage || '';
   const effectiveStorageObj = backupStorages.find((s: any) => s.storage === effectiveStorage);
   const isPbs = effectiveStorageObj?.storage_type === 'pbs';
 

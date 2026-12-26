@@ -54,6 +54,7 @@ import { useMayRead, useMayWrite, usePageSite, ViewOnlyNote } from '@/components
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { DisabledReason } from '@/components/ui/disabled-reason';
 import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { isNotFoundError, withJsonErrorBody } from '@/lib/api/errors';
 import { recorderClockWindow } from '@/lib/recorderClockNote';
@@ -80,12 +81,15 @@ import DetectionConfigPanel from '@/components/cameras/DetectionConfigPanel';
 import RecordingSchedulePanel from '@/components/cameras/RecordingSchedulePanel';
 import HolidaySchedulePanel from '@/components/cameras/HolidaySchedulePanel';
 import PTZToursPanel from '@/components/cameras/PTZToursPanel';
-import { useCameraControlPermissions, useMayKeepEvidence, useMayReadEvidence } from '@/components/cameras/cameraPermissions';
+import { useCameraControlPermissions, useMayChangeEvidence, useMayKeepEvidence, useMayReadEvidence } from '@/components/cameras/cameraPermissions';
 import { PtzPresetNotice } from '@/components/cameras/PtzPresetNotice';
 import { usePtzPad } from '@/components/cameras/usePtzPad';
 import CameraHealthPanel from '@/components/cameras/CameraHealthPanel';
 import { CameraClockCard } from '@/components/cameras/CameraClockCard';
 import { CameraAccessPanel } from '@/components/cameras/CameraAccessPanel';
+import { CameraAddressCard } from '@/components/cameras/CameraAddressCard';
+import { StreamAddressCard } from '@/components/cameras/StreamAddressCard';
+import { lacksStreamAddress } from '@/components/cameras/streamAddress';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -155,6 +159,8 @@ interface PTZPreset {
 
 const VALID_TABS = new Set(['overview', 'stream', 'ptz', 'image', 'recordings', 'events', 'detection', 'schedule', 'health', 'holidays', 'access']);
 const DEFAULT_TAB = 'overview';
+/** Tabs where every change takes cameras.manage: who may only move the camera can change nothing there. */
+const MANAGE_TABS = new Set(['image', 'recordings', 'events', 'detection', 'schedule']);
 
 // ─── Main Page ──────────────────────────────────────────────────────────────
 
@@ -173,6 +179,7 @@ export default function CameraDetailPage() {
   const canManageAccess = useAuthStore((s) => s.hasPermission('cameras.access'));
   // The same for the picture settings: reading them is cameras.manage.
   const mayReadImage = useMayRead('cameras.manage');
+  const mayGrant = useMayWrite('cameras.access');
   const activeTab =
     tab && VALID_TABS.has(tab) && (tab !== 'access' || canManageAccess) && (tab !== 'image' || mayReadImage) ? tab : DEFAULT_TAB;
 
@@ -319,7 +326,7 @@ export default function CameraDetailPage() {
           </div>
         }
       />
-      <ViewOnlyNote show={!mayManage && !mayMove && !canManageAccess} />
+      <ViewOnlyNote show={!mayManage && (MANAGE_TABS.has(activeTab) || (!mayMove && !mayGrant))} />
       <StaleReadBanner show={isError} updatedAt={cameraUpdatedAt} onRetry={() => void refetch()} />
 
       {/* Tabs */}
@@ -475,9 +482,10 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
   const { toast } = useToast();
   const encKeyMut = useMutation({
     mutationFn: (key: string) => camerasApi.update(camera.id, { stream_encryption_key: key || '' }),
-    onSuccess: () => {
+    onSuccess: (_, key) => {
       queryClient.invalidateQueries({ queryKey: ['camera', camera.id] });
-      toast({ title: t('CameraDetailPage.overview.encryption.savedToast') });
+      setEncryptionKey((typed) => (typed === key ? '' : typed));
+      toast({ title: t(`CameraDetailPage.overview.encryption.${key ? 'savedToast' : 'removedToast'}`) });
     },
     onError: (err) => {
       toast({ title: t('CameraDetailPage.overview.encryption.saveFailedToast'), description: getApiErrorMessage(err), variant: 'destructive' as any });
@@ -578,7 +586,9 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
           </Card>
         )}
 
-        {camera.rtsp_main_stream && (
+        {!camera.nvr_id && <CameraAddressCard camera={camera} />}
+        {!camera.nvr_id && <StreamAddressCard camera={camera} />}
+        {camera.nvr_id && camera.rtsp_main_stream && (
           <Card>
             <CardHeader>
               <CardTitle className="text-base">{t('CameraDetailPage.overview.streamUrls.title')}</CardTitle>
@@ -622,6 +632,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                       type={showKey ? 'text' : 'password'}
                       placeholder={t('CameraDetailPage.overview.encryption.keyPlaceholder')}
                       value={encryptionKey}
+                      readOnly={!mayManage}
                       onChange={(e) => setEncryptionKey(e.target.value)}
                       className="font-mono text-xs"
                       autoComplete="new-password"
@@ -641,18 +652,20 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                 </div>
               </form>
               <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  disabled={!mayManage || !keyChanged || encKeyMut.isPending}
-                  onClick={() => encKeyMut.mutate(encryptionKey)}
-                >
-                  {encKeyMut.isPending ? (
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Save className="mr-1.5 h-3.5 w-3.5" />
-                  )}
-                  {t('CameraDetailPage.overview.encryption.saveKey')}
-                </Button>
+                <DisabledReason reason={mayManage ? undefined : t('common:CameraClockCard.needsManage')}>
+                  <Button
+                    size="sm"
+                    disabled={!mayManage || !keyChanged || encKeyMut.isPending}
+                    onClick={() => encKeyMut.mutate(encryptionKey)}
+                  >
+                    {encKeyMut.isPending ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {t('CameraDetailPage.overview.encryption.saveKey')}
+                  </Button>
+                </DisabledReason>
                 {keyConfigured && (
                   <Button disabled={!mayManage || encKeyMut.isPending}
                     variant="outline"
@@ -672,7 +685,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                     {encKeyMut.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('CameraDetailPage.overview.encryption.removeKey')}
                   </Button>
                 )}
-                {encKeyMut.isSuccess && !keyChanged && (
+                {encKeyMut.isSuccess && encKeyMut.variables && !keyChanged && (
                   <span className="text-xs text-success">{t('CameraDetailPage.overview.encryption.saved')}</span>
                 )}
               </div>
@@ -711,19 +724,22 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                     min={1}
                     max={65535}
                     value={webPort}
+                    readOnly={!mayManage}
                     onValueChange={setWebPort}
                     onClear={() => setWebPort(null)}
                     placeholder={t('CameraDetailPage.overview.webPort.placeholder')}
                     className="font-mono text-xs"
                   />
-                  <Button type="submit" size="sm" className="shrink-0" disabled={!mayManage || !webPortChanged || webPortMut.isPending}>
-                    {webPortMut.isPending ? (
-                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Save className="mr-1.5 h-3.5 w-3.5" />
-                    )}
-                    {t('CameraDetailPage.overview.webPort.save')}
-                  </Button>
+                  <DisabledReason reason={mayManage ? undefined : t('common:CameraClockCard.needsManage')}>
+                    <Button type="submit" size="sm" className="shrink-0" disabled={!mayManage || !webPortChanged || webPortMut.isPending}>
+                      {webPortMut.isPending ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      {t('CameraDetailPage.overview.webPort.save')}
+                    </Button>
+                  </DisabledReason>
                 </div>
               </form>
             </CardContent>
@@ -895,9 +911,13 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
               {/* Stream error */}
               {streamError && (
                 <div className="text-center text-white/60">
-                  <VideoOff className="h-16 w-16 mx-auto mb-4 text-destructive/60" />
+                  {/* On a phone the reason and Retry need the room of the icon and the address. */}
+                  <VideoOff className={cn('h-16 w-16 mx-auto mb-4 text-destructive/60', lacksStreamAddress(camera) && 'hidden sm:block')} />
                   <p className="text-sm">{t('CameraDetailPage.stream.unavailable')}</p>
-                  <p className="text-xs text-white/60 mt-1 mb-3">{camera.ip_address}</p>
+                  <p className={cn('text-xs text-white/60 mt-1 mb-3', lacksStreamAddress(camera) && 'hidden sm:block')}>{camera.ip_address}</p>
+                  {lacksStreamAddress(camera) && (
+                    <p className="mx-auto mb-3 max-w-md px-4 text-xs text-white/80">{t('CameraDetailPage.stream.noAddress')}</p>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
@@ -1206,6 +1226,8 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
 
 function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
+  // A "read" level at the site opens this tab; the server takes a change only with "write" (modules/cameras/api.py).
+  const mayManage = useMayWrite('cameras.manage');
   const imageValue = useImageValue();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -1341,6 +1363,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
               icon={IMAGE_LEVEL_ICONS[key]}
               value={localSettings[key]}
               onChange={(v) => handleChange(key, v)}
+              disabled={!mayManage}
             />
           ))}
 
@@ -1363,6 +1386,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
                     size="sm"
                     variant={localSettings.wdr_mode === mode ? 'default' : 'outline'}
                     aria-pressed={localSettings.wdr_mode === mode}
+                    disabled={!mayManage}
                     onClick={() => {
                       if (localSettings.wdr_mode === mode) return;
                       setLocalSettings({ ...localSettings, wdr_mode: mode });
@@ -1412,7 +1436,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
             </Button>
             <Button
               className="flex-1"
-              disabled={!isDirty || saveMutation.isPending}
+              disabled={!mayManage || !isDirty || saveMutation.isPending}
               onClick={handleSave}
             >
               {saveMutation.isPending ? (
@@ -1454,6 +1478,7 @@ function ImageSlider({
   icon,
   value,
   onChange,
+  disabled,
   min = 0,
   max = 100,
 }: {
@@ -1461,6 +1486,7 @@ function ImageSlider({
   icon: React.ReactNode;
   value: number | null | undefined;
   onChange: (v: number) => void;
+  disabled?: boolean;
   min?: number;
   max?: number;
 }) {
@@ -1485,6 +1511,7 @@ function ImageSlider({
           max={max}
           step={1}
           aria-label={label}
+          disabled={disabled}
           onValueChange={([v]) => onChange(v)}
         />
       )}
@@ -1498,6 +1525,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
   // The server also asks the role for a clip or an evidence hold: site admin or above (modules/cameras/api.py).
   const mayExport = useMayKeepEvidence();
+  const mayChangeEvidence = useMayChangeEvidence();
   const mayReadHolds = useMayReadEvidence();
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -1707,7 +1735,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
             <Button
               size="sm"
               variant="outline"
-              disabled={!mayExport || !exportStart || !exportEnd || holdMut.isPending}
+              disabled={!mayChangeEvidence('write', camera.site_id) || !exportStart || !exportEnd || holdMut.isPending}
               onClick={() => holdMut.mutate()}
               className="gap-1.5"
               title={t('CameraDetailPage.recordings.evidence.holdHint')}
@@ -1800,15 +1828,17 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      aria-label={t('CameraDetailPage.recordings.list.exportThisClip')} title={t('CameraDetailPage.recordings.list.exportThisClip')}
-                      onClick={() => prefillExport(rec)}
-                    >
-                      <Download className="h-4 w-4" />
-                    </Button>
+                    {mayExport && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        aria-label={t('CameraDetailPage.recordings.list.exportThisClip')} title={t('CameraDetailPage.recordings.list.exportThisClip')}
+                        onClick={() => prefillExport(rec)}
+                      >
+                        <Download className="h-4 w-4" />
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1905,7 +1935,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                       size="icon"
                       className="h-8 w-8 text-destructive"
                       aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
-                      disabled={!mayExport || deleteHoldMut.isPending}
+                      disabled={!mayChangeEvidence('admin', camera.site_id) || deleteHoldMut.isPending}
                       onClick={async () => {
                         const ok = await confirm({
                           title: t('CameraDetailPage.recordings.evidence.confirmReleaseTitle'),

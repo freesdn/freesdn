@@ -46,7 +46,9 @@ vi.mock('@/pages/setup/steps/AdminStep', () => ({
   AdminStep: () => <div data-testid="admin-step">AdminStep</div>,
 }));
 vi.mock('@/pages/setup/steps/ModulesStep', () => ({
-  ModulesStep: () => <div data-testid="modules-step">ModulesStep</div>,
+  ModulesStep: ({ onPrevious }: { onPrevious?: () => void }) => (
+    <div data-testid="modules-step">{onPrevious && <button type="button" onClick={onPrevious}>Previous</button>}</div>
+  ),
 }));
 vi.mock('@/pages/setup/steps/AccessModeStep', () => ({
   AccessModeStep: () => <div data-testid="access-step">AccessModeStep</div>,
@@ -182,5 +184,16 @@ describe('SetupPage step list', () => {
     expect(await screen.findByTestId('access-step')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /controllers/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: /modules/i })).toBeEnabled();
+  });
+
+  it('does not go back before the admin account once it exists: the server refuses those steps from then on', async () => {
+    mockedGetStatus.mockResolvedValue({ is_complete: false, current_step: 'modules', steps_completed: [] });
+    useSetupStore.setState({ currentStep: 4, stepsCompleted: [0, 1, 2, 3], adminId: 'admin-1', organizationId: 'org-1' });
+    renderWithProviders(<SetupPage />);
+    expect(await screen.findByTestId('modules-step')).toBeInTheDocument();
+    for (const name of [/welcome/i, /database/i, /organization/i, /admin/i]) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+    expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument();
   });
 });

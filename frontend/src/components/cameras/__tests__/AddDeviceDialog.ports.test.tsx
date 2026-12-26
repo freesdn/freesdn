@@ -22,6 +22,8 @@ describe('Add device ports', () => {
   it('names the web port when discovering and the RTSP port when adding by hand', async () => {
     renderWithProviders(<AddDeviceDialog open onOpenChange={vi.fn()} />);
     const web = await screen.findByRole('spinbutton', { name: 'Web port' });
+    // A phone keyboard makes the first letter a capital: "admin" was sent as "Admin".
+    expect(screen.getByLabelText('Username')).toHaveAttribute('autocapitalize', 'none');
     expect(web).toHaveValue(80);
     expect(screen.getByText(/web page, usually 80/)).toBeInTheDocument();
 
@@ -30,6 +32,7 @@ describe('Add device ports', () => {
     fireEvent.click(manual);
     const rtsp = await screen.findByRole('spinbutton', { name: 'RTSP port' });
     expect(rtsp).toHaveValue(554);
+    expect(screen.getByLabelText('Username')).toHaveAttribute('autocapitalize', 'none');
     expect(screen.queryByRole('spinbutton', { name: 'Port' })).not.toBeInTheDocument();
     // A standalone camera's web API port is its own field, empty (not known) until the user knows it.
     const web2 = screen.getByPlaceholderText('Not set');

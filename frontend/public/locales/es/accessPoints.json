@@ -9,6 +9,7 @@
       "no": "No",
       "unknown": "Desconocido",
       "unknownLower": "desconocido",
+      "notServed": "Este controlador no ofrece estos datos.",
       "auto": "Automático",
       "ch": "Can.",
       "cancel": "Cancelar",
@@ -44,7 +45,7 @@
     },
     "stats": {
       "totalApsTitle": "Total de AP",
-      "totalApsDescription": "Radios configuradas",
+      "totalApsDescription": "Todos los estados",
       "onlineTitle": "En línea",
       "onlineDescription": "{{pct}}% accesibles",
       "noAps": "Sin AP",
@@ -100,8 +101,8 @@
       "forgetDevice": "Olvidar dispositivo",
       "viewDetails": "Ver detalles",
       "adopt": "Adoptar",
-      "ledOn": "LED encendido",
-      "ledOff": "LED apagado"
+      "ledOn": "Encender LED",
+      "ledOff": "Apagar LED"
     },
     "summary": {
       "clients": "Clientes",
@@ -157,6 +158,7 @@
       "colSsid": "SSID",
       "colGlobalName": "Nombre global",
       "colSecurity": "Seguridad",
+      "securityOpen": "Abierta",
       "colBands": "Bandas",
       "colVlan": "VLAN",
       "colStatus": "Estado"

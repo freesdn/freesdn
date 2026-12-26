@@ -85,6 +85,7 @@ class _Provider:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
         self.answers: list[Any] = []
+        self.on_ask: Any = lambda: None
 
     @property
     def bodies(self) -> list[dict[str, Any]]:
@@ -94,6 +95,7 @@ class _Provider:
         self.requests.append(request)
         if request.method == "GET":
             return httpx.Response(200, json={"data": [], "models": []})
+        self.on_ask()
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, int):
             return httpx.Response(answer, json={"error": {"message": "refused"}})
@@ -185,11 +187,13 @@ async def _set_up(w: SimpleNamespace, provider: str, **values: Any) -> None:
     await w.db.commit()
 
 
-def _openai(text: str = "", *, call: str | None = None, finish: str = "stop") -> dict[str, Any]:
+def _openai(
+    text: str = "", *, call: str | None = None, finish: str = "stop", arguments: str = "{}"
+) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": text}
     if call:
         message["tool_calls"] = [
-            {"id": "c1", "type": "function", "function": {"name": call, "arguments": "{}"}}
+            {"id": "c1", "type": "function", "function": {"name": call, "arguments": arguments}}
         ]
     return {
         "choices": [{"message": message, "finish_reason": finish}],
@@ -608,8 +612,52 @@ async def test_a_chat_that_fails_is_on_record_with_its_tokens(
     assert failed.value.status_code == 503
     assert await _tokens_and_calls(w, org) == (tokens, [("chat", False, tokens)])
     assert w.counter.reserved == tokens
-    # The half turn is not kept: its question can be asked again.
-    assert (await w.db.scalars(select(AIMessage))).all() == []
+    # A question nothing was done for is not kept: it can be asked again. What a tool did
+    # stays on record with its question.
+    kept = (await w.db.scalars(select(AIMessage.role).order_by(AIMessage.created_at))).all()
+    assert kept == (["user", "assistant", "tool"] if tokens else [])
+    assert len((await w.db.scalars(select(AIConversation.id))).all()) == bool(tokens)
+
+
+async def test_a_failed_question_leaves_its_conversation_as_it_was(world) -> None:
+    w = world
+    await _set_up(w, "openai")
+    rows = [{"role": "user", "content": "before"}, {"role": "assistant", "content": "yes"}]
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    rows = [{**row, "created_at": start + timedelta(minutes=n)} for n, row in enumerate(rows)]
+    old = await _conversation(w, rows)
+    w.server.answers = [500]
+    with pytest.raises(httpx.HTTPStatusError):
+        await AIChatService().chat(w.user, w.db, "and now?", conversation_id=old)
+    kept = await w.db.scalars(select(AIMessage.content).where(AIMessage.conversation_id == old))
+    assert sorted(kept) == ["before", "yes"]
+
+
+async def test_no_database_transaction_waits_for_the_provider(world, probe) -> None:
+    """E1457: a slow model held a connection, and what the chat had locked, for minutes."""
+    w = world
+    await _set_up(w, "openai")
+    w.server.answers = [_openai(call="probe"), _openai("done")]
+    open_then: list[bool] = []
+    w.server.on_ask = lambda: open_then.append(w.db.in_transaction())
+    answer = await AIChatService().chat(w.user, w.db, "hello")
+    assert answer["message"] == "done"
+    assert open_then == [False, False]
+
+
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
+@pytest.mark.parametrize("arguments", ['{"hours": 3', "[1]", "three hours"])
+async def test_arguments_that_cannot_be_read_do_not_end_the_chat(
+    world, probe, provider, arguments
+) -> None:
+    """E1452: the whole question was answered with "Invalid chat request"."""
+    w = world
+    await _set_up(w, provider)
+    w.server.answers = [_openai(call="probe", arguments=arguments), _openai("done")]
+    answer = await AIChatService().chat(w.user, w.db, "hello", provider_id=provider)
+    assert (answer["message"], probe) == ("done", [])
+    told = w.server.bodies[-1]["messages"][-1]
+    assert told["role"] == "tool" and "not a JSON object" in told["content"]
 
 
 async def _until_booked() -> None:
@@ -668,7 +716,7 @@ async def test_a_chat_the_browser_left_is_booked_with_what_it_used(
         commit = w.db.commit
 
         async def _commit() -> None:
-            if there.is_set():
+            if there.is_set() or not w.server.requests:  # the one before the question
                 return await commit()
             if stage == "the end of the commit":
                 await commit()
@@ -733,7 +781,7 @@ async def test_a_chat_whose_tool_stored_something_is_booked_once(
     async def _commit() -> None:
         await commit()
         commits.append(1)
-        if len(commits) == 2:  # the first is the tool's
+        if len(commits) == 4:  # before each of two calls, the tool's, and the last
             await _stopped_here()
 
     monkeypatch.setattr(openai_module.OpenAIProvider, "chat", _ask)
@@ -876,6 +924,17 @@ async def test_ollama_can_be_tested(world) -> None:
     assert w.server.requests[0].url.host == "192.0.2.9"
 
 
+async def test_a_key_that_cannot_be_read_fails_the_test(world) -> None:
+    """E1463: it answered 500."""
+    w = world
+    await _set_up(w, "openai")
+    row = await w.db.scalar(select(AIProviderConfig))
+    row.api_key_encrypted = _encrypt("k-2")[:-12] + "AAAAAAAAAAA="  # of another installation
+    await w.db.commit()
+    answer = await api.test_provider("openai", w.user, w.db)
+    assert answer["success"] is False and "Connection test failed" in answer["error"]
+
+
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
 async def test_the_test_goes_to_the_configured_address(world, provider) -> None:
     w = world
@@ -948,7 +1007,12 @@ async def test_an_alert_of_another_site_is_not_attached_to_none(estate) -> None:
 async def test_a_site_limited_caller_gets_the_counts_of_its_sites(estate) -> None:
     w = estate
     summary = await TOOL_REGISTRY["get_estate_summary"].handler(user=w.limited, db=w.db)
-    assert summary["alerts_by_severity"] == {"warning": 1, "info": 1}
+    assert summary["alerts_by_severity"] == {"warning": 1}
+    # E1459: nor one of no site, which the Alerts page does not show such a person.
+    listed = await TOOL_REGISTRY["get_alerts"].handler(user=w.limited, db=w.db)
+    assert [a["severity"] for a in listed["alerts"]] == ["warning"]
+    health = await TOOL_REGISTRY["get_site_health"].handler(user=w.limited, db=w.db)
+    assert health["alerts_not_attached_to_a_site"] == 0
 
 
 # ── E415 ─────────────────────────────────────────────────────────────────────

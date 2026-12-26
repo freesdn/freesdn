@@ -48,6 +48,7 @@ from app.adapters.exceptions import (
     AdapterRateLimitError,
     AdapterReadOnlyError,
     AdapterTimeoutError,
+    CapabilityNotSupportedError,
 )
 
 # error_code -> canonical adapter exception (mapped to HTTP by middleware).
@@ -112,10 +113,15 @@ def controller_error(exc: BaseException) -> HTTPException:
     """What a route answers when a call to a controller raised: 502 with the adapter's
     reason, as a failed result gives it. ``raise controller_error(e) from e``: a write
     whose outcome is unknown is still answered as one (``outcome_unknown_cause``). An
-    error that is no adapter's is one of FreeSDN's own: its text is for the log."""
+    error that is no adapter's is one of FreeSDN's own: its text is for the log.
+
+    What the vendor or this firmware does not have is a 501: a page reads a 502 as
+    "controller unreachable" (E1522)."""
     from app.core.url_secrets import reply_text
 
     reason = reply_text(exc) if isinstance(exc, AdapterError) else ""
+    if isinstance(exc, (CapabilityNotSupportedError, NotImplementedError)):
+        return HTTPException(501, detail=reason or "This controller does not serve this")
     return HTTPException(502, detail=reason or "Controller error")
 
 

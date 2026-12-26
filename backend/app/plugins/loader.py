@@ -679,6 +679,13 @@ class PluginLoader:
                             raise PluginLoadError(
                                 f"ZIP contains path traversal entry: {member}"
                             ) from exc
+                        # The loader puts its packages on the import path: only the one
+                        # made here from the hash-pinned list may be there (E1348).
+                        if ".venv" in target.parts:
+                            raise PluginLoadError(
+                                "The plugin package brings its own .venv folder. Leave it out "
+                                "and name the packages under python_dependencies."
+                            )
                     zf.extractall(tmp)
             except zipfile.BadZipFile as exc:
                 raise PluginLoadError(f"Invalid ZIP file: {exc}") from exc

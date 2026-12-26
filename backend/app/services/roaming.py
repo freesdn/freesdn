@@ -367,6 +367,7 @@ class RoamingAnalyticsService:
                 enter_record_site,
                 sites_of_records,
             )
+            from app.services.device_writes import those_that_take
 
             # The controller knows this SSID by its own id (``external_id``,
             # recorded when the SSID was synced or created), not by FreeSDN's
@@ -398,13 +399,16 @@ class RoamingAnalyticsService:
                         select(Controller).where(
                             Controller.site_id == site.id,
                             Controller.deleted_at.is_(None),
+                            Controller.no_pbx_pair(),
                         )
                     )
-                    controller = ctrl_q.scalars().first()
+                    # The first of several was asked, a firewall too (E1519).
+                    of_wifi = those_that_take(ctrl_q.scalars(), "get_ssids")
+                    controller = of_wifi[0] if len(of_wifi) == 1 else None
             if ssid_ref and controller is None:
                 logger.warning(
                     "Roaming config for WiFi %s saved but not pushed: FreeSDN has no "
-                    "controller for it any more",
+                    "controller for it any more, or its site has several",
                     wifi_network_id,
                 )
             if ssid_ref and controller and hasattr(controller, "host"):

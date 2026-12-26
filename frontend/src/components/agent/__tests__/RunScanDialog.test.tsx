@@ -4,6 +4,8 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test-utils/render';
+import { useAuthStore } from '@/stores/authStore';
+import { signInAs } from '@/pages/voip/__tests__/viewOnly';
 import { RunScanDialog } from '../RunScanDialog';
 
 vi.mock('@/lib/api/agents', () => ({
@@ -43,6 +45,19 @@ function baseTask(overrides: Record<string, unknown> = {}) {
 describe('RunScanDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('names every scan an agent can report in words, not by its code', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <RunScanDialog agentId={AGENT_ID} agentName="laptop_agent" agentStatus="online"
+        supportedScanTypes={['quick', 'camera', 'voip', 'iot', 'port', 'windows', 'full']} />,
+    );
+    await user.click(screen.getByRole('button', { name: /Run scan now/i }));
+    await user.click(await screen.findByRole('combobox', { name: 'Scan type' }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual([
+      'Quick', 'Camera (ONVIF + SADP)', 'VoIP (SIP + mDNS)', 'IoT (mDNS + SSDP)', 'Port scan', 'Windows (NetBIOS + SMB)', 'Full',
+    ]);
   });
 
   it('renders disabled trigger when agent is offline', () => {
@@ -224,5 +239,40 @@ describe('RunScanDialog', () => {
 
     expect(await screen.findByText(/Scan failed/i)).toBeInTheDocument();
     expect(screen.getByText('scapy not available')).toBeInTheDocument();
+  });
+
+  const dialog = () => renderWithProviders(
+    <RunScanDialog agentId={AGENT_ID} agentName="laptop_agent" agentStatus="online" supportedScanTypes={['quick']} />,
+  );
+
+  it('does not start a scan with another time limit than the one typed', async () => {
+    const user = userEvent.setup();
+    dialog();
+    await user.click(screen.getByRole('button', { name: /Run scan now/i }));
+    const limit = await screen.findByLabelText(/Timeout/i);
+    await user.clear(limit);
+    await user.type(limit, '900');
+    await user.click(screen.getByRole('button', { name: /Start scan/i }));
+    expect(limit).toHaveValue(900);
+    expect(agentsApi.runScan).not.toHaveBeenCalled();
+  });
+
+  it('a cancelled scan is not shown as one that still runs', async () => {
+    const user = userEvent.setup();
+    (agentsApi.runScan as Mock).mockResolvedValue({ data: { task_id: TASK_ID, status: 'pending', message: 'ok' } });
+    (agentsApi.getScanStatus as Mock).mockResolvedValue({ data: baseTask({ status: 'cancelled', progress: 40 }) });
+    dialog();
+    await user.click(screen.getByRole('button', { name: /Run scan now/i }));
+    await user.click(screen.getByRole('button', { name: /Start scan/i }));
+    expect((await screen.findAllByText('Cancelled')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Scanning/)).not.toBeInTheDocument();
+  });
+
+  it('offers no scan to an account that may not change agents: the server refuses it', () => {
+    const before = useAuthStore.getState();
+    signInAs('viewer', ['agent:read']);
+    dialog();
+    expect(screen.getByRole('button', { name: /Run scan now/i })).toBeDisabled();
+    useAuthStore.setState(before);
   });
 });

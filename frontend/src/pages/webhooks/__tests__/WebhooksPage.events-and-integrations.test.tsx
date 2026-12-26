@@ -36,7 +36,7 @@ beforeEach(() => {
     const path = (config.url ?? '').replace(/\/$/, '');
     const reply = (data: unknown) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
     if (method !== 'get') writes.push({ method, path, body: config.data ? JSON.parse(String(config.data)) : undefined });
-    if (path.endsWith('/test')) return reply({ status: results[path.split('/')[2]] ?? 'delivered', response_status: 200 });
+    if (path.endsWith('/test')) return reply({ status: results[path.split('/')[2]] ?? 'delivered', response_status: 200, response_time_ms: 143.28399999882095 });
     if (path === '/webhooks') return reply({ items: [hook('pager', 'Ops pager'), hook('sink', 'Audit sink')], total: 2 });
     if (path === '/integrations') {
       if (integrationsFail) throw Object.assign(new Error('down'), { config, response: { status: 500, data: {} } });
@@ -78,6 +78,13 @@ describe('bulk test', () => {
     expect(screen.queryByText('Success')).toBeNull();
   });
 
+  it('one test says how long it took in whole milliseconds', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<WebhooksPage />);
+    await menu(user, 'Audit sink', 'Test webhook');
+    expect(await screen.findByText(/143\s?ms/)).toBeInTheDocument();
+  });
+
   it('says so when all were delivered', async () => {
     await testAll();
     expect(await screen.findByText('2 of 2 done')).toBeInTheDocument();
@@ -97,6 +104,14 @@ describe('create webhook', () => {
   it('shows an event that exists as the example', async () => {
     const { events } = await openCreate();
     expect(events).toHaveAttribute('placeholder', 'device.status.changed');
+  });
+
+  it('names the event its remove button takes away', async () => {
+    const { user, dialog, events } = await openCreate();
+    await fillIn(user, events, 'alert.fired');
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Remove alert.fired' }));
+    expect(within(dialog).queryByText('alert.fired')).toBeNull();
   });
 
   it('keeps an event that was typed but not added', async () => {
@@ -174,4 +189,22 @@ it('the delivery history names the webhook and each event', async () => {
   await menu(user, 'Ops pager', 'View deliveries');
   const dialog = await screen.findByRole('dialog', { name: 'Delivery history: Ops pager' });
   expect(await within(dialog).findByText('alert.fired')).toBeInTheDocument();
+  expect(within(dialog).queryByText(/Showing the first/)).not.toBeInTheDocument();
+});
+
+it('the delivery history says that there are more than it shows', async () => {
+  const before = api.defaults.adapter as (c: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+    if (!/\/deliveries$/.test(String(config.url))) return before(config);
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: `d${i}`, webhook_id: 'pager', event_type: 'alert.fired', status: 'delivered', attempt_number: 1, response_code: 200, created_at: '2026-12-20T10:00:00Z',
+    }));
+    return { config, data: { items, total: 57, page: 1, per_page: 20 }, status: 200, statusText: 'OK', headers: {} };
+  };
+  const user = userEvent.setup();
+  renderWithProviders(<WebhooksPage />);
+  await menu(user, 'Ops pager', 'View deliveries');
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findAllByText('alert.fired')).toHaveLength(20);
+  expect(dialog.getByText('Showing the first 20 of 57.')).toBeInTheDocument();
 });

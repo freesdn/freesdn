@@ -10,6 +10,7 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deviceFirmwareStatus } from '@/demo/firmwareFixtures';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { firmwareApi } from '@/lib/api';
 import { api } from '@/lib/api/client';
@@ -133,6 +134,26 @@ describe('the devices of an upgrade job', () => {
     expect(within(legend).getByText('Pending (0)')).toBeInTheDocument();
     expect(within(legend).getByText('Not run (4)')).toBeInTheDocument();
   }, 15_000);
+
+  // The server's rows carry an id only, and so does the job's author.
+  it('names its devices and who started it, and leaves the id of a removed device', async () => {
+    const known = deviceFirmwareStatus[0];
+    const me = useAuthStore.getState().user;
+    act(() => useAuthStore.setState({ user: makeUser({ id: 'user-1', full_name: 'Demo Admin' }) }));
+    try {
+      await openJob((job) => ({
+        ...job, status: 'failed', created_by: 'user-1',
+        devices: [known.device_id, 'gone-1'].map((device_id) => ({ device_id, status: 'failed' })),
+      }));
+      expect(await screen.findByText(String(known.device_name))).toBeInTheDocument();
+      expect(screen.queryByText(known.device_id)).not.toBeInTheDocument();
+      expect(screen.getByText('gone-1')).toBeInTheDocument();
+      expect(screen.getByText('Demo Admin')).toBeInTheDocument();
+      expect(screen.queryByText('user-1')).not.toBeInTheDocument();
+    } finally {
+      act(() => useAuthStore.setState({ user: me }));
+    }
+  }, 15_000);
 });
 
 it('does not give a file of unknown size a size, and names the kind of release', async () => {
@@ -187,6 +208,18 @@ it.each([
   }
 }, 15_000);
 
+it('says in the upgrade dialog why an upgrade cannot be started', async () => {
+  const user = userEvent.setup();
+  answer = (path, res) => (isDevices(path) ? devices(res, [{ ...res.data.items[0], device_name: 'OLD-SW-01', update_available: true }]) : res);
+  render();
+  const row = (await screen.findByText('OLD-SW-01')).closest('tr') as HTMLElement;
+  await user.click(within(row).getByRole('button', { name: 'More actions' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Upgrade now' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Upgrade firmware' });
+  expect(within(dialog).getByRole('button', { name: 'Start upgrade' })).toBeDisabled();
+  expect(within(dialog).getByText(/^An upgrade cannot be started here yet/)).toBeInTheDocument();
+}, 15_000);
+
 it('offers no change to an account that is no organization admin', async () => {
   const before = useAuthStore.getState().user;
   const user = userEvent.setup();
@@ -220,3 +253,21 @@ it('reads the devices and the counts again when an upgrade has ended', async () 
   await waitFor(() => expect(asked.filter(isDevices)).toHaveLength(2), { timeout: 9_000 });
   expect(asked.filter((path) => path.includes('/firmware/summary'))).toHaveLength(2);
 }, 30_000);
+
+it('does not call a retry a success that the server ended as failed, and says why', async () => {
+  const why = 'Catalog firmware execution is unavailable.';
+  answer = (path, res) => (path.endsWith('/firmware/jobs')
+    ? { ...res, data: { ...res.data, items: [{ ...res.data.items[0], id: 'j-1', status: 'failed', error_message: why }], total: 1 } }
+    : res);
+  const retry = vi.spyOn(firmwareApi, 'retryJob').mockResolvedValue({ data: { id: 'j-2', status: 'failed', error_message: why } } as never);
+  const user = userEvent.setup();
+  render('/firmware/jobs');
+  // The job says why it failed.
+  await user.click((await screen.findByRole('button', { name: 'More actions' })).closest('tr') as HTMLElement);
+  expect(within((await screen.findByText('Staged rollout progress')).closest('td') as HTMLElement).getByText(why)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'More actions' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Retry failed' }));
+  await waitFor(() => expect(retry).toHaveBeenCalled());
+  expect(await screen.findByText('Operation failed')).toBeInTheDocument();
+  expect(screen.queryByText('Success')).toBeNull();
+}, 20_000);

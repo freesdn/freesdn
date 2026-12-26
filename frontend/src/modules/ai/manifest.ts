@@ -18,6 +18,7 @@ export const aiModule: FrontendModuleManifest = {
       path: '/ai',
       component: lazy(() => import('@/pages/ai/AIAssistantPage')),
       title: 'AI Assistant',
+      permission: 'ai.chat',
     },
     // AI settings are now embedded in /settings/:tab via SettingsPage
   ],

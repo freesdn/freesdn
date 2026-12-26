@@ -1278,7 +1278,11 @@ class ONVIFAdapter(BaseAdapter):
             return {}
 
     async def get_network_interfaces(self) -> list[dict[str, Any]]:
-        """Get network interface configuration."""
+        """Get network interface configuration.
+
+        Raises:
+            AdapterError: it could not be read (E1474).
+        """
         if not self._connected or not self._cam:
             await self.connect()
 
@@ -1320,8 +1324,12 @@ class ONVIFAdapter(BaseAdapter):
 
             return interfaces
         except Exception as exc:
+            if _not_implemented(exc):
+                return []
             logger.warning("Failed to get network interfaces: %s", exc)
-            return []
+            raise AdapterError(
+                "The network interfaces could not be read", adapter_id="onvif"
+            ) from exc
 
     # =========================================================================
     # Snapshots
@@ -1346,9 +1354,29 @@ class ONVIFAdapter(BaseAdapter):
         if not snapshot_uri:
             raise AdapterConnectionError("Camera did not return a snapshot URI", adapter_id="onvif")
 
-        # Rewrite host in case camera returned an internal IP
-        snapshot_uri = _rewrite_uri_host(snapshot_uri, self.host, self.port)
+        # The host is replaced in case the camera returned an internal IP. The port is the
+        # one the camera named: its pictures are often on 80 while ONVIF answers on 8000,
+        # and asking the ONVIF port got no picture (E1469). That port comes second, for a
+        # camera behind a forwarded port, which cannot name the one it is reached on.
+        try:
+            named = urlparse(snapshot_uri)
+            first = named.port or (443 if named.scheme == "https" else 80)
+        except ValueError as exc:
+            raise AdapterConnectionError(
+                "Camera returned a snapshot URI that cannot be read", adapter_id="onvif"
+            ) from exc
+        ports = dict.fromkeys((first, self.port))
+        failure: AdapterConnectionError | None = None
+        for port in ports:
+            try:
+                return await self._fetch_snapshot(_rewrite_uri_host(snapshot_uri, self.host, port))
+            except AdapterConnectionError as exc:
+                failure = failure or exc
+        assert failure is not None  # there is always a port to try
+        raise failure
 
+    async def _fetch_snapshot(self, snapshot_uri: str) -> bytes:
+        """The picture at an address of the camera."""
         if not self._http:
             self._http = build_async_client(timeout=15.0, verify=self._ssl_verify)
 
@@ -1557,8 +1585,8 @@ class ONVIFAdapter(BaseAdapter):
             if "snapshot_url" in fields:
                 snapshot = await self._get_snapshot_uri(channel)
                 with contextlib.suppress(ValueError):
-                    # On the web port, as get_snapshot fetches it.
-                    out["snapshot_url"] = _rewrite_uri_host(snapshot, self.host, self.port) or None
+                    # On the port the device names, as get_snapshot fetches it.
+                    out["snapshot_url"] = _rewrite_uri_host(snapshot, self.host) or None
         return out
 
     async def _cache_stream_uris(self) -> None:
@@ -1670,7 +1698,11 @@ class ONVIFAdapter(BaseAdapter):
         device_id: str = "",
         channel: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Get all PTZ presets."""
+        """Get all PTZ presets; empty for a camera without them.
+
+        Raises:
+            AdapterError: they could not be read (E1474).
+        """
         if not self._connected:
             await self.connect()
 
@@ -1710,8 +1742,10 @@ class ONVIFAdapter(BaseAdapter):
 
             return presets
         except Exception as exc:
+            if _not_implemented(exc):
+                return []
             logger.error("Failed to get PTZ presets: %s", exc)
-            return []
+            raise AdapterError("The PTZ presets could not be read", adapter_id="onvif") from exc
 
     async def goto_preset(
         self,

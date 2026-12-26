@@ -37,6 +37,8 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       if (!draft.current || changed) throw new Error('Storage target changed');
       return hypervisorApi.reviewStorageOperation(target.controllerId, target.node, target.storage, draft.current);
     },
+    // Nothing was approved, so another file can be picked and reviewed.
+    onError: () => { draft.current = null; setFrozen(false); },
   });
   const reviewed = review.data?.data;
   const expectedVolume = target.action === 'delete' ? target.volume : `${target.storage}:${content}/${file?.name}`;
@@ -81,6 +83,7 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       </fieldset>}
       {!reviewed && <Button onClick={startReview} disabled={pending || changed || (target.action === 'upload' && !fileValid)}>{t('StorageOperationDialog.review')}</Button>}
       {(review.isError || (review.isSuccess && !valid)) && <p role="alert">{t('StorageOperationDialog.reviewFailed')}</p>}
+      {review.isError && <p className="text-sm">{getApiErrorMessage(review.error)}</p>}
       {valid && reviewed && <div className="space-y-3">
         <p className="font-mono break-all">{reviewed.snapshot.volume}</p>
         <p>{t('StorageOperationDialog.sizeLine', { size: formatBytes(reviewed.snapshot.size), bytes: reviewed.snapshot.size.toLocaleString(formatLocale()), type: reviewed.snapshot.storage_type })}</p>

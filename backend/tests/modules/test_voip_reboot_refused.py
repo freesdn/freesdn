@@ -67,14 +67,17 @@ def test_a_refused_reboot_is_not_reported_as_done(refused) -> None:
     assert result["error"] == "Reboot refused (READ_ONLY)"
 
 
-def test_a_refused_reboot_is_not_counted_as_done_in_bulk(refused) -> None:
-    result = tasks.bulk_reboot([str(uuid4())])
+def test_a_reboot_without_an_answer_is_not_called_refused(refused) -> None:
+    """E1505: the phone may be restarting."""
+    refused["result"] = AdapterResult.fail(error="no answer", error_code="OUTCOME_UNKNOWN")
 
-    assert (result["succeeded"], result["failed"]) == (0, 1)
+    result = tasks.reboot_phone(str(uuid4()))
+
+    assert result["status"] == "error"
+    assert result["error"] == "It is not known whether the phone took the reboot"
 
 
 def test_an_accepted_reboot_is_still_done(refused) -> None:
     refused["result"] = AdapterResult.ok(message="rebooting")
 
     assert tasks.reboot_phone(str(uuid4()))["status"] == "success"
-    assert tasks.bulk_reboot([str(uuid4())])["succeeded"] == 1

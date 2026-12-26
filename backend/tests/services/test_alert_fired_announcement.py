@@ -650,3 +650,82 @@ async def test_a_long_suppression_does_not_use_up_the_time_to_tell_of_a_device(
 
     assert said[1:] == ["Now also: b. The alert was: a is off"]
     assert await _marks(service, alert_id) == []
+
+
+@pytest.fixture
+def two_people(monkeypatch):
+    """Two recipients, as the dispatcher treats ``skip``, ``only`` and ``outcomes``; those
+    in ``down`` cannot be reached."""
+    said: list[tuple[str, str]] = []
+    down: set[str] = set()
+
+    async def _dispatch(*, body: str, skip: Any, outcomes: dict, only: Any = None, **_: Any):
+        for person in ("ann", "bob"):
+            if person in skip:
+                continue
+            if only is not None and person not in only:
+                outcomes[person] = "held"
+            elif person in down:
+                outcomes[person] = "failed"
+            else:
+                outcomes[person] = "made"
+                said.append((person, body))
+        return []
+
+    monkeypatch.setattr("app.services.notification_helpers.dispatch_notifications", _dispatch)
+    return said, down
+
+
+async def _due_now(db_session, alert_id: Any) -> None:
+    """The retry delays of what is still owed are over."""
+    alert = await AlertRuleService(db_session).get_alert(alert_id, fresh=True)
+    meta = dict(alert.extra_metadata or {})
+    meta.update({k: 0 for k in (FIRED_ANNOUNCE_KEY, JOINED_ANNOUNCE_KEY) if k in meta})
+    await db_session.execute(update(Alert).where(Alert.id == alert_id).values(extra_metadata=meta))
+    await db_session.commit()
+
+
+async def test_who_was_told_of_a_device_hears_only_of_the_next(
+    db_session, rule, two_people, events
+):
+    """E1306: Bob could not be reached when b and c joined; Ann got both names again with d."""
+    said, down = two_people
+    service = AlertRuleService(db_session)
+    alert_id = await _open(service, rule)
+    said.clear()
+    down.add("bob")
+    await _joins(service, alert_id, "b", "c")
+    await service.deliver_fired()
+    assert said == [("ann", "Now also: b, c. The alert was: a is off")]
+
+    await _joins(service, alert_id, "d")
+    await service.deliver_fired()
+    assert said[1:] == [("ann", "Now also: d. The alert was: a is off")]
+    await _joins(service, alert_id, "e")
+    down.clear()
+    await service.deliver_fired()
+
+    assert sorted(said[2:]) == [
+        ("ann", "Now also: e. The alert was: a is off"),
+        ("bob", "Now also: b, c, d, e. The alert was: a is off"),
+    ]
+    assert await _marks(service, alert_id) == []
+
+
+async def test_nobody_hears_now_also_before_the_alert_itself(db_session, rule, two_people, events):
+    """E1307: the alert's own notification still waits for Bob."""
+    said, down = two_people
+    down.add("bob")
+    service = AlertRuleService(db_session)
+    alert_id = await _open(service, rule)
+    await _joins(service, alert_id, "b")
+    down.clear()
+    await service.deliver_fired()
+    assert said == [("ann", "a is off"), ("ann", "Now also: b. The alert was: a is off")]
+
+    for _ in range(2):
+        await _due_now(db_session, alert_id)
+        await service.deliver_pending_announcements()
+
+    assert said[2:] == [("bob", "a is off"), ("bob", "Now also: b. The alert was: a is off")]
+    assert await _marks(service, alert_id) == []

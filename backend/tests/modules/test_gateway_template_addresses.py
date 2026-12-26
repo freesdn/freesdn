@@ -180,7 +180,7 @@ async def test_the_engine_refuses_a_vlan_its_brain_cannot_route(subnet, gateway)
         subnet=subnet,
         gateway_ip=gateway,
     )
-    db = MagicMock()
+    db = MagicMock(execute=AsyncMock(return_value=MagicMock()))
 
     with pytest.raises(DistributionError, match="Nothing was written"):
         await DistributionService(db).distribute_vlan(vlan, _brain_map())

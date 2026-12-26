@@ -121,6 +121,7 @@
       "defaultRoleNote": "Todavía no se aplica a los usuarios nuevos.",
       "permissionsLabel": "Permisos",
       "permissionsCount": "{{selected}} de {{total}}",
+      "ownPermissionsOnly": "Solo puedes conceder permisos que tú también tienes.",
       "nameRequired": "El nombre es obligatorio"
     },
     "viewDialog": {

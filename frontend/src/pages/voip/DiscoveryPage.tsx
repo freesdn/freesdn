@@ -28,7 +28,7 @@ import {
   ChevronRight, StopCircle, Trash2, ChevronDown,
   Lock, Unlock, PhoneCall, AlertTriangle,
 } from 'lucide-react';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
 import { ListCapNote } from '@/components/ui/list-cap-note';
@@ -153,6 +153,8 @@ export default function DiscoveryPage() {
   const { t } = useTranslation('voip');
   // The server's own rule for every change here (modules/voip/api.py).
   const mayWrite = useMayWrite('voip.manage_phones');
+  // A scan goes by its own site.
+  const mayWriteAt = useMayWriteAt();
   const queryClient = useQueryClient();
   const logEndRef = useRef<HTMLDivElement>(null);
   const toast = useToastHelpers();
@@ -350,7 +352,7 @@ export default function DiscoveryPage() {
         <div className="space-y-1">
           <ScanStatusBadge status={row.status} />
           {row.error_message && (
-            <p title={row.error_message} className="max-w-[220px] line-clamp-3 break-words text-xs text-destructive">{row.error_message}</p>
+            <p title={row.error_message} className={cn('max-w-[220px] line-clamp-3 break-words text-xs', row.status === 'failed' ? 'text-destructive' : 'text-warning')}>{row.error_message}</p>
           )}
         </div>
       ),
@@ -406,7 +408,7 @@ export default function DiscoveryPage() {
               size="sm"
               className="text-destructive hover:text-destructive"
               onClick={() => setDeleteTarget(row)}
-              disabled={!mayWrite || deleteScanMutation.isPending}
+              disabled={!mayWriteAt('voip.manage_phones', row.site_id) || deleteScanMutation.isPending}
             >
               <Trash2 className="h-4 w-4" />
             </Button>
@@ -621,7 +623,7 @@ export default function DiscoveryPage() {
                     variant="destructive"
                     size="sm"
                     onClick={() => cancelScanMutation.mutate(activeScanId!)}
-                    disabled={!mayWrite || cancelScanMutation.isPending}
+                    disabled={!mayWriteAt('voip.manage_phones', scans.find((s) => s.id === activeScanId)?.site_id) || cancelScanMutation.isPending}
                   >
                     <StopCircle className="h-4 w-4 mr-1" />
                     {cancelScanMutation.isPending ? t('VoipDiscoveryPage.liveScan.stopping') : t('VoipDiscoveryPage.liveScan.stopScan')}
@@ -1008,7 +1010,7 @@ export default function DiscoveryPage() {
               {selectedScan && (
                 <>
                   {selectedScan.subnet} · {t(`VoipDiscoveryPage.scanTypes.${selectedScan.scan_type}`, selectedScan.scan_type ?? '-')} ·{' '}
-                  {t('VoipDiscoveryPage.resultsDialog.devicesFound', { count: selectedScan.devices_found ?? 0 })}
+                  {t('VoipDiscoveryPage.resultsDialog.devicesFound', { count: (scanDetail ?? selectedScan).devices_found ?? 0 })}
                 </>
               )}
             </DialogDescription>
@@ -1028,6 +1030,12 @@ export default function DiscoveryPage() {
                     : t('VoipDiscoveryPage.resultsDialog.failedNoReason')}
                 </InlineErrorBanner>
               )}
+              {/* A scan can end without all of it: it ran out of time, or a device could not be stored. */}
+              {scanDetail?.status !== 'failed' && scanDetail?.error_message && (
+                <p role="note" className="rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm text-warning break-words">
+                  {t('VoipDiscoveryPage.resultsDialog.incomplete', { reason: scanDetail.error_message })}
+                </p>
+              )}
               {scanDevices.length > 0 ? (
                 <DataTable
                   data={scanDevices}
@@ -1037,7 +1045,12 @@ export default function DiscoveryPage() {
                   defaultPageSize={10}
                 />
               ) : scanDetail?.status !== 'failed' && (
-                <p className="text-center text-muted-foreground py-8">{t('VoipDiscoveryPage.resultsDialog.empty')}</p>
+                // The server stores the devices when the scan ends: until then an empty list says nothing.
+                <p className="text-center text-muted-foreground py-8">
+                  {['pending', 'running'].includes(scanDetail?.status ?? '')
+                    ? t('VoipDiscoveryPage.resultsDialog.stillRunning')
+                    : t('VoipDiscoveryPage.resultsDialog.empty')}
+                </p>
               )}
             </>
           )}

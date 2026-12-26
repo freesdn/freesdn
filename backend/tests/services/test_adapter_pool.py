@@ -305,3 +305,34 @@ async def test_an_adopted_connection_is_handed_out_for_its_settings(
     assert await _shared(pool, "saved") is adopted
     assert counters["created"] == []
     assert await _shared(pool, "other") is not adopted  # other settings retire it
+
+
+async def test_a_stop_closes_the_sessions_side_by_side_and_not_for_ever(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1413: each logout waits for its controller; one after the other they outlasted the
+    stop, and one controller that never answered held all the others."""
+    counters = _patch_registry(monkeypatch)
+    monkeypatch.setattr("app.adapters.pool._STOP_SECONDS", 0.5)
+    pool = AdapterConnectionPool()
+    for n in range(3):
+        await pool.get_or_create_shared(
+            adapter_id="mikrotik",
+            controller_id=f"c{n}",
+            host=f"192.0.2.{n + 1}",
+            username="u",
+            password="p",
+        )
+    silent, *others = [adapter for _id, adapter in counters["created"]]
+
+    async def never() -> None:
+        silent.disconnect_calls += 1
+        await asyncio.sleep(5)
+
+    silent.disconnect = never
+    began = asyncio.get_running_loop().time()
+    await pool.stop()
+
+    assert asyncio.get_running_loop().time() - began < 2
+    assert [a.disconnect_calls for a in (silent, *others)] == [1, 1, 1]
+    assert [a._connected for a in others] == [False, False]

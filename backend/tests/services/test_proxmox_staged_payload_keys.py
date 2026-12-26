@@ -7,6 +7,8 @@ E916: a prune with a misspelt key deleted by the storage's own retention, or for
 E942: the confirmation that an apply adds is no such key.
 """
 
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
@@ -16,6 +18,8 @@ from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
 from app.adapters.proxmox.adapter import CHANGED_SINCE_READ
+from app.services import adapter_preflight_common
+from app.services.adapter_preflight_common import payload_flag
 from app.services.adapter_proxmox_container import GatewayProxmoxContainerService
 from app.services.adapter_proxmox_vm import GatewayProxmoxVmService
 from app.services.adapter_staging import AdapterStagingService
@@ -158,6 +162,63 @@ async def test_the_keys_a_change_takes_are_staged(power, feature, operation, pay
     assert change.status == "pending"
     expected = {k: v for k, v in payload.items() if k != "confirmed"}
     assert {k: v for k, v in change.payload.items() if k != "command_form"} == expected
+
+
+@pytest.mark.parametrize(
+    ("feature", "operation", "payload"),
+    [
+        ("proxmox.vm.stop", "create", {}),
+        ("proxmox.vm.destroy", "delete", {}),
+        ("proxmox.container.migrate", "create", {"target": "pve2"}),
+    ],
+)
+async def test_a_change_that_names_two_guests_is_refused(power, feature, operation, payload):
+    """E1394: the route's guest (101) was changed, while the payload named another one: the
+    look for a running operation asked for that one."""
+    payload = {"node": "pve1", "vmid": 102, **payload}
+    with pytest.raises(HTTPException) as refused:
+        await _stage(power, feature, payload, operation)
+    assert refused.value.status_code == 400
+    assert "names two guests, '101' and '102'" in str(refused.value.detail)
+    assert await rows(power) == []
+
+
+@pytest.mark.parametrize(
+    ("feature", "service"),
+    [
+        ("proxmox.vm.clone", GatewayProxmoxVmService),
+        ("proxmox.container.clone", GatewayProxmoxContainerService),
+    ],
+)
+@pytest.mark.parametrize(("full", "sent"), [("false", None), (False, None), ("true", ["1"])])
+async def test_a_linked_clone_stays_one(power, feature, service, full, sent):
+    """E1396: the text "false" made a full clone, with a copy of every disk."""
+    forms = []
+
+    async def proxmox(request):
+        if request.method != "GET":
+            forms.append(parse_qs(request.content.decode()))
+        return httpx.Response(200, json={"data": None})
+
+    power.handler = proxmox
+    change = await _stage(power, feature, {**GUEST, "newid": 201, "full": full})
+    async with power.sessions() as db:
+        await AdapterStagingService(db).apply_change(
+            change.id,
+            force=True,
+            confirmed=True,
+            actor_id=power.user.id,
+            applier=service(db).build_applier(None),
+        )
+    [form] = forms
+    assert form.get("full") == sent
+
+
+async def test_a_clone_that_is_neither_full_nor_linked_is_refused(power):
+    """E1396."""
+    with pytest.raises(HTTPException) as refused:
+        await _stage(power, "proxmox.vm.clone", {**GUEST, "newid": 201, "full": "maybe"})
+    assert refused.value.status_code == 400 and await rows(power) == []
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
@@ -317,3 +378,66 @@ async def test_a_change_staged_before_the_check_is_not_applied(power, feature, p
     applier.assert_not_awaited()
     (row,) = await rows(power)
     assert row.status == "pending"
+
+
+_MOVE = {**GUEST, "target_endpoint": "e", "target_storage": "1", "target_bridge": "1"}
+
+
+@pytest.mark.parametrize(
+    ("feature", "payload", "key"),
+    [
+        ("proxmox.vm.remote_migrate", _MOVE, "delete_source"),
+        ("proxmox.container.remote_migrate", _MOVE, "delete_source"),
+        ("proxmox.container.remote_migrate", _MOVE, "restart"),
+        ("proxmox.vm.migrate", {**GUEST, "target": "pve2"}, "online"),
+        ("proxmox.container.migrate", {**GUEST, "target": "pve2"}, "restart"),
+        ("proxmox.snapshot.create", {**GUEST, "snapname": "a"}, "vmstate"),
+        ("proxmox.backup.restore", {**GUEST, "archive": "local:backup/a"}, "start"),
+    ],
+)
+async def test_a_yes_or_no_that_is_neither_is_not_staged(power, feature, payload, key):
+    """E1334."""
+    with pytest.raises(HTTPException, match="has to be true or false"):
+        await _stage(power, feature, {**payload, key: "off"})
+    assert await rows(power) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "read"),
+    [
+        (True, True),
+        ("true", True),
+        (" True ", True),
+        (1, True),
+        (False, False),
+        ("false", False),
+        ("False", False),
+        ("0", False),
+        (0, False),
+    ],
+)
+def test_the_text_false_is_no(value, read):
+    """E1334: bool("false") is True, and a remote migration deleted its source guest."""
+    assert payload_flag({"delete_source": value}, "delete_source", not read) is read
+    assert payload_flag({}, "delete_source", read) is read
+    assert payload_flag({"delete_source": None}, "delete_source", read) is read
+
+
+@pytest.mark.parametrize("value", ["", "no", "yes", 2, 1.0, [], {}, ["false"]])
+def test_anything_else_is_refused(value):
+    with pytest.raises(HTTPException) as refused:
+        payload_flag({"delete_source": value}, "delete_source", False)
+    assert refused.value.status_code == 400
+
+
+def test_no_staged_flag_is_read_by_its_truth():
+    """E1334: the next flag of an applier is read the same way."""
+    services = Path(adapter_preflight_common.__file__).parent
+    by_truth = re.compile(r"(?<!`)bool\(\s*payload(?:\.get\(|\[)[^)]*\)")
+    read = {
+        path.name: by_truth.findall(path.read_text("utf-8"))
+        for path in services.glob("adapter_*.py")
+        if path.name != "adapter_preflight_common.py"
+    }
+    assert len(read) > 50
+    assert {name: calls for name, calls in read.items() if calls} == {}

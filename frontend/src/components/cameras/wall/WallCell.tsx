@@ -291,11 +291,12 @@ export const WallCell = memo(function WallCell({
     );
   }
 
-  // ── Active cell: live = MSE or MJPEG, else = snapshot, or replay mode ──
+  // ── Active cell: live = MSE or MJPEG, else = snapshot, or replay mode. Black in both themes, so it takes the dark
+  // colours too: in the light theme "Reconnecting" and the live limit stood grey on grey. ──
   return (
     <div
       className={cn(
-        'relative w-full h-full on-dark bg-black rounded-sm overflow-hidden group',
+        'relative w-full h-full dark on-dark text-foreground bg-black rounded-sm overflow-hidden group',
         highlighted && 'ring-2 ring-destructive animate-pulse',
         dragOver && 'ring-2 ring-primary',
       )}
@@ -410,8 +411,8 @@ export const WallCell = memo(function WallCell({
           ) : snapshotError ? (
             /* Snapshot fetch failed and we have no cached frame · honest
                "unavailable" state instead of a permanent spinner. */
-            <div className="w-full h-full flex flex-col items-center justify-center gap-1 bg-muted/50 text-muted-foreground/40">
-              <VideoOff className={cn(compact ? 'h-4 w-4' : 'h-6 w-6')} />
+            <div className="w-full h-full flex flex-col items-center justify-center gap-1 bg-muted/50 text-muted-foreground">
+              <VideoOff className={cn('opacity-40', compact ? 'h-4 w-4' : 'h-6 w-6')} />
               {!compact && <span className="text-[10px]">{t('WallCell.status.snapshotUnavailable')}</span>}
             </div>
           ) : (

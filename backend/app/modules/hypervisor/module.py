@@ -474,8 +474,11 @@ class HypervisorModule(BaseModule):
 
         from sqlalchemy import select
 
-        from app.models.core import Controller
-        from app.modules.poll_gate import site_not_deleted
+        from app.core.device_breaker import controller_breaker, controller_key
+        from app.core.device_poll import device_poll
+        from app.core.device_slot import controller_slot_key
+        from app.models.core import Controller, Site
+        from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
         from app.services.controller_records import drop_nodes_of_deleted_controllers
 
         # Nodes of a deleted controller are no source of devices (E398).
@@ -487,6 +490,8 @@ class HypervisorModule(BaseModule):
                     select(Controller).where(
                         Controller.controller_type == "proxmox",
                         Controller.is_active.is_(True),
+                        # As the Proxmox monitor: one whose sync is paused is left alone.
+                        Controller.sync_enabled.is_(True),
                         Controller.deleted_at.is_(None),
                         site_not_deleted(Controller.site_id),
                     )
@@ -498,6 +503,19 @@ class HypervisorModule(BaseModule):
 
         if not pve_controllers:
             return
+        org_of = dict(
+            (
+                await session.execute(
+                    select(Site.id, Site.organization_id).where(
+                        Site.id.in_({ctrl.site_id for ctrl in pve_controllers})
+                    )
+                )
+            )
+            .tuples()
+            .all()
+        )
+        off = await orgs_with_module_disabled(session, "hypervisor", org_of.values())
+        pve_controllers = [c for c in pve_controllers if org_of.get(c.site_id) not in off]
 
         from app.modules.hypervisor.service import HypervisorService
 
@@ -510,24 +528,34 @@ class HypervisorModule(BaseModule):
             # HEALTHY controllers too. With a per-controller savepoint, a
             # failure rolls back only that controller's partial work and
             # the rest still persist.
-            try:
-                async with session.begin_nested():
-                    count = await svc.sync_nodes(
-                        ctrl.id,
-                        site_id=ctrl.site_id,
-                        controller=ctrl,
+            async with device_poll(
+                slot_key=controller_slot_key(ctrl),
+                breaker=controller_breaker,
+                breaker_key=controller_key(ctrl.id),
+                holder="Proxmox node sync",
+            ) as turn:
+                if turn.skipped:
+                    logger.info("Proxmox node sync: %s skipped: %s", ctrl.name, turn.reason)
+                    continue
+                try:
+                    async with session.begin_nested():
+                        count = await svc.sync_nodes(
+                            ctrl.id,
+                            site_id=ctrl.site_id,
+                            controller=ctrl,
+                        )
+                    logger.debug(
+                        "Synced %d Proxmox nodes from controller %s",
+                        count,
+                        ctrl.name,
                     )
-                logger.debug(
-                    "Synced %d Proxmox nodes from controller %s",
-                    count,
-                    ctrl.name,
-                )
-            except Exception:
-                logger.debug(
-                    "Failed to sync nodes from controller %s",
-                    ctrl.name,
-                    exc_info=True,
-                )
+                except Exception as exc:
+                    turn.failed(exc)
+                    logger.debug(
+                        "Failed to sync nodes from controller %s",
+                        ctrl.name,
+                        exc_info=True,
+                    )
         await session.flush()
 
     async def on_load(self) -> None:

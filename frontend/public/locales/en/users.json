@@ -21,7 +21,7 @@
       "noOrganization": "No organization, sees nothing",
       "active": "Active",
       "inactive": "Inactive",
-      "pending": "Pending"
+      "pending": "Inactive, never signed in"
     },
     "mfa": {
       "enabled": "Enabled",
@@ -182,6 +182,11 @@
     "ownAccount": {
       "skippedTitle": "Your own account was left out",
       "reason": "You cannot disable or delete your own account."
+    },
+    "roleNotBelow": {
+      "skippedTitle": "Accounts with your role or a higher one were left out",
+      "reason": "You can change only accounts whose role is below yours.",
+      "roleLocked": "You can change only a role that is below your own."
     }
   }
 }

@@ -136,13 +136,14 @@ function SignalStrength({ strength }: { strength?: number | null }) {
   );
 }
 
-function formatBytes(bytes: number): string {
-  if (!bytes) return '0 B';
-  return formatByteSize(bytes);
+/** "-" when the controller did not report it: "0 B" would be a reading. */
+function formatBytes(bytes: number | null | undefined): string {
+  return bytes == null ? '-' : formatByteSize(bytes);
 }
 
 function formatTimeAgo(t: TFunction, timestamp?: string): string {
-  if (!timestamp) return t('NetworkClientsPage.timeAgo.never');
+  // Not known. A client in the list was seen, so not "never".
+  if (!timestamp) return '-';
   const date = new Date(timestamp);
   const diff = Date.now() - date.getTime();
   const minutes = Math.floor(diff / 60000);

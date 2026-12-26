@@ -14,7 +14,7 @@
  * patrol and two-way audio answer 403 adapter_read_only. Stopping a move or a patrol still goes through (owner
  * 2026-12-17/18), so a camera is never left turning. `liveBlocked` is that state; Stop and Stop tour ignore it.
  */
-import { useMayRead, useSiteAllows } from '@/components/auth/writeAccess';
+import { useMayRead, useMayWriteAt, useSiteAllows } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { useUIStore } from '@/stores';
 
@@ -28,11 +28,21 @@ export function useCameraControlPermissions() {
 }
 
 /**
- * Whether the account may hold footage as evidence, download it and release it: the server asks for the role site
+ * Whether the account may keep footage (a clip, a hold and its download): the server asks for the role site
  * admin next to cameras.manage. The download is a plain link, so without the right it would open the refusal as a page.
  */
 export function useMayKeepEvidence(): boolean {
   return useAuthStore((s) => !s.user || ((s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin') && s.hasPermission('cameras.manage')));
+}
+
+/**
+ * Whether the account may hold footage of a camera at this site ("write") or release a hold there ("admin"). A clip and
+ * the download of a hold change nothing and take no level (backend: modules/cameras/api.py).
+ */
+export function useMayChangeEvidence(): (need: 'write' | 'admin', siteId?: string | null) => boolean {
+  const mayKeep = useMayKeepEvidence();
+  const mayWriteAt = useMayWriteAt();
+  return (need, siteId) => mayKeep && mayWriteAt('cameras.manage', siteId, need);
 }
 
 /**

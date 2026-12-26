@@ -9,6 +9,7 @@ Providers implement chat() and stream_chat() using direct httpx calls
 (no provider-specific SDKs — just REST).
 """
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -25,6 +26,20 @@ class ToolCall:
     id: str
     name: str
     arguments: JSONDict
+    # The model wrote no JSON object. The tool is not run, and the model is told so.
+    unreadable: bool = False
+
+    @classmethod
+    def read(cls, call_id: str, name: str, arguments: str | None) -> "ToolCall":
+        """A call whose arguments come as text. A small local model writes broken JSON now
+        and then, and the whole question was refused for it (E1452)."""
+        try:
+            parsed = json.loads(arguments or "{}")
+        except (TypeError, ValueError):
+            parsed = None
+        if not isinstance(parsed, dict):
+            return cls(id=call_id, name=name, arguments={}, unreadable=True)
+        return cls(id=call_id, name=name, arguments=parsed)
 
 
 @dataclass

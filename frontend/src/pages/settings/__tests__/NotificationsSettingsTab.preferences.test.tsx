@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { notificationApi } from '@/lib/api';
+import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import { NotificationsSettingsTab } from '../NotificationsSettingsTab';
 
@@ -73,5 +74,21 @@ describe('notification preferences', () => {
     expect(save()).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /retry|try again/i }));
     expect(await email()).toBeChecked();
+  });
+});
+
+describe('delivery providers', () => {
+  it('counts none only when the list was read', async () => {
+    useAuthStore.setState({ user: { id: 'u', organization_id: 'o1', is_org_admin: true, permissions: [] } as unknown as User });
+    const providers = notificationApi.getProviders as unknown as Mock;
+    let answer = (_: unknown) => {};
+    providers.mockReturnValueOnce(new Promise((_resolve, reject) => { answer = reject; }));
+    renderWithProviders(<NotificationsSettingsTab />);
+    await email();
+    expect(screen.getByText('Delivery providers')).toBeInTheDocument();
+    expect(screen.queryByText(/0 configured/)).not.toBeInTheDocument();
+    answer({ response: { status: 503, data: {} } });
+    await userEvent.click(await screen.findByRole('button', { name: /retry|try again/i }));
+    expect(await screen.findByText(/0 configured/)).toBeInTheDocument();
   });
 });

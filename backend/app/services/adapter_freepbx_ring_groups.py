@@ -85,8 +85,8 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
     async def list_ring_groups(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         """List ring groups from the PBX."""
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        result = await client.list_ring_groups()
+        async with self._pbx_client(ctrl) as client:
+            result = await client.list_ring_groups()
         if isinstance(result, AdapterResult):
             if not result.success:
                 raise HTTPException(
@@ -112,8 +112,8 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
         validate_id(grpnum, label="grpnum")
 
         ctrl = await self._get_controller(controller_id, organization_id)
-        client = await self._get_client(ctrl)
-        data = self._one(await client.get_ring_group(grpnum), f"ring group {grpnum!r}")
+        async with self._pbx_client(ctrl) as client:
+            data = self._one(await client.get_ring_group(grpnum), f"ring group {grpnum!r}")
         return self._detail_envelope(controller_id, redact_secrets(data))
 
     # ── Stage writes ────────────────────────────────────────────────────
@@ -167,31 +167,31 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
             self._refuse_emergency_settings(c.payload)
 
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
-            client = await self._get_client(ctrl)
-            method = getattr(client, method_name, None)
-            if method is None:
-                raise HTTPException(
-                    501,
-                    detail=(
-                        f"FreePBX adapter does not yet implement "
-                        f"{method_name!r}; staged intent preserved"
-                    ),
-                )
+            async with self._pbx_client(ctrl) as client:
+                method = getattr(client, method_name, None)
+                if method is None:
+                    raise HTTPException(
+                        501,
+                        detail=(
+                            f"FreePBX adapter does not yet implement "
+                            f"{method_name!r}; staged intent preserved"
+                        ),
+                    )
 
-            payload = c.payload or {}
-            target_id = c.target_id
+                payload = c.payload or {}
+                target_id = c.target_id
 
-            # force=True: runs only inside apply_change, post env-lock gate.
-            if c.feature == "pbx.ring_group.create":
-                result = await method(payload, force=True)
-            elif c.feature == "pbx.ring_group.update":
-                if not target_id:
-                    raise HTTPException(400, detail="ring_group update requires target_id")
-                result = await method(target_id, payload, force=True)
-            else:  # delete
-                if not target_id:
-                    raise HTTPException(400, detail="ring_group delete requires target_id")
-                result = await method(target_id, force=True)
+                # force=True: runs only inside apply_change, post env-lock gate.
+                if c.feature == "pbx.ring_group.create":
+                    result = await method(payload, force=True)
+                elif c.feature == "pbx.ring_group.update":
+                    if not target_id:
+                        raise HTTPException(400, detail="ring_group update requires target_id")
+                    result = await method(target_id, payload, force=True)
+                else:  # delete
+                    if not target_id:
+                        raise HTTPException(400, detail="ring_group delete requires target_id")
+                    result = await method(target_id, force=True)
 
             if isinstance(result, AdapterResult):
                 if not result.success:

@@ -50,7 +50,7 @@ it('tells the unresolved write apart from the failed one and retries only the fa
   renderWithProviders(<GatewayPage />, { initialPath: '/firewall/orchestration/reconciliation', routePath: '/firewall/orchestration/*' });
   await user.click(await screen.findByRole('button', { name: /Distribute to Limbs/ }));
   expect(await screen.findByText('Distribution incomplete')).toBeInTheDocument();
-  expect(screen.getByText(/1 limb devices took the VLANs and keep them; 1 did not/)).toBeInTheDocument();
+  expect(screen.getByText(/VLAN writes that landed and stay: 1. Not landed: 1. Reasons: dev-sw-2: refused/)).toBeInTheDocument();
   expect(screen.getByText(/1 write's answer was lost, so its limb may have the VLAN/)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Retry failed devices' }));
   expect(sent[sent.length - 1]).toMatchObject({ device_ids: ['dev-sw-2'] });

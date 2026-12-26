@@ -72,8 +72,12 @@ def _reconciliation(monkeypatch: pytest.MonkeyPatch, adapter: Any) -> Reconcilia
     async def _given(_gateway_id: Any) -> Any:
         return adapter
 
+    async def _row(gateway_id: Any) -> Any:
+        return SimpleNamespace(id=gateway_id, host=HOST, deleted_at=None, sync_enabled=True)
+
     service = ReconciliationService(db=None)  # type: ignore[arg-type]
     monkeypatch.setattr(service, "_get_gateway_adapter", _given)
+    monkeypatch.setattr(service, "_gateway", _row, raising=False)
     return service
 
 

@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from fastapi import Response
+from fastapi import HTTPException, Response
 
 import app.core.runtime_flags as rf
 from app.adapters.base import AdapterResult
@@ -243,3 +243,24 @@ async def test_an_802_1x_setting_goes_to_the_site_of_its_ssid(w: Any) -> None:
 
     assert out["success"] is True, out
     assert w.asked == [("update_dot1x_config", "o2")]
+
+
+@pytest.mark.parametrize("what", ["hotspot", "captive_portal"])
+async def test_a_portals_secrets_are_hidden_and_not_sent_back(
+    w: Any, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """E1431: every reader got them, where the 802.1X settings hide theirs."""
+    await _read_from(w, "o2")
+    stored = {"authType": 2, "simplePassword": "guest-word", "radius": {"secret": "rad-word"}}
+    monkeypatch.setattr(OmadaAdapter, f"get_{what}_config", AsyncMock(return_value=stored))
+
+    get = getattr(controllers, f"get_{what}_config")
+    shown = await get(w.ctrl.id, w.db, w.user, Response())
+    assert shown == {"authType": 2, "simplePassword": "***", "radius": {"secret": "***"}}
+
+    change = AsyncMock()
+    monkeypatch.setattr(OmadaAdapter, f"update_{what}_config", change)
+    with pytest.raises(HTTPException) as refused:
+        await getattr(controllers, f"update_{what}_config")(w.ctrl.id, shown, w.db, w.user)
+    assert refused.value.status_code == 422
+    change.assert_not_awaited()

@@ -245,3 +245,14 @@ it('offers an operator the reboot only, to start and to cancel', async () => {
     useAuthStore.setState({ user: before });
   }
 });
+
+it('finds an operation by the words it shows', async () => {
+  vi.mocked(enterpriseApi.listBulkOperations).mockResolvedValue({
+    data: [job({ job_id: 'aaaaaaaa-0000-0000-0000-000000000001' }), job({ job_id: 'dddddddd-0000-0000-0000-000000000004', operation: 'push_config' })],
+  } as never);
+  const user = renderPage();
+  await screen.findByText('aaaaaaaa…');
+  await user.type(screen.getByPlaceholderText('Search bulk operations…'), 'push config');
+  await waitFor(() => expect(screen.queryByText('aaaaaaaa…')).not.toBeInTheDocument());
+  expect(screen.getByText('dddddddd…')).toBeInTheDocument();
+});

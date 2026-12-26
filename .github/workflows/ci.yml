@@ -288,6 +288,12 @@ jobs:
         working-directory: frontend
         run: npm run build:strict
 
+      # The public demo is the same pages with recorded answers. Its own build checks, such as
+      # the cache rules of its files, ran only when somebody built it to deploy it.
+      - name: Demo build
+        working-directory: frontend
+        run: npm run build:demo
+
   # ==========================================================================
   # API contract (GATING) - the frontend must not call a route the backend does
   # not serve. Nothing checked this before: a sweep on 2026-08-18 found 52 such

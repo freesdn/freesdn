@@ -742,6 +742,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         open={snatDialog.open}
         onOpenChange={(o) => setSnatDialog((p) => ({ ...p, open: o }))}
         gatewayId={controllerId}
+        vendor="openwrt"
         item={snatDialog.item}
       />
       <DeleteResourceDialog

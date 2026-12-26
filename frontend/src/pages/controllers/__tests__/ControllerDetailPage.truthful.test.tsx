@@ -67,6 +67,33 @@ describe('ControllerDetailPage after a failed metadata read', () => {
   });
 });
 
+describe('ControllerDetailPage of a PBX', () => {
+  it('says where the PBX is managed, and offers no sync and no test', async () => {
+    mount('freepbx', metadata({ devices: [] }), 'devices', { config: { paired_from: 'voip.pbx' } });
+    expect(await screen.findByText(/This PBX is managed under VoIP/)).toBeInTheDocument();
+    await waitFor(() => expect(controllersApi.getMetadata).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /sync/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test connection' })).toBeNull();
+  });
+
+  it('says nothing of the health or the version of an entry that nobody asks', async () => {
+    mount('freepbx', metadata({ devices: [] }), 'overview', { config: { paired_from: 'voip.pbx' }, status: 'unknown' });
+    expect(await screen.findByText('Device breakdown')).toBeInTheDocument();
+    await waitFor(() => expect(controllersApi.getMetadata).toHaveBeenCalled());
+    expect(screen.queryByText(/for this controller version/)).toBeNull();
+    expect(screen.queryByText('Controller health')).toBeNull();
+    // Not known is no warning, as in the list.
+    expect(screen.getByText('Unknown')).not.toHaveClass('text-warning');
+  });
+
+  it('keeps both for any other controller', async () => {
+    mount('omada', metadata(), 'overview', { config: {} });
+    expect(await screen.findByRole('button', { name: 'Sync now' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Test connection' })).toBeInTheDocument();
+    expect(screen.queryByText(/managed under VoIP/)).toBeNull();
+  });
+});
+
 describe('ControllerDetailPage and the UniFi page', () => {
   const link = () => screen.queryByRole('link', { name: 'Open UniFi page' });
   beforeEach(() => useModuleStore.setState({ enabledModules: ['firewall'] }));
@@ -132,6 +159,17 @@ describe('ControllerDetailPage site mapping', () => {
     await user.click(await screen.findByRole('option', { name: option }));
   };
   beforeEach(() => as(true));
+
+  it('names the FreeSDN site in the list, and shows the id only of one it cannot name', async () => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url: string) => (
+      url === '/sites' ? { data: { items: [{ id: S1, name: 'HQ' }], total: 1 } } : { data: {} }
+    ) as never);
+    mount('omada', metadata({ site_mappings: { 'om-1': S1, 'om-2': S2 } }), 'settings');
+    expect(await screen.findByText('HQ')).toBeInTheDocument();
+    expect(screen.queryByText(S1)).toBeNull();
+    expect(screen.getByText(S2)).toBeInTheDocument();
+    get.mockRestore();
+  });
 
   it('maps a site, and sends the whole map without a wrapper', async () => {
     const user = userEvent.setup();
@@ -217,6 +255,13 @@ describe('ControllerDetailPage devices and names', () => {
     await user.click(await screen.findByRole('button', { name: 'Sync now' }));
     await waitFor(() => expect(notify.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Sync started' })));
   });
+});
+
+it('keeps a connected controller connected when its last sync did not read everything', async () => {
+  const said = 'The devices were read, but not their ports, networks, Wi-Fi and clients. The next sync asks again.';
+  mount('omada', metadata(), 'overview', { last_error: said });
+  expect(await screen.findByText(said)).not.toHaveClass('text-destructive');
+  expect(screen.getAllByText('Connected').length).toBeGreaterThan(0);
 });
 
 it('shows the status a connection test left on the server', async () => {

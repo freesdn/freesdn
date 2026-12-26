@@ -220,3 +220,74 @@ async def test_a_dropped_connection_reaches_the_reboot_acknowledgement() -> None
         await client._request("POST", "/cgi-bin/api-sys_operation", data={"request": "REBOOT"})
 
     assert session.calls == 1, f"a mutation must be transmitted exactly once; got {session.calls}"
+
+
+class _AnsweringSession:
+    """A phone that answers a system operation with ``answer``, or raises it."""
+
+    def __init__(self, answer) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    def request(self, _method, _url, **_kwargs):
+        self.calls += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return _FakeResponse(200, self.answer)
+
+
+def _phone_adapter(session):
+    """The adapter, signed in to a phone behind ``session``."""
+    from app.adapters.grandstream.adapter import GrandstreamAdapter
+
+    adapter = GrandstreamAdapter("192.0.2.10", "admin", "pw", read_only=False)
+    mac = adapter.add_phone("192.0.2.10", mac="00:0b:82:00:00:01")
+    client = _client(session)
+    client.host, client._connected = "192.0.2.10", True
+    adapter._phones[mac].client = client
+    return adapter, mac
+
+
+_COMMANDS = pytest.mark.parametrize("command", ["reboot_phone", "factory_reset_phone"])
+
+
+@_COMMANDS
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '{"response": "success"}',
+        aiohttp.ServerDisconnectedError("phone went down"),
+        aiohttp.ClientPayloadError("cut off"),
+    ],
+)
+async def test_a_command_the_phone_took_is_done(command, answer) -> None:
+    session = _AnsweringSession(answer)
+    adapter, mac = _phone_adapter(session)
+
+    assert (await getattr(adapter, command)(mac, force=True)).success is True
+    assert session.calls == 1
+
+
+@_COMMANDS
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        # The phone says no, or never got it: nothing was done.
+        ('{"response": "error", "body": "no right"}', None),
+        (aiohttp.ConnectionTimeoutError("no connection"), None),
+        # Sent, and no answer that says what became of it.
+        (TimeoutError(), "OUTCOME_UNKNOWN"),
+        (aiohttp.SocketTimeoutError("no answer"), "OUTCOME_UNKNOWN"),
+        (ConnectionResetError("reset"), "OUTCOME_UNKNOWN"),
+        ("<html>please log in</html>", "OUTCOME_UNKNOWN"),
+    ],
+)
+async def test_a_command_the_phone_did_not_take_is_never_done(command, answer, code) -> None:
+    """E1505: a refusal and a timeout were both a phone that restarts."""
+    session = _AnsweringSession(answer)
+    adapter, mac = _phone_adapter(session)
+
+    result = await getattr(adapter, command)(mac, force=True)
+
+    assert (result.success, result.error_code) == (False, code)
+    assert session.calls == 1

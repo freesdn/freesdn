@@ -129,10 +129,14 @@ export default function SetupPage() {
 
   // The next step opens from the list only after this one was confirmed: a jump
   // would drop what is selected here, "Monitor only" included.
+  // Nothing before the admin account opens again once it exists: the server refuses those steps from then on, and the
+  // organization step would drop the id that every later step sends.
+  const adminCreated = stepsCompleted.includes(ADMIN_STEP);
   const canOpenStep = (stepId: number) =>
-    stepsCompleted.includes(stepId) ||
-    stepId === currentStep ||
-    (stepId === currentStep + 1 && stepsCompleted.includes(currentStep));
+    !(adminCreated && stepId <= ADMIN_STEP) &&
+    (stepsCompleted.includes(stepId) ||
+      stepId === currentStep ||
+      (stepId === currentStep + 1 && stepsCompleted.includes(currentStep)));
 
   const handleStepClick = (stepId: number) => {
     if (canOpenStep(stepId)) {
@@ -318,6 +322,7 @@ export default function SetupPage() {
             step={currentStep}
             onNext={handleNext}
             onPrevious={handlePrevious}
+            canGoBack={canOpenStep(currentStep - 1)}
           />
         </div>
       </main>
@@ -329,9 +334,10 @@ interface StepContentProps {
   step: number;
   onNext: () => void;
   onPrevious: () => void;
+  canGoBack: boolean;
 }
 
-function StepContent({ step, onNext, onPrevious }: StepContentProps) {
+function StepContent({ step, onNext, onPrevious, canGoBack }: StepContentProps) {
   switch (step) {
     case 0:
       return <WelcomeStep onNext={onNext} />;
@@ -345,7 +351,7 @@ function StepContent({ step, onNext, onPrevious }: StepContentProps) {
     case 3:
       return <AdminStep onNext={onNext} onPrevious={onPrevious} />;
     case 4:
-      return <ModulesStep onNext={onNext} onPrevious={onPrevious} />;
+      return <ModulesStep onNext={onNext} onPrevious={canGoBack ? onPrevious : undefined} />;
     // Access mode (step 5) sits between Modules and Controllers so the
     // user picks Manage vs Monitor-only before adding controllers.
     case 5:

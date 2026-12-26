@@ -37,6 +37,10 @@ from app.models.sso import SSOProvider
 from app.services.agent_signing_authority import _ACCOUNT_FIELDS, _PROVIDER_FIELDS
 
 
+class ReleaseBusy(HTTPException):
+    """Somebody else holds a lock this needs just now; nobody's rights changed."""
+
+
 def _ended(status: int = 401) -> HTTPException:
     return HTTPException(status, "Release authorization changed; retry with current credentials")
 
@@ -298,7 +302,7 @@ class ReleaseMutationAuthority:
         if transaction is None:
             raise RuntimeError("Release authority requires an owned transaction")
         if not await try_share_user_lifecycle(session):
-            raise HTTPException(409, "Account lifecycle busy; retry release operation")
+            raise ReleaseBusy(409, "Account lifecycle busy; retry release operation")
         # The selected IDs establish locks only. fence.recheck() below reads
         # fresh state and validates User.deleted_at and SSOProvider.deleted_at
         # before returning authority; selecting an ID never grants permission.
@@ -315,7 +319,7 @@ class ReleaseMutationAuthority:
                 )
             elif self.jti is not None:
                 if not await try_share_token_authority(session, self.jti):
-                    raise HTTPException(409, "Credential transition busy; retry release operation")
+                    raise ReleaseBusy(409, "Credential transition busy; retry release operation")
                 c = UserSession.__table__.c
                 rows = (
                     await session.execute(
@@ -342,7 +346,7 @@ class ReleaseMutationAuthority:
             if (
                 getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)
             ) == "55P03":
-                raise HTTPException(409, "Release authority busy; retry operation") from None
+                raise ReleaseBusy(409, "Release authority busy; retry operation") from None
             raise
 
 

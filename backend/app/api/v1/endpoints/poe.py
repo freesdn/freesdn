@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.io_policy import time_left
+from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import controller_error, raise_for_adapter_result
 from app.core.dependencies import (
     get_current_active_user,
@@ -50,7 +51,13 @@ from app.services.device_writes import (
     write_device_config,
     write_switch_ports,
 )
-from app.services.poe_metadata import is_poe_port, poe_value, refuse_unwritable_poe
+from app.services.poe_metadata import (
+    is_poe_port,
+    poe_power_draw,
+    poe_power_used,
+    poe_value,
+    refuse_unwritable_poe,
+)
 from app.services.poe_schedules import may_hold_ports_off, notice_a_killed_pass, owe_the_power_on
 
 logger = logging.getLogger(__name__)
@@ -166,22 +173,10 @@ def _org_site_filter(organization_id: UUID) -> Any:
     )
 
 
-def _power_draw(port: DevicePort) -> float | None:
-    """What a port gives in watts, or None when that was not read. The sync leaves the
-    column empty for a 0, and the port's metadata has it."""
-    if port.poe_power_watts is not None:
-        return port.poe_power_watts
-    draw: float | None = (port.port_metadata or {}).get("poe_power")
-    return draw
-
-
 def _switch_summary(d: Device, poe_ports: list[DevicePort]) -> PoESwitchSummaryOut:
     """The PoE budget of a switch and what its ports take of it."""
     budget = poe_value(d.device_metadata, "budget")
-    draws = [
-        draw if p.is_poe_enabled else 0.0 for p in poe_ports if (draw := _power_draw(p)) is not None
-    ]
-    used = sum(draws) if draws else None
+    used = poe_power_used(poe_ports)
     known = budget is not None and used is not None
     pct = used / budget * 100 if known else None
 
@@ -223,7 +218,7 @@ def _build_port_status(port: DevicePort, device: Device) -> PoEPortStatusOut:
         poe_enabled=port.is_poe_enabled,
         poe_mode=poe_value(meta, "mode"),
         poe_status=poe_status,
-        power_draw=_power_draw(port),
+        power_draw=poe_power_draw(port),
         power_limit=poe_value(meta, "power_limit"),
         power_class=port.poe_class,
         voltage=poe_value(meta, "voltage"),
@@ -243,6 +238,8 @@ async def _get_adapter_for_device(device: Device) -> Any:
     from app.services.device_live_read import take_device_turn
 
     await take_device_turn(controller_slot_key(ctrl))
+    if (shared := session_at_turn(ctrl)) is not None:
+        return shared
 
     # The shared builder: a copy of it here left out the site a UniFi controller is
     # configured for, and Omada's site of this device.

@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useUIStore } from '@/stores';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   Phone, Plus, Upload, Wrench, XCircle,
@@ -32,6 +33,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { CheckedInput } from '@/components/ui/checked-input';
 import { netProblem } from '@/lib/netInput';
+import { Skeleton } from '@/components/ui/skeleton';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { EmptyState, ErrorState, NoResultsState } from '@/components/ui/empty-state';
 import { Badge } from '@/components/ui/badge';
@@ -62,6 +64,7 @@ import { downloadCsv, escapeCell } from '@/lib/csv';
 import { Download } from 'lucide-react';
 import { PhoneStatusBadge, LifecycleBadge, ProvisionBadge, SIPIndicator, VendorLabel, formatTimeAgo } from './components';
 import type { VoIPPhone } from './types';
+import { rebootOutcomeKey } from './rebootOutcome';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { summariseBulkDelete } from '@/lib/bulk-result';
 import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
@@ -174,7 +177,7 @@ export default function PhonesListPage() {
       // A phone that refused the reboot only fetches its new config if it
       // restarts inside the 15-minute provisioning window.
       if (res?.data?.rebooted === false) {
-        toast({ title: t('PhoneDetailPage.toasts.rebootRefused'), variant: 'destructive' });
+        toast({ title: t(rebootOutcomeKey(res.data.reboot_error)), variant: 'destructive' });
       }
       // The configuration was written, but without the password the phone registers with.
       if (res?.data?.sip_password_note) {
@@ -201,6 +204,7 @@ export default function PhonesListPage() {
     ].filter((row) => row.text));
   };
 
+  const readOnlyMode = useUIStore((s) => s.readOnlyMode);
   const bulkRebootMutation = useMutation({
     mutationFn: (ids: string[]) => voipApi.bulkReboot(ids),
     onSuccess: (res) => {
@@ -276,12 +280,18 @@ export default function PhonesListPage() {
       const d = res?.data;
       const counts = d?.counts || {};
       const linked = counts.linked || 0;
-      const skipped = counts.skipped || 0;
+      // A phone whose PBX address matches two PBX systems is left out as well (conflicts).
+      const skipped = (counts.skipped || 0) + (counts.conflicts || 0);
       const alreadyLinked = counts.already_linked || 0;
       refreshPhones(queryClient);
       if (linked > 0) {
         toast({
           title: t('PhonesListPage.toasts.autoLink.linked.title', { count: linked }),
+          description: t('PhonesListPage.toasts.autoLink.linked.description', { alreadyLinked, skipped }),
+        });
+      } else if (alreadyLinked > 0 && skipped > 0) {
+        toast({
+          title: t('PhonesListPage.toasts.autoLink.none.title'),
           description: t('PhonesListPage.toasts.autoLink.linked.description', { alreadyLinked, skipped }),
         });
       } else if (alreadyLinked > 0) {
@@ -487,8 +497,8 @@ export default function PhonesListPage() {
                 <Upload className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.onboard')}
               </DropdownMenuItem>
             )}
-            {row.lifecycle_state === 'managed' && (
-              <>
+            {/* Onboarding leaves a phone in "onboarding": provisioning it is the next step. */}
+            {(row.lifecycle_state === 'managed' || row.lifecycle_state === 'onboarding') && (
                 <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || provisionMutation.isPending} onClick={async () => {
                   // Provisioning reboots the phone, so it asks first, as Reboot does.
                   const ok = await confirm({
@@ -498,12 +508,13 @@ export default function PhonesListPage() {
                   });
                   if (ok) provisionMutation.mutate(row.id);
                 }}>
-                  <Settings className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.reprovision')}
+                  <Settings className="h-4 w-4 mr-2" /> {row.lifecycle_state === 'managed' ? t('PhonesListPage.rowActions.reprovision') : t('PhoneDetailPage.actions.provision')}
                 </DropdownMenuItem>
+            )}
+            {row.lifecycle_state === 'managed' && (
                 <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: true })}>
                   <Wrench className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.maintenanceMode')}
                 </DropdownMenuItem>
-              </>
             )}
             {row.lifecycle_state === 'maintenance' && (
               <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: false })}>
@@ -623,7 +634,7 @@ export default function PhonesListPage() {
             value: phoneCount(phones.length),
             icon: Phone,
             variant: 'primary',
-            description: t('PhonesListPage.stats.totalPhones.description'),
+            description: hasActiveFilters ? t('PhonesListPage.stats.totalPhones.filtered') : t('PhonesListPage.stats.totalPhones.description'),
           },
           {
             title: t('PhonesListPage.stats.online.title'),
@@ -719,7 +730,8 @@ export default function PhonesListPage() {
             aria-pressed={viewMode === 'grid'}
             variant={viewMode === 'grid' ? 'default' : 'outline'}
             size="icon" className="h-8 w-8"
-            onClick={() => setViewMode('grid')}
+            // The tiles show no ticks: a selection kept from the table would be taken by the bulk bar unseen.
+            onClick={() => { setSelectedIds([]); setViewMode('grid'); }}
             aria-label={t('PhonesListPage.viewMode.grid')} title={t('PhonesListPage.viewMode.grid')}
           >
             <LayoutGrid className="h-4 w-4" />
@@ -736,6 +748,7 @@ export default function PhonesListPage() {
           columns={columns}
           isLoading={isLoading}
           selectable={mayWrite}
+          selectedRows={phones.filter((p) => selectedIds.includes(p.id))}
           onSelectionChange={(rows) => setSelectedIds(rows.map((r) => r.id))}
           getRowId={(row) => row.id}
           getRowLabel={(row) => row.name || row.mac_address || row.id}
@@ -747,6 +760,10 @@ export default function PhonesListPage() {
           defaultPageSize={25}
           emptyState={emptyState}
         />
+      ) : isLoading ? (
+        <div role="status" aria-label={t('common:loading')} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-36 w-full rounded-lg" />)}
+        </div>
       ) : (
         /* Grid View */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -754,7 +771,7 @@ export default function PhonesListPage() {
             <Card key={phone.id} className={cn('cursor-pointer hover:border-primary/40 transition-colors', PRESSABLE_FOCUS)}
               {...opensPage(`/voip/phones/${phone.id}`, navigate)}>
               <CardContent noOffset className="p-4 space-y-3">
-                <div className="flex items-start justify-between">
+                <div className="flex items-start justify-between gap-2">
                   <div className="flex-1 min-w-0">
                     <p title={phone.name || phone.mac_address || t('PhonesListPage.unnamed')} className="font-medium truncate">{phone.name || phone.mac_address || t('PhonesListPage.unnamed')}</p>
                     <p className="text-xs text-muted-foreground">{phone.model || phone.vendor}</p>
@@ -789,18 +806,27 @@ export default function PhonesListPage() {
             icon: Plug,
             onClick: () => {
               setBulkConnectResults(null);
+              setBulkConnectCreds({ username: 'admin', password: '' });
+              setShowBulkPassword(false);
               setShowBulkConnectDialog(true);
             },
           },
           {
             label: t('PhonesListPage.bulkActions.reboot'),
             icon: Power,
+            // One phone at a view-only site and the server refuses the whole batch.
+            disabled: !phones.filter((p) => selectedIds.includes(p.id)).every((p) => mayWriteAt('voip.manage_phones', p.site_id)),
             // Confirm first. This fired straight from the bulk bar with no
             // prompt; the backend's required confirm flag (which the client
             // never sent) was the only thing preventing a one-click fleet-wide
             // reboot. Same confirmation dialog the bulk-delete action above
             // uses.
             onClick: async () => {
+              // In read-only mode the server queues the reboots and the worker refuses each one, which nobody is told.
+              if (readOnlyMode) {
+                toast({ title: t('PhonesListPage.toasts.bulkRebootFailed'), description: t('PhonesListPage.readOnlyReboot'), variant: 'destructive' });
+                return;
+              }
               const ids = selectedIds;
               const confirmed = await confirm({
                 title: t('PhonesListPage.confirm.bulkReboot.title', { count: ids.length }),

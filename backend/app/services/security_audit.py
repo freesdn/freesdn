@@ -1636,7 +1636,7 @@ class PersistentSecurityAuditService:
         blocks: int | None = None
         block = None
         if is_super_admin:
-            in_force = (IPBlockRecord.ip_address == ip_address, IPBlockRecord.is_active.is_(True))
+            in_force = (IPBlockRecord.ip_address == ip_address, block_in_force())
             blocks = await counted(session, select(func.count(IPBlockRecord.id)).where(*in_force))
             if blocks:
                 block = await session.scalar(select(IPBlockRecord).where(*in_force))

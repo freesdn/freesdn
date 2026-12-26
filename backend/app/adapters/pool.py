@@ -26,6 +26,9 @@ from app.adapters.registry import adapter_registry
 
 logger = logging.getLogger(__name__)
 
+#: How long a stop waits for the pool's sessions to close.
+_STOP_SECONDS = 5.0
+
 #: A retired session is closed this long after its last use: a request that took it
 #: before it was retired can finish with it.
 _RETIRED_GRACE_SECONDS = 60
@@ -250,12 +253,17 @@ class AdapterConnectionPool:
             await self._destroy_connection(conn)
 
     async def _close_all_connections(self) -> None:
-        """Close all connections in the pool."""
+        """Close all connections in the pool, at the same time and within
+        :data:`_STOP_SECONDS`: a logout waits for its controller, and one after the other
+        they outlasted the stop, which was then cut (E1413)."""
         async with self._lock:
             removed = [conn for conns in self._connections.values() for conn in conns]
             self._connections.clear()
-        for conn in removed:
-            await self._destroy_connection(conn)
+        try:
+            async with asyncio.timeout(_STOP_SECONDS):
+                await asyncio.gather(*(self._destroy_connection(conn) for conn in removed))
+        except TimeoutError:
+            logger.warning("Some of %d controller sessions did not close in time", len(removed))
 
     async def _destroy_connection(self, conn: PooledConnection) -> None:
         """Destroy a single connection.
@@ -567,9 +575,9 @@ class AdapterConnectionPool:
         NOT for stateful multi-socket adapters: the FreePBX adapter holds a
         persistent AMI TCP socket with a single demux read-loop plus an OAuth2
         session, so sharing one instance across concurrent callers would
-        interleave AMI responses by ActionID and race token refresh. FreePBX
-        therefore uses :meth:`adopt` (per-call instance, pooled only for
-        teardown), never ``get_or_create_shared``. Reserve this method for
+        interleave AMI responses by ActionID and race token refresh. A FreePBX
+        request therefore opens its own and closes it
+        (``FreePBXServiceBase._pbx_client``). Reserve this method for
         stateless ``httpx.AsyncClient``-backed adapters (Omada, OPNsense,
         pfSense, MikroTik, UniFi).
 

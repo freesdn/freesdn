@@ -263,6 +263,17 @@ async def spool(file: UploadFile, change_id: UUID, size: int) -> str:
         Path(name).unlink(missing_ok=True)
 
 
+def day_old_sources() -> dict[UUID, list[Path]]:
+    """The complete files stored more than a day ago, by the change that should name them."""
+    cutoff = time.time() - ABANDONED_SECONDS
+    found: dict[UUID, list[Path]] = {}
+    for path in _root().glob("*-*.blob"):
+        with contextlib.suppress(FileNotFoundError, ValueError):
+            if path.lstat().st_mtime < cutoff:
+                found.setdefault(UUID(hex=path.name.split("-")[0]), []).append(path)
+    return found
+
+
 def remove(change_id: UUID, checksum: str) -> None:
     # Only called for the exact operation's source after a durable terminal or
     # uncertain dispatch receipt, or when no saved change names it (its upload was

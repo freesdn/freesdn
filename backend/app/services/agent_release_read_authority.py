@@ -19,13 +19,14 @@ from uuid import UUID
 
 import anyio
 from fastapi import HTTPException, Request
-from sqlalchemy import RowMapping, Select, select
+from sqlalchemy import RowMapping, Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
 from app.core.dependencies import CurrentUser
 from app.core.owned_async import complete_before_cancellation
 from app.db import session as sessions
 from app.models.agents import RemoteAgent
+from app.models.core import Organization
 from app.services.agent_release_authority import ReleaseMutationAuthority
 
 _FIELDS = (
@@ -89,8 +90,14 @@ class ReleaseAgentReadAuthority:
         return result
 
     def statement(self) -> Select[*tuple[Any, ...]]:
-        c = RemoteAgent.__table__.c
-        return select(*(c[name] for name in _FIELDS)).where(c.id == self.agent_id)
+        c, o = RemoteAgent.__table__.c, Organization.__table__.c
+        # An agent of a deleted or switched-off organization is refused, as at the update
+        # check (app.core.organization_access): it could still fetch the files (E1382).
+        alive = select(o.id).where(o.deleted_at.is_(None), o.is_active.is_(True))
+        admitted = or_(c.organization_id.is_(None), c.organization_id.in_(alive)).label(
+            "organization_admits"
+        )
+        return select(*(c[name] for name in _FIELDS), admitted).where(c.id == self.agent_id)
 
     def validate(self, row: RowMapping | None) -> None:
         if (
@@ -101,6 +108,7 @@ class ReleaseAgentReadAuthority:
             or row["deleted_at"] is not None
             or row["is_enabled"] is not True
             or row["is_approved"] is not True
+            or row["organization_admits"] is not True
             or type(row["agent_key"]) is not str
             or len(row["agent_key"]) != 64
             or not row["agent_key"].isascii()

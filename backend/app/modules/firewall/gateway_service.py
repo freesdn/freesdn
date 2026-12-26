@@ -34,6 +34,7 @@ from app.adapters.base import AdapterResult, BaseAdapter, unsupported_reads
 from app.adapters.cache import adapter_cache
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
+    AdapterConfirmationRequiredError,
     AdapterConnectionError,
     AdapterTimeoutError,
     CapabilityNotSupportedError,
@@ -132,6 +133,13 @@ def _gateway_moves(gw: Any, fields: dict[str, Any]) -> bool:
 #: service, which puts what a tunnel's unsettled write left saved in effect (G10-20).
 _TUNNEL_SERVICES = frozenset({"wireguard", "openvpn"})
 _SERVICE_STARTS = frozenset({"start_service", "restart_service"})
+#: What stopping a service of an OpenWrt does, asked before it is done (E1484).
+_OPENWRT_STOPS = {
+    "firewall": "with the firewall stopped the router has no rules: whatever reaches it gets "
+    "to its own services and to the networks behind it, until the firewall is started again",
+    "dropbear": "with dropbear stopped nobody gets into the router over SSH until it is "
+    "started again, which is the way in when its web interface does not answer",
+}
 
 
 async def _refuse_while_a_tunnel_holds(db: Any, gw: Any) -> None:
@@ -2940,10 +2948,17 @@ class GatewayService:
         confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
 
-        async def _control(_gw: GatewayConnection, adapter: BaseAdapter) -> Any:
+        async def _control(gw: GatewayConnection, adapter: BaseAdapter) -> Any:
             if action == "start":
                 return await adapter.start_service(service_name)
             if action == "stop":
+                asks = _OPENWRT_STOPS.get(service_name) if gw.vendor == "openwrt" else None
+                if asks and not confirm_cut_off:
+                    raise AdapterConfirmationRequiredError(
+                        f"Nothing was sent: {asks}. Confirm to stop {service_name} all the same.",
+                        adapter_id="openwrt",
+                        confirm_with="confirm_cut_off",
+                    )
                 return await adapter.stop_service(service_name)
             return await adapter.restart_service(service_name)
 

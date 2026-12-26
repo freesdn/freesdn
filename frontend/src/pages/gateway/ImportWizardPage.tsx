@@ -130,14 +130,19 @@ function savedRoles(session: ImportSessionResponse): RoleAssignment {
 // Page
 // =============================================================================
 
+/** One wizard per import: the roles and choices made for one never reach the next ("Retry" stays on this route). */
 export default function ImportWizardPage() {
+  const { sessionId } = useParams<{ sessionId?: string }>();
+  return <ImportWizard key={sessionId ?? 'new'} sessionId={sessionId} />;
+}
+
+function ImportWizard({ sessionId }: { sessionId?: string }) {
   const { t } = useTranslation('gateway');
   // The server's own rule for every step of the wizard (modules/gateway/api/import_api.py).
   const mayWrite = useMayWrite('gateway.import');
   // Step 4 takes this one as well as soon as one VLAN is imported: it is written to the site's other gateways.
   const mayDistribute = useMayWrite('gateway.distribute');
   const { toast } = useToast();
-  const { sessionId } = useParams<{ sessionId?: string }>();
   const navigate = useNavigate();
 
   // Selected site for starting a new import
@@ -171,8 +176,10 @@ export default function ImportWizardPage() {
     refetchInterval: (query) => {
       // Poll during auto-processing steps
       const s = query.state.data?.data;
-      if (s && (s.current_step === 3 || s.current_step === 5)) return 2000;
-      return false;
+      if (!s) return false;
+      if (s.status === 'in_progress') return s.current_step === 3 || s.current_step === 5 ? 2000 : false;
+      // Cancelled while it was applied: the VLAN on its way is finished, then the report says what was done.
+      return s.status === 'cancelled' && s.current_step === 5 && !s.verification_report?.status ? 2000 : false;
     },
   });
   const session: ImportSessionResponse | null = sessionRes?.data ?? null;
@@ -182,6 +189,8 @@ export default function ImportWizardPage() {
   const isComplete = session?.status === 'completed';
   const isFailed = session?.status === 'failed';
   const isCancelled = session?.status === 'cancelled';
+  // Cancelled during or after the apply step, what it had done until then stays. The decisions are stored as it starts.
+  const cancelledApply = isCancelled && (currentStep >= 5 || Object.keys(session?.reconciliation_decisions ?? {}).length > 0);
 
   // Pre-populate roles from session when we navigate to an existing session at step 2
   useEffect(() => {
@@ -248,6 +257,8 @@ export default function ImportWizardPage() {
       setIsProcessing(false);
       // The step did not advance: say why instead of leaving the wizard where it was without a word.
       toast({ title: t('common:Toast.errorTitle'), description: getApiErrorMessage(err), variant: 'destructive' });
+      // Somebody else may have cancelled it, or taken this step already.
+      void refetchSession();
     },
   });
 
@@ -256,10 +267,13 @@ export default function ImportWizardPage() {
     mutationFn: (id: string) => gatewayOrchApi.cancelImport(id),
     onSuccess: () => {
       setShowCancelDialog(false);
-      navigate('/firewall/orchestration');
+      // While it is applied, some VLANs are already imported: stay and show which.
+      if (currentStep === 5 || (currentStep === 4 && advanceMutation.isPending)) void refetchSession();
+      else navigate('/firewall/orchestration');
     },
     onError: (err) => {
       toast({ title: t('common:Toast.errorTitle'), description: getApiErrorMessage(err), variant: 'destructive' });
+      void refetchSession();
     },
   });
 
@@ -294,14 +308,14 @@ export default function ImportWizardPage() {
 
   function renderStepIndicator() {
     return (
-      <div className="flex items-center justify-between mb-8">
+      <div className="flex items-start justify-between mb-8">
         {WIZARD_STEPS.map((step, idx) => {
           const isActive = currentStep === step.num;
           const isDone = currentStep > step.num || isComplete;
           const StepIcon = step.icon;
 
           return (
-            <div key={step.num} className="flex items-center flex-1 last:flex-initial">
+            <div key={step.num} className="flex items-start flex-1 last:flex-initial">
               {/* Step circle */}
               <div className="flex flex-col items-center">
                 <div
@@ -333,7 +347,7 @@ export default function ImportWizardPage() {
               {idx < WIZARD_STEPS.length - 1 && (
                 <div
                   className={cn(
-                    'flex-1 h-0.5 mx-2 mt-[-16px]',
+                    'flex-1 h-0.5 mx-2 mt-5',
                     currentStep > step.num ? 'bg-success' : 'bg-muted-foreground/20',
                   )}
                 />
@@ -509,7 +523,7 @@ export default function ImportWizardPage() {
           </div>
         )}
 
-        <div className="flex justify-end gap-3">
+        <div className="flex flex-wrap justify-end gap-3">
           <Button disabled={!mayWrite} variant="outline" onClick={() => setShowCancelDialog(true)}>
             {t('ImportWizardPage.actions.cancel')}
           </Button>
@@ -703,7 +717,7 @@ export default function ImportWizardPage() {
           </CardContent>
         </Card>
 
-        <div className="flex justify-end gap-3">
+        <div className="flex flex-wrap justify-end gap-3">
           <Button disabled={!mayWrite} variant="outline" onClick={() => setShowCancelDialog(true)}>
             {t('ImportWizardPage.actions.cancel')}
           </Button>
@@ -765,7 +779,7 @@ export default function ImportWizardPage() {
     const imported = Array.isArray(report?.imported) ? report.imported : null;
     const nothingImported = report?.status === 'nothing_to_verify'
       || (imported ? imported.length === 0 : (session.distribution_ids ?? []).length === 0);
-    const verified = report?.status === 'verified' && !nothingImported;
+    const verified = report?.status === 'verified' && !nothingImported && !isCancelled;
 
     return (
       <div className="space-y-4 max-w-2xl mx-auto">
@@ -774,7 +788,19 @@ export default function ImportWizardPage() {
           verified ? 'border-success/30' : 'border-warning/30',
         )}>
           <CardContent noOffset className="py-8 text-center">
-            {verified ? (
+            {isCancelled ? (
+              <>
+                <XCircle className="h-14 w-14 mx-auto text-warning mb-4" />
+                <p className="text-xl font-bold">{t('ImportWizardPage.failed.cancelledTitle')}</p>
+                <p className="text-sm text-muted-foreground mt-1">
+                  {!report?.status
+                    ? t('ImportWizardPage.failed.cancelledApplying')
+                    : nothingImported
+                      ? t('ImportWizardPage.failed.cancelledRolesSaved')
+                      : `${t('ImportWizardPage.failed.cancelledPartly')} ${t('ImportWizardPage.reconcile.vlanLabel', { tag: (imported ?? []).join(', ') })}`}
+                </p>
+              </>
+            ) : verified ? (
               <>
                 <CheckCircle2 className="h-14 w-14 mx-auto text-success mb-4" />
                 <p className="text-xl font-bold text-success">{t('ImportWizardPage.complete.verifiedTitle')}</p>
@@ -848,7 +874,7 @@ export default function ImportWizardPage() {
           </Card>
         )}
 
-        <div className="flex justify-center gap-3 pt-4">
+        <div className="flex flex-wrap justify-center gap-3 pt-4">
           <Button variant="outline" asChild>
             <Link to="/firewall/orchestration">
               <ArrowLeft className="h-4 w-4 mr-2" />
@@ -884,7 +910,7 @@ export default function ImportWizardPage() {
               ? rolesSaved ? t('ImportWizardPage.failed.cancelledRolesSaved') : t('ImportWizardPage.failed.cancelledDescription')
               : t('ImportWizardPage.failed.failedDescription')}
           </p>
-          <div className="flex justify-center gap-3 mt-6">
+          <div className="flex flex-wrap justify-center gap-3 mt-6">
             <Button variant="outline" asChild>
               <Link to="/firewall/orchestration">
                 <ArrowLeft className="h-4 w-4 mr-2" />
@@ -932,8 +958,8 @@ export default function ImportWizardPage() {
       );
     }
 
-    if (isFailed || isCancelled) return renderFailed();
-    if (isComplete || currentStep === 6) return renderComplete();
+    if (isFailed || (isCancelled && !cancelledApply)) return renderFailed();
+    if (cancelledApply || isComplete || currentStep === 6) return renderComplete();
 
     switch (currentStep) {
       case 1:
@@ -987,7 +1013,7 @@ export default function ImportWizardPage() {
       {!sessionId ? renderSiteSelection() : renderStepContent()}
 
       {/* Cancel Dialog */}
-      <Dialog open={showCancelDialog} onOpenChange={(o) => { if (!cancelMutation.isPending) setShowCancelDialog(o); }}>
+      <Dialog open={showCancelDialog && !isComplete && !isFailed && !isCancelled} onOpenChange={(o) => { if (!cancelMutation.isPending) setShowCancelDialog(o); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('ImportWizardPage.cancelDialog.title')}</DialogTitle>

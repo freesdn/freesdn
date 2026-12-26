@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '../../stores/authStore';
@@ -28,6 +28,7 @@ import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { CopyButton } from '@/components/ui/copy-button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { humanizeValue } from '@/lib/statusText';
+import { scrollBehavior } from '@/lib/motion';
 
 /**
  * The user record has ONE name column, `full_name`; `first_name`/`last_name`
@@ -47,6 +48,11 @@ export function UserProfile() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // The answer stands above the forms: on a phone the last form is a whole screen further down.
+  const answerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || success) answerRef.current?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+  }, [error, success]);
 
   // Profile form
   const [profile, setProfile] = useState(() => nameFields(user));
@@ -225,14 +231,14 @@ export function UserProfile() {
       
       {/* Messages */}
       {error && (
-        <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+        <div ref={answerRef} role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
           <AlertCircle className="h-4 w-4 flex-shrink-0" />
           <span>{error}</span>
         </div>
       )}
       
       {success && (
-        <div className="flex items-center gap-2 p-3 rounded-lg bg-success/10 text-success text-sm">
+        <div ref={answerRef} role="status" className="flex items-center gap-2 p-3 rounded-lg bg-success/10 text-success text-sm">
           <Check className="h-4 w-4 flex-shrink-0" />
           <span>{success}</span>
         </div>

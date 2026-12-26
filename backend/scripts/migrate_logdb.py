@@ -28,6 +28,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 
 from scripts.migration_lock import migration_lock
 
@@ -538,6 +539,8 @@ def main() -> None:
                     else:
                         print(f"[logdb] Retention policy already exists: {schema}.{table}")
 
+            _let_cleanups_reach_compressed_chunks(engine)
+
             # 7. Create continuous aggregates for common queries
             _create_continuous_aggregates(engine)
 
@@ -545,6 +548,28 @@ def main() -> None:
 
     finally:
         engine.dispose()
+
+
+def _let_cleanups_reach_compressed_chunks(engine) -> None:
+    """Lift TimescaleDB's limit of 100,000 readings one delete may decompress.
+
+    A clean-up looks at every reading of a compressed week older than its cutoff, those it
+    keeps too. With a metric kept for 30 days that is soon more than the limit: the delete
+    failed, and nothing was cleaned up until the retention policy dropped the chunk (E1412,
+    lab, TimescaleDB 2.30). For the database, so that it holds behind a pooler too.
+    """
+    try:
+        with engine.begin() as conn:
+            name = conn.execute(text("SELECT quote_ident(current_database())")).scalar()
+            conn.execute(
+                text(
+                    f"ALTER DATABASE {name} "
+                    "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0"
+                )
+            )
+    except DBAPIError as exc:
+        # An external LogDB whose login does not own the database: everything else works.
+        print(f"[logdb] Clean-up limit not lifted ({type(exc.orig).__name__})")
 
 
 def _create_continuous_aggregates(engine) -> None:

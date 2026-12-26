@@ -11,7 +11,7 @@ import { useSiteStore } from '@/stores/siteStore';
  * These pages held all three in memory: a reload, a shared link or Back from another page started over at "pick a
  * controller", and the tab came back as the first one. The site follows the header's site until one is picked
  * here. A tab the page does not have (an old link) opens the first tab. `device` is the MAC a page works on (the
- * gateway in diagnostics, the switch in switch-advanced); pages without one ignore it.
+ * gateway in diagnostics); pages without one ignore it.
  */
 export function useGatewayScope<T extends string>(tabs: readonly T[]) {
   const [params, setParams] = useSearchParams();

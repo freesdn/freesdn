@@ -41,4 +41,15 @@ describe('guest drawer power actions', () => {
     await waitFor(() => expect(onAction).toHaveBeenCalledTimes(1));
     expect(onAction).toHaveBeenCalledWith({ node: 'pve1', vmType: 'qemu', vmid: 104, action: 'shutdown' });
   });
+
+  it('a paused guest is resumed, not started: it is on already', async () => {
+    const user = userEvent.setup();
+    const onAction = vi.fn();
+    renderWithProviders(
+      <GuestDetailDrawer vm={{ ...vm, status: 'paused' }} controllerId="controller" isOpen onClose={() => {}} onAction={onAction} />,
+    );
+    expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(onAction).toHaveBeenCalledWith({ node: 'pve1', vmType: 'qemu', vmid: 104, action: 'resume' });
+  });
 });

@@ -13,6 +13,8 @@ import logging
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException
+
 from app.core.celery_app import celery_app
 from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
@@ -21,6 +23,32 @@ logger = logging.getLogger(__name__)
 
 
 # ── Async helpers ────────────────────────────────────────────────────────
+
+
+async def _no_longer_allowed(
+    session: Any, organization_id: UUID, site_id: UUID, by: UUID | None
+) -> str | None:
+    """Why a queued distribution is not started any more. The request checked its user and
+    the module's switch; the message may have waited since (E1339)."""
+    from app.core.site_access import assert_can_access_site
+    from app.modules.poll_gate import orgs_with_module_disabled
+    from app.tasks.bulk_operations import _load_user_for_authz
+
+    if await orgs_with_module_disabled(session, "firewall", [organization_id]):
+        return "The Firewall module was switched off before this distribution started."
+    if by is None:
+        return None
+    user = await _load_user_for_authz(session, by)
+    if user is None:
+        return "The account that asked for this distribution is no longer active."
+    try:
+        assert_can_access_site(user, site_id, need="write")
+        allowed = user.has_permission("gateway.distribute")
+    except HTTPException:
+        allowed = False
+    if not allowed:
+        return "The account that asked for this distribution may no longer start one here."
+    return None
 
 
 async def _execute_distribution(
@@ -73,7 +101,10 @@ async def _execute_distribution(
         # made are never made again.
         svc.operation_key = operation_key
         by = UUID(triggered_by) if triggered_by else None
+        refused = await _no_longer_allowed(session, vlan.organization_id, vlan.site_id, by)
         try:
+            if refused is not None:
+                raise DistributionError(refused)
             record = await svc.distribute_vlan(
                 vlan=vlan, role_map=role_map, triggered_by=by, confirmed=confirmed
             )

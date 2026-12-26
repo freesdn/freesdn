@@ -23,6 +23,7 @@ import { formatDecimal, formatPercent } from '@/lib/number';
 import { ObjectView } from '@/components/object-view/ObjectView';
 import { useSyncFloor } from '@/hooks/useSyncFloor';
 import { syncIntervalText } from '@/lib/syncFloor';
+import { gatewaySyncErrorText } from './gatewaySyncError';
 import { liveStatusRest, liveSystemRows } from './liveSystem';
 
 export interface GatewayOverviewTabProps {
@@ -207,7 +208,7 @@ export function GatewayOverviewTab({
                 [t('GatewayOverviewTab.firmware.lastSync'), gw.last_sync_at ? formatDateTime(new Date(gw.last_sync_at)) : t('GatewayOverviewTab.firmware.never')],
                 // A sync skipped because the gateway was busy ("Device busy: ...")
                 // is not an error: label it as a skip.
-                [isDeviceBusyReason(gw.last_sync_error) ? t('GatewayOverviewTab.firmware.lastSkipped') : t('GatewayOverviewTab.firmware.lastError'), gw.last_sync_error || '-'],
+                [isDeviceBusyReason(gw.last_sync_error) ? t('GatewayOverviewTab.firmware.lastSkipped') : t('GatewayOverviewTab.firmware.lastError'), gw.last_sync_error ? gatewaySyncErrorText(t, gw.last_sync_error) : '-'],
                 [t('GatewayOverviewTab.firmware.lastSeen'), gw.last_seen_at ? formatDateTime(new Date(gw.last_seen_at)) : '-'],
               ].map(([label, val]) => (
                 <div key={label} className="flex justify-between gap-4">

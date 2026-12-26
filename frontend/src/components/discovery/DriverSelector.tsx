@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { vendorLabel, typeLabel } from '@/components/ui/type-badge';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { textMatches } from '@/lib/search';
 import { capabilityText } from './driverText';
 
 export interface DriverInfo {
@@ -51,12 +52,10 @@ export default function DriverSelector({
   const [search, setSearch] = useState('');
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase();
+    // The words of the list as well as the server's own ("Access point", "access_point").
     const result = drivers.filter(d =>
-      !q ||
-      d.name.toLowerCase().includes(q) ||
-      d.vendor.toLowerCase().includes(q) ||
-      d.device_types.some(t => t.toLowerCase().includes(q))
+      [d.name, d.vendor, vendorLabel(d.vendor), ...d.device_types, ...d.device_types.map(typeLabel)]
+        .some(word => textMatches(word, search))
     );
     // Sort: recommended first, then alphabetical
     return result.sort((a, b) => {

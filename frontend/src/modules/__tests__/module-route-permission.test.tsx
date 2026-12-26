@@ -3,7 +3,7 @@
 /**
  * A module names in its manifest the permission without which the server refuses a page: the recorders are cameras.nvr,
  * which operators and viewers do not hold. They had the menu entry and a page that could only say "could not load".
- * The received logs are collector.logs.read, which viewers do not hold.
+ * The received logs are collector.logs.read, which viewers do not hold, and backups backup.view, which guests do not.
  */
 import { Suspense, type ReactNode } from 'react';
 import { render, screen } from '@testing-library/react';
@@ -18,6 +18,8 @@ vi.mock('@/components/layout', () => ({ MainLayout: ({ children }: { children: R
 vi.mock('@/pages/cameras/NVRListPage', () => ({ default: () => <p>Recorders</p> }));
 vi.mock('@/pages/cameras/NVRDetailPage', () => ({ default: () => <p>Recorders</p> }));
 vi.mock('@/pages/cameras/CamerasPage', () => ({ default: () => <p>Cameras</p> }));
+vi.mock('@/pages/backups/BackupsPage', () => ({ default: () => <p>Backup list</p> }));
+vi.mock('@/pages/storage-locations/StorageLocationsPage', () => ({ default: () => <p>Backup list</p> }));
 vi.mock('@/pages/collector/CollectorPage', () => ({ default: () => <p>Received logs</p> }));
 vi.mock('@/pages/collector/LogExplorerPage', () => ({ default: () => <p>Received logs</p> }));
 
@@ -60,4 +62,11 @@ it.each(['/collector', '/collector/logs'])('%s asks for collector.logs.read', as
   expect(await screen.findByText('Not for you')).toBeInTheDocument();
   openAs('operator', ['collector.logs.read'], path);
   expect(await screen.findByText('Received logs')).toBeInTheDocument();
+});
+
+it.each(['/backups', '/backups/schedules', '/backups/storage-locations'])('%s asks for backup.view', async (path) => {
+  openAs('guest', ['device:read'], path);
+  expect(await screen.findByText('Not for you')).toBeInTheDocument();
+  openAs('viewer', ['backup.view'], path);
+  expect(await screen.findByText('Backup list')).toBeInTheDocument();
 });

@@ -153,7 +153,7 @@ export function UniFiRadiusTab({ controllerId, site, isActive }: Props) {
         <div>
           <CardTitle className="flex items-center gap-2">
             <KeyRound className="h-4 w-4" /> {t('UniFiRadiusTab.title')}
-            <Badge variant="default">{users.length}</Badge>
+            {query.data && <Badge variant="default">{users.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiRadiusTab.siteLabel')}{' '}
@@ -232,7 +232,7 @@ export function UniFiRadiusTab({ controllerId, site, isActive }: Props) {
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiRadiusTab.loading')}
           </div>
-        ) : users.length === 0 ? (
+        ) : !query.data ? null : users.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiRadiusTab.empty')}
           </div>

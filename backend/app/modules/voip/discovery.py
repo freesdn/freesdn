@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import ipaddress
 import logging
+import math
 import re
 import sys
 import time
@@ -90,6 +91,17 @@ _VOIP_OUI_MAP: dict[str, str] = {
     # Digium/Sangoma
     "001fc6": "sangoma",
 }
+
+# The columns of voip.phones these are stored in (models.py)
+_KEPT_LENGTHS = {
+    "vendor": 100,
+    "model": 100,
+    "firmware_version": 50,
+    "serial_number": 100,
+    "sip_account": 255,
+    "sip_registrar": 255,
+}
+_MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 
 # HTTP paths to probe for VoIP phone web UIs
 _HTTP_PROBE_PATHS = [
@@ -171,6 +183,17 @@ class DiscoveredPhone:
                 self.discovery_methods.append(method)
         self.raw_data.update(other.raw_data)
 
+    def trim(self) -> None:
+        """Keep what the phone's record can hold of what the device says of itself: one
+        over-long model name, or a zero byte in it, failed the whole scan (E1500)."""
+        for name, limit in _KEPT_LENGTHS.items():
+            value = getattr(self, name)
+            if value is not None:
+                kept = str(value).replace("\x00", "").strip()[:limit]
+                setattr(self, name, kept or None)
+        if self.mac_address and not _MAC.fullmatch(self.mac_address):
+            self.mac_address = None
+
 
 # =============================================================================
 # OUI / Vendor Detection
@@ -199,6 +222,7 @@ def is_voip_device_mac(mac: str) -> bool:
 async def arp_scan_subnet(
     subnet: str,
     semaphore: asyncio.Semaphore | None = None,
+    until: float | None = None,
 ) -> list[DiscoveredPhone]:
     """
     Scan a subnet for VoIP devices using ARP table inspection.
@@ -208,7 +232,8 @@ async def arp_scan_subnet(
     2. Read ARP table and filter for known VoIP OUIs
     3. Return discovered phones
 
-    This is cross-platform (uses subprocess for arp commands).
+    This is cross-platform (uses subprocess for arp commands). No ping is started after
+    ``until`` (``time.monotonic``); the table is read then as well.
     """
     sem = semaphore or asyncio.Semaphore(_MAX_CONCURRENT_PROBES)
     results: list[DiscoveredPhone] = []
@@ -254,6 +279,8 @@ async def arp_scan_subnet(
     # Process in batches to avoid overwhelming the system
     batch_size = 200
     for i in range(0, len(hosts), batch_size):
+        if until is not None and time.monotonic() >= until:
+            break
         batch = hosts[i : i + batch_size]
         await asyncio.gather(*[ping_host(ip) for ip in batch])
 
@@ -758,8 +785,9 @@ async def _probe_grandstream(
                             acct_data = _json.loads(acct_text)
                             if isinstance(acct_data, dict):
                                 acct_body = acct_data.get("body", {})
-                                if isinstance(acct_body, list) and acct_body:
-                                    phone.sip_registered = True
+                                if isinstance(acct_body, list):
+                                    # An empty list is an answer too: none is registered.
+                                    phone.sip_registered = bool(acct_body)
                                     phone.raw_data["_registered_accounts"] = acct_body
                                 elif isinstance(acct_body, dict):
                                     phone.raw_data["_accounts_info"] = acct_body
@@ -1078,14 +1106,17 @@ class _SIPProbeProtocol(asyncio.DatagramProtocol):
 
 
 def _parse_sip_response(ip: str, data: bytes) -> DiscoveredPhone | None:
-    """Parse a SIP response for device info and registration status.
+    """Parse a SIP response for device info.
 
     Extracts:
     - User-Agent (vendor/model/firmware)
     - Server header
-    - Contact header (indicates SIP registration)
+    - Contact header (the account it answers as)
     - Allow header (supported SIP methods)
     - Response status code (200=responsive, 401=auth required, etc.)
+
+    Not whether it is registered: a phone answers OPTIONS and names its contact with no
+    PBX in reach as well, and every one that answered was shown as registered (E1508).
     """
     try:
         text = data.decode("utf-8", errors="replace")
@@ -1100,7 +1131,6 @@ def _parse_sip_response(ip: str, data: bytes) -> DiscoveredPhone | None:
 
         phone = DiscoveredPhone(
             ip_address=ip,
-            sip_registered=sip_status_code == 200,
             discovery_methods=["sip_probe"],
         )
         phone.raw_data["sip_status_code"] = sip_status_code
@@ -1134,13 +1164,11 @@ def _parse_sip_response(ip: str, data: bytes) -> DiscoveredPhone | None:
                     if fw and not phone.firmware_version:
                         phone.firmware_version = fw
             elif header == "contact":
-                # Contact header shows registered URI
                 # e.g. <sip:1001@192.0.2.10:5060>
                 phone.raw_data["sip_contact"] = value
                 contact_match = re.search(r"sip:([^@]+)@", value)
                 if contact_match:
                     phone.sip_account = contact_match.group(1)
-                    phone.sip_registered = True
             elif header == "allow":
                 phone.raw_data["sip_allow"] = value
 
@@ -1204,6 +1232,7 @@ async def run_discovery_scan(
     on_progress: Any | None = None,
     credentials: dict[str, str] | None = None,
     try_default_credentials: bool = False,
+    time_limit: float | None = None,
 ) -> list[DiscoveredPhone]:
     """
     Run a full network discovery scan combining multiple methods.
@@ -1216,6 +1245,9 @@ async def run_discovery_scan(
         credentials: {"username": ..., "password": ...} for phone web UI login.
             Without them phones are identified but never logged into.
         try_default_credentials: explicit opt-in to also try admin/admin.
+        time_limit: seconds after which no further address is probed. Each method that
+            had to stop says so with an ``out_of_time`` progress, and what was found is
+            returned.
 
     Returns:
         Deduplicated list of discovered phones, merged across methods.
@@ -1246,6 +1278,22 @@ async def run_discovery_scan(
     total_hosts = len(hosts)
     all_results: dict[str, DiscoveredPhone] = {}  # ip -> merged result
 
+    def _found(phone: DiscoveredPhone) -> None:
+        phone.trim()
+        if phone.ip_address in all_results:
+            all_results[phone.ip_address].merge(phone)
+        else:
+            all_results[phone.ip_address] = phone
+
+    # When each method has to stop. In a full scan ARP leaves time for the two others, and
+    # the HTTP probe what the SIP probe needs for addresses that do not answer, or half.
+    ends = start + time_limit if time_limit is not None else math.inf
+    arp_ends = http_ends = ends
+    if scan_type == "full" and time_limit is not None:
+        arp_ends = start + time_limit / 4
+        sip_needs = total_hosts / _MAX_CONCURRENT_PROBES * _PROBE_TIMEOUT
+        http_ends = max(start + time_limit / 2, ends - sip_needs)
+
     await _emit("init", total_hosts=total_hosts, scan_type=scan_type, subnet=subnet)
 
     # --- ARP Scan ---
@@ -1255,9 +1303,11 @@ async def run_discovery_scan(
     elif scan_type in ("full", "arp"):
         logger.info("Phase 1: ARP scan of %s", subnet)
         await _emit("arp_start", total_hosts=total_hosts)
-        arp_results = await arp_scan_subnet(subnet, semaphore)
+        arp_results = await arp_scan_subnet(subnet, semaphore, arp_ends)
         for phone in arp_results:
-            all_results[phone.ip_address] = phone
+            _found(phone)
+        if time.monotonic() >= arp_ends:
+            await _emit("out_of_time", step="ARP sweep")
         await _emit(
             "arp_done",
             found=len(arp_results),
@@ -1282,6 +1332,9 @@ async def run_discovery_scan(
 
         batch_size = 100
         for i in range(0, len(probe_ips), batch_size):
+            if time.monotonic() >= http_ends:
+                await _emit("out_of_time", step="HTTP probe", probed=i, total=len(probe_ips))
+                break
             batch = probe_ips[i : i + batch_size]
             tasks = [_http_task(ip) for ip in batch]
             batch_results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -1291,10 +1344,7 @@ async def run_discovery_scan(
                 ip, phone = item
                 if phone:
                     http_found += 1
-                    if ip in all_results:
-                        all_results[ip].merge(phone)
-                    else:
-                        all_results[ip] = phone
+                    _found(phone)
             await _emit(
                 "http_progress",
                 probed=min(i + batch_size, len(probe_ips)),
@@ -1311,8 +1361,10 @@ async def run_discovery_scan(
 
     # --- SIP Probe ---
     if scan_type in ("full", "sip"):
-        probe_ips = list(all_results.keys()) if http_found else hosts
-        logger.info("Phase 3: SIP OPTIONS probe")
+        # Every host here too: once one phone's web page was found, the phones without one
+        # were left out (E1507). The known ones first, should the time not be enough.
+        probe_ips = [*all_results, *(ip for ip in hosts if ip not in all_results)]
+        logger.info("Phase 3: SIP OPTIONS probe of %d hosts", len(probe_ips))
         await _emit("sip_start", hosts_to_probe=len(probe_ips))
 
         sip_found = 0
@@ -1326,6 +1378,9 @@ async def run_discovery_scan(
 
         batch_size = 100
         for i in range(0, len(probe_ips), batch_size):
+            if time.monotonic() >= ends:
+                await _emit("out_of_time", step="SIP probe", probed=i, total=len(probe_ips))
+                break
             batch = probe_ips[i : i + batch_size]
             tasks = [_sip_task(ip) for ip in batch]
             batch_results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -1335,10 +1390,7 @@ async def run_discovery_scan(
                 ip, phone = item
                 if phone:
                     sip_found += 1
-                    if ip in all_results:
-                        all_results[ip].merge(phone)
-                    else:
-                        all_results[ip] = phone
+                    _found(phone)
             await _emit(
                 "sip_progress",
                 probed=min(i + batch_size, len(probe_ips)),

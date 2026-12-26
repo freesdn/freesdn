@@ -206,6 +206,11 @@ _PROVIDER_BUSY = frozenset({"server_error", "temporarily_unavailable"})
 _PERSON_REFUSED = frozenset(
     {"constraintViolation", "insufficientAccessRights", "unwillingToPerform"}
 )
+#: Its reason is in the log and in the provider's connection test.
+_NO_DISCOVERY = (
+    "The identity provider cannot be used now: FreeSDN could not read its settings. Try again "
+    "later. An administrator sees the reason in the connection test of this provider."
+)
 #: One text for all of its faults: how far it got would tell whether it knows the name.
 _DIRECTORY_FAULT = "The directory server could not check this sign-in. Try again later."
 
@@ -277,6 +282,25 @@ def _plain_http_endpoints(document: Any, discovery_url: str) -> list[str]:
     ]
 
 
+UNREADABLE_CA = (
+    "The CA certificate of this provider cannot be read. Paste the whole PEM text, from its "
+    "BEGIN CERTIFICATE line to its END CERTIFICATE line"
+)
+
+
+def readable_ca(pem: str) -> bool:
+    """Whether the TLS library finds a certificate in ``pem``. Its own words for a text that
+    has none never reached the page (E1358)."""
+    import ssl
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    try:
+        context.load_verify_locations(cadata=pem)
+    except (ssl.SSLError, ValueError, TypeError):
+        return False
+    return bool(context.cert_store_stats()["x509"])
+
+
 async def _ldap_server(provider: Any, *, checked: bool = False) -> Any:
     """The ldap3 ``Server`` for a provider's ``ldap_url``, its host checked and pinned.
 
@@ -335,6 +359,9 @@ async def _ldap_server(provider: Any, *, checked: bool = False) -> Any:
         raise SSOConfigError(f"LDAP host blocked (SSRF): {e}") from None
 
     tls_config = None
+    if (provider.ldap_use_tls or checked) and provider.ldap_tls_ca_cert:
+        if not readable_ca(provider.ldap_tls_ca_cert):
+            raise SSOConfigError(UNREADABLE_CA)
     if provider.ldap_use_tls or checked:
         # The CA PEM goes in directly (ca_certs_data): a temporary file was left behind
         # on every login. The certificate is checked against the name, not the address.
@@ -390,6 +417,99 @@ def _ldap_host(url: str) -> str:
     if not host:
         return "an unreadable address"
     return f"{host}:{port}" if port else host
+
+
+async def _ldap_search_trouble(conn: Any, provider: Any) -> str:
+    """What stops every sign-in though the directory takes the search account, or "": a base
+    DN it does not have, a filter it cannot read. The test said yes to both (E1356)."""
+    import ldap3
+    from ldap3.core.exceptions import (
+        LDAPCommunicationError,
+        LDAPException,
+        LDAPInvalidDnError,
+    )
+
+    if not provider.ldap_base_dn:
+        return "The directory took the search account, but no base DN is set to look for people in."
+    no_base = (
+        "The directory took the search account, but it has no entry with the base DN of this "
+        "provider, so it finds nobody. Check the base DN, for example dc=example,dc=com."
+    )
+    if conn.result["description"] in ("noSuchObject", "invalidDNSyntax"):
+        return no_base
+    for name, setting in (
+        ("user", provider.ldap_user_search_filter or _LDAP_USER_FILTER),
+        ("group", provider.ldap_group_search_filter),
+    ):
+        if not setting:
+            continue
+        # A name nobody has: what counts is whether the search can be made at all.
+        looked_for = str(setting).replace("{{username}}", "{username}")
+        for place in ("{username}", "{user_dn}", "{dn}"):
+            looked_for = looked_for.replace(place, "freesdn-connection-test")
+        try:
+            await asyncio.to_thread(
+                conn.search,
+                provider.ldap_base_dn,
+                looked_for,
+                attributes=ldap3.NO_ATTRIBUTES,
+            )
+        except LDAPCommunicationError:
+            raise  # no answer says nothing about the filter
+        except LDAPInvalidDnError:
+            return no_base
+        except LDAPException as e:
+            logger.warning("LDAP %s search filter refused (%s)", name, type(e).__name__)
+            return (
+                f"The directory took the search account, but the {name} search filter cannot be "
+                "used. Check its brackets and that the directory knows every attribute and "
+                "object class in it."
+            )
+        said = conn.result["description"]
+        if name == "user" and said not in ("success", "referral"):
+            return (
+                "The directory took the search account, but would not let it look for a person "
+                f"({said}). Check the base DN and the rights of the search account."
+            )
+    return ""
+
+
+#: What a directory lists under "supportedFeatures" when "+" asks it for every operational
+#: attribute (RFC 3673).
+_ALL_OPERATIONAL = "1.3.6.1.4.1.4203.1.5.1"
+
+
+def _ldap_attributes(server: Any) -> Any:
+    """What to read of a person: every attribute, and the operational ones too where the
+    directory says that it knows this question. The lasting id is one of those, and so are a
+    person's groups in OpenLDAP."""
+    import ldap3
+
+    features = getattr(getattr(server, "info", None), "supported_features", None) or []
+    if any(_ALL_OPERATIONAL in str(feature) for feature in features):
+        return [ldap3.ALL_ATTRIBUTES, ldap3.ALL_OPERATIONAL_ATTRIBUTES]
+    return ldap3.ALL_ATTRIBUTES
+
+
+def _directory_id(entry: Any) -> str | None:
+    """The id a directory gives an entry for good, or None from one that shows none.
+
+    An account was bound to the entry's name (DN), and that changes when the person is renamed
+    or moved to another department: from then on the sign-in was refused. And the name can be
+    given to somebody else later, who got the account with it (E1353).
+    """
+    raw = getattr(entry, "entry_raw_attributes", None) or {}
+    ids = {str(name).lower(): list(values or []) for name, values in raw.items()}
+    # The server sets each of them itself: OpenLDAP and others, 389 Directory Server.
+    for name in ("entryuuid", "nsuniqueid"):
+        for value in ids.get(name, [])[:1]:
+            text = value.decode("ascii", "ignore") if isinstance(value, bytes) else str(value)
+            if 8 <= len(text.strip()) <= 100:
+                return f"{name}={text.strip().lower()}"
+    for value in ids.get("objectguid", [])[:1]:  # Active Directory
+        if isinstance(value, bytes) and len(value) == 16:
+            return f"objectguid={UUID(bytes_le=value)}"
+    return None
 
 
 async def _ldap_checked_handshake(provider: Any) -> str:
@@ -668,7 +788,8 @@ class SSOService:
         )
         if dependency is not None:
             raise SSOProviderInUseError(
-                "Provider still has account bindings; migrate or unlink them before retirement"
+                "Accounts still sign in with this provider. Delete them first, or turn the "
+                "provider off instead of deleting it."
             )
         provider.deleted_at = datetime.now(UTC)
         provider.slug = _retired_slug(provider)
@@ -703,11 +824,10 @@ class SSOService:
                 expected_issuer=self._expected_issuer(provider, discovery_url),
             )
             authorization_endpoint = endpoints.get("authorization_endpoint")
-        if not authorization_endpoint and provider.oidc_issuer:
-            authorization_endpoint = f"{provider.oidc_issuer.rstrip('/')}/authorize"
-
         if not authorization_endpoint:
-            raise SSOConfigError("Cannot determine OIDC authorization endpoint")
+            # A made-up address sent the person to a page that does not exist, and without the
+            # document no token can be checked anyway (E1355).
+            raise SSOUnavailableError(_NO_DISCOVERY)
 
         state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
@@ -769,12 +889,8 @@ class SSOService:
             )
             token_endpoint = endpoints.get("token_endpoint")
             userinfo_endpoint = endpoints.get("userinfo_endpoint")
-        if not token_endpoint and provider.oidc_issuer:
-            token_endpoint = f"{provider.oidc_issuer.rstrip('/')}/oauth/token"
-            userinfo_endpoint = f"{provider.oidc_issuer.rstrip('/')}/userinfo"
-
         if not token_endpoint:
-            raise SSOConfigError("Cannot determine OIDC token endpoint")
+            raise SSOUnavailableError(_NO_DISCOVERY)
 
         # DNS-rebinding-safe token exchange
         try:
@@ -897,11 +1013,9 @@ class SSOService:
                     raise SSOCallbackError("No matching JWKS key for id_token kid")
 
                 # Build the required-claims set.  We always enforce the
-                # standard OIDC core claims; issuer and nonce are added
-                # when the provider/session configured them.
-                required_claims: list[str] = ["exp", "iat", "aud", "sub"]
-                if provider.oidc_issuer:
-                    required_claims.append("iss")
+                # standard OIDC core claims; the nonce is added when the
+                # session has one.
+                required_claims: list[str] = ["exp", "iat", "aud", "sub", "iss"]
                 if session.nonce:
                     required_claims.append("nonce")
 
@@ -918,10 +1032,10 @@ class SSOService:
                     "options": {"require": required_claims},
                     "leeway": ID_TOKEN_LEEWAY_SECONDS,
                 }
-                # The configured issuer, else the one the discovery document named
-                # (used only when it matched its own URL): the token's iss is checked.
-                if provider.oidc_issuer or discovered_issuer:
-                    decode_kwargs["issuer"] = provider.oidc_issuer or discovered_issuer
+                # As the discovery document writes it, which is used only when it names the
+                # configured issuer: that may differ by a slash at its end, and then the
+                # test said yes and every sign-in was refused (E1352).
+                decode_kwargs["issuer"] = discovered_issuer
 
                 id_token_claims = pyjwt.decode(
                     id_token,
@@ -1083,8 +1197,7 @@ class SSOService:
         party's document sent the login's code and client secret to that party's
         token endpoint, and the id_token was checked against its keys (security
         review 2026-12-12). A document naming another issuer gives no endpoints, and
-        the login falls back to the configured issuer's own paths (with no keys to
-        check a token, it refuses).
+        without them there is no sign-in.
         """
         try:
             # DNS-rebinding-safe discovery fetch
@@ -1110,6 +1223,9 @@ class SSOService:
                     )
                     return {}
                 return document
+            logger.warning(
+                "OIDC discovery at %s answered with HTTP %s", discovery_url, resp.status_code
+            )
         except ValueError as e:
             logger.warning("OIDC discovery URL blocked (SSRF): %s", e)
         except Exception as e:
@@ -1314,7 +1430,7 @@ class SSOService:
                 conn.search,
                 provider.ldap_base_dn,
                 search_filter,
-                attributes=ldap3.ALL_ATTRIBUTES,
+                attributes=_ldap_attributes(server),
             )
             entries, result = conn.entries, conn.result
         except Exception as e:
@@ -1344,6 +1460,16 @@ class SSOService:
 
         if not entries:
             raise SSOAuthError(WRONG_LOGIN)
+
+        if len(entries) > 1:
+            # Whose password it is nobody can tell, and the first one was taken (E1357).
+            logger.warning(
+                "LDAP user search of provider %s found %s entries for one name; its search "
+                "filter has to find one person",
+                provider.slug,
+                len(entries),
+            )
+            raise SSODirectoryRefusedError(WRONG_LOGIN, "several_entries")
 
         user_entry = entries[0]
         user_dn = user_entry.entry_dn
@@ -1385,7 +1511,7 @@ class SSOService:
             raise SSOUnavailableError(_DIRECTORY_FAULT) from e
 
         # Build claims from LDAP attributes
-        claims: dict[str, Any] = {"dn": user_dn}
+        claims: dict[str, Any] = {}
         for attr_name in user_entry.entry_attributes:
             val = user_entry[attr_name].value
             if isinstance(val, list) and len(val) == 1:
@@ -1395,6 +1521,11 @@ class SSOService:
                 claims[attr_name] = [str(v) for v in val]
             else:
                 claims[attr_name] = str(val) if val else None
+        claims["dn"] = user_dn
+        if provider.ldap_group_search_filter and provider.role_mapping:
+            groups = await self._ldap_groups(server, provider, user_dn, username)
+            own = claims.get("groups") or []
+            claims["groups"] = [*(own if isinstance(own, list) else [own]), *groups]
 
         user_attrs = self._map_attributes(provider, claims)
         try:
@@ -1404,6 +1535,7 @@ class SSOService:
                 claims,
                 verified_provider_state=verified_provider_state,
                 wait_until=wait_until,
+                lasting_subject=_directory_id(user_entry),
             )
             return await self._issue_tokens(user, provider)
         except SSOAuthError as e:
@@ -1414,6 +1546,54 @@ class SSOService:
             await self.db.rollback()
             logger.warning("LDAP sign-in refused after the right password: %s", e)
             raise SSOAccountRefusedError(WRONG_LOGIN, why=e.why) from e
+
+    @staticmethod
+    async def _ldap_groups(
+        server: Any, provider: SSOProvider, user_dn: str, username: str
+    ) -> list[str]:
+        """The names (DN) of the groups the provider's group filter finds for a person whose
+        password the directory took, for a directory that does not list them at the person.
+        The setting was stored and never used (E1362). None when it cannot be asked: the
+        person then gets the default role, never more."""
+        from app.core.security_utils import escape_ldap_filter
+
+        name = escape_ldap_filter(user_dn)
+        found = str(provider.ldap_group_search_filter)
+        for place, value in (
+            ("{user_dn}", name),
+            ("{dn}", name),
+            ("{username}", escape_ldap_filter(username)),
+        ):
+            found = found.replace(place, value)
+
+        def search() -> list[str]:
+            import ldap3
+
+            secret = provider.ldap_bind_password
+            conn = _ldap_bind(
+                server,
+                provider,
+                provider.ldap_bind_dn,
+                decrypt_field(secret) if secret else secret,
+                read_only=True,
+            )
+            try:
+                conn.search(provider.ldap_base_dn, found, attributes=ldap3.NO_ATTRIBUTES)
+                return [str(entry.entry_dn) for entry in conn.entries]
+            finally:
+                with contextlib.suppress(Exception):
+                    conn.unbind()
+
+        try:
+            return await asyncio.to_thread(search)
+        except Exception as e:
+            logger.warning(
+                "The groups of a person could not be read with the group filter of provider "
+                "%s (%s)",
+                provider.slug,
+                type(e).__name__,
+            )
+            return []
 
     # =====================================================================
     # Attribute & Role Mapping
@@ -1543,12 +1723,12 @@ class SSOService:
         provider: SSOProvider,
         user_attrs: dict[str, Any],
         *,
-        own_subject: str | None = None,
+        own_subjects: tuple[str, ...] = (),
     ) -> tuple[str, str, str | None]:
         """Email, username and full name for a first sign-in; raises when it gets no account.
 
-        ``own_subject`` is the person's subject at this provider: an account already bound to
-        it is theirs, and no collision.
+        ``own_subjects``: what the person is known by at this provider. An account already
+        bound to one of them is theirs, and no collision.
         """
         email = user_attrs.get("email")
         if not isinstance(email, str) or not email:
@@ -1578,16 +1758,18 @@ class SSOService:
             func.lower(User.email) == email,
             User.deleted_at.is_(None),
         )
-        if own_subject is not None:
+        if own_subjects:
             collision = collision.where(
                 or_(
                     User.sso_provider_id.is_distinct_from(provider.id),
-                    User.external_id.is_distinct_from(own_subject),
+                    User.external_id.is_(None),
+                    User.external_id.not_in(own_subjects),
                 )
             )
         if await self.db.scalar(collision.limit(1)) is not None:
             raise SSOAuthError(
-                "Existing account requires explicit authenticated linking",
+                "An account with this email address exists already and signs in another way. "
+                "An administrator has to delete it before you can sign in with this provider.",
                 why="account_not_linked",
             )
 
@@ -1607,8 +1789,13 @@ class SSOService:
         verified_provider_state: dict[str, Any] | None = None,
         flow_expires_at: datetime | None = None,
         wait_until: float | None = None,
+        lasting_subject: str | None = None,
     ) -> User:
         """Resolve a verified external binding or create an explicitly allowed JIT user.
+
+        ``lasting_subject`` is the id a directory gives a person for good. It comes before the
+        subject in the claims, their name in the directory; an account that is still bound to
+        the name is bound to the id from this sign-in on (E1353).
 
         ``wait_until`` (monotonic) is for a caller that holds no row lock: a directory
         sign-in, which has no SSO state row.
@@ -1621,6 +1808,7 @@ class SSOService:
         subject = raw_claims.get(subject_key) if subject_key is not None else None
         if not isinstance(subject, str) or not subject.strip() or len(subject) > 512:
             raise SSOAuthError("Missing or invalid external subject")
+        subjects = (lasting_subject, subject) if lasting_subject else (subject,)
         expected_provider = (
             deepcopy(verified_provider_state)
             if verified_provider_state is not None
@@ -1639,13 +1827,22 @@ class SSOService:
                 _in_organization_of(provider),
                 User.auth_provider == provider.protocol.value,
                 User.sso_provider_id == provider.id,
-                User.external_id == subject,
+                User.external_id.in_(subjects),
                 User.deleted_at.is_(None),
             )
-            .limit(2)
+            .limit(3)
         )
+
+        def of_the_person(found: Any) -> list[User]:
+            """The account bound to the id, else the one bound to the name: another person can
+            have had this name before."""
+            rows = list(found)
+            return next(
+                (own for s in subjects if (own := [u for u in rows if u.external_id == s])), []
+            )
+
         with self.db.no_autoflush:
-            matches = list(
+            matches = of_the_person(
                 (await self.db.execute(stmt.execution_options(populate_existing=True))).scalars()
             )
         if len(matches) > 1:
@@ -1659,7 +1856,7 @@ class SSOService:
             self._require_account_current(matches[0])
         else:
             with self.db.no_autoflush:
-                await self._new_account_profile(provider, user_attrs, own_subject=subject)
+                await self._new_account_profile(provider, user_attrs, own_subjects=subjects)
         # Existing users share the global lifecycle gate, then lock only their
         # own account. New JIT bindings use the exclusive creation gate. Never
         # wait on lifecycle while retaining the callback's SSO state row.
@@ -1712,7 +1909,7 @@ class SSOService:
             # snapshot and our exclusive acquisition. Resolve the same stable
             # identity again; never fall back to matching it by email.
             with self.db.no_autoflush:
-                matches = list(
+                matches = of_the_person(
                     (
                         await self.db.execute(
                             stmt.with_for_update(key_share=True).execution_options(
@@ -1729,6 +1926,7 @@ class SSOService:
             self._require_account_current(user)
             # Preserve existing security fields, grants, role and email. A
             # changed or absent email must not change which account signs in.
+            user.external_id = subjects[0]
             user.last_login = datetime.now(UTC)
             # One that does not fit leaves the stored one. The person is who they were, so it
             # does not refuse the sign-in; the database did, with a server error (E1082).
@@ -1782,7 +1980,7 @@ class SSOService:
                     User.deleted_at.is_not(None),
                     User.sso_provider_id.is_not(None),
                     or_(
-                        and_(User.sso_provider_id == provider.id, User.external_id == subject),
+                        and_(User.sso_provider_id == provider.id, User.external_id.in_(subjects)),
                         func.lower(User.email) == email,
                     ),
                 )
@@ -1802,7 +2000,7 @@ class SSOService:
             role=role,
             organization_id=provider.organization_id,
             auth_provider=provider.protocol.value,
-            external_id=subject,
+            external_id=subjects[0],
             sso_provider_id=provider.id,
             is_active=not returned,
             is_verified=True,  # IdP-authenticated users are pre-verified
@@ -2011,10 +2209,12 @@ class SSOService:
                 allowed_uris.append(implicit)
 
         if redirect_uri not in allowed_uris:
+            # Without the address it came with: a reply hides a text that quotes one like it.
+            logger.warning("SSO sign-in refused: %r is no allowed redirect_uri", redirect_uri)
             raise SSOConfigError(
-                f"redirect_uri {redirect_uri!r} not in allowed_redirect_uris. "
-                f"Add it to the SSO provider's extra_settings.allowed_redirect_uris "
-                f"or use the default {default_callback!r}."
+                f"Sign-in with this provider works under {base} only, and this page was opened "
+                "under another address. Open FreeSDN there and sign in again. An administrator "
+                "can allow more addresses in the provider's setting allowed_redirect_uris."
             )
 
     async def _validate_sso_session(self, state: str) -> SSOSession:
@@ -2111,7 +2311,10 @@ class SSOService:
                 )
             return SSOTestConnectionResponse(
                 success=True,
-                message="OIDC discovery successful",
+                message=(
+                    "OIDC discovery successful. The client ID and the client secret are checked "
+                    "only when somebody signs in."
+                ),
                 details={
                     "issuer": data.get("issuer"),
                     "authorization_endpoint": data.get("authorization_endpoint"),
@@ -2222,9 +2425,14 @@ class SSOService:
                         attributes=ldap3.NO_ATTRIBUTES,
                     )
             answer = _LDAPAnswerError(conn.result)
+            trouble = "" if answer.referred_to else await _ldap_search_trouble(conn, provider)
             await asyncio.to_thread(conn.unbind)
             if answer.referred_to:
                 raise answer
+            if trouble:
+                return SSOTestConnectionResponse(
+                    success=False, message=trouble, details={"server_info": info[:500]}
+                )
             finds_people = "{username}" in (provider.ldap_user_search_filter or _LDAP_USER_FILTER)
             message = (
                 "LDAP bind successful"

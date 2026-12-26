@@ -120,6 +120,8 @@ export function GatewayIdsTab({
   const notSupported = useGatewayNotSupported();
   const tableEmpty = useGatewayTableEmpty();
   const alertsCut = typeof idsAlertsTruncated === 'boolean' ? idsAlertsTruncated : idsAlerts.length >= ALERT_LIMIT;
+  // None is an answer only once the gateway gave it: not while it is asked, after a failed read, or when it cannot.
+  const alertsRead = idsAlerts.length > 0 || !(idsAlertsLoading || readNotice('ids-alerts') || notSupported('ids-alerts'));
   const idsRules: any[] = idsRulesData?.data?.rules || [];
   const rulesSaid = typeof idsRulesData?.data?.truncated === 'boolean';
   const rulesCut = rulesSaid ? idsRulesData.data.truncated : idsRules.length >= RULE_LIMIT;
@@ -212,7 +214,7 @@ export function GatewayIdsTab({
         <CardHeader className="pb-4">
           <div className="flex items-center justify-between">
             <div>
-              <CardTitle>{t(alertsCut ? 'GatewayIdsTab.alerts.titleFirst' : 'GatewayIdsTab.alerts.title', { count: idsAlerts.length })}</CardTitle>
+              <CardTitle>{!alertsRead ? t('GatewayIdsTab.alerts.titleUnread') : t(alertsCut ? 'GatewayIdsTab.alerts.titleFirst' : 'GatewayIdsTab.alerts.title', { count: idsAlerts.length })}</CardTitle>
               <CardDescription>{t(alertsCut && idsAlertsTruncated === undefined ? 'GatewayIdsTab.alerts.descriptionFirst' : 'GatewayIdsTab.alerts.description')}</CardDescription>
               {idsAlertsTruncated && <ListCapNote shown={idsAlerts.length} total={idsAlertsCount} className="mt-1" />}
             </div>

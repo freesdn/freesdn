@@ -589,7 +589,7 @@
       "disableTitle": "禁用 {{name}}？",
       "enableTitle": "启用 {{name}}？",
       "disableDescription": "对您的组织而言，此模块的页面将被隐藏，其 API 将关闭，轮询将停止。其数据和设置会保留。",
-      "enableDescription": "这将激活该模块并注册其路由、导航项和权限。",
+      "enableDescription": "对您的组织而言，此模块的页面将显示，其 API 将开放，轮询将开始。",
       "dependentsWarningPrefix": "以下已启用的模块依赖于",
       "dependentsWarningSuffix": "：",
       "missingDepsWarning": "缺少必需依赖项：{{deps}}"
@@ -662,7 +662,7 @@
       "titleDisable": "禁用 {{module}}",
       "titleEnable": "启用 {{module}}",
       "descriptionDisable": "对您的组织而言，此模块的页面将被隐藏，其 API 将关闭，轮询将停止。其数据和设置会保留。",
-      "descriptionEnable": "这将启用该模块并注册其路由和导航项。"
+      "descriptionEnable": "对您的组织而言，此模块的页面将显示，其 API 将开放，轮询将开始。"
     }
   },
   "NotificationsSettingsTab": {
@@ -1014,7 +1014,14 @@
       "issuerUrl": "颁发者 URL",
       "scopes": "作用域",
       "discoveryUrl": "发现 URL（可选）",
-      "discoveryUrlHint": "仅当提供商未在颁发者 URL 下发布其配置时才需要填写。"
+      "discoveryUrlHint": "仅当提供商未在颁发者 URL 下发布其配置时才需要填写。",
+      "callbackHint": "请在提供商处填写此回调地址：",
+      "allowedAddresses": "打开 FreeSDN 的其他地址（可选）",
+      "allowedAddressesHint": "登录在 FreeSDN 的公共地址下有效。对于其他每个地址，请填写其回调地址，每行一个：地址本身加上 /auth/sso/callback。提供商处也必须登记该地址。",
+      "allowedAddressesInvalid": "每行都需要一个以 https:// 或 http:// 开头的完整地址。",
+      "trustMfa": "信任提供商的 MFA",
+      "trustMfaOff": "在 FreeSDN 中启用了 MFA 的账户，在提供商验证之后仍需在此输入验证码。",
+      "trustMfaOn": "在 FreeSDN 中启用了 MFA 的账户通过此提供商登录时无需验证码。仅当提供商要求所有人使用第二因素时才启用。"
     },
     "saml": {
       "legend": "SAML 配置",
@@ -1039,7 +1046,10 @@
       "userFilter": "用户过滤器",
       "useSsl": "使用 SSL/TLS 并验证证书",
       "userFilterHint": "Active Directory：(&(objectClass=user)(sAMAccountName={username}))。OpenLDAP：(uid={username})。FreeSDN 会用登录名替换 {username}。留空则使用 Active Directory 的形式。",
-      "userFilterInvalid": "过滤器中登录名的位置需要写成 {username}，使用单层花括号。"
+      "userFilterInvalid": "过滤器中登录名的位置需要写成 {username}，使用单层花括号。",
+      "groupFilter": "组过滤器（可选）",
+      "groupFilterHint": "仅当目录未在人员条目中列出其所属组时才需要，并且仅在为组设置了角色时使用。示例：(&(objectClass=groupOfNames)(member={user_dn}))。FreeSDN 会用人员的完整名称（DN）替换 {user_dn}，或用登录名替换 {username}。",
+      "groupFilterInvalid": "过滤器需要包含 {user_dn} 或 {username}，使用单层花括号：否则对所有人都会找到相同的组。"
     },
     "provisioning": {
       "siteAdminHint": "管理已授权站点的设备和控制器；未授权任何站点时，则管理所有站点。",
@@ -1064,6 +1074,26 @@
       "deleteFailed": "删除提供商失败"
     },
     "confirmDeleteDescription": "删除后将无法再通过它登录。只要仍有账户与它关联，FreeSDN 就会拒绝删除。",
-    "confirmDeleteAction": "删除提供商"
+    "confirmDeleteAction": "删除提供商",
+    "mapping": {
+      "rolesLegend": "按组分配角色",
+      "rolesHint": "角色只在首次登录创建账户时设置一次。每个角色只能填写一个组。如果匹配多个组，以最高的角色为准。没有匹配时使用默认角色。",
+      "groupHint": {
+        "oidc": "请按提供商在“groups”或“roles”声明中发送的内容原样填写组名。",
+        "ldap": "请按目录给出的内容原样填写组的完整名称（DN）。"
+      },
+      "locked": "此映射授予的角色不低于您自己的角色，因此只有更高的角色才能更改。",
+      "groupFor": "{{role}}对应的组",
+      "attributesLegend": "账户信息",
+      "attributesHint": {
+        "oidc": "包含电子邮件地址、用户名和全名的声明。",
+        "ldap": "包含电子邮件地址、用户名和全名的属性。Active Directory：mail、sAMAccountName、displayName。OpenLDAP：mail、uid、cn。"
+      },
+      "attributes": {
+        "email": "电子邮件地址来自",
+        "username": "用户名来自",
+        "full_name": "全名来自"
+      }
+    }
   }
 }

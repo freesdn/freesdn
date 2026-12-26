@@ -168,11 +168,12 @@ function HourSelect({ label, value, onChange }: { label: string; value: number; 
 
 function ProvidersSection() {
   const { t } = useTranslation('settings');
-  const { data: providers = [], isLoading, isError: providersFailed, refetch: refetchProviders } = useQuery({
+  const { data, isLoading, isError: providersFailed, refetch: refetchProviders } = useQuery({
     queryKey: ['notification-providers'],
     queryFn: () => notificationApi.getProviders().then((r) => r.data),
     staleTime: 30_000,
   });
+  const providers = useMemo(() => data ?? [], [data]);
 
   const channelStats = useMemo(() => {
     const map = new Map<string, { total: number; enabled: number; verified: number }>();
@@ -194,11 +195,12 @@ function ProvidersSection() {
       title={t('NotificationsSettingsTab.providers.title')}
       description={t('NotificationsSettingsTab.providers.description')}
       icon={Zap}
-      badge={
+      // Not while the list is loading or could not be read: it said "0 configured" then.
+      badge={data && (
         <Badge variant="secondary" className="text-[10px]">
           {t('NotificationsSettingsTab.providers.configuredCount', { count: providers.length })}
         </Badge>
-      }
+      )}
     >
       <div className="space-y-4">
         {isLoading ? (

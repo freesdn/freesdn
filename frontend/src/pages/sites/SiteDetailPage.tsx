@@ -196,10 +196,10 @@ function DetailRow({ label, value, mono, copyable }: {
   return (
     <div className="flex items-center justify-between gap-3 py-2.5 border-b border-border last:border-0">
       <dt className="text-sm text-muted-foreground shrink-0">{label}</dt>
-      {/* break-all, not truncate: a truncated UUID still widened the card past a phone screen
+      {/* wrap-anywhere, not truncate: a truncated UUID still widened the card past a phone screen
           (its min-content stayed full width), and an id is only useful whole. */}
       <dd className={cn(
-        'text-sm text-right min-w-0 max-w-[60%] break-all',
+        'text-sm text-right min-w-0 max-w-[60%] wrap-anywhere',
         mono && !isEmpty && 'font-mono',
         isEmpty && 'text-muted-foreground',
       )}>
@@ -217,7 +217,7 @@ function DetailRow({ label, value, mono, copyable }: {
                   data-copy-state={copyState}
                   onClick={() => void copy(display)}
                 >
-                  <span className="min-w-0 break-all">{display}</span>
+                  <span className="min-w-0 wrap-anywhere">{display}</span>
                   <CopyIcon className={cn('h-3 w-3 shrink-0', copyState === 'idle' && 'opacity-40')} aria-hidden="true" />
                 </button>
               </TooltipTrigger>
@@ -252,7 +252,7 @@ function StatusBadge({ active }: { active: boolean }) {
 }
 
 function DeviceStatusDot({ status }: { status: string }) {
-  const color = status === 'online' ? 'bg-success' : status === 'offline' ? 'bg-destructive' : 'bg-warning';
+  const color = status === 'online' ? 'bg-success' : status === 'offline' ? 'bg-destructive' : status === 'unknown' ? 'bg-muted-foreground' : 'bg-warning';
   return <span className={cn('inline-block h-2 w-2 rounded-full', color)} />;
 }
 
@@ -610,6 +610,9 @@ export default function SiteDetailPage() {
         <StaleReadBanner show={isError} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} />
 
         <ViewOnlyNote show={!mayChangeSite && !mayWriteVpn && !mayWriteAgents} />
+        {!mayChangeSite && (mayWriteVpn || mayWriteAgents) && (
+          <p className="text-sm text-muted-foreground">{t('SiteDetailPage.siteLocked')}</p>
+        )}
 
         {/* ---- Quick Stats ---- */}
         <StatsGrid
@@ -822,7 +825,7 @@ export default function SiteDetailPage() {
                 <CardContent>
                   <div className="flex items-center gap-6">
                     <div className="flex-1">
-                      <div className="flex justify-between text-sm mb-2">
+                      <div className="flex justify-between gap-3 text-sm mb-2">
                         <span className="text-muted-foreground">{t('SiteDetailPage.overview.devicesOnlineRatio', { count: site.device_count, online: site.online_device_count, total: site.device_count })}</span>
                         <span className={cn('font-medium',
                           knownCount === 0 ? 'text-muted-foreground' : healthPct >= 90 ? 'text-success' : healthPct >= 70 ? 'text-warning' : 'text-destructive',
@@ -1382,6 +1385,8 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
     },
     onSuccess: (kept) => {
       queryClient.invalidateQueries({ queryKey: ['site-vpn', siteId] });
+      queryClient.invalidateQueries({ queryKey: ['siteVpnConfigs', siteId] });
+      queryClient.invalidateQueries({ queryKey: ['vpnPreflight', siteId] });
       if (kept.length > 0) {
         toast({
           title: t('SiteDetailPage.vpn.toasts.notClearedTitle'),

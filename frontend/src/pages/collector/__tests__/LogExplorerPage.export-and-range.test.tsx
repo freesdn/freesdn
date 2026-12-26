@@ -96,3 +96,13 @@ it('an emptied start time goes back to one hour before the end', async () => {
   const end = screen.getByLabelText('End time') as HTMLInputElement;
   expect(new Date(end.value).getTime() - new Date(start.value).getTime()).toBe(3_600_000);
 });
+
+it('a search that failed says why', async () => {
+  const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+    if (config.url !== '/collector/logs') return answer(config);
+    throw Object.assign(new Error('failed'), { isAxiosError: true, config, response: { status: 503, data: { detail: 'Log database away' } } });
+  };
+  renderWithProviders(<LogExplorerPage />);
+  expect(await screen.findByText('Log database away')).toBeInTheDocument();
+});

@@ -16,6 +16,7 @@
     "actions": {
       "export": "Export",
       "addIntegration": "Add integration",
+      "useTemplate": "Use a template",
       "sendTestEvent": "Send test event",
       "deliveryHistory": "Delivery history",
       "delete": "Delete",
@@ -112,7 +113,7 @@
     "validation": {
       "typeRequired": "Please choose an integration type",
       "nameRequired": "Integration name is required",
-      "urlInvalid": "Must be a valid URL"
+      "urlInvalid": "Must be a valid URL that starts with https://"
     },
     "wizard": {
       "title": "New integration",
@@ -154,7 +155,7 @@
         "defaultsPreselected": "Defaults for this integration type are pre-selected.",
         "selectedCount": "{{count}} event type selected",
         "selectedCountPlural": "{{count}} event types selected",
-        "noneMeansAll": "With none ticked, every event except progress updates is sent.",
+        "noneMeansAll": "With none ticked, every event except progress updates and personal notifications is sent.",
         "noneMeansDefaults": "With none ticked, the defaults are used: {{events}}."
       },
       "success": {
@@ -184,7 +185,8 @@
     },
     "needsPlugin": "Needs a plugin",
     "useNotifications": "Use notifications",
-    "sendsAll": "Sends every event except progress updates.",
+    "templateTitle": "New integration from a template",
+    "sendsAll": "Sends every event except progress updates and personal notifications.",
     "types": {
       "n8n": {
         "label": "n8n",

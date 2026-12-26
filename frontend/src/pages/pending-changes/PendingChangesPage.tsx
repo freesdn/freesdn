@@ -11,7 +11,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { payloadForDisplay, stagedOperationKind } from '@/lib/stagedOperation';
+import { canResolveUnknownOutcome, payloadForDisplay, stagedOperationKind } from '@/lib/stagedOperation';
 import { olderChangeFirst } from '@/lib/applyOrder';
 import { relativeTime } from '@/lib/relativeTime';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
@@ -29,7 +29,7 @@ import { PageHeader } from '@/components/layout';
 import { useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { APPLY_PERMISSIONS, applyPermission } from '@/lib/applyPermission';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
 import {
   Card,
   CardContent,
@@ -87,11 +87,14 @@ import { everyController } from '@/lib/api/everyRow';
 // apply paths pass the apply-time ``confirmed`` flag the backend gate requires.
 import {
   isCatastrophic,
+  noteOf,
   ServerQuestion,
   StagedChangeSummary,
   TYPED_APPLY,
   TypedApplyConfirm,
 } from '@/components/gateways/PendingChangesDrawer';
+import { disksErasedBy, ErasedDisks } from '@/components/gateways/ErasedDisks';
+import { ProviderTaskDetailText } from '@/components/gateways/ProviderTaskDetailText';
 import { GatewayControllerSitePicker } from '@/pages/gateway-firmware/GatewayControllerSitePicker';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -108,6 +111,15 @@ const STATUSES = [
   'applied',
   'discarded',
 ] as const satisfies readonly ChangeStatus[];
+
+const STATUS_BADGE: Partial<Record<string, BadgeProps['variant']>> = {
+  failed: 'destructive', applied: 'default', applying: 'outline', reconciliation_required: 'warning',
+};
+
+/** An "applied" Proxmox change is one Proxmox accepted: its task says how it ended. */
+const TASK_BADGE: Record<NonNullable<PendingChangeResponse['provider_task']>['status'], BadgeProps['variant']> = {
+  pending: 'outline', running: 'outline', succeeded: 'default', warnings: 'warning', failed: 'destructive', unknown: 'warning',
+};
 
 /**
  * Controllers whose changes are in one list of their own, by controller type. Omada has the lists of the gateway tool
@@ -205,7 +217,8 @@ export default function PendingChangesPage() {
   const devicesLoading = controllersLoading || gatewaysLoading;
   // 403: this user has no firewalls to see, which is no failure.
   const firewallsFailed = !!gatewaysError && (gatewaysError as { response?: { status?: number } }).response?.status !== 403;
-  const queueVendor = OWN_QUEUE[devices.find((d) => d.id === controllerId)?.controller_type ?? ''];
+  const device = devices.find((d) => d.id === controllerId);
+  const queueVendor = OWN_QUEUE[device?.controller_type ?? ''];
   // Without a site, an Omada controller still has changes of its own (Gateway System: SMTP, certificate, admins). Its
   // link here carries no site, and the page asked for one instead of showing them.
   const controllerOnly = !!controllerId && !queueVendor && !siteId;
@@ -216,8 +229,17 @@ export default function PendingChangesPage() {
     queryKey: ['pending-changes-all', controllerId, queueVendor ?? siteId, statusFilter],
     queryFn: async () => {
       if (queueVendor) {
-        const items = (await listDeviceChanges(queueVendor, controllerId!, { status: statusFilter, limit: SOURCE_LIMIT })).data ?? [];
-        return { items, unread: 0, forbidden: 0, answered: 1, sources: 1, cut: items.length >= SOURCE_LIMIT };
+        const read = async (status: ChangeStatus) =>
+          (await listDeviceChanges(queueVendor, controllerId!, { status, limit: SOURCE_LIMIT })).data ?? [];
+        const own = await read(statusFilter);
+        // A change whose Proxmox task has no known result stays "applied", and holds later ones back until a person has
+        // checked it: it waits for that here too.
+        const applied = queueVendor === 'proxmox' && statusFilter === 'reconciliation_required' ? await read('applied') : [];
+        return {
+          items: [...own, ...applied.filter(canResolveUnknownOutcome)],
+          unread: 0, forbidden: 0, answered: 1, sources: 1,
+          cut: own.length >= SOURCE_LIMIT || applied.length >= SOURCE_LIMIT,
+        };
       }
       // allSettled (not all): one feature scope returning 403 (e.g. the
       // operator lacks firewall rights) must not blank the whole queue, so
@@ -328,10 +350,16 @@ export default function PendingChangesPage() {
         // Asterisk when there are no active calls.
         auto_reload: false,
       }),
-    onSuccess: (_res, { change }) => {
+    onSuccess: (res, { change }) => {
+      // Proxmox accepting a request is not its end, and the server may add what it could not check afterwards.
+      const accepted = !!res.data.provider_task;
+      const note = noteOf(res.data);
       toast({
-        title: t('PendingChangesPage.toasts.applied.title'),
-        description: t('PendingChangesPage.toasts.applied.description'),
+        variant: note ? 'warning' : 'default',
+        title: t(accepted ? 'common:PendingChangesDrawer.provider.acceptedTitle' : 'PendingChangesPage.toasts.applied.title'),
+        description: note ?? (accepted
+          ? t('common:PendingChangesDrawer.provider.acceptedDescription', { gatewayName: device?.name ?? '' })
+          : t('PendingChangesPage.toasts.applied.description')),
       });
       closeDialogOf(change);
       invalidateLists();
@@ -540,41 +568,36 @@ export default function PendingChangesPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {items.map((it) => (
+                  {items.map((it) => {
+                    const task = it.status === 'applied' ? it.provider_task : null;
+                    const note = it.status === 'applied' ? noteOf(it) : undefined;
+                    return (
                     <TableRow key={it.id}>
                       <TableCell className="font-mono text-xs">
                         {it.feature}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline">
+                        <Badge variant="outline" className="whitespace-nowrap">
                           {t(`common:PendingChangesDrawer.operations.${stagedOperationKind(it.feature, it.operation)}`, { defaultValue: it.operation })}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-[120px] truncate font-mono text-xs">
+                      <TableCell className="max-w-[160px] whitespace-normal break-all font-mono text-xs">
                         {it.target_id ?? '-'}
                       </TableCell>
-                      <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground">
+                      <TableCell className="min-w-[160px] max-w-[280px] whitespace-normal break-words text-xs text-muted-foreground">
                         {it.notes ?? ''}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {formatDateTime(new Date(it.created_at))}
                       </TableCell>
                       <TableCell>
-                        <Badge
-                          variant={
-                            it.status === 'failed'
-                              ? 'destructive'
-                              : it.status === 'applied'
-                                ? 'default'
-                                : it.status === 'applying'
-                                  ? 'outline'
-                                  : it.status === 'reconciliation_required'
-                                    ? 'warning'
-                                    : 'secondary'
-                          }
-                        >
-                          {t(`PendingChangesPage.status.${it.status}`, { defaultValue: statusText(t, it.status) })}
+                        <Badge variant={task ? TASK_BADGE[task.status] : STATUS_BADGE[it.status] ?? 'secondary'}>
+                          {task
+                            ? t(`common:PendingChangesDrawer.provider.status.${task.status}`)
+                            : t(`PendingChangesPage.status.${it.status}`, { defaultValue: statusText(t, it.status) })}
                         </Badge>
+                        {task ? <ProviderTaskDetailText detail={task.detail} className="mt-1 max-w-[280px] text-xs" /> : null}
+                        {note ? <p role="note" className="mt-1 max-w-[280px] break-words text-xs text-warning">{note}</p> : null}
                         {it.status === 'failed' && it.failure_reason ? (
                           // Whole, not cut to one line: it can list what to put back by hand.
                           <p className="mt-1 max-h-60 max-w-[280px] overflow-y-auto break-words text-xs text-destructive">
@@ -594,7 +617,7 @@ export default function PendingChangesPage() {
                           </p>
                         ) : null}
                       </TableCell>
-                      <TableCell className="text-right space-x-1">
+                      <TableCell className="whitespace-nowrap text-right space-x-1">
                         {it.status === 'pending' && (
                           <>
                             <Button
@@ -641,7 +664,7 @@ export default function PendingChangesPage() {
                             })()}
                           </>
                         )}
-                        {it.status === 'reconciliation_required' && (
+                        {(it.status === 'reconciliation_required' || canResolveUnknownOutcome(it)) && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -653,7 +676,8 @@ export default function PendingChangesPage() {
                         )}
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}
@@ -677,6 +701,7 @@ export default function PendingChangesPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           {confirmApply && <StagedChangeSummary change={confirmApply} />}
+          {confirmApply && <ErasedDisks names={disksErasedBy(confirmApply)} />}
           {confirmApply && (
             <pre className="max-h-48 overflow-auto rounded-md border bg-muted p-3 text-xs">
               {JSON.stringify(payloadForDisplay(confirmApply.payload), null, 2)}

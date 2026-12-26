@@ -40,6 +40,7 @@ from app.db.session import get_session
 from app.modules.enablement import (
     MODULE_OWNED_ROUTER_PREFIXES,
     module_enabled_dependency,
+    module_owner_for_feature,
     module_owner_for_router_prefix,
 )
 
@@ -112,6 +113,7 @@ def test_the_ownership_map_matches_whole_router_families() -> None:
     assert module_owner_for_router_prefix("/gateway-pfsense-nat") == "firewall"
     assert module_owner_for_router_prefix("/gateway-mikrotik-firewall") == "firewall"
     assert module_owner_for_router_prefix("/gateway-openwrt-firewall") == "firewall"
+    assert module_owner_for_router_prefix("/gateway-unifi-firewall") == "firewall"
     assert module_owner_for_router_prefix("/gateway-firewall") == "firewall"
     # A shared prefix that is not followed by "-" is a different family.
     assert module_owner_for_router_prefix("/gateway-storagebox") is None
@@ -156,6 +158,78 @@ async def test_every_module_owned_vendor_router_refuses_when_its_module_is_disab
         + "\n".join(open_routes)
     )
     assert session.queries >= len(owned)
+
+
+def test_a_staged_change_has_the_owner_of_the_router_that_stages_it() -> None:
+    """E1322: by its name, for the one route that applies a change of any vendor."""
+    named = {
+        "proxmox.vm.power": "hypervisor",
+        "pbx.extension.update": "voip",
+        "storage.dataset.create": "storage",
+        "truenas.storage.snapshot": "storage",
+        "opnsense.vpn.wireguard": "firewall",
+        "pfsense.nat.port_forward": "firewall",
+        "firewall.port_forward": "firewall",
+        "mikrotik.firewall.filter": "firewall",
+        "openwrt.firewall.rule": "firewall",
+        "unifi.firewall.create_policy": "firewall",
+        "mikrotik.ip.address": None,
+        "unifi.devices.restart": None,
+        "openwrt.dhcp.static": None,
+        "vpn.site_to_site": None,
+        "network.vlan": None,
+    }
+    assert {name: module_owner_for_feature(name) for name in named} == named
+
+
+@pytest.mark.parametrize(("off", "sent"), [(True, False), (False, True)])
+async def test_a_change_that_waits_is_not_applied_with_its_module_off(
+    monkeypatch: pytest.MonkeyPatch, off: bool, sent: bool
+) -> None:
+    """E1322: it was staged while the module was on, and went to the device after."""
+    from app.api.v1.endpoints import adapter_omada_vpn as changes
+    from app.modules import enablement
+
+    class _Sent(Exception):
+        pass
+
+    change = SimpleNamespace(
+        id=uuid.uuid4(),
+        organization_id=ORG,
+        site_id=None,
+        controller_id=None,
+        feature="proxmox.vm.power",
+        status="pending",
+    )
+    user = SimpleNamespace(
+        id=uuid.uuid4(),
+        organization_id=ORG,
+        role="super_admin",
+        is_site_limited=False,
+        can_access_site=lambda _site: True,
+        has_permission=lambda _permission: True,
+        has_min_role=lambda _role: True,
+    )
+    asked: list[tuple[uuid.UUID, str]] = []
+
+    async def disabled(_session: object, org: uuid.UUID, module_id: str) -> bool:
+        asked.append((org, module_id))
+        return off
+
+    def service(_feature: str, _session: object) -> None:
+        raise _Sent
+
+    monkeypatch.setattr(changes.AdapterStagingService, "get", lambda _self, _id: _answer(change))
+    monkeypatch.setattr(changes, "_service_for_feature", service)
+    monkeypatch.setattr(enablement, "is_module_explicitly_disabled", disabled)
+    body = changes.ApplyPendingChangeRequest(force=True)
+    with pytest.raises(_Sent if sent else enablement.ModuleDisabledError):
+        await changes.apply_change(change.id, body, user, SimpleNamespace())
+    assert asked == [(ORG, "hypervisor")]
+
+
+async def _answer(value: object) -> object:
+    return value
 
 
 async def test_vendor_routers_with_no_single_owner_are_not_refused_by_the_module_gate() -> None:

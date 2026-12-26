@@ -67,12 +67,12 @@ class CollectorConfigSchema(BaseModel):
 
 class CollectorConfigUpdate(BaseModel):
     snmp_enabled: bool | None = None
-    snmp_port: int | None = None
+    snmp_port: int | None = Field(default=None, ge=1, le=65535)
     snmp_community: str | None = None
     syslog_enabled: bool | None = None
-    syslog_port: int | None = None
+    syslog_port: int | None = Field(default=None, ge=1, le=65535)
     netflow_enabled: bool | None = None
-    netflow_port: int | None = None
+    netflow_port: int | None = Field(default=None, ge=1, le=65535)
     log_retention_days: int | None = Field(default=None, ge=1, le=3650)
     flow_retention_days: int | None = Field(default=None, ge=1, le=3650)
     allowed_source_ips: list[str] | None = None
@@ -735,6 +735,20 @@ async def update_config(
             continue  # the mask of _config_reply sent back: the stored one stays
         if field in _CONFIG_MUTABLE_FIELDS:
             setattr(config, field, value)
+
+    # A row not stored yet has no port of its own: it gets the default.
+    ports = [
+        getattr(config, f"{kind}_port")
+        or CollectorConfigSchema.model_fields[f"{kind}_port"].default
+        for kind in ("snmp", "syslog", "netflow")
+        if getattr(config, f"{kind}_enabled")
+    ]
+    if len(set(ports)) < len(ports):
+        await session.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="Two of the receivers have the same port; each needs its own.",
+        )
 
     await session.commit()
     await session.refresh(config)

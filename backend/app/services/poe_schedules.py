@@ -103,6 +103,17 @@ def owe_the_power_on(
     )
 
 
+async def group_has_a_schedule(session: AsyncSession, group_id: UUID) -> bool:
+    """Whether a PoE schedule names the group: who changes its members then changes which
+    ports lose their power."""
+    found = await session.scalar(
+        select(PoESchedule.id)
+        .where(PoESchedule.device_group_id == group_id, PoESchedule.deleted_at.is_(None))
+        .limit(1)
+    )
+    return found is not None
+
+
 async def release_from_group(
     session: AsyncSession, group_id: UUID, device_id: UUID | None = None
 ) -> None:

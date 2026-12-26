@@ -95,6 +95,7 @@ def _db(*, scope: CanonicalDHCPScope | None = None, vendor: str = "pfsense") -> 
     db = MagicMock()
     db.scalar = AsyncMock(side_effect=lambda stmt: rows[stmt.column_descriptions[0]["entity"]])
     db.scalars = AsyncMock(return_value=[])
+    db.execute = AsyncMock(return_value=MagicMock())  # when the VLAN and roles were changed
     return db
 
 

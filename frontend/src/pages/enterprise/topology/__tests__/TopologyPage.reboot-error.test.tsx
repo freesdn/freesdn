@@ -58,6 +58,14 @@ describe('DeviceDetailPanel', () => {
   });
 });
 
+it('offers a reboot of a device with a warning, as the server does, and not of one that is offline', () => {
+  const { unmount } = renderWithProviders(<DeviceDetailPanel node={{ ...node, status: 'degraded' }} graph={graph} onSelectNode={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Reboot' })).toBeEnabled();
+  unmount();
+  renderWithProviders(<DeviceDetailPanel node={{ ...node, status: 'offline' }} graph={graph} onSelectNode={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
+});
+
 it('offers no reboot to an account that may not reboot', () => {
   const before = useAuthStore.getState().user;
   useAuthStore.setState({ user: { id: 'u-1', email: 'viewer@example.com', is_superuser: false, permissions: ['device:read'] } as unknown as User });

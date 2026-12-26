@@ -11,6 +11,7 @@ again in the same request, and any other stored secret is dropped.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -38,6 +39,12 @@ def _controller(controller_type: str = "omada", **config: str) -> Controller:
         port=8043,
         use_ssl=True,
         verify_ssl=False,
+        status="unknown",
+        sync_enabled=True,
+        sync_interval_seconds=300,
+        is_active=True,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
         config=stored,
     )
 

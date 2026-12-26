@@ -22,6 +22,14 @@
         "label": "等待授权",
         "description": "在浏览器中打开授权 URL 以完成登录。"
       },
+      "needs_approval": {
+        "label": "等待批准",
+        "description": "此节点已登录，正在等待 tailnet 管理员批准。"
+      },
+      "starting": {
+        "label": "正在启动",
+        "description": "Tailscale 尚未完成启动。"
+      },
       "connected": {
         "label": "已连接",
         "description": "Tailscale 已连接，可用于网状网络。"
@@ -148,6 +156,16 @@
       "title": "Tailscale 已断开",
       "description": "此节点已与 tailnet 断开连接。重新连接后，它将使用已保存的名称、路由和设置恢复，无需重新登录。",
       "reconnecting": "正在重新连接…"
+    },
+    "waiting": {
+      "needs_approval": {
+        "title": "等待批准",
+        "description": "此节点已登录，但该 tailnet 的新设备需经批准才能加入。tailnet 管理员必须在 Tailscale 管理控制台的 Machines 页面上批准它。此页面会自动再次检查。"
+      },
+      "starting": {
+        "title": "Tailscale 正在启动",
+        "description": "通常需要几秒钟。此页面会自动再次检查。"
+      }
     },
     "unexpectedState": {
       "title": "意外状态",
@@ -500,6 +518,7 @@
       "certificates": "证书"
     },
     "overlayDiscovery": {
+      "disconnected": "未连接：{{names}}。仅在其中的设备未列在此处。",
       "unread": "{{names}} 没有响应。仅在其中的设备未列在此处。",
       "heading": "在您的网格中发现",
       "subtitle": "在已连接的覆盖网络（Tailscale / NetBird）上发现的设备。可将其纳管，也可忽略。",
@@ -525,6 +544,7 @@
       "getNetbird": "获取 NetBird"
     },
     "sitesTab": {
+      "viewOnlySite": "您只能查看此站点。",
       "heading": "站点 VPN 配置",
       "subtitle": "为每个站点配置 VPN 访问，以启用远程设备发现和管理。",
       "noAddress": "未配置地址",
@@ -585,6 +605,7 @@
       "teardownConfirm": "拆除 {{siteA}} 与 {{siteB}} 之间的隧道？",
       "siteA": "站点 A",
       "siteB": "站点 B",
+      "needsBothSites": "需要对两个站点都有写入权限才能更改此隧道。",
       "teardownAria": "拆除隧道",
       "provisioned": "配置于 {{date}}",
       "lastCheck": "上次检查 {{date}}",

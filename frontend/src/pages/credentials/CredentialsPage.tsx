@@ -348,11 +348,12 @@ export default function CredentialsPage() {
     onSuccess: (data) => {
       if (data.success) {
         toast({ title: t('CredentialsPage.notifications.testSuccess.title'), description: data.message || t('CredentialsPage.notifications.testSuccess.message') });
+        setTestDialogOpen(false);
       } else {
+        // The dialog stays, so that a wrong address or port can be corrected.
         // Backend returns the diagnostic under `message` (CredentialTestResponse).
         toast({ title: t('CredentialsPage.notifications.testFailed.title'), description: data.message || t('CredentialsPage.notifications.testFailed.message'), variant: 'destructive' });
       }
-      setTestDialogOpen(false);
     },
     onError: (err) => {
       toast({
@@ -360,7 +361,6 @@ export default function CredentialsPage() {
         description: getApiErrorMessage(err, t('CredentialsPage.notifications.testFailed.message')),
         variant: 'destructive',
       });
-      setTestDialogOpen(false);
     },
     // A test counts as a use: the list shows when that was.
     onSettled: () => { queryClient.invalidateQueries({ queryKey: ['credentials'] }); },

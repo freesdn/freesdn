@@ -333,7 +333,10 @@ export default function MarketplacePage() {
   const [category, setCategory] = useState<string>(ALL_CATEGORIES);
   const [sort, setSort] = useState('name');
   const [page, setPage] = useRememberedState<number>('page', 1);
-  const [installingSlug, setInstallingSlug] = useState<string | null>(null);
+  // Every one that runs: a second install can be started while the first is still busy.
+  const [installingSlugs, setInstallingSlugs] = useState<string[]>([]);
+  const started = (slug: string) => setInstallingSlugs((prev) => [...prev, slug]);
+  const ended = (slug: string) => setInstallingSlugs((prev) => prev.filter((s) => s !== slug));
   const [restartNote, setRestartNote] = useState<string | null>(null);
 
   const { data, isLoading, isError } = useQuery<BrowseResponse>({
@@ -374,21 +377,24 @@ export default function MarketplacePage() {
     mutationFn: (slug: string) =>
       api.post(`/marketplace/plugins/${slug}/install`).then((r) => r.data),
     // Also after a failure: the server may have installed or replaced it, and only its start failed.
-    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
+    onSettled: (_data, _error, slug) => {
+      ended(slug);
+      void queryClient.invalidateQueries({ queryKey: ['plugins'] });
+    },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] });
-      setInstallingSlug(null);
       // An install that landed but left the plugin's endpoints on the previous
       // version is a success the operator still needs to act on. Reported, not
       // swallowed into the green path.
       setRestartNote(data?.restart_required ? (data.note ?? null) : null);
     },
-    onError: () => setInstallingSlug(null),
+    // No onError: the shared one shows a toast, which is seen wherever the card is; the box is at the top of the page.
   });
 
   const handleInstall = (slug: string) => {
-    setInstallingSlug(slug);
+    started(slug);
     setRestartNote(null);
+    upgradeMutation.reset();
     installMutation.mutate(slug);
   };
 
@@ -396,24 +402,29 @@ export default function MarketplacePage() {
     mutationFn: (slug: string) =>
       api.post(`/marketplace/plugins/${slug}/upgrade`).then((r) => r.data),
     // Also after a failure: the server may have installed or replaced it, and only its start failed.
-    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['plugins'] }); },
+    onSettled: (_data, _error, slug) => {
+      ended(slug);
+      void queryClient.invalidateQueries({ queryKey: ['plugins'] });
+    },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] });
-      setInstallingSlug(null);
       setRestartNote(data?.restart_required ? (data.note ?? null) : null);
     },
-    onError: () => setInstallingSlug(null),
   });
 
   const handleUpgrade = (slug: string) => {
-    setInstallingSlug(slug);
+    started(slug);
     setRestartNote(null);
+    installMutation.reset();
     upgradeMutation.mutate(slug);
   };
 
   const syncMutation = useMutation({
     mutationFn: () => api.post<{ message: string }>('/marketplace/plugins/sync'),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['marketplace-plugins'] });
+      void queryClient.invalidateQueries({ queryKey: ['marketplace-categories'] });
+    },
   });
 
   return (
@@ -551,7 +562,7 @@ export default function MarketplacePage() {
                 installedStatus={installedById.get(plugin.plugin_id)?.status ?? null}
                 onInstall={() => handleInstall(plugin.slug)}
                 onUpgrade={() => handleUpgrade(plugin.slug)}
-                installing={installingSlug === plugin.slug}
+                installing={installingSlugs.includes(plugin.slug)}
                 // Without the list of installed plugins, one that runs here would be offered as new.
                 canInstall={isSuperuser && installedQuery.data !== undefined}
               />

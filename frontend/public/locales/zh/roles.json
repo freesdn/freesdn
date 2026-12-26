@@ -121,6 +121,7 @@
       "defaultRoleNote": "暂不应用于新用户。",
       "permissionsLabel": "权限",
       "permissionsCount": "{{selected}} / {{total}}",
+      "ownPermissionsOnly": "您只能授予自己拥有的权限。",
       "nameRequired": "必须填写名称"
     },
     "viewDialog": {

@@ -31,7 +31,7 @@ Every Proxmox task is waited for through ``get_task_status`` until
 it stops with ``OK``. Replay checks each request body against the one the cluster accepted
 (tests/fixtures_harness), so a payload change fails here.
 
-RECORD ONLY AGAINST THE DISPOSABLE LAB CLUSTER (lab-pve, pool lab on h4; never the
+RECORD ONLY AGAINST THE DISPOSABLE LAB CLUSTER (lab-pve, pool lab on h3; never the
 office cluster). Besides FREESDN_RECORD_FIXTURES=1 and FREESDN_CASSETTE_DIR (off-repo) it
 needs FREESDN_RECORD_HOST (a lab node), FREESDN_RECORD_USERNAME / _PASSWORD (an API token
 as ``user@realm!name`` and its secret) and FREESDN_RECORD_WRITES set to the same host.
@@ -39,7 +39,7 @@ The guests are VMIDs 9901-9910 named ``fsdn-cassette`` (VMs without an OS and co
 1 GB disks on the shared ``rbdlab``); a leftover from an interrupted recording is removed first, and
 only if it carries that name. Node power needs one more opt-in to record
 (FREESDN_RECORD_NODE_POWER=1; never pve1, which the recording connects through), and the
-shutdown leaves pve2 off: start it again on h4 after recording. The certificate's key
+shutdown leaves pve2 off: start it again on h3 after recording. The certificate's key
 comes from FREESDN_RECORD_CERT_KEY (see ``CASSETTE_CERT``).
 
 Absent cassettes skip (public CI).
@@ -728,7 +728,7 @@ async def node_reboot(px: Any) -> None:
 async def node_shutdown(px: Any) -> None:
     """``node.shutdown`` as the reviewed cluster operation applies it (confirmed, force):
     refused by the adapter without either; Proxmox answers null; the node leaves the
-    cluster, which stays quorate. Nothing brings it back (a recording starts its VM on h4
+    cluster, which stays quorate. Nothing brings it back (a recording starts its VM on h3
     after)."""
     _node_power_recording_allowed()
     node = AWAY

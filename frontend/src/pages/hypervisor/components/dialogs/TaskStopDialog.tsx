@@ -63,6 +63,7 @@ export function TaskStopDialog({ controllerId, target, onClose, onTracked }: Pro
       </>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {(changed || review.isError || mutation.isError || (reviewed && !valid)) && <p role="alert" className="text-sm text-destructive">{t('TaskStop.error')}</p>}
+      {review.isError && <p className="text-sm">{getApiErrorMessage(review.error)}</p>}
       {mutation.isError && <p className="text-sm">{getApiErrorMessage(mutation.error)}</p>}
       {mutation.data && isRefusedReceipt(mutation.data.data) && <RefusedReceipt controllerId={frozen.controllerId} receipt={mutation.data.data} />}
       <DialogFooter>

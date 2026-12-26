@@ -93,10 +93,11 @@ async def test_a_rate_limited_login_backs_off_too() -> None:
     with pytest.raises(UniFiAPIError):
         await first.login()
 
+    # Its own short wait, and no refused login (E1535; the cases: test_unifi_login_limit.py).
     second, seen = await _client(429)
-    with pytest.raises(UniFiAuthError, match="does not try these credentials again"):
+    with pytest.raises(UniFiAPIError, match="The credentials are not the cause") as waiting:
         await second.login()
-    assert seen == []
+    assert seen == [] and not isinstance(waiting.value, UniFiAuthError)
 
 
 async def test_a_connection_test_asks_for_the_forced_login(monkeypatch) -> None:
@@ -186,7 +187,7 @@ async def test_a_rate_limited_detection_does_not_send_the_credentials_to_classic
     assert sent == ["/api/auth/login"]
 
     second, seen = await _client(429)
-    with pytest.raises(UniFiAuthError, match="does not try these credentials again"):
+    with pytest.raises(UniFiAPIError, match="allows only a few logins per minute"):
         await second.login()
     assert seen == []
 

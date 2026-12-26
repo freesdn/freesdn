@@ -140,7 +140,11 @@ async def list_sites(
     # Sub-queries for aggregated counts (avoids N+1)
     ctrl_count = (
         select(func.count())
-        .where(Controller.site_id == Site.id, Controller.deleted_at.is_(None))
+        .where(
+            Controller.site_id == Site.id,
+            Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
+        )
         .correlate(Site)
         .scalar_subquery()
         .label("controller_count")
@@ -357,6 +361,7 @@ async def get_site(
             .where(
                 Controller.site_id == site_id,
                 Controller.deleted_at.is_(None),
+                Controller.no_pbx_pair(),
             )
         )
     ).scalar_one()

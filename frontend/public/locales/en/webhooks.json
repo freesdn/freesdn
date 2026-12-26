@@ -23,8 +23,9 @@
       },
       "eventTypes": {
         "label": "Event types",
+        "remove": "Remove {{type}}",
         "add": "Add",
-        "description": "Leave empty to receive every event except progress updates. device.* matches every device event."
+        "description": "Leave empty to receive every event except progress updates and personal notifications. device.* matches every device event."
       },
       "enabled": "Enabled",
       "verifySsl": "Verify SSL"

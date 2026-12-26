@@ -1,5 +1,6 @@
 {
   "AlertRulesPage": {
+    "limitedNote": "Una regla nueva abarca toda la organización, por lo que una cuenta limitada a algunos sitios no puede crearla. Puedes cambiar las reglas de tus propios sitios.",
     "header": {
       "title": "Motor de reglas de alerta",
       "description": "Configura reglas de alerta, gestiona alertas activas y define canales de notificación"
@@ -64,9 +65,9 @@
       "deleteRule": "¿Eliminar la regla \"{{name}}\"?",
       "deleteRules_one": "¿Eliminar {{count}} regla?",
       "deleteRules_other": "¿Eliminar {{count}} reglas?",
-      "deleteRuleDescription": "Deja de generar alertas nuevas. Las alertas que ya generó permanecen en la lista de alertas.",
+      "deleteRuleDescription": "Deja de generar alertas nuevas. Sus alertas abiertas se resuelven y permanecen en la lista de alertas.",
       "deleteRuleAction": "Eliminar regla",
-      "deleteRulesDescription": "Dejan de generar alertas nuevas. Las alertas que ya generaron permanecen en la lista de alertas.",
+      "deleteRulesDescription": "Dejan de generar alertas nuevas. Sus alertas abiertas se resuelven y permanecen en la lista de alertas.",
       "deleteRulesAction": "Eliminar reglas"
     },
     "emptyRules": {
@@ -217,12 +218,16 @@
       "details": "Detalles"
     },
     "paused": {
-      "bannerConditions": "En pausa: {{reason}}. Sus alertas siguen abiertas. Cambia lo que cuenta y guárdala para que vuelva a ejecutarse.",
+      "bannerConditions": "En pausa: {{reason}}. Si la guardas sin cambios, no vuelve a ejecutarse.",
       "badge": "En pausa",
       "reasons": {
         "author_cannot_edit": "su autor ya no puede editar reglas de alerta",
         "author_lacks_all_sites": "su autor ya no puede editar reglas de todos los sitios",
-        "author_lacks_site": "su autor ya no puede editar reglas del sitio {{site}}"
+        "author_lacks_site": "su autor ya no puede editar reglas del sitio {{site}}",
+        "conditions_unreadable": "sus condiciones no se pueden leer, así que no genera ninguna alerta. Una regla de umbral o de anomalía necesita una métrica: introduce una y guarda la regla",
+        "comparison_unreadable": "su comparación no se puede leer, así que no genera ninguna alerta. Elige >, >=, <, <=, == o != y un número, y guarda la regla",
+        "targets_gone": "todos los sitios, dispositivos o grupos que nombra están eliminados, así que no genera ninguna alerta. Elige otro y guarda la regla, o elimínala",
+        "event_never_recorded": "cuenta un evento que FreeSDN nunca registra, así que no genera ninguna alerta. Elige otro evento y guarda la regla, o elimínala"
       },
       "banner": "En pausa: {{reason}}. Sus alertas siguen abiertas hasta que vuelva a ejecutarse. Guárdala para que vuelva a ejecutarse."
     }
@@ -471,7 +476,10 @@
     "systemStatus": "Sistema {{status}}",
     "uptime": "Tiempo activo: {{hours}} h {{minutes}} min",
     "latencyLabel": "Latencia:",
-    "latencyValue": "{{ms}} ms"
+    "latencyValue": "{{ms}} ms",
+    "components": {
+      "database": "Base de datos"
+    }
   },
   "ModuleHealthGrid": {
     "title": "Estado de los módulos",
@@ -622,6 +630,7 @@
     "unmeasuredLink": "Ver estados de ciclo de vida"
   },
   "IncidentsPage": {
+    "limitedNote": "Las reglas de correlación abarcan toda la organización, por lo que una cuenta limitada a algunos sitios no puede crearlas, cambiarlas ni ejecutarlas. Puedes cambiar los incidentes de tus propios sitios.",
     "header": {
       "title": "Correlación de eventos e incidentes",
       "description": "Eventos correlacionados agrupados en incidentes accionables"
@@ -859,6 +868,15 @@
       "failed_other": "{{count}} fallaron",
       "skipped_one": "{{count}} omitido: no es posible desde su estado actual",
       "skipped_other": "{{count}} omitidos: no es posible desde su estado actual"
+    },
+    "triggers": {
+      "user_action": "Acción de un usuario",
+      "auto_discovery": "Descubrimiento automático",
+      "auto_reconcile": "Reconciliación automática",
+      "health_check": "Comprobación de estado",
+      "firmware_update": "Actualización de firmware",
+      "system": "Sistema",
+      "agent": "Agente"
     }
   },
   "NotificationProvidersPage": {
@@ -1714,6 +1732,12 @@
       "iot": "IoT",
       "sensor": "Sensor",
       "other": "Otro"
+    },
+    "layers": {
+      "core": "Núcleo",
+      "distribution": "Distribución",
+      "access": "Acceso",
+      "edge": "Borde"
     }
   },
   "SLAReportsPanel": {

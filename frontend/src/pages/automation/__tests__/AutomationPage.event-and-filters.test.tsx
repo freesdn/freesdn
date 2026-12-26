@@ -41,7 +41,7 @@ beforeEach(() => {
     }
     if (path === '/automation/actions/types') return reply({ action_types: [{ value: 'notify.in_app' }] });
     if (path.endsWith('/event-categories') || path.includes('event')) {
-      return reply({ categories: [{ name: 'Devices', events: ['device.status.changed', 'device.updated'] }] });
+      return reply({ categories: [{ name: 'Device Events', events: ['device.status.changed', 'device.updated'] }] });
     }
     return reply({ items: [], total: 0 });
   };
@@ -118,4 +118,12 @@ it('says that a deleted rule leaves its history', async () => {
   await user.click(await screen.findByRole('menuitem', { name: /Delete/ }));
   const ask = await screen.findByRole('alertdialog');
   expect(ask).toHaveTextContent('Its past runs stay in the execution history.');
+});
+
+it('names the groups of events in the words of the page, not of the server', async () => {
+  const user = userEvent.setup();
+  const dialog = await openEdit(user);
+  await user.click(within(dialog).getByRole('combobox', { name: 'Trigger event' }));
+  expect(await screen.findByText('Device events')).toBeInTheDocument();
+  expect(screen.queryByText('Device Events')).toBeNull();
 });

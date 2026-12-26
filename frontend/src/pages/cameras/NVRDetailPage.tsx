@@ -463,8 +463,9 @@ function InfoRow({ icon: Icon, label, value, mono }: {
 function ChannelThumb({ cameraId, name, status }: { cameraId: string; name: string; status: string }) {
   const imgRef = useRef<HTMLImageElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [picture, setPicture] = useState<'loading' | 'shown' | 'failed'>('loading');
   const isOnline = status === 'online' || status === 'recording';
+  const { t } = useTranslation('common');
 
   // Helper: fetch a short-lived snapshot URL and assign it to the <img>
   const loadSnapshot = useCallback(async () => {
@@ -475,6 +476,7 @@ function ChannelThumb({ cameraId, name, status }: { cameraId: string; name: stri
     } catch {
       // Stream token fetch failed · clear image (error state)
       if (imgRef.current) imgRef.current.src = '';
+      setPicture('failed');
     }
   }, [cameraId]);
 
@@ -503,10 +505,17 @@ function ChannelThumb({ cameraId, name, status }: { cameraId: string; name: stri
   }
   return (
     <div ref={containerRef} className="aspect-video on-dark bg-black rounded overflow-hidden relative">
-      <img ref={imgRef} alt={name} className="w-full h-full object-contain" onLoad={() => setLoaded(true)} onError={() => setLoaded(false)} />
-      {!loaded && (
-        <div className="absolute inset-0 flex items-center justify-center bg-muted/50">
-          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      <img ref={imgRef} alt={name} className="w-full h-full object-contain" onLoad={() => setPicture('shown')} onError={() => setPicture('failed')} />
+      {picture !== 'shown' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-card text-muted-foreground">
+          {picture === 'failed' ? (
+            <>
+              <VideoOff className="h-6 w-6" />
+              <span className="px-1 text-center text-xs">{t('WallCell.status.snapshotUnavailable')}</span>
+            </>
+          ) : (
+            <Loader2 className="h-5 w-5 animate-spin" />
+          )}
         </div>
       )}
     </div>
@@ -711,9 +720,10 @@ export default function NVRDetailPage() {
 
   const encKeyMut = useMutation({
     mutationFn: (key: string) => nvrApi.update(id!, { stream_encryption_key: key } as any),
-    onSuccess: () => {
+    onSuccess: (_, key) => {
       qc.invalidateQueries({ queryKey: ['nvr-detail', id] });
-      toast({ title: t('NVRDetailPage.toasts.encKeySaved') });
+      setEncryptionKey((typed) => (typed === key ? '' : typed));
+      toast({ title: t(`NVRDetailPage.toasts.${key ? 'encKeySaved' : 'encKeyRemoved'}`) });
     },
     onError: (err) => { toast({ title: t('NVRDetailPage.toasts.encKeySaveFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
   });
@@ -1525,85 +1535,6 @@ export default function NVRDetailPage() {
               )}
             </CardContent>
           </Card>
-
-          {/* Storage Forecast (estimate) */}
-          {storage && storage.total_gb > 0 && (
-            <Card>
-              <CardContent noOffset className="p-6">
-                <div className="flex items-center gap-2 mb-1">
-                  <Activity className="h-4 w-4 text-muted-foreground" />
-                  <h3 className="text-sm font-semibold">{t('NVRDetailPage.forecast.title')}</h3>
-                  <Badge variant="outline" className="text-[10px] bg-muted/50 text-muted-foreground border-muted ml-1">
-                    {t('NVRDetailPage.forecast.estimateBadge')}
-                  </Badge>
-                </div>
-                {!storageLooksFull(storage.percent_used) && <p className="text-[11px] text-muted-foreground mb-3">{t('NVRDetailPage.forecast.estimateDisclaimer')}</p>}
-                {storageLooksFull(storage.percent_used) ? (
-                  // A full NVR is usually overwriting: a days-left estimate from one snapshot reads "~0 days, critically
-                  // low" there, which says the opposite of what is happening.
-                  <p className="text-xs text-muted-foreground">{t('NVRDetailPage.forecast.fullNoEstimate')}</p>
-                ) : (() => {
-                  const freeGb = storage.free_gb;
-                  const usedGb = storage.used_gb;
-                  const totalGb = storage.total_gb;
-                  // Use utilization-based estimate: if storage is X% full, estimate
-                  // daily rate from used percentage vs total capacity.
-                  // Falls back to capacity/30 when usage is very low (<5%).
-                  const usePct = totalGb > 0 ? usedGb / totalGb : 0;
-                  const dailyRateGb = usePct > 0.05
-                    ? usedGb / Math.max(1, Math.round(usePct * 30))
-                    : totalGb > 0 ? totalGb / 30 : 0;
-                  const daysRemaining = dailyRateGb > 0 ? Math.floor(freeGb / dailyRateGb) : Infinity;
-                  // This figure is a single-snapshot extrapolation, not a measured
-                  // trend, so one noisy reading must NOT trip a hard red CRITICAL on
-                  // its own. Only escalate to critical styling when the volume is
-                  // ALSO genuinely near-full (corroborating signal), otherwise a low
-                  // estimate is shown as a soft amber "watch" note.
-                  const lowEstimate = daysRemaining < 7;
-                  const nearFull = storage.percent_used >= 90;
-                  const isCritical = lowEstimate && nearFull;
-                  const isWatch = (lowEstimate && !nearFull) || (daysRemaining >= 7 && daysRemaining <= 30);
-
-                  return (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <p className="text-xs text-muted-foreground">{t('NVRDetailPage.forecast.dailyRateLabel')}</p>
-                          <p className="text-lg font-bold">{t('NVRDetailPage.forecast.dailyRateValue', { value: formatDecimal(dailyRateGb, 1) })}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-muted-foreground">{t('NVRDetailPage.forecast.daysRemainingLabel')}</p>
-                          <p className={cn(
-                            'text-lg font-bold',
-                            isCritical && 'text-destructive',
-                            !isCritical && isWatch && 'text-warning',
-                            !isCritical && !isWatch && 'text-success',
-                          )}>
-                            {daysRemaining === Infinity ? '-' : t('NVRDetailPage.forecast.daysRemainingValueEstimate', { count: daysRemaining, n: daysRemaining })}
-                          </p>
-                        </div>
-                      </div>
-                      {isCritical && (
-                        <div className="flex items-start gap-2 rounded-md bg-destructive/10 border border-destructive/20 px-3 py-2">
-                          <AlertTriangle className="h-4 w-4 text-destructive mt-0.5 flex-shrink-0" />
-                          <div className="text-xs">
-                            <p className="font-medium text-destructive">{t('NVRDetailPage.forecast.criticalTitle')}</p>
-                            <p className="text-muted-foreground">{t('NVRDetailPage.forecast.criticalBody', { pct: storage.percent_used })}</p>
-                          </div>
-                        </div>
-                      )}
-                      {!isCritical && isWatch && (
-                        <div className="flex items-start gap-2 rounded-md bg-warning/10 border border-warning/20 px-3 py-2">
-                          <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
-                          <p className="text-xs text-warning">{t('NVRDetailPage.forecast.watchBody')}</p>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </CardContent>
-            </Card>
-          )}
 
           {/* Per-disk detail cards */}
           {storage && storage.disks?.length > 0 && (

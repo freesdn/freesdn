@@ -36,7 +36,7 @@ HANDS_OVER: dict[str, str] = {
     "app/modules/hypervisor/service.py:_get_adapter": "its caller",
     "app/services/adapter_base.py:_get_adapter": "the pool",
     "app/services/adapter_base.py:_get_client": "the pool",
-    "app/services/adapter_freepbx_base.py:_get_client": "the pool",
+    "app/services/adapter_freepbx_base.py:_get_client": "its caller, _pbx_client",
     "app/services/adapter_proxmox_vm.py:build_proxmox_adapter": "its caller",
     "app/services/adapter_truenas_storage.py:build_truenas_adapter": "its caller",
     "app/tasks/sync.py:_probe_omada_keeping_session": "itself; the login is kept",

@@ -31,6 +31,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { cameraEventLabel } from './cameraEventTypes';
 
 // ---------------------------------------------------------------------------
@@ -117,6 +118,8 @@ interface EventFeedPanelProps {
 }
 
 export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPanelProps) {
+  // The server's own rule for marking an event (modules/cameras/api.py).
+  const mayManage = useMayWrite('cameras.manage');
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('common');
@@ -178,7 +181,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
                 size="sm"
                 className="gap-1 text-xs h-7"
                 onClick={() => bulkAckMutation.mutate(unackIds)}
-                disabled={bulkAckMutation.isPending}
+                disabled={!mayManage || bulkAckMutation.isPending}
               >
                 {bulkAckMutation.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCheck className="h-3 w-3" />}
                 {t('CameraEventAlerts.feed.ackAll')}
@@ -272,7 +275,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
                   size="icon"
                   className="h-6 w-6 flex-shrink-0"
                   onClick={() => ackMutation.mutate(event.id)}
-                  disabled={ackMutation.isPending}
+                  disabled={!mayManage || ackMutation.isPending}
                   title={t('CameraEventAlerts.feed.acknowledge')}
                   aria-label={t('CameraEventAlerts.feed.acknowledgeAria')}
                 >

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { lazy, Suspense, useEffect } from 'react';
 import { useAuthStore, useInitAuth } from '@/stores/authStore';
 import { useWebSocketStore, useUIStore } from '@/stores';
@@ -100,7 +100,6 @@ const GatewayRoutingPage = lazy(() => import('@/pages/gateway-routing/GatewayRou
 const GatewayFirewallPage = lazy(() => import('@/pages/gateway-firewall/GatewayFirewallPage'));
 const GatewayHotspotPage = lazy(() => import('@/pages/gateway-hotspot/GatewayHotspotPage'));
 const GatewayProfilesPage = lazy(() => import('@/pages/gateway-profiles/GatewayProfilesPage'));
-const GatewaySwitchAdvancedPage = lazy(() => import('@/pages/gateway-switch-advanced/GatewaySwitchAdvancedPage'));
 const GatewayDiagnosticsPage = lazy(() => import('@/pages/gateway-diagnostics/GatewayDiagnosticsPage'));
 const GatewayInsightsPage = lazy(() => import('@/pages/gateway-insights/GatewayInsightsPage'));
 const PendingChangesPage = lazy(() => import('@/pages/pending-changes/PendingChangesPage'));
@@ -110,6 +109,12 @@ import { useModulesInit } from '@/hooks/useModules';
 
 // Module system (lazy-loaded module routes)
 import { renderModuleRoutes } from '@/modules/ModuleRoutes';
+
+/** An old link to Advanced Switching names a controller and a site; the pending changes page takes both. */
+function ToPendingChanges() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: '/gateway/pending', search }} replace />;
+}
 
 function App() {
   const setConnectionStatus = useWebSocketStore((state) => state.setConnectionStatus);
@@ -1006,17 +1011,8 @@ function App() {
             </ProtectedRoute>
           }
         />
-        {/* Gateway switch-advanced, per-switch sFlow, mirror, MSTP */}
-        <Route
-          path="/gateway/switch-advanced"
-          element={
-            <ProtectedRoute>
-              <MainLayout>
-                <GatewaySwitchAdvancedPage />
-              </MainLayout>
-            </ProtectedRoute>
-          }
-        />
+        {/* The page read sFlow, mirrors and MSTP, which no Omada recording holds; its changes are listed here too. */}
+        <Route path="/gateway/switch-advanced" element={<ToPendingChanges />} />
         {/* Gateway diagnostics, speed test, session stats */}
         <Route
           path="/gateway/diagnostics"

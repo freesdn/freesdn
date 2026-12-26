@@ -221,6 +221,8 @@ async def test_an_unparseable_archive_is_refused_with_a_reason() -> None:
 
 
 class _UploadFile:
+    filename = "config.fsdn"
+
     def __init__(self, data: bytes) -> None:
         self._data = data
         self._done = False
@@ -233,6 +235,7 @@ class _UploadFile:
 
 
 class _Principal:
+    id = uuid.uuid4()
     is_superuser = True
     organization_id = ORG
     _scoped = False
@@ -1509,6 +1512,8 @@ async def test_a_controller_being_written_to_refuses_the_import_with_503(monkeyp
     session.execute = AsyncMock(return_value=empty)
     session.rollback = AsyncMock()
     session.commit = AsyncMock()
+    # Its audit row needs a database: tests/api/test_backup_work_is_audited.py.
+    monkeypatch.setattr(backups_api, "_record", AsyncMock())
     with pytest.raises(ControllerSaveBusyError) as answered:
         await backups_api.import_config(
             session,

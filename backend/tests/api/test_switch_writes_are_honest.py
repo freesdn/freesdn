@@ -1605,7 +1605,6 @@ def unifi(world: Any) -> Any:
         sw.get_stp_config,
         sw.get_acl_rules,
         sw.get_igmp_config,
-        sw.get_mirror_config,
         sw.get_static_routes,
         sw.get_dhcp_config,
         sw.get_dhcp_snooping_config,

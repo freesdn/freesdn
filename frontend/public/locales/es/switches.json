@@ -17,8 +17,7 @@
     },
     "menu": {
       "configureStp": "Configurar STP",
-      "viewMacTable": "Ver tabla MAC",
-      "portMirroring": "Replicación de puertos"
+      "viewMacTable": "Ver tabla MAC"
     },
     "capabilities": {
       "limitedTitle": "Capacidades limitadas",
@@ -128,21 +127,9 @@
       "poeModeNeeded": "Elige también el modo PoE: se envía junto con el límite de potencia.",
       "portSecurityOffHint": "Desactivado quita solo un límite que se definió en FreeSDN"
     },
-    "lagDialog": {
-      "editTitle": "Editar LAG",
-      "createTitle": "Crear LAG",
-      "editDescription": "Actualizar la configuración del grupo de agregación de enlaces.",
-      "createDescription": "Agrupa puertos para aumentar el ancho de banda y la redundancia.",
+    "profileDialog": {
       "name": "Nombre",
-      "namePlaceholder": "p. ej. Enlace de servidor",
-      "mode": "Modo",
-      "modeStatic": "Estático",
-      "lacpMode": "Modo LACP",
-      "lacpActive": "Activo",
-      "lacpPassive": "Pasivo",
-      "memberPorts": "Puertos miembros",
-      "selected": "Seleccionados: {{ports}}",
-      "none": "Ninguno"
+      "namePlaceholder": "p. ej. Enlace de servidor"
     },
     "lagDelete": {
       "title": "Eliminar LAG",
@@ -162,6 +149,8 @@
       "portsUpTotal": "Puertos activos / total",
       "poePower": "Potencia PoE",
       "ofBudget": "de {{budget}}W de presupuesto",
+      "poeAnswered_one": "{{answered}} de {{total}} switch PoE leído",
+      "poeAnswered_other": "{{answered}} de {{total}} switches PoE leídos",
       "portProfiles": "Perfiles de puerto",
       "portsUsing": "{{count}} puertos en uso",
       "portsUsing_one": "{{count}} puerto en uso"
@@ -208,10 +197,6 @@
       "poeDisabled": "PoE deshabilitado correctamente",
       "poeEnableFailed": "Error al habilitar PoE",
       "poeDisableFailed": "Error al deshabilitar PoE",
-      "lagCreated": "LAG creado correctamente",
-      "lagCreateFailed": "Error al crear el LAG",
-      "lagUpdated": "LAG actualizado correctamente",
-      "lagUpdateFailed": "Error al actualizar el LAG",
       "lagDeleted": "LAG eliminado",
       "lagDeleteFailed": "Error al eliminar el LAG",
       "vlanAssignmentsUpdated": "Asignaciones de VLAN actualizadas",
@@ -310,13 +295,11 @@
   "ConfigTab": {
     "common": {
       "status": "Estado",
-      "direction": "Dirección",
       "on": "Activado",
       "off": "Desactivado",
       "enabled": "Habilitado",
       "disabled": "Deshabilitado",
       "active": "Activo",
-      "inactive": "Inactivo",
       "yes": "Sí",
       "no": "No"
     },
@@ -340,14 +323,6 @@
       "querier": "Consultante",
       "queryInterval": "Intervalo de consulta",
       "loading": "Cargando configuración IGMP…"
-    },
-    "mirror": {
-      "title": "Duplicación de puertos",
-      "description": "Sesiones de duplicación de tráfico",
-      "destinationPort": "Puerto de destino",
-      "portValue": "Puerto {{port}}",
-      "sourcePorts": "Puertos de origen",
-      "loading": "Cargando configuración de duplicación…"
     },
     "qos": {
       "title": "Configuración de QoS",
@@ -416,14 +391,12 @@
   },
   "LagsTab": {
     "actions": {
-      "createLag": "Crear LAG",
-      "edit": "Editar",
       "delete": "Eliminar"
     },
     "empty": {
-      "title": "Sin grupos de agregación de enlaces",
-      "description": "Crea LAG para agrupar puertos y aumentar el ancho de banda y la redundancia."
+      "title": "Sin grupos de agregación de enlaces"
     },
+    "onController": "Los LAG se crean y se cambian en el controlador Omada. FreeSDN los muestra y puede eliminar uno.",
     "card": {
       "subtitle": "LAG {{lagId}} • {{mode}}"
     },
@@ -730,6 +703,8 @@
       "emptyExcluded": "Vacío = excluida",
       "portColumn": "Puerto",
       "portRow": "Puerto {{index}}",
+      "cell": "Puerto {{port}}, VLAN {{vlan}}: {{state}}",
+      "excluded": "Excluida",
       "ports": "Puertos {{ports}}",
       "ports_one": "Puerto {{ports}}",
       "cannotClear": "{{ports}}: FreeSDN aún no puede quitar de un puerto la última VLAN etiquetada ni la VLAN sin etiquetar. Asigna otra VLAN al puerto en su lugar. Mientras tanto, esto no se envía."

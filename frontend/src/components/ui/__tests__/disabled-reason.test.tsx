@@ -30,4 +30,18 @@ describe('DisabledReason', () => {
     fireEvent.focus(wrapper);
     expect((await screen.findAllByText('Needs the cameras.manage_ptz permission')).length).toBeGreaterThan(0);
   });
+
+  it('says the reason on a tap: a phone has no hover', async () => {
+    render(
+      <DisabledReason reason="Needs the cameras.manage_ptz permission">
+        <Button disabled>Save preset</Button>
+      </DisabledReason>,
+    );
+    const wrapper = screen.getByRole('button', { name: 'Save preset' }).parentElement as HTMLElement;
+    fireEvent.pointerDown(wrapper, { pointerType: 'touch' });
+    fireEvent.focus(wrapper);
+    fireEvent.pointerUp(wrapper, { pointerType: 'touch' });
+    fireEvent.click(wrapper);
+    expect((await screen.findAllByText('Needs the cameras.manage_ptz permission')).length).toBeGreaterThan(0);
+  });
 });

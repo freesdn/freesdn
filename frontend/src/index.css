@@ -161,6 +161,11 @@
   ::file-selector-button {
     border-color: var(--color-border, currentcolor);
   }
+
+  /* Edge draws its own eye in a password field, beside ours. */
+  ::-ms-reveal {
+    display: none;
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════

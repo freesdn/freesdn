@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import cast, delete, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import MADE_KINDS, AdapterResult, already_existed, made_kind
@@ -955,15 +955,21 @@ class DistributionService:
 
     @staticmethod
     async def _is_there_already(client: Any, action: str, params: dict[str, Any]) -> bool:
-        """Whether a step makes no VLAN interface, as the router has one with the tag."""
+        """Whether a step writes no VLAN interface and no address, as the router has one with
+        the tag, and an address on it: another than the VLAN's refuses the step. One without
+        an address gets it (E1481), and is judged as one that is made."""
         if action != "create_vlan_interface":
             return False
         try:
             rows = await client.get_vlan_interfaces()
+            tag = str(params["vlan_id"])
+            tagged = {str(row.get("name")) for row in rows if str(row.get("vlan-id")) == tag}
+            if not tagged:
+                return False
+            return tagged <= {str(row.get("interface")) for row in await client.get_ip_addresses()}
         except Exception as exc:  # noqa: BLE001 - then it is judged as one that is made
             logger.warning("VLAN interfaces not read before a distribution (%s)", failure_name(exc))
             return False
-        return any(str(row.get("vlan-id")) == str(params["vlan_id"]) for row in rows)
 
     async def distribute_vlan(
         self,
@@ -990,6 +996,7 @@ class DistributionService:
             None,
         )
         limbs = [a for a in role_map.assignments if a.role == NetworkRole.LIMB]
+        as_checked = await self._as_stored(vlan)
         dhcp = await self.refuse_unpushable(vlan, role_map, confirmed=confirmed)
 
         earlier = await self._claim_for_retry(retries) if retries is not None else None
@@ -1006,6 +1013,13 @@ class DistributionService:
             await self.db.flush()
 
         async with self._site_lock(vlan.site_id, record_id):
+            # Another run of the site held the lock meanwhile, for minutes maybe: what was
+            # read and checked above may be no more what is stored (E1338).
+            if await self._as_stored(vlan) != as_checked:
+                raise DistributionError(
+                    "The VLAN or the roles of this site were changed while another "
+                    "distribution of the site was running. Nothing was sent; start it again."
+                )
             record = await self._committed_record(
                 record_id,
                 organization_id=vlan.organization_id,
@@ -1021,6 +1035,29 @@ class DistributionService:
 
         await self._publish_lifecycle(record)
         return record
+
+    async def _as_stored(self, vlan: CanonicalVLAN) -> list[Any]:
+        """When the VLAN, its DHCP scope and each role of its site were last changed, as the
+        database has it now and not as this session read it."""
+        stored = await self.db.execute(
+            select(CanonicalVLAN.id, CanonicalVLAN.updated_at, CanonicalVLAN.deleted_at)
+            .where(CanonicalVLAN.id == vlan.id)
+            .union_all(
+                select(
+                    CanonicalDHCPScope.id,
+                    CanonicalDHCPScope.updated_at,
+                    cast(null(), CanonicalVLAN.deleted_at.type),
+                ).where(CanonicalDHCPScope.vlan_id == vlan.id),
+                select(
+                    SiteRoleAssignment.id,
+                    SiteRoleAssignment.updated_at,
+                    cast(null(), CanonicalVLAN.deleted_at.type),
+                )
+                .join(SiteRoleMap, SiteRoleMap.id == SiteRoleAssignment.role_map_id)
+                .where(SiteRoleMap.site_id == vlan.site_id),
+            )
+        )
+        return sorted(stored.tuples().all(), key=lambda row: str(row[0]))
 
     def _build_vlan_plan(
         self,

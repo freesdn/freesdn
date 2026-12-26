@@ -1788,6 +1788,15 @@ async def update_plugin_settings(
         )
 
     secret_keys = await _secret_setting_keys(session, plugin_id)
+    # Only text is encrypted: a number was stored as it is and sent back in the answer.
+    not_text = sorted(
+        k for k, v in body.settings.items() if k in secret_keys and type(v) is not str
+    )
+    if not_text:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"A secret has to be text, and an empty text clears it: {', '.join(not_text)}",
+        )
     stored: dict[str, Any] = {}
 
     for key, value in body.settings.items():

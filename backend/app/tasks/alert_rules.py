@@ -110,17 +110,26 @@ def evaluate_all_alert_rules(self: Any) -> dict[str, Any]:
 # ==========================================================================
 
 
+#: How long after a pass that found rules held by their check a second one looks at them.
+_AGAIN_AFTER_SECONDS = 30
+
+
 async def _auto_resolve_for_org(organization_id: str) -> dict[str, Any]:
-    """Auto-resolve stale alerts for one organization."""
+    """Auto-resolve stale alerts for one organization; ``passed_over`` says how many rules
+    were left alone, because a check held them."""
     async with AsyncSessionLocal() as session:
         service = AlertRuleService(session)
         try:
+            closed = await service.close_alerts_of_what_is_gone(UUID(organization_id))
+            if closed:
+                await session.commit()
             resolved = await service.auto_resolve_alerts(UUID(organization_id))
             await session.commit()
             # Announced once the resolutions are committed (each claimed, made, then
             # marked made; one this pass does not make is left to the sweep).
+            left = {"passed_over": service.passed_over} if service.passed_over else {}
             await service.deliver_resolutions()
-            return {"resolved": resolved}
+            return {"resolved": resolved, **left}
         except Exception as exc:
             logger.exception("Auto-resolve error for org %s", organization_id)
             await session.rollback()
@@ -132,9 +141,15 @@ async def _auto_resolve_for_org(organization_id: str) -> dict[str, Any]:
     bind=True,
     soft_time_limit=60,
 )
-def auto_resolve_alerts(self: Any, organization_id: str) -> dict[str, Any]:
+def auto_resolve_alerts(self: Any, organization_id: str, again: bool = False) -> dict[str, Any]:
     """Celery task: auto-resolve stale alerts for one org."""
-    return asyncio.run(_auto_resolve_for_org(organization_id))
+    result = asyncio.run(_auto_resolve_for_org(organization_id))
+    if result.get("passed_over") and not again:
+        # A rule that was checked in the minute of every pass was never looked at (E1445).
+        auto_resolve_alerts.apply_async(
+            args=[organization_id, True], queue="default", countdown=_AGAIN_AFTER_SECONDS
+        )
+    return result
 
 
 async def _auto_resolve_all() -> dict[str, Any]:
@@ -147,6 +162,14 @@ async def _auto_resolve_all() -> dict[str, Any]:
         )
         org_ids = [str(row[0]) for row in result.all() if row[0]]
 
+    # First the organizations, then what is left to announce: behind a mail server that does
+    # not answer the announcements took the task's 60 seconds, and no alert of any
+    # organization was resolved until they were through (E1401).
+    dispatched = 0
+    for org_id in org_ids:
+        auto_resolve_alerts.apply_async(args=[org_id], queue="default")
+        dispatched += 1
+
     # Resolutions whose announcement a crash or a stopped worker left unmade, or whose
     # claim lapsed: made now (all organizations; a background pass).
     try:
@@ -154,11 +177,6 @@ async def _auto_resolve_all() -> dict[str, Any]:
             await AlertRuleService(session).deliver_pending_announcements()
     except Exception:
         logger.exception("Sweeping pending alert resolution announcements failed")
-
-    dispatched = 0
-    for org_id in org_ids:
-        auto_resolve_alerts.apply_async(args=[org_id], queue="default")
-        dispatched += 1
     return {"dispatched": dispatched}
 
 

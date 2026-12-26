@@ -55,7 +55,8 @@ function MetricChart({
   xFormatter: (ts: number) => string;
 }) {
   const { t } = useTranslation('hypervisor');
-  if (!data || data.length === 0) {
+  // Points without this chart's figures too: Proxmox records no disk reads and writes for a node.
+  if (!data?.some((point) => lines.some((line) => (point as unknown as Record<string, unknown>)[line.key] != null))) {
     return (
       <Card>
         <CardHeader className="pb-2">
@@ -81,14 +82,14 @@ function MetricChart({
       </CardHeader>
       <CardContent>
         <ResponsiveContainer width="100%" height={200}>
-          <AreaChart data={data} margin={{ top: 5, right: 5, left: 5, bottom: 5 }}>
+          <AreaChart data={data} margin={{ top: 8, right: 5, left: 5, bottom: 5 }}>
             <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-            <XAxis dataKey="time" tickFormatter={xFormatter} tick={{ fontSize: 10 }} interval="preserveStartEnd" />
-            <YAxis tick={{ fontSize: 10 }} tickFormatter={yFormatter} width={50} />
+            <XAxis dataKey="time" tickFormatter={xFormatter} tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }} interval="preserveStartEnd" />
+            <YAxis tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }} tickFormatter={yFormatter} width={68} />
             <Tooltip
               labelFormatter={(v) => formatDateTime(new Date((v as number) * 1000))}
               formatter={(v, name) => [yFormatter ? yFormatter(Number(v)) : formatDecimal(Number(v), 2), String(name)]}
-              contentStyle={{ fontSize: 12 }}
+              contentStyle={{ fontSize: 12, backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8 }}
             />
             {lines.map((line) => (
               <Area

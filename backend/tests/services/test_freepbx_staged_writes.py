@@ -156,4 +156,4 @@ async def test_each_table_entry_reaches_its_client_method(
         payload={"extension": "100", "name": "x"},
     )
     await svc.build_applier(change)(change)
-    assert client.calls == [method]
+    assert client.calls == [method, "disconnect"]

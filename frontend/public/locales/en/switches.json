@@ -17,8 +17,7 @@
     },
     "menu": {
       "configureStp": "Configure STP",
-      "viewMacTable": "View MAC table",
-      "portMirroring": "Port mirroring"
+      "viewMacTable": "View MAC table"
     },
     "capabilities": {
       "limitedTitle": "Limited capabilities",
@@ -128,21 +127,9 @@
       "poeModeNeeded": "Choose the PoE mode too: it is sent with the power limit.",
       "portSecurityOffHint": "Off removes only a limit that was set in FreeSDN"
     },
-    "lagDialog": {
-      "editTitle": "Edit LAG",
-      "createTitle": "Create LAG",
-      "editDescription": "Update link aggregation group settings.",
-      "createDescription": "Bundle ports for increased bandwidth and redundancy.",
+    "profileDialog": {
       "name": "Name",
-      "namePlaceholder": "e.g. Server Uplink",
-      "mode": "Mode",
-      "modeStatic": "Static",
-      "lacpMode": "LACP mode",
-      "lacpActive": "Active",
-      "lacpPassive": "Passive",
-      "memberPorts": "Member ports",
-      "selected": "Selected: {{ports}}",
-      "none": "None"
+      "namePlaceholder": "e.g. Server Uplink"
     },
     "lagDelete": {
       "title": "Delete LAG",
@@ -162,6 +149,8 @@
       "portsUpTotal": "Ports up / total",
       "poePower": "PoE power",
       "ofBudget": "of {{budget}}W budget",
+      "poeAnswered_one": "{{answered}} of {{total}} PoE switch read",
+      "poeAnswered_other": "{{answered}} of {{total}} PoE switches read",
       "portProfiles": "Port profiles",
       "portsUsing": "{{count}} ports using",
       "portsUsing_one": "{{count}} port using"
@@ -208,10 +197,6 @@
       "poeDisabled": "PoE disabled successfully",
       "poeEnableFailed": "Failed to enable PoE",
       "poeDisableFailed": "Failed to disable PoE",
-      "lagCreated": "LAG created successfully",
-      "lagCreateFailed": "Failed to create LAG",
-      "lagUpdated": "LAG updated successfully",
-      "lagUpdateFailed": "Failed to update LAG",
       "lagDeleted": "LAG deleted",
       "lagDeleteFailed": "Failed to delete LAG",
       "vlanAssignmentsUpdated": "VLAN assignments updated",
@@ -310,13 +295,11 @@
   "ConfigTab": {
     "common": {
       "status": "Status",
-      "direction": "Direction",
       "on": "On",
       "off": "Off",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "active": "Active",
-      "inactive": "Inactive",
       "yes": "Yes",
       "no": "No"
     },
@@ -340,14 +323,6 @@
       "querier": "Querier",
       "queryInterval": "Query interval",
       "loading": "Loading IGMP configuration…"
-    },
-    "mirror": {
-      "title": "Port mirroring",
-      "description": "Traffic mirroring sessions",
-      "destinationPort": "Destination port",
-      "portValue": "Port {{port}}",
-      "sourcePorts": "Source ports",
-      "loading": "Loading mirror configuration…"
     },
     "qos": {
       "title": "QoS configuration",
@@ -416,14 +391,12 @@
   },
   "LagsTab": {
     "actions": {
-      "createLag": "Create LAG",
-      "edit": "Edit",
       "delete": "Delete"
     },
     "empty": {
-      "title": "No link aggregation groups",
-      "description": "Create LAGs to bundle ports for increased bandwidth and redundancy."
+      "title": "No link aggregation groups"
     },
+    "onController": "LAGs are created and changed on the Omada controller. FreeSDN shows them and can delete one.",
     "card": {
       "subtitle": "LAG {{lagId}} • {{mode}}"
     },
@@ -723,13 +696,15 @@
       "taggedUnknown": "{{ports}}: FreeSDN does not know all tagged VLANs. Only the untagged VLAN can be changed here.",
       "changes": "{{count}} changes",
       "changes_one": "{{count}} change",
-      "title": "VLAN-to-Port assignment Matrix",
+      "title": "VLAN-to-port assignment matrix",
       "toggleHint": "Click cells to toggle:",
       "untagged": "Untagged (native)",
       "tagged": "Tagged",
       "emptyExcluded": "Empty = excluded",
       "portColumn": "Port",
       "portRow": "Port {{index}}",
+      "cell": "Port {{port}}, VLAN {{vlan}}: {{state}}",
+      "excluded": "Excluded",
       "ports": "Ports {{ports}}",
       "ports_one": "Port {{ports}}",
       "cannotClear": "{{ports}}: FreeSDN cannot take the last tagged VLAN or the untagged VLAN off a port yet. Give the port another VLAN instead. Until then this is not sent."

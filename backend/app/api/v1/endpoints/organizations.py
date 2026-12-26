@@ -556,6 +556,7 @@ async def get_organization_dashboard(
             .where(
                 Site.organization_id == org_id,
                 Controller.deleted_at.is_(None),
+                Controller.no_pbx_pair(),
                 Site.deleted_at.is_(None),
                 site_scope_filter(current_user, Site.id),
             )
@@ -598,7 +599,11 @@ async def get_organization_dashboard(
     # Recent 5 sites with per-site stats
     ctrl_sub = (
         select(func.count())
-        .where(Controller.site_id == Site.id, Controller.deleted_at.is_(None))
+        .where(
+            Controller.site_id == Site.id,
+            Controller.deleted_at.is_(None),
+            Controller.no_pbx_pair(),
+        )
         .correlate(Site)
         .scalar_subquery()
         .label("controller_count")

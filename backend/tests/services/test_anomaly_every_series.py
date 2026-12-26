@@ -1253,3 +1253,24 @@ async def test_a_breach_past_the_first_thousand_series_fires(fleet):  # noqa: F8
     (alert,) = await _alerts(fleet)
     assert alert.details["value"] == 97.0
     assert (await _meta(alert))[BREACH_SERIES_KEY] == [_series(fleet, "hot", "f" * 16)]
+
+
+async def test_an_open_alert_forgets_the_series_no_check_reads_any_more(fleet):  # noqa: F811
+    """E1414: every series that ever reported stayed in the alert, one more with each new
+    label, for as long as it was open."""
+    await _quiet(fleet)
+    await _went_off(fleet, 500.0, 3)
+    await _anomaly(fleet, cooldown_seconds=0)
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    (alert,) = await _alerts(fleet)
+    kept = await _meta(alert)
+    old = {"left-long-ago": (datetime.now(UTC) - timedelta(days=60)).timestamp()}
+    judged = kept[JUDGED_AT_KEY]
+    await _set_alert(alert.id, extra_metadata=kept | {JUDGED_AT_KEY: judged | old})
+
+    await _points(fleet, ("hot", 505.0, 0))
+    await _evaluate(fleet)
+
+    now_judged = (await _meta(alert))[JUDGED_AT_KEY]
+    assert set(now_judged) == set(judged)
+    assert max(now_judged.values()) > max(judged.values())

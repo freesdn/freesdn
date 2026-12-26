@@ -147,11 +147,7 @@ class OpenAIProvider(BaseLLMProvider):
         tool_calls = None
         if msg.get("tool_calls"):
             tool_calls = [
-                ToolCall(
-                    id=tc["id"],
-                    name=tc["function"]["name"],
-                    arguments=json.loads(tc["function"]["arguments"] or "{}"),
-                )
+                ToolCall.read(tc["id"], tc["function"]["name"], tc["function"].get("arguments"))
                 for tc in msg["tool_calls"]
             ]
 

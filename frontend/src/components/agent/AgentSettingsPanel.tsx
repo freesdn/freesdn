@@ -109,8 +109,9 @@ export function AgentSettingsPanel({ agent }: Props) {
     },
   });
 
+  // A form, so a number out of range stops the save and keeps its text and message.
   return (
-    <div className="space-y-4">
+    <form className="space-y-4" noValidate onSubmit={(e) => { e.preventDefault(); saveMutation.mutate(); }}>
       <Card>
         <CardHeader>
           <CardTitle>{t('AgentSettingsPanel.general.title')}</CardTitle>
@@ -233,7 +234,7 @@ export function AgentSettingsPanel({ agent }: Props) {
 
       <div className="flex justify-end">
         <Button
-          onClick={() => saveMutation.mutate()}
+          type="submit"
           disabled={!mayWrite || saveMutation.isPending}
         >
           {saveMutation.isPending ? (
@@ -249,6 +250,6 @@ export function AgentSettingsPanel({ agent }: Props) {
           )}
         </Button>
       </div>
-    </div>
+    </form>
   );
 }

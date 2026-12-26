@@ -53,6 +53,23 @@ def payload_confirmed(payload: dict[str, Any] | None) -> bool:
     return affirmative((payload or {}).get("confirmed"))
 
 
+def payload_flag(payload: dict[str, Any], key: str, default: bool) -> bool:
+    """A yes or no of a staged change's payload, as the applier passes it on.
+
+    ``bool("false")`` is True: a remote migration sent with ``delete_source: "false"``
+    deleted its source guest. A JSON boolean, 1 and 0, and the texts "true" and "false"
+    are taken; anything else is refused before the device is asked.
+    """
+    value = payload.get(key)
+    if value is None:
+        return default
+    known = {"true": True, "1": True, "false": False, "0": False}
+    text = str(value).strip().lower() if isinstance(value, (bool, int, str)) else ""
+    if text not in known:
+        raise HTTPException(400, detail=f'"{key}" has to be true or false; nothing was written')
+    return known[text]
+
+
 def change_requires_confirmation(
     feature: str | None,
     operation: str | None,
@@ -68,6 +85,8 @@ def change_requires_confirmation(
     feature, operation = feature or "", operation or ""
     if operation.lower() == "delete":
         return True  # every delete, also of a vendor without rules of its own
+    if feature.removeprefix("truenas.") == "storage.pool":
+        return True  # it erases its disks (E1390)
     vendor = feature.partition(".")[0]
     if vendor == "proxmox":
         from app.services import adapter_proxmox_preflight as proxmox

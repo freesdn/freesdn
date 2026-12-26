@@ -217,6 +217,9 @@ class _RecordingDB:
     async def get(self, _model, _pk):
         return self._backup
 
+    async def scalar(self, _statement):
+        return None  # no restore reads from it
+
     async def delete(self, _obj):
         self.deleted = True
 

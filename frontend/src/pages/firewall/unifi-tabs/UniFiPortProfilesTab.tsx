@@ -156,7 +156,7 @@ export function UniFiPortProfilesTab({
           <CardTitle className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4" />{' '}
             {t('UniFiPortProfilesTab.title')}
-            <Badge variant="default">{profiles.length}</Badge>
+            {query.data && <Badge variant="default">{profiles.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiPortProfilesTab.siteLabel')}{' '}
@@ -222,7 +222,7 @@ export function UniFiPortProfilesTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiPortProfilesTab.loading')}
           </div>
-        ) : profiles.length === 0 ? (
+        ) : !query.data ? null : profiles.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiPortProfilesTab.empty')}
           </div>

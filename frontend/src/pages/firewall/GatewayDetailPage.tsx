@@ -123,7 +123,7 @@ import { OpenWrtTab } from './openwrt-tabs/OpenWrtTab';
 import type { Answer } from '@/lib/api/asked';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
-import { isDeviceBusyError, liveReadQueryOptions, pollUntilFinal } from '@/lib/api/liveRead';
+import { isDeviceBusyError, isDeviceBusyReason, liveReadQueryOptions, pollUntilFinal } from '@/lib/api/liveRead';
 import { everySite } from '@/lib/api/everyRow';
 import { LiveReadStatus } from '@/components/ui/live-read-status';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -132,6 +132,7 @@ import { statusText } from '@/lib/statusText';
 import { formatElapsedMs } from '@/lib/duration';
 import { passedTestToast } from './gatewayTestResultLine';
 import { hostOverrideName, reservationName } from './gateway-tabs/gatewayRowNames';
+import { gatewaySyncErrorText } from './gateway-tabs/gatewaySyncError';
 
 // ─── Component ─────────────────────────────────────────────────────────
 
@@ -822,6 +823,8 @@ export default function GatewayDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['gateways', id, 'services'] });
     },
     onError: (err: any) => {
+      // An unclear answer (502) may still have started or stopped it.
+      queryClient.invalidateQueries({ queryKey: ['gateways', id, 'services'] });
       toast({ title: t('GatewayDetailPage.toasts.error'), description: getApiErrorMessage(err, t('GatewayDetailPage.toasts.serviceControlFailed')), variant: 'destructive' });
     },
   });
@@ -892,6 +895,14 @@ export default function GatewayDetailPage() {
     );
   }
 
+  // Why the last sync failed, on every tab set: OpenWrt has neither an Overview row nor a Sync log for it. A gateway
+  // that was busy was skipped, not failed.
+  const syncProblem = gw.sync_status === 'failed' && gw.last_sync_error && !isDeviceBusyReason(gw.last_sync_error) ? (
+    <p role="status" className="text-sm text-destructive wrap-anywhere">
+      {t('GatewayDetailPage.lastSyncFailed', { reason: gatewaySyncErrorText(t, gw.last_sync_error) })}
+    </p>
+  ) : null;
+
   // The sync history is FreeSDN's own record (not a device read), so the MikroTik tab set shows it too.
   const syncLogs = syncLogsData?.data ?? [];
   const arpEntries = arpData?.data?.arp_entries ?? [];
@@ -911,7 +922,7 @@ export default function GatewayDetailPage() {
     )},
     { id: 'synced', header: t('GatewayDetailPage.syncLogColumns.itemsSynced'), accessorKey: 'items_synced' },
     // No sync writes items_failed (the column read 0 on every row). A periodic sync that read the device but could not
-    // store a section keeps status success and names the section in details.errors: show that where error is empty.
+    // store a section names it in details.errors and leaves error empty, whatever its status: show the section then.
     { id: 'error', header: t('GatewayDetailPage.syncLogColumns.error'), accessorKey: 'error', cell: (r: any) => {
       const sections = r.details && typeof r.details.errors === 'object' && r.details.errors ? Object.keys(r.details.errors) : [];
       const text = r.error || (sections.length > 0
@@ -977,6 +988,7 @@ export default function GatewayDetailPage() {
           }
         />
         <ViewOnlyNote show={viewOnly} />
+        {syncProblem}
         <PendingChangesDrawer
           open={pendingDrawerOpen}
           onOpenChange={setPendingDrawerOpen}
@@ -1250,6 +1262,7 @@ export default function GatewayDetailPage() {
           }
         />
         <ViewOnlyNote show={viewOnly} />
+        {syncProblem}
 
         <StatsGrid
           columns={3}
@@ -1390,6 +1403,10 @@ export default function GatewayDetailPage() {
         }
       />
       <ViewOnlyNote show={viewOnly} />
+      {!viewOnly && !mayAdmin && (
+        <p className="text-sm text-muted-foreground">{t('GatewayDetailPage.roleNotes.reboot')}</p>
+      )}
+      {syncProblem}
       <StaleReadBanner show={gwError} updatedAt={gwUpdatedAt} onRetry={() => void refetchGw()} />
       <PendingChangesDrawer
         open={pendingDrawerOpen}

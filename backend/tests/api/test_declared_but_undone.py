@@ -504,20 +504,10 @@ def test_client_analytics_applies_its_hours_window():
 
     code = _src(get_client_analytics)
     assert "timedelta(hours=hours)" in code, "hours still unused"
-    assert code.count("DeviceClient.last_seen >= cutoff") == 2, (
-        "the window must bound BOTH the total and the active count"
-    )
-
-
-def test_client_analytics_excludes_clients_that_never_reported():
-    """
-    ``last_seen`` is nullable. A NULL is not 'recent' -- without the explicit
-    guard those rows would be dropped by the comparison anyway, but stating it
-    keeps the intent from being optimised away later.
-    """
-    from app.api.v1.endpoints.analytics import get_client_analytics
-
-    assert _src(get_client_analytics).count("DeviceClient.last_seen.is_not(None)") == 2
+    # One query counts them all; test_site_analytics_counts.py runs it with a client seen
+    # before the window and one that never reported.
+    assert code.count("select(") == 1
+    assert code.count("DeviceClient.last_seen >= cutoff") == 1
 
 
 def test_the_window_is_a_real_cutoff_not_a_constant():

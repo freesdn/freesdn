@@ -34,6 +34,7 @@ from app.schemas.alert_rules import (
     RULE_CHANGED,
     TARGETED_SCOPES,
     TARGETS_REQUIRED,
+    THRESHOLD_UNREADABLE,
     AlertAcknowledge,
     AlertListResponse,
     AlertResolve,
@@ -48,6 +49,7 @@ from app.schemas.alert_rules import (
     named_metric,
     named_targets,
     shown_scope_ids,
+    threshold_reads,
     unreadable_number,
 )
 from app.services.alert_rules import (
@@ -245,15 +247,13 @@ async def _shown(db: AsyncSession, rules: list[Any]) -> list[Any]:
     """``rules``, each told why the worker leaves it alone (G05-4): the reply reads
     ``paused_reason``, ``paused_reason_code`` and ``paused_site_name`` from the rule as
     it reads its columns. Attributes of the answer only, never stored."""
-    from app.services.alert_rules import CONDITIONS_UNREADABLE, paused_reasons
+    from app.services.alert_rules import paused_reasons
 
     paused = await paused_reasons(db, rules)
     for rule in rules:
         why = paused.get(rule.id)
         rule.paused_reason = why.text if why else None
-        # The reply names the author's codes only, so this one goes out as its text.
-        author_code = why is not None and why.code != CONDITIONS_UNREADABLE
-        rule.paused_reason_code = why.code if why and author_code else None
+        rule.paused_reason_code = why.code if why else None
         rule.paused_site_name = why.site_name if why else None
     return rules
 
@@ -454,17 +454,21 @@ async def update_alert_rule(
         )
     # A rule of a metric stored without one is not checked, and can still be renamed.
     # A save of its conditions or its type, or one that turns it on, has to name one.
+    # The same with a comparison the worker cannot make.
     if (
         "conditions" in update_fields
         or "rule_type" in update_fields
         or (update_fields.get("status") == "active" and str(rule.status) != "active")
-    ) and (
-        update_fields.get("rule_type", rule.rule_type) in METRIC_RULE_TYPES
-        and named_metric(update_fields.get("conditions", rule.conditions)) is None
     ):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=METRIC_REQUIRED
-        )
+        kind = update_fields.get("rule_type", rule.rule_type)
+        conditions = update_fields.get("conditions", rule.conditions)
+        refused = None
+        if kind in METRIC_RULE_TYPES and named_metric(conditions) is None:
+            refused = METRIC_REQUIRED
+        elif kind == "threshold" and not threshold_reads(conditions):
+            refused = THRESHOLD_UNREADABLE
+        if refused is not None:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=refused)
     data = body.model_dump(exclude_unset=True)
     data.pop("expected", None)
     if "scope_ids" in data and data["scope_ids"] is not None:
@@ -661,11 +665,11 @@ async def delete_alert_rule(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("alert:delete")),
 ) -> None:
-    """Soft-delete an alert rule."""
+    """Delete an alert rule. Its open alerts are resolved with it."""
     service = AlertRuleService(db)
     # Checked before it is held and again once held (``_held_rule``).
     await _held_rule(service, db, rule_id, user)
-    await service.delete_rule(rule_id)
+    await service.delete_rule(rule_id, user.id)
     await db.commit()
 
 

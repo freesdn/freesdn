@@ -9,12 +9,14 @@
  * disabled.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 
 import { PortsTab, type PortsTabPort, type PortsTabProps } from '../PortsTab';
 import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
+import { useAuthStore } from '@/stores/authStore';
 
 const port = (index: number, over: Partial<PortsTabPort> = {}): PortsTabPort => ({
   id: `p${index}`,
@@ -134,6 +136,18 @@ describe('PortsTab table', () => {
     expect(await screen.findByRole('menuitem', { name: 'Enable PoE' })).toBeInTheDocument();
   });
 
+  it('names the kind of slot the switch reported, and has no PoE for any of them', async () => {
+    const user = userEvent.setup();
+    renderTab({ ports: [
+      port(1), port(2, { port_type: 'sfp', poe_enabled: null }), port(3, { port_type: 'sfp+', poe_enabled: null }), port(4, { port_type: 'qsfp', poe_enabled: null }),
+    ] });
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
+    expect(rows.map((r) => within(r).queryByText(/SFP/)?.textContent ?? '')).toEqual(['', 'SFP', 'SFP+', 'QSFP']);
+    await user.click(screen.getByRole('button', { name: 'Actions for Port 3' }));
+    await screen.findByRole('menuitem', { name: 'Configure' });
+    expect(screen.queryByRole('menuitem', { name: /PoE/ })).toBeNull();
+  });
+
   it('gives the disabled control its reason', async () => {
     renderTab({ showPortControls: false, portDisabledReason: 'This switch is read-only' });
     const buttons = screen.getAllByRole('button', { name: 'This switch is read-only' });
@@ -142,5 +156,50 @@ describe('PortsTab table', () => {
     expect(wrapper).toHaveAttribute('tabindex', '0');
     fireEvent.focus(wrapper);
     expect((await screen.findAllByText('This switch is read-only')).length).toBeGreaterThan(0);
+  });
+});
+
+/** The picture of the ports: the row menu greyed "Configure" for these accounts and switches, the picture did not. */
+describe('the port grid', () => {
+  const gridPort = (n: number) => screen.getAllByRole('button', { name: String(n) })[0];
+
+  it('opens a port and selects several for somebody who may change them', async () => {
+    const onPortEdit = vi.fn();
+    renderTab({ onPortEdit });
+    expect(screen.getByText(/^Click on a port to configure/)).toBeInTheDocument();
+    fireEvent.click(gridPort(1));
+    expect(onPortEdit).toHaveBeenCalledTimes(1);
+    fireEvent.click(gridPort(1), { shiftKey: true });
+    fireEvent.click(gridPort(2), { shiftKey: true });
+    expect(screen.getByRole('button', { name: 'Apply profile (2)' })).toBeEnabled();
+  });
+
+  it('opens and selects nothing for an account that may only look', () => {
+    const before = useAuthStore.getState().user;
+    useAuthStore.setState({ user: makeUser({ role: 'viewer', is_org_admin: false, permissions: ['network:read'] }) });
+    try {
+      const onPortEdit = vi.fn();
+      renderTab({ onPortEdit });
+      fireEvent.click(gridPort(1));
+      fireEvent.click(gridPort(2), { shiftKey: true });
+      expect(onPortEdit).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: /Apply profile/ })).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Click on a port to configure/)).not.toBeInTheDocument();
+    } finally {
+      act(() => useAuthStore.setState({ user: before }));
+    }
+  });
+
+  it('opens nothing on a switch whose ports FreeSDN cannot set', () => {
+    const onPortEdit = vi.fn();
+    renderTab({ onPortEdit, showPortControls: false });
+    fireEvent.click(gridPort(1));
+    expect(onPortEdit).not.toHaveBeenCalled();
+  });
+
+  it('names the VLAN mode in words, not with the code the server sends', async () => {
+    renderTab({ ports: [port(1, { vlan_mode: 'trunk' }), port(2)] });
+    fireEvent.focus(gridPort(1));
+    expect((await screen.findAllByText('VLAN: 10 (Trunk)')).length).toBeGreaterThan(0);
   });
 });

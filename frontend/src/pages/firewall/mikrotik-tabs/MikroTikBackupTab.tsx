@@ -297,6 +297,9 @@ export function MikroTikBackupTab({
           <CardDescription>
             {t('MikroTikBackupTab.savedBackups.description')}
           </CardDescription>
+          {mayWrite && !mayDownload && (
+            <p className="text-sm text-muted-foreground">{t('GatewayDetailPage.roleNotes.export')}</p>
+          )}
         </CardHeader>
         <CardContent>
           {backupsQuery.isError ? (

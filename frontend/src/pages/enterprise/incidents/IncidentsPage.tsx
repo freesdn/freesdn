@@ -11,6 +11,7 @@ import { useConfirm } from '@/hooks';
 import { useSiteStore } from '@/stores/siteStore';
 import { forgetIncidentLists } from '@/lib/api/alertLists';
 import { correlationApi, usersApi, type CorrelationRule, type Incident, type IncidentEvent, type UserAccount } from '@/lib/api';
+import { LostAuthorBadge } from '@/components/auth/LostAuthorBadge';
 import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -204,10 +205,15 @@ export default function IncidentsPage() {
     onError: errToast(t('IncidentsPage.errors.updateIncident')),
   });
 
+  // The tiles count the rules too.
+  const rulesChanged = () => {
+    queryClient.invalidateQueries({ queryKey: ['correlation-rules'] });
+    queryClient.invalidateQueries({ queryKey: ['correlation-stats'] });
+  };
   const createRuleMutation = useMutation({
     mutationFn: (data: Partial<CorrelationRule>) => correlationApi.createRule(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['correlation-rules'] });
+      rulesChanged();
       setShowRuleDialog(false);
     },
     onError: errToast(t('IncidentsPage.errors.createRule')),
@@ -248,7 +254,7 @@ export default function IncidentsPage() {
     mutationFn: ({ id, data }: { id: string; data: Partial<CorrelationRule> }) =>
       correlationApi.updateRule(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['correlation-rules'] });
+      rulesChanged();
       setShowRuleDialog(false);
       setEditingRule(null);
     },
@@ -258,7 +264,7 @@ export default function IncidentsPage() {
 
   const deleteRuleMutation = useMutation({
     mutationFn: (id: string) => correlationApi.deleteRule(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['correlation-rules'] }),
+    onSuccess: () => rulesChanged(),
     onError: errToast(t('error', { ns: 'common' })),
   });
 
@@ -282,9 +288,11 @@ export default function IncidentsPage() {
       (i) =>
         i.title.toLowerCase().includes(q) ||
         i.severity.toLowerCase().includes(q) ||
-        i.status.toLowerCase().includes(q),
+        statusText(t, i.severity).toLowerCase().includes(q) ||
+        i.status.toLowerCase().includes(q) ||
+        statusText(t, i.status).toLowerCase().includes(q),
     );
-  }, [allIncidents, searchQuery]);
+  }, [allIncidents, searchQuery, t]);
 
   const hasActiveFilters = statusFilter !== 'all' || severityFilter !== 'all' || searchQuery !== '';
   const handleClearFilters = () => {
@@ -364,9 +372,12 @@ export default function IncidentsPage() {
       header: t('IncidentsPage.columns.status'),
       accessorKey: 'status',
       cell: (row) => (
-        <StatusBadge variant={row.status === 'active' ? 'success' : 'neutral'}>
-          {statusText(t, row.status)}
-        </StatusBadge>
+        <div className="flex flex-wrap items-center gap-1">
+          <StatusBadge variant={row.status === 'active' ? 'success' : 'neutral'}>
+            {statusText(t, row.status)}
+          </StatusBadge>
+          <LostAuthorBadge show={row.author_lost_access} />
+        </div>
       ),
     },
     {
@@ -399,7 +410,7 @@ export default function IncidentsPage() {
       id: 'patterns',
       header: t('IncidentsPage.columns.patterns'),
       accessorFn: (row) => row.event_patterns?.length || 0,
-      cell: (row) => <span>{t('IncidentsPage.rules.patternsCount', { count: row.event_patterns?.length || 0 })}</span>,
+      cell: (row) => <span className="whitespace-nowrap">{t('IncidentsPage.rules.patternsCount', { count: row.event_patterns?.length || 0 })}</span>,
     },
     {
       id: 'actions',
@@ -410,7 +421,7 @@ export default function IncidentsPage() {
           <Button
             variant="ghost"
             size="sm"
-            aria-label={t('edit', { ns: 'common' })} title={t('edit', { ns: 'common' })}
+            aria-label={t('common:editNamed', { name: row.name })} title={t('edit', { ns: 'common' })}
             disabled={!mayWriteRules}
             onClick={() => openEditRule(row)}
           >
@@ -434,7 +445,7 @@ export default function IncidentsPage() {
           <Button
             variant="ghost"
             size="sm"
-            aria-label={t('delete', { ns: 'common' })} title={t('delete', { ns: 'common' })}
+            aria-label={t('common:deleteNamed', { name: row.name })} title={t('delete', { ns: 'common' })}
             className="text-destructive hover:text-destructive"
             disabled={!mayWriteRules}
             onClick={async () => {
@@ -538,6 +549,7 @@ export default function IncidentsPage() {
       />
 
       <ViewOnlyNote show={!mayWrite} />
+      {mayWrite && !mayWriteRules && <p className="text-sm text-muted-foreground">{t('IncidentsPage.limitedNote')}</p>}
 
       {/* When /correlation/stats errors, the cards would otherwise show
           misleading all-zeros. Dim them and surface a small inline indicator

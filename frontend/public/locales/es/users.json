@@ -21,7 +21,7 @@
       "noOrganization": "Sin organización, no ve nada",
       "active": "Activo",
       "inactive": "Inactivo",
-      "pending": "Pendiente"
+      "pending": "Inactivo, nunca inició sesión"
     },
     "mfa": {
       "enabled": "Habilitado",
@@ -182,6 +182,11 @@
     "ownAccount": {
       "skippedTitle": "Se omitió tu propia cuenta",
       "reason": "No puedes deshabilitar ni eliminar tu propia cuenta."
+    },
+    "roleNotBelow": {
+      "skippedTitle": "Se omitieron las cuentas con tu rol o uno superior",
+      "reason": "Solo puedes cambiar cuentas cuyo rol sea inferior al tuyo.",
+      "roleLocked": "Solo puedes cambiar un rol inferior al tuyo."
     }
   }
 }

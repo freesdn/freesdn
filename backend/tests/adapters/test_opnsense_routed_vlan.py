@@ -276,6 +276,16 @@ async def test_deleting_a_scope_deletes_only_freesdns_range() -> None:
     assert api.writes == [("del_range", RANGE_UUID), ("reconfigure", None)]
 
 
+async def test_deleting_a_scope_looks_at_every_server_that_is_on() -> None:
+    """E1416: with Kea and Dnsmasq on, only Kea was asked: the range on Dnsmasq stayed and
+    served on, reported as already absent."""
+    ours = {"uuid": RANGE_UUID, "interface": "opt1", "description": "[FreeSdn:managed] vlan3998"}
+    api = _Api(ranges=[ours], servers={"kea_on": True, "dnsmasq_on": True})
+    result = await _adapter(api).delete_dhcp_scope("vlan3998")
+    assert result.success and not result.data.get("already_absent")
+    assert api.writes == [("del_range", RANGE_UUID), ("reconfigure", None)]
+
+
 async def test_deleting_a_scope_freesdn_never_made_says_so() -> None:
     api = _Api(ranges=[{"uuid": OTHER_UUID, "interface": "lan", "description": "LAN"}])
     result = await _adapter(api).delete_dhcp_scope("vlan3998")

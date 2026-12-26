@@ -68,13 +68,14 @@
       "driftCheckFound_other": "漂移检查已完成：{{count}} 个新的漂移事件",
       "distributionPartial": {
         "title": "分发未完成",
-        "description": "{{distributed}} 台肢体设备已接收 VLAN 并保留；{{failed}} 台未接收：{{reasons}}",
-        "noneTook": "没有肢体设备接收 VLAN（{{failed}} 台失败）：{{reasons}}",
+        "description": "已生效并保留的 VLAN 写入：{{distributed}} 次。未生效：{{failed}} 次。原因：{{reasons}}",
+        "noneTook": "没有肢体设备接收 VLAN：{{reasons}}",
         "noReason": "未提供原因",
         "retry": "重试失败的设备",
         "unresolved_other": "有 {{count}} 次写入的应答已丢失，相应设备可能已有该 VLAN：请先检查这些设备并丢弃其待处理更改，然后再重试。",
         "withErrors": "{{distributed}} 次 VLAN 写入已生效，但有以下问题：{{reasons}}"
       },
+      "importNotOnBrain": "大脑设备上没有：VLAN {{vlans}}。分发时仍会将它们推送到肢体设备；如已不再使用，请在此处删除。",
       "importPartial": {
         "title": "导入未完成",
         "description": "新建 {{created}} 个，更新 {{updated}} 个，未变 {{unchanged}} 个。问题：{{reasons}}"
@@ -377,7 +378,7 @@
       },
       "resolution": {
         "pending": "待处理",
-        "auto_fixed": "已自动修复",
+        "auto_fixed": "后续检查已解除",
         "manually_fixed": "已手动修复",
         "accepted": "已接受",
         "ignored": "已忽略",
@@ -567,7 +568,9 @@
       "cancelledDescription": "此导入会话已取消。未做任何更改。",
       "failedDescription": "导入过程中发生错误。请重试。",
       "retry": "重试",
-      "cancelledRolesSaved": "此导入会话已取消。未导入或分发任何内容。您分配的设备角色仍为此站点保留。"
+      "cancelledRolesSaved": "此导入会话已取消。未导入或分发任何内容。您分配的设备角色仍为此站点保留。",
+      "cancelledPartly": "导入在应用过程中被取消。此前已导入的内容会保留：",
+      "cancelledApplying": "导入在应用过程中被取消。此前已导入或已发送的 VLAN 会保留：请查看规范 VLAN 和分发日志。"
     },
     "cancelDialog": {
       "title": "取消导入？",
@@ -801,7 +804,7 @@
   "GatewayHotspotPage": {
     "header": {
       "title": "热点",
-      "description": "查看热点运营商、SMS 网关和免认证策略。所有更改均为暂存状态，需通过待处理更改显式应用。"
+      "description": "查看热点操作员、SMS 网关和免认证策略。所有更改均为暂存状态，需通过待处理更改显式应用。"
     },
     "target": {
       "title": "目标",
@@ -812,16 +815,16 @@
       "description": "热点数据按站点划分。请同时选择两者以加载实时状态。"
     },
     "tabs": {
-      "operators": "运营商",
+      "operators": "操作员",
       "sms": "SMS 网关",
       "freeAuth": "免认证",
       "pending": "待处理"
     },
     "operators": {
-      "title": "热点运营商",
+      "title": "热点操作员",
       "description": "强制门户管理账户（实时）。",
-      "error": "无法加载运营商",
-      "empty": "暂无热点运营商",
+      "error": "无法加载操作员",
+      "empty": "暂无热点操作员",
       "columns": {
         "username": "用户名",
         "role": "角色",
@@ -984,55 +987,6 @@
       "target": "目标",
       "created": "创建时间",
       "status": "状态"
-    }
-  },
-  "GatewaySwitchAdvancedPage": {
-    "header": {
-      "title": "高级交换",
-      "description": "查看各交换机的 sFlow、镜像会话和 MSTP。所有更改均为暂存状态，请通过待处理更改显式应用。"
-    },
-    "target": {
-      "title": "目标",
-      "description": "交换机高级功能按 MAC 限定到特定交换机。",
-      "switchMacLabel": "交换机 MAC",
-      "load": "加载",
-      "loadedFor": "已加载："
-    },
-    "empty": {
-      "pickController": {
-        "title": "选择控制器和站点",
-        "description": "交换机高级数据按站点划分。请同时选择两者，然后输入交换机 MAC。"
-      },
-      "enterMac": {
-        "title": "输入交换机 MAC",
-        "description": "请提供要检查的交换机的 MAC。"
-      }
-    },
-    "tabs": {
-      "sflow": "sFlow",
-      "mirror": "镜像会话",
-      "mstp": "MSTP",
-      "pending": "待处理"
-    },
-    "config": {
-      "title": "{{label}} 配置",
-      "loadError": "无法加载 {{label}} 配置"
-    },
-    "mirror": {
-      "title": "镜像会话",
-      "loadError": "无法加载镜像会话",
-      "empty": "暂无镜像会话",
-      "columns": {
-        "session": "会话",
-        "source": "源",
-        "destination": "目标",
-        "direction": "方向",
-        "status": "状态"
-      }
-    },
-    "pending": {
-      "title": "待处理的交换机高级更改",
-      "empty": "暂无待处理的交换机高级更改"
     }
   },
   "GatewaySystemPage": {

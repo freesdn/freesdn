@@ -42,6 +42,7 @@ import { getApiErrorMessage } from "@/lib/api/errors";
 import { isNotSupportedError } from "@/lib/api/liveRead";
 import { ErrorState } from "@/components/ui/empty-state";
 import { CameraNotOffered } from "./CameraNotOffered";
+import { useMayWrite } from "@/components/auth/writeAccess";
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -151,6 +152,8 @@ function HolidayScheduleGrid({ days }: { days: RecordingScheduleDay[] }) {
 export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedulePanelProps) {
   const { t } = useTranslation("common");
   const qc = useQueryClient();
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayManage = useMayWrite("cameras.manage");
 
   // ── NVR Holiday Definitions ───────────────────────────────────────────────
   const {
@@ -219,8 +222,11 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
   const scheduleMutation = useMutation({
     mutationFn: (config: HolidayScheduleConfig) =>
       camerasApi.setHolidaySchedule(cameraId, config),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["cameras", cameraId, "holiday-schedule"] });
+    onSuccess: (saved) => {
+      // The answer is the schedule as the camera has it now: letting go first put the old one back until the next read.
+      const key = ["cameras", cameraId, "holiday-schedule"];
+      if (Array.isArray(saved.data?.days)) qc.setQueryData(key, saved.data);
+      else qc.invalidateQueries({ queryKey: key });
       setScheduleEnabled(null);
     },
   });
@@ -279,6 +285,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                             aria-label={t('enableNamed', { name: watchedHolidays?.[index]?.name || t('HolidaySchedulePanel.definitions.namePlaceholder') })}
                             checked={field.value}
                             onCheckedChange={field.onChange}
+                            disabled={!mayManage}
                             className="shrink-0"
                           />
                         )}
@@ -291,6 +298,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                             aria-label={t("HolidaySchedulePanel.definitions.namePlaceholder")}
                             value={field.value}
                             onChange={field.onChange}
+                            readOnly={!mayManage}
                             placeholder={t("HolidaySchedulePanel.definitions.namePlaceholder")}
                             className="h-8 text-sm flex-1 min-w-[8rem]"
                           />
@@ -312,6 +320,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                             <NativeSelect aria-label={t('HolidaySchedulePanel.definitions.startMonth')}
                               value={field.value}
                               onChange={(e) => field.onChange(Number(e.target.value))}
+                              disabled={!mayManage}
                               className="h-8 px-2 text-xs"
                             >
                               {MONTH_KEYS.map((m, i) => (
@@ -328,6 +337,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                               aria-label={t('HolidaySchedulePanel.definitions.startDay')}
                               min={1}
                               max={31}
+                              readOnly={!mayManage}
                               value={field.value}
                               onValueChange={(n) =>
                                 field.onChange(n)
@@ -349,6 +359,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                             <NativeSelect aria-label={t('HolidaySchedulePanel.definitions.endMonth')}
                               value={field.value}
                               onChange={(e) => field.onChange(Number(e.target.value))}
+                              disabled={!mayManage}
                               className="h-8 px-2 text-xs"
                             >
                               {MONTH_KEYS.map((m, i) => (
@@ -365,6 +376,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                               aria-label={t('HolidaySchedulePanel.definitions.endDay')}
                               min={1}
                               max={31}
+                              readOnly={!mayManage}
                               value={field.value}
                               onValueChange={(n) =>
                                 field.onChange(n)
@@ -393,7 +405,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                     )}
                     <Button
                       size="sm"
-                      disabled={!holidaysDirty || holidaySaveStatus === "saving"}
+                      disabled={!mayManage || !holidaysDirty || holidaySaveStatus === "saving"}
                       onClick={() => holidayMutation.mutate()}
                     >
                       {holidaySaveStatus === "saving" ? (
@@ -443,7 +455,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                   aria-label={t("HolidaySchedulePanel.schedule.enableLabel")}
                   checked={schedEnabled}
                   onCheckedChange={setScheduleEnabled}
-                  disabled={scheduleMutation.isPending}
+                  disabled={!mayManage || scheduleMutation.isPending}
                 />
                 <Label className="text-sm">{t("HolidaySchedulePanel.schedule.enableLabel")}</Label>
               </div>
@@ -471,7 +483,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                 <Button
                   size="sm"
                   onClick={handleSaveSchedule}
-                  disabled={!schedDirty || scheduleMutation.isPending}
+                  disabled={!mayManage || !schedDirty || scheduleMutation.isPending}
                 >
                   {scheduleMutation.isPending ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -482,7 +494,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                 </Button>
               </div>
 
-              {scheduleMutation.isSuccess && (
+              {scheduleMutation.isSuccess && !schedDirty && (
                 <p className="text-xs text-success">{t("HolidaySchedulePanel.schedule.saveSuccess")}</p>
               )}
               {scheduleMutation.isError && (

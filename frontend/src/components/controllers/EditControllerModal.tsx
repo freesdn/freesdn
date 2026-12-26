@@ -221,7 +221,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
           </FormItem>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <FormField
                 control={form.control}
                 name="host"

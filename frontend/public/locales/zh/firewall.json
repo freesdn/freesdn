@@ -113,6 +113,7 @@
       "assignToSite": "分配到站点…",
       "noSite": "无站点",
       "siteBindHint": "将此网关绑定到站点以进行跨设备引用",
+      "siteNeeded": "您的账户仅限于部分站点。请选择此网关所属的站点，然后再添加。",
       "siteBindHintOmada": "绑定到站点以与 Omada 和其他控制器进行跨设备引用",
       "cannotBeChanged": "（无法更改）",
       "verifySsl": "验证 SSL 证书",
@@ -382,6 +383,12 @@
     }
   },
   "GatewayDetailPage": {
+    "lastSyncFailed": "上次同步失败。{{reason}}",
+    "roleNotes": {
+      "reboot": "只有组织管理员可以重启此网关或将其停机。",
+      "export": "只有超级管理员可以下载配置，因为其中包含网关的机密信息。",
+      "update": "只有组织管理员可以下载或安装更新。"
+    },
     "header": {
       "subtitle": "{{vendor}}，位于 {{host}}:{{port}}"
     },
@@ -772,7 +779,7 @@
     },
     "confirm": {
       "title": "{{action}} {{name}}？",
-      "description": "{{action}} {{name}}？已连接的客户端可能会断开连接。",
+      "description": "已连接的客户端可能会断开连接。",
       "vpnStop": "FreeSDN 自身可能通过此 VPN 访问该网关。如果是这样，停止后 FreeSDN 也会断开连接，您必须在网关上重新启动它。",
       "vpnRestart": "FreeSDN 自身可能通过此 VPN 访问该网关。如果是这样，在 VPN 恢复之前 FreeSDN 会断开连接。"
     },
@@ -1334,7 +1341,7 @@
     "revertDialog": {
       "title": "还原配置？",
       "prefix": "将配置还原到备份",
-      "suffix": "？此操作将覆盖运行中的配置（规则、证书、用户、VPN）--具有破坏性且无法撤销。"
+      "suffix": "？此操作将覆盖运行中的配置（规则、证书、用户、VPN），具有破坏性且无法撤销。"
     },
     "sizeExact": "{{bytes}} 字节"
   },
@@ -2238,6 +2245,7 @@
       "title": "IDS 告警 ({{count}})",
       "description": "最近的入侵检测告警",
       "searchPlaceholder": "搜索告警…",
+      "titleUnread": "IDS 告警",
       "titleFirst": "IDS 告警（前 {{count}} 条）",
       "descriptionFirst": "最近的入侵检测告警。FreeSDN 最多读取这么多条，防火墙上可能还有更多。"
     },
@@ -2290,7 +2298,7 @@
     "dialogs": {
       "clearAlerts": {
         "title": "清除所有 IDS 告警？",
-        "description": "清除所有 IDS 告警？此操作不可撤销。"
+        "description": "此操作不可撤销。"
       },
       "updateRules": {
         "title": "更新 IDS 规则？",
@@ -2687,7 +2695,7 @@
       "col": {
         "name": "名称",
         "srcDest": "源 → 目标",
-        "target": "目标",
+        "target": "动作",
         "proto": "协议",
         "status": "状态"
       },
@@ -3127,7 +3135,7 @@
     },
     "restoreDialog": {
       "title": "确认还原",
-      "descriptionPrefix": "还原备份会将设备重启进入已保存的配置--当前所有状态都会丢失。请输入文件名",
+      "descriptionPrefix": "还原备份会将设备重启进入已保存的配置，当前所有状态都会丢失。请输入文件名",
       "descriptionSuffix": "以继续。",
       "confirmLabel": "输入文件名以确认",
       "passwordLabel": "备份密码（如有）",
@@ -3177,7 +3185,8 @@
       "running": "运行中",
       "stopped": "已停止",
       "online": "在线",
-      "offline": "离线"
+      "offline": "离线",
+      "unknown": "未知"
     },
     "common": {
       "yes": "是",
@@ -3369,7 +3378,7 @@
     },
     "flushArpDialog": {
       "title": "清空 ARP 表？",
-      "description": "清空 ARP 表？这将短暂中断 LAN 上的所有二层通信。"
+      "description": "这将短暂中断 LAN 上的所有二层通信。"
     },
     "actions": {
       "flushArp": "清空 ARP",

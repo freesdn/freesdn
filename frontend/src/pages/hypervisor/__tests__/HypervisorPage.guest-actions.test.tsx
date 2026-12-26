@@ -39,6 +39,37 @@ it('the question before stopping a container calls it a container', async () => 
   expect(await screen.findByRole('dialog', { name: 'Shut down CT 202' })).toBeInTheDocument();
 });
 
+it('Suspend is offered for a virtual machine and not for a container, which the server refuses', async () => {
+  state.answers[`GET ${API}/vms`] = guests([guest(101)], [guest(202, { vm_type: 'lxc', name: 'dns' })]);
+  const user = userEvent.setup();
+  const openMenu = async (tab: string, name: string) => {
+    const view = mount(tab);
+    const row = (await screen.findByText(name)).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    await screen.findByRole('menuitem', { name: 'Reboot' });
+    const offered = screen.queryByRole('menuitem', { name: 'Suspend' }) !== null;
+    view.unmount();
+    return offered;
+  };
+  expect(await openMenu('vms', 'guest-101')).toBe(true);
+  expect(await openMenu('containers', 'dns')).toBe(false);
+});
+
+it('Delete is offered for a stopped guest only: the server refuses every other state', async () => {
+  state.answers[`GET ${API}/vms`] = guests([guest(101, { status: 'stopped' }), guest(102, { status: 'paused' }), guest(103, { status: 'io-error' })]);
+  const user = userEvent.setup();
+  mount('vms');
+  const off: Record<string, boolean> = {};
+  for (const name of ['guest-101', 'guest-102', 'guest-103']) {
+    const row = (await screen.findByText(name)).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    off[name] = (await screen.findByRole('menuitem', { name: 'Delete' })).hasAttribute('data-disabled');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+  }
+  expect(off).toEqual({ 'guest-101': false, 'guest-102': true, 'guest-103': true });
+});
+
 it('the dialogs of a container call it a container', async () => {
   await menu('containers', 'dns', 'Migrate');
   expect(await screen.findByRole('dialog', { name: 'Migrate CT 202' })).toBeInTheDocument();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * ConfigTab · STP/RSTP, IGMP snooping, port mirroring, QoS, DHCP snooping,
+ * ConfigTab · STP/RSTP, IGMP snooping, QoS, DHCP snooping,
  * and ACL rules tables for the switch detail view.
  *
  * Extracted from SwitchesPage as part of the monolith breakup. Purely
@@ -29,7 +29,6 @@ import type {
   STPConfig,
   ACLRule,
   IGMPConfig,
-  MirrorConfig,
   QoSConfig,
   DHCPSnoopingConfig,
 } from '@/lib/api';
@@ -42,17 +41,15 @@ export interface ConfigTabProps {
   stp: CardRead;
   acl: CardRead;
   igmp: CardRead;
-  mirror: CardRead;
   qos: CardRead;
   dhcpSnooping: CardRead;
 }
 
-export function ConfigTab({ stp, acl, igmp, mirror, qos, dhcpSnooping }: ConfigTabProps) {
+export function ConfigTab({ stp, acl, igmp, qos, dhcpSnooping }: ConfigTabProps) {
   const { t } = useTranslation('switches');
   // An empty answer is one the controller did not fill in: every value below shows "-" then.
   const stpConfig = (stp.data ?? {}) as Partial<STPConfig>;
   const igmpConfig = (igmp.data ?? {}) as Partial<IGMPConfig>;
-  const mirrorConfig = (mirror.data ?? {}) as Partial<MirrorConfig>;
   const qosConfig = (qos.data ?? {}) as Partial<QoSConfig>;
   const dhcpSnoopingConfig = (dhcpSnooping.data ?? {}) as Partial<DHCPSnoopingConfig>;
   const aclRules = (acl.data ?? []) as ACLRule[];
@@ -118,42 +115,6 @@ export function ConfigTab({ stp, acl, igmp, mirror, qos, dhcpSnooping }: ConfigT
                     <span className="font-medium">{row.value}</span>
                   </div>
                 ))}
-              </div>
-            </ReadState>
-          </CardContent>
-        </Card>
-
-        {/* Port Mirroring */}
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm font-medium">{t('ConfigTab.mirror.title')}</CardTitle>
-            <CardDescription>{t('ConfigTab.mirror.description')}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ReadState read={mirror} loading={t('ConfigTab.mirror.loading')}>
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">{t('ConfigTab.common.status')}</span>
-                  {flag(mirrorConfig.enabled, t('ConfigTab.common.active'), t('ConfigTab.common.inactive'))}
-                </div>
-                {mirrorConfig.destination_port !== undefined && (
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-muted-foreground">{t('ConfigTab.mirror.destinationPort')}</span>
-                    <span className="font-medium">{t('ConfigTab.mirror.portValue', { port: mirrorConfig.destination_port })}</span>
-                  </div>
-                )}
-                {mirrorConfig.source_ports?.length ? (
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-muted-foreground">{t('ConfigTab.mirror.sourcePorts')}</span>
-                    <span className="font-medium">{mirrorConfig.source_ports?.join(', ')}</span>
-                  </div>
-                ) : null}
-                {mirrorConfig.direction && (
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-muted-foreground">{t('ConfigTab.common.direction')}</span>
-                    <span className="font-medium">{humanizeValue(String(mirrorConfig.direction))}</span>
-                  </div>
-                )}
               </div>
             </ReadState>
           </CardContent>

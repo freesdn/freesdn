@@ -5,9 +5,12 @@
 import json
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from sqlalchemy import select, text, update
 
+from app.adapters.unifi.client import UniFiClient
+from app.adapters.unifi.exceptions import UniFiAPIError
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller
 from app.models.devices import Device
@@ -68,6 +71,40 @@ async def test_failed_discovery_never_exposes_raw_adapter_diagnostic(
             "log": caplog.text,
         }[boundary]
         assert MARKER not in json.dumps(exposed, default=str)
+
+
+async def test_a_console_that_takes_no_more_logins_is_named(inventory, monkeypatch):
+    """E1535: the page said to check the configuration, when the console only counts logins.
+    None of the error's own text goes along."""
+    f = inventory
+    client = UniFiClient(
+        host="192.0.2.35",
+        username="admin",
+        password="x",
+        port=443,
+        site="default",
+        verify_ssl=False,
+        is_unifi_os=True,
+    )
+    await client._client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url=client.base_url,
+        transport=httpx.MockTransport(lambda _request: httpx.Response(429, json={})),
+    )
+    with pytest.raises(UniFiAPIError) as limited:
+        await client.login()
+
+    def failed_adapter(*_args, **_kwargs):
+        raise limited.value
+
+    monkeypatch.setattr(discovery, "build_adapter_for_controller", failed_adapter)
+    outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert outcome["success"] is False
+    async with CelerySessionLocal() as db:
+        shown = (await db.get(Controller, f.controller)).last_error
+    assert "allows only a few logins per minute" in shown
+    assert "The credentials are not the cause" in shown
+    assert "192.0.2.35" not in shown
 
 
 @pytest.mark.asyncio

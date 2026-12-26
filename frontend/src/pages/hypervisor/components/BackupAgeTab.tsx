@@ -59,8 +59,10 @@ function formatAge(hours: number | null | undefined, t: TFunction): string {
   if (hours == null) return t('BackupAgeTab.age.never');
   if (hours < 1) return formatUnit(hours * 60, 'minute');
   if (hours < 24) return formatUnit(hours, 'hour', 1);
-  const days = Math.floor(hours / 24);
-  const h = Math.round(hours % 24);
+  // Rounded before it is split: 47.6 hours read "1d 24h".
+  const whole = Math.round(hours);
+  const days = Math.floor(whole / 24);
+  const h = whole % 24;
   return `${formatUnit(days, 'day')} ${formatUnit(h, 'hour')}`;
 }
 
@@ -297,22 +299,22 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
                         ? formatDateTime(new Date(typeof vm.last_backup_time === 'number' ? vm.last_backup_time * 1000 : vm.last_backup_time))
                         : '-'}
                     </TableCell>
-                    <TableCell className="text-xs tabular-nums">{statusOf(vm) === 'unknown' && vm.age_hours == null ? t('BackupAgeTab.status.unknown') : formatAge(vm.age_hours, t)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs tabular-nums">{statusOf(vm) === 'unknown' && vm.age_hours == null ? t('BackupAgeTab.status.unknown') : formatAge(vm.age_hours, t)}</TableCell>
                     <TableCell>
                       {statusOf(vm) === 'unknown' ? (
-                        <Badge variant="outline" className="gap-1 text-xs">
+                        <Badge variant="outline" className="gap-1 whitespace-nowrap text-xs">
                           <AlertTriangle className="h-3 w-3" /> {t('BackupAgeTab.status.unknown')}
                         </Badge>
                       ) : statusOf(vm) === 'ok' ? (
-                        <Badge variant="default" className="gap-1 text-xs">
+                        <Badge variant="default" className="gap-1 whitespace-nowrap text-xs">
                           <CheckCircle className="h-3 w-3" /> {t('BackupAgeTab.status.ok')}
                         </Badge>
                       ) : statusOf(vm) === 'stale' ? (
-                        <Badge variant="secondary" className="gap-1 text-xs bg-warning/10 text-warning border-warning/20">
+                        <Badge variant="secondary" className="gap-1 whitespace-nowrap text-xs bg-warning/10 text-warning border-warning/20">
                           <AlertTriangle className="h-3 w-3" /> {t('BackupAgeTab.status.stale')}
                         </Badge>
                       ) : (
-                        <Badge variant="destructive" className="gap-1 text-xs">
+                        <Badge variant="destructive" className="gap-1 whitespace-nowrap text-xs">
                           <XCircle className="h-3 w-3" /> {t('BackupAgeTab.status.never')}
                         </Badge>
                       )}

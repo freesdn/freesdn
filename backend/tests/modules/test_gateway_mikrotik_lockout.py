@@ -933,8 +933,18 @@ async def test_an_undo_asks_about_the_list_a_rule_may_let_freesdn_in_by(
     assert "This could cut FreeSDN off from the router edge: " in words
     assert router.writes == []
 
+    # E1486: a rule matches by it, so it stays until no rule does.
+    undo = (await page.client.post(url, params={"confirmed": "true"})).json()
+    assert undo["status"] == "failed", undo
+    assert "used by filter rule *4" in undo["error_message"], undo
+    assert "delete_firewall_address_list" not in router.names()
+
+    router.lists.append({".id": "*98", "list": "mgmt", "address": "198.51.100.0/24"})
+    router.filter[4]["src-address-list"] = "mgmt"
+    url = f"/distribution/{undo['id']}/retry"
     reply = await page.client.post(url, params={"confirmed": "true"})
     assert reply.status_code == 200, reply.text
+    assert reply.json()["status"] == "completed", reply.text
     assert "delete_firewall_address_list" in router.names()
 
 

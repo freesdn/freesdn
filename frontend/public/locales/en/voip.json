@@ -642,7 +642,7 @@
     },
     "reboot": {
       "title": "Reboot this phone?",
-      "description": "{{ip}} ({{model}}) will be unreachable for ~30 seconds while it restarts. Active calls on this device will drop.",
+      "description": "{{ip}} ({{model}}) will be unreachable for about two minutes while it restarts. Active calls on this device will drop.",
       "confirm": "Reboot"
     },
     "factoryReset": {
@@ -659,6 +659,8 @@
     "toasts": {
       "noSipPassword": "The phone’s new configuration has no SIP password.",
       "previewFailed": "Preview failed",
+      "outcomeUnknown": "Outcome not known",
+      "rebootUnknown": "It is not known whether the phone took the reboot. If it does not restart within a few minutes, power-cycle it within 15 minutes so it fetches the new configuration.",
       "rebootRefused": "The phone did not accept the reboot. Power-cycle it within 15 minutes so it fetches the new configuration.",
       "zeroTouchFailed": "Could not change zero-touch provisioning",
       "sipConfigPushed": "SIP config pushed",
@@ -1261,6 +1263,7 @@
     }
   },
   "PhonesListPage": {
+    "readOnlyReboot": "Read-only mode is on: rebooting phones is refused.",
     "common": {
       "cancel": "Cancel",
       "done": "Done"
@@ -1283,6 +1286,7 @@
     },
     "stats": {
       "totalPhones": {
+        "filtered": "Matching the filters",
         "title": "Total phones",
         "description": "In fleet"
       },
@@ -1461,8 +1465,8 @@
         },
         "none": {
           "title": "No phones to link",
-          "skipped": "{{skipped}} phones skipped, see server logs for reasons",
-          "skipped_one": "{{skipped}} phone skipped, see server logs for the reason",
+          "skipped": "{{skipped}} phones skipped (no SIP info or matching extension)",
+          "skipped_one": "{{skipped}} phone skipped (no SIP info or matching extension)",
           "noSip": "No discoverable phones with SIP info"
         },
         "failed": "Auto-link failed"
@@ -1663,6 +1667,8 @@
       "devicesFound": "{{count}} devices found",
       "devicesFound_one": "{{count}} device found",
       "empty": "No devices in this scan",
+      "incomplete": "Not everything was scanned or stored: {{reason}}",
+      "stillRunning": "The scan is still running. Its devices are listed here when it ends.",
       "failedReason": "The scan failed: {{reason}}",
       "failedNoReason": "The scan failed. No reason was recorded."
     },
@@ -1766,7 +1772,7 @@
     },
     "lifecycle": {
       "firmwareUpdating": "Updating firmware",
-      "title": "Device Lifecycle",
+      "title": "Device lifecycle",
       "description": "Current state of all devices across the fleet",
       "discovered": "Discovered",
       "onboarding": "Onboarding",
@@ -1957,12 +1963,12 @@
   },
   "PBXActiveCallsTab": {
     "title": "Active calls",
-    "subtitle": "Real-time call monitoring • Auto-refreshes every 5s",
+    "subtitle": "One row per channel: a call between two parties has two • Auto-refreshes every 5s",
     "actions": {
       "refresh": "Refresh",
       "originate": "Originate call"
     },
-    "itemName": "active calls",
+    "itemName": "channels",
     "empty": {
       "title": "No active calls",
       "monitoring": "Monitoring…"

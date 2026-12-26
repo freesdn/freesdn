@@ -190,8 +190,20 @@ describe('CredentialsPage distinguishes HTTP connectivity from authentication', 
     mockTest.mockRejectedValue({ response: { data: { detail: 'Write permission required for this site' }, status: 403 } });
     renderWithProviders(<CredentialsPage />);
     await submitHttpCheck(userEvent.setup());
-    expect(await screen.findByText('Write permission required for this site')).toBeInTheDocument();
+    expect((await screen.findAllByText('Write permission required for this site')).length).toBeGreaterThan(0);
     expect(screen.queryByText('HTTP target reachable')).not.toBeInTheDocument();
+  });
+
+  // The dialog closed on every answer, so a wrong port meant typing the address again.
+  it.each([
+    ['refuses', () => mockTest.mockRejectedValue({ response: { data: { detail: 'Invalid target' }, status: 400 } })],
+    ['fails', () => mockTest.mockResolvedValue({ data: { success: false, message: 'Invalid target' } })],
+  ])('keeps the typed address when the check %s', async (_how, answer) => {
+    answer();
+    renderWithProviders(<CredentialsPage />);
+    await submitHttpCheck(userEvent.setup());
+    expect((await screen.findAllByText('Invalid target')).length).toBeGreaterThan(0);
+    expect(within(screen.getByRole('dialog')).getByRole('textbox', { name: /target host/i })).toHaveValue('10.251.9.1');
   });
 });
 

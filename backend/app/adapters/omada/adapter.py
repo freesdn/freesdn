@@ -119,9 +119,9 @@ OWN_SETTINGS_NOW = "it has settings of its own now and no longer follows its por
 #: In no Omada version is a LAG or a mirror an object of its own that can be made: it is
 #: a mode of its ports, sent with all their settings (E571: both were sent to addresses
 #: that do not exist, or as a part of a LAG that is replaced whole).
-_LAG_AND_MIRROR = (
-    "FreeSDN cannot make or change a LAG or a port mirror on an Omada switch yet: they are "
-    "modes of the ports, and all settings of each port have to go along. Nothing was sent. "
+_LAG_WRITES = (
+    "FreeSDN cannot make or change a LAG on an Omada switch yet: it is a mode of its "
+    "ports, and all settings of each port have to go along. Nothing was sent. "
     "Do it on the controller."
 )
 
@@ -132,6 +132,17 @@ _DUPLEX = {"auto": 0, "half": 1, "full": 2}
 
 #: What of a port's change is an id of the controller's, which one site gives.
 _IDS_OF_A_SITE = {"profile_id", "native_network_id", "tagged_network_ids", "voice_network_id"}
+
+
+def _refused_unsent(exc: Exception) -> bool:
+    """Whether FreeSDN itself refused a change and sent nothing: then the error's text is
+    its own and is the reason to show (E1537). An error of the controller's has a code of
+    the controller's, and its words are left out of a reply."""
+    return (
+        isinstance(exc, OmadaApiError)
+        and exc.omada_error_code is None
+        and any(words in str(exc) for words in ("othing was sent", "othing was changed"))
+    )
 
 
 def _names_ids(change: dict[str, Any]) -> bool:
@@ -351,7 +362,6 @@ class OmadaAdapter(BaseAdapter):
                     Capability.PORT_STATISTICS,
                     Capability.SPANNING_TREE,
                     Capability.LINK_AGGREGATION,
-                    Capability.PORT_MIRRORING,
                     Capability.MAC_TABLE,
                     Capability.STORM_CONTROL,
                     Capability.LLDP_NEIGHBORS,
@@ -363,14 +373,6 @@ class OmadaAdapter(BaseAdapter):
                     Capability.DOT1X_AUTH,
                     Capability.DHCP_SNOOPING,
                     Capability.EVENTS_ALERTS,
-                    # v26.05 switch-advanced
-                    Capability.SWITCH_SFLOW,
-                    Capability.SWITCH_LLDP_MED,
-                    Capability.SWITCH_QINQ,
-                    Capability.SWITCH_MSTP,
-                    Capability.SWITCH_VOICE_VLAN,
-                    Capability.SWITCH_POE_BUDGET,
-                    Capability.SWITCH_PORT_JUMBO,
                 ],
                 models=["TL-SG3428", "TL-SG2428P", "TL-SG2210P", "TL-SG3210", "*"],
             ),
@@ -654,7 +656,7 @@ class OmadaAdapter(BaseAdapter):
             code = "CONNECTION_ERROR"
             error = "controller_unreachable"
             message = default_message or text
-        elif isinstance(exc, OmadaNotKeptError):
+        elif isinstance(exc, OmadaNotKeptError) or _refused_unsent(exc):
             code = default_error_code
             error = message = text
         elif isinstance(exc, OmadaApiError):
@@ -675,6 +677,16 @@ class OmadaAdapter(BaseAdapter):
             },
         )
         return AdapterResult.fail(error, error_code=code, message=message)
+
+    def _setting_not_written(
+        self, exc: Exception, what: str, *, default_error_code: str
+    ) -> AdapterResult:
+        """What a write of one settings object that failed answers. This firmware having no
+        such setting is "not supported", not a failure of the controller (E1522)."""
+        if isinstance(exc, OmadaUnsupportedEndpointError):
+            why = f"This Omada controller's firmware does not serve {what}. Nothing was changed."
+            return AdapterResult.fail(why, error_code="NOT_SUPPORTED", message=why)
+        return self._fail_from_exception(exc, default_error_code=default_error_code)
 
     # =========================================================================
     # Discovery Methods
@@ -1535,98 +1547,91 @@ class OmadaAdapter(BaseAdapter):
         if not site_id:
             return []
 
+        # A failed read raises: an empty answer read as none there (E1446).
+        raw_ports = await self._client.get_switch_ports(site_id, normalize_mac(device_id))
+
+        # Build network_id → vlan_id lookup for resolving Omada network IDs
+        net_id_to_vlan: dict[str, int] = {}
         try:
-            raw_ports = await self._client.get_switch_ports(site_id, normalize_mac(device_id))
+            networks = await self._client.get_networks(site_id)
+            for net in networks:
+                nid = net.get("id") or net.get("networkId")
+                vid = net.get("vlan") or net.get("vid")
+                if nid and vid is not None:
+                    net_id_to_vlan[str(nid)] = int(vid)
+        except Exception:
+            logger.debug("Could not fetch networks for VLAN resolution")
+        try:
+            profiles = {p.get("id"): p for p in await self._client.get_port_profiles(site_id)}
+        except Exception:
+            logger.debug("Could not fetch port profiles for the VLANs of their ports")
+            profiles = {}
 
-            # Build network_id → vlan_id lookup for resolving Omada network IDs
-            net_id_to_vlan: dict[str, int] = {}
-            try:
-                networks = await self._client.get_networks(site_id)
-                for net in networks:
-                    nid = net.get("id") or net.get("networkId")
-                    vid = net.get("vlan") or net.get("vid")
-                    if nid and vid is not None:
-                        net_id_to_vlan[str(nid)] = int(vid)
-            except Exception:
-                logger.debug("Could not fetch networks for VLAN resolution")
-            try:
-                profiles = {p.get("id"): p for p in await self._client.get_port_profiles(site_id)}
-            except Exception:
-                logger.debug("Could not fetch port profiles for the VLANs of their ports")
-                profiles = {}
+        # Also try to get LLDP neighbor info from the switch detail
+        lldp_by_port: dict[int, dict[str, str]] = {}
+        try:
+            switch_detail = await self._client.get_switch(site_id, normalize_mac(device_id))
+            if not isinstance(switch_detail, dict):
+                switch_detail = {}
+            # Omada returns port details with LLDP in the switch detail response
+            for p_detail in switch_detail.get("portConfigs", []):
+                port_num = p_detail.get("port")
+                lldp_name = p_detail.get("lldpNeighborName") or p_detail.get("connectedDeviceName")
+                lldp_port = p_detail.get("lldpNeighborPort") or p_detail.get("connectedPort")
+                if port_num and lldp_name:
+                    lldp_by_port[port_num] = {"name": lldp_name, "port": lldp_port or ""}
+            # Also check downlinks / uplinks for device name resolution
+            for dl in switch_detail.get("downlinkList", []):
+                port_num = dl.get("port") or dl.get("localPort")
+                name = dl.get("name") or dl.get("deviceName")
+                if port_num and name and port_num not in lldp_by_port:
+                    lldp_by_port[port_num] = {"name": name, "port": ""}
+            uplink_port = switch_detail.get("uplinkPort")
+            uplink_name = switch_detail.get("uplinkDeviceName") or switch_detail.get("gatewayName")
+            if uplink_port and uplink_name:
+                lldp_by_port[uplink_port] = {"name": uplink_name, "port": ""}
+        except Exception:
+            logger.debug("Could not fetch switch detail for LLDP data")
 
-            # Also try to get LLDP neighbor info from the switch detail
-            lldp_by_port: dict[int, dict[str, str]] = {}
-            try:
-                switch_detail = await self._client.get_switch(site_id, normalize_mac(device_id))
-                if not isinstance(switch_detail, dict):
-                    switch_detail = {}
-                # Omada returns port details with LLDP in the switch detail response
-                for p_detail in switch_detail.get("portConfigs", []):
-                    port_num = p_detail.get("port")
-                    lldp_name = p_detail.get("lldpNeighborName") or p_detail.get(
-                        "connectedDeviceName"
-                    )
-                    lldp_port = p_detail.get("lldpNeighborPort") or p_detail.get("connectedPort")
-                    if port_num and lldp_name:
-                        lldp_by_port[port_num] = {"name": lldp_name, "port": lldp_port or ""}
-                # Also check downlinks / uplinks for device name resolution
-                for dl in switch_detail.get("downlinkList", []):
-                    port_num = dl.get("port") or dl.get("localPort")
-                    name = dl.get("name") or dl.get("deviceName")
-                    if port_num and name and port_num not in lldp_by_port:
-                        lldp_by_port[port_num] = {"name": name, "port": ""}
-                uplink_port = switch_detail.get("uplinkPort")
-                uplink_name = switch_detail.get("uplinkDeviceName") or switch_detail.get(
-                    "gatewayName"
-                )
-                if uplink_port and uplink_name:
-                    lldp_by_port[uplink_port] = {"name": uplink_name, "port": ""}
-            except Exception:
-                logger.debug("Could not fetch switch detail for LLDP data")
+        result = []
+        for raw_port in raw_ports:
+            profile = profiles.get(raw_port.get("profileId")) or {}
+            np = self._normalize_port(port_as_in_force(raw_port, profile))
+            d = np.model_dump()
 
-            result = []
-            for raw_port in raw_ports:
-                profile = profiles.get(raw_port.get("profileId")) or {}
-                np = self._normalize_port(port_as_in_force(raw_port, profile))
-                d = np.model_dump()
+            # Resolve nativeNetworkId → native_vlan integer
+            if not d.get("native_vlan") and d.get("native_network_id"):
+                resolved = net_id_to_vlan.get(str(d["native_network_id"]))
+                if resolved is not None:
+                    d["native_vlan"] = resolved
 
-                # Resolve nativeNetworkId → native_vlan integer
-                if not d.get("native_vlan") and d.get("native_network_id"):
-                    resolved = net_id_to_vlan.get(str(d["native_network_id"]))
-                    if resolved is not None:
-                        d["native_vlan"] = resolved
+            # Resolve tagNetworkIds → tagged_vlans integers
+            tag_net_ids = d.get("tagged_network_ids") or []
+            if tag_net_ids and not d.get("tagged_vlans"):
+                resolved_tags = []
+                for tnid in tag_net_ids:
+                    vid = net_id_to_vlan.get(str(tnid))
+                    if vid is not None:
+                        resolved_tags.append(vid)
+                d["tagged_vlans"] = resolved_tags
 
-                # Resolve tagNetworkIds → tagged_vlans integers
-                tag_net_ids = d.get("tagged_network_ids") or []
-                if tag_net_ids and not d.get("tagged_vlans"):
-                    resolved_tags = []
-                    for tnid in tag_net_ids:
-                        vid = net_id_to_vlan.get(str(tnid))
-                        if vid is not None:
-                            resolved_tags.append(vid)
-                    d["tagged_vlans"] = resolved_tags
+            # From what the port tags, never from its profile's name (E571: a port that
+            # allows all was an access port under any other name).
+            tags = bool(tag_net_ids or d["tagged_vlans"])
+            d["vlan_mode"] = {
+                "all": "trunk",
+                "none": "access",
+                "list": "trunk" if tags else "access",
+            }.get(d["tagged_mode"] or "")
 
-                # From what the port tags, never from its profile's name (E571: a port that
-                # allows all was an access port under any other name).
-                tags = bool(tag_net_ids or d["tagged_vlans"])
-                d["vlan_mode"] = {
-                    "all": "trunk",
-                    "none": "access",
-                    "list": "trunk" if tags else "access",
-                }.get(d["tagged_mode"] or "")
+            # Inject LLDP neighbor data
+            port_num = d.get("port_number")
+            if port_num and port_num in lldp_by_port:
+                d["lldpNeighborDevice"] = lldp_by_port[port_num]["name"]
+                d["lldpNeighborPort"] = lldp_by_port[port_num]["port"]
 
-                # Inject LLDP neighbor data
-                port_num = d.get("port_number")
-                if port_num and port_num in lldp_by_port:
-                    d["lldpNeighborDevice"] = lldp_by_port[port_num]["name"]
-                    d["lldpNeighborPort"] = lldp_by_port[port_num]["port"]
-
-                result.append(d)
-            return result
-        except Exception as e:
-            logger.error("Failed to get ports for %s: %s", device_id, e)
-            return []
+            result.append(d)
+        return result
 
     async def get_switch_ports(self, device_mac: str) -> list[dict[str, Any]]:
         """Alias used by network service wiring matrix."""
@@ -1874,76 +1879,73 @@ class OmadaAdapter(BaseAdapter):
         site_id = await self._ensure_site_id()
         if not site_id:
             return {}
-        try:
-            raw = await self._client.get_switch(site_id, normalize_mac(device_mac))
-            caps = raw.get("deviceCaps") or raw.get("deviceCapabilities") or {}
-            uplink = raw.get("uplink") or {}
-            downlinks = raw.get("downlink") or raw.get("downlinks") or []
+        # A failed read raises: an empty answer read as none there (E1446).
+        raw = await self._client.get_switch(site_id, normalize_mac(device_mac))
+        caps = raw.get("deviceCaps") or raw.get("deviceCapabilities") or {}
+        uplink = raw.get("uplink") or {}
+        downlinks = raw.get("downlink") or raw.get("downlinks") or []
 
-            # PoE power budget
-            poe_budget = caps.get("poePower") or raw.get("poePower") or raw.get("poeTotalPower")
-            poe_consumed = raw.get("poeConsumedPower") or raw.get("poeConsumption")
-            poe_remaining: float | None = None
-            # Derive consumed from remaining if not directly available
-            if poe_consumed is None and poe_budget is not None and raw.get("poeRemain") is not None:
-                with contextlib.suppress(ValueError, TypeError):
-                    poe_consumed = float(poe_budget) - float(raw["poeRemain"])
-            if poe_budget is not None and poe_consumed is not None:
-                with contextlib.suppress(ValueError, TypeError):
-                    poe_remaining = float(poe_budget) - float(poe_consumed)
+        # PoE power budget
+        poe_budget = caps.get("poePower") or raw.get("poePower") or raw.get("poeTotalPower")
+        poe_consumed = raw.get("poeConsumedPower") or raw.get("poeConsumption")
+        poe_remaining: float | None = None
+        # Derive consumed from remaining if not directly available
+        if poe_consumed is None and poe_budget is not None and raw.get("poeRemain") is not None:
+            with contextlib.suppress(ValueError, TypeError):
+                poe_consumed = float(poe_budget) - float(raw["poeRemain"])
+        if poe_budget is not None and poe_consumed is not None:
+            with contextlib.suppress(ValueError, TypeError):
+                poe_remaining = float(poe_budget) - float(poe_consumed)
 
-            detail = NormalizedSwitchDetail(
-                mac=normalize_mac(raw.get("mac", "")),
-                name=raw.get("name"),
-                model=raw.get("model") or raw.get("showModel"),
-                ip=raw.get("ip"),
-                status=DEVICE_STATUS_MAP.get(raw.get("status"), "unknown"),
-                firmware_version=raw.get("firmwareVersion"),
-                hardware_version=raw.get("hardwareVersion"),
-                serial_number=raw.get("serialNumber") or raw.get("sn"),
-                number_of_ports=raw.get("portNum", 0),
-                poe_ports=caps.get("poePorts", 0),
-                supports_poe=caps.get("supportPoe", False),
-                poe_budget_watts=poe_budget,
-                poe_consumed_watts=poe_consumed,
-                poe_remaining_watts=poe_remaining,
-                lldp_enabled=raw.get("lldpEnable", False),
-                temperature=raw.get("temperature"),
-                uplink_device_mac=uplink.get("mac"),
-                uplink_device_name=uplink.get("name"),
-                uplink_port=uplink.get("port"),
-                downlinks=[
-                    {
-                        "mac": dl.get("mac"),
-                        "name": dl.get("name"),
-                        "type": dl.get("type"),
-                        "port": dl.get("port"),
-                        "model": dl.get("model"),
-                    }
-                    for dl in (downlinks if isinstance(downlinks, list) else [])
-                ],
-                uptime=raw.get("uptimeLong"),
-                cpu_usage=raw.get("cpuUtil"),
-                memory_usage=raw.get("memUtil"),
-                led_setting=raw.get("ledSetting"),
-            ).model_dump()
+        detail = NormalizedSwitchDetail(
+            mac=normalize_mac(raw.get("mac", "")),
+            name=raw.get("name"),
+            model=raw.get("model") or raw.get("showModel"),
+            ip=raw.get("ip"),
+            status=DEVICE_STATUS_MAP.get(raw.get("status"), "unknown"),
+            firmware_version=raw.get("firmwareVersion"),
+            hardware_version=raw.get("hardwareVersion"),
+            serial_number=raw.get("serialNumber") or raw.get("sn"),
+            number_of_ports=raw.get("portNum", 0),
+            poe_ports=caps.get("poePorts", 0),
+            supports_poe=caps.get("supportPoe", False),
+            poe_budget_watts=poe_budget,
+            poe_consumed_watts=poe_consumed,
+            poe_remaining_watts=poe_remaining,
+            lldp_enabled=raw.get("lldpEnable", False),
+            temperature=raw.get("temperature"),
+            uplink_device_mac=uplink.get("mac"),
+            uplink_device_name=uplink.get("name"),
+            uplink_port=uplink.get("port"),
+            downlinks=[
+                {
+                    "mac": dl.get("mac"),
+                    "name": dl.get("name"),
+                    "type": dl.get("type"),
+                    "port": dl.get("port"),
+                    "model": dl.get("model"),
+                }
+                for dl in (downlinks if isinstance(downlinks, list) else [])
+            ],
+            uptime=raw.get("uptimeLong"),
+            cpu_usage=raw.get("cpuUtil"),
+            memory_usage=raw.get("memUtil"),
+            led_setting=raw.get("ledSetting"),
+        ).model_dump()
 
-            # Add extra fields not in the model but useful for display
-            detail["ipv6_address"] = raw.get("ipv6Address") or raw.get("ipv6")
-            detail["controller_connection_ip"] = raw.get("controllerIp") or raw.get(
-                "connectControllerIp"
-            )
-            detail["model_version"] = raw.get("showModel") or raw.get("model")
-            fan_info = raw.get("fanStatus") or raw.get("fans") or []
-            detail["fan_status"] = (
-                fan_info if isinstance(fan_info, list) else [fan_info] if fan_info else []
-            )
-            detail["poe_total_power"] = poe_budget
-            detail["client_count"] = raw.get("clientNum") or 0
-            return detail
-        except Exception as e:
-            logger.error("Failed to get switch detail for %s: %s", device_mac, e)
-            return {}
+        # Add extra fields not in the model but useful for display
+        detail["ipv6_address"] = raw.get("ipv6Address") or raw.get("ipv6")
+        detail["controller_connection_ip"] = raw.get("controllerIp") or raw.get(
+            "connectControllerIp"
+        )
+        detail["model_version"] = raw.get("showModel") or raw.get("model")
+        fan_info = raw.get("fanStatus") or raw.get("fans") or []
+        detail["fan_status"] = (
+            fan_info if isinstance(fan_info, list) else [fan_info] if fan_info else []
+        )
+        detail["poe_total_power"] = poe_budget
+        detail["client_count"] = raw.get("clientNum") or 0
+        return detail
 
     async def get_switch_port_overrides(self, device_mac: str, port_id: int) -> dict[str, Any]:
         """Get port profile override settings for a specific switch port."""
@@ -2031,7 +2033,9 @@ class OmadaAdapter(BaseAdapter):
             data = await self._client.update_switch_stp_config(site_id, config)
             return AdapterResult.ok(data, message="STP config updated")
         except Exception as e:
-            return self._fail_from_exception(e, default_error_code="STP_CONFIG_FAILED")
+            return self._setting_not_written(
+                e, "spanning tree settings", default_error_code="STP_CONFIG_FAILED"
+            )
 
     async def get_switch_lag_groups(self, device_mac: str) -> list[dict[str, Any]]:
         """A switch's LAGs: all of them, or it raises. The sync takes a LAG that is not in
@@ -2045,14 +2049,14 @@ class OmadaAdapter(BaseAdapter):
             raise NotImplementedError("This controller does not serve the LAGs of a switch") from e
 
     async def create_switch_lag(self, device_mac: str, config: dict[str, Any]) -> AdapterResult:
-        """Refused: see ``_LAG_AND_MIRROR``."""
-        return AdapterResult.fail(_LAG_AND_MIRROR, error_code="NOT_SUPPORTED")
+        """Refused: see ``_LAG_WRITES``."""
+        return AdapterResult.fail(_LAG_WRITES, error_code="NOT_SUPPORTED")
 
     async def update_switch_lag(
         self, device_mac: str, lag_id: int, config: dict[str, Any]
     ) -> AdapterResult:
-        """Refused: see ``_LAG_AND_MIRROR``."""
-        return AdapterResult.fail(_LAG_AND_MIRROR, error_code="NOT_SUPPORTED")
+        """Refused: see ``_LAG_WRITES``."""
+        return AdapterResult.fail(_LAG_WRITES, error_code="NOT_SUPPORTED")
 
     async def delete_switch_lag(self, device_mac: str, lag_id: int) -> AdapterResult:
         """Delete a LAG group from a switch."""
@@ -2064,28 +2068,6 @@ class OmadaAdapter(BaseAdapter):
             return AdapterResult.ok(data, message="LAG deleted")
         except Exception as e:
             return self._fail_from_exception(e, default_error_code="LAG_DELETE_FAILED")
-
-    async def get_switch_mirror_config(self, device_mac: str) -> dict[str, Any]:
-        """Get port mirror config for a switch."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return {}
-        try:
-            return await self._client.get_switch_mirror_config(site_id, normalize_mac(device_mac))
-        except OmadaUnsupportedEndpointError as e:
-            # Not an empty answer: this firmware has no such read (501). Any other
-            # failure is the controller's (502), not "nothing configured".
-            raise NotImplementedError(
-                f"This Omada controller's firmware does not serve port mirroring: {e}"
-            ) from e
-
-    async def update_switch_mirror_config(
-        self, device_mac: str, config: dict[str, Any]
-    ) -> AdapterResult:
-        """Refused: see ``_LAG_AND_MIRROR``."""
-        return AdapterResult.fail(
-            _LAG_AND_MIRROR, error_code="NOT_SUPPORTED", message=_LAG_AND_MIRROR
-        )
 
     # =========================================================================
     # Gateway / WAN / LAN Port Methods
@@ -2107,79 +2089,76 @@ class OmadaAdapter(BaseAdapter):
         site_id = await self._ensure_site_id()
         if not site_id:
             return {}
-        try:
-            raw = await self._client.get_gateway(site_id, normalize_mac(device_mac))
-            caps = raw.get("deviceCaps") or raw.get("deviceCapabilities") or {}
-            uplink = raw.get("uplink") or {}
-            port_stats = raw.get("portStats") or []
-            raw.get("portConfigs") or []
+        # A failed read raises: an empty answer read as none there (E1446).
+        raw = await self._client.get_gateway(site_id, normalize_mac(device_mac))
+        caps = raw.get("deviceCaps") or raw.get("deviceCapabilities") or {}
+        uplink = raw.get("uplink") or {}
+        port_stats = raw.get("portStats") or []
+        raw.get("portConfigs") or []
 
-            # Classify WAN / LAN ports
-            wan_ports: list[dict[str, Any]] = []
-            lan_ports: list[dict[str, Any]] = []
-            for ps in port_stats:
-                mode_val = ps.get("mode", -1)
-                summary = {
-                    "port": ps.get("port"),
-                    "name": ps.get("name") or ps.get("portDesc"),
-                    "link_status": "up" if ps.get("status") == 1 else "down",
-                    "speed": ps.get("speed"),
-                    "ip": ps.get("ip"),
-                    "gateway": ps.get("gateway"),
-                    "poe_active": ps.get("poe", False),
-                    "rx_bytes": ps.get("rx"),
-                    "tx_bytes": ps.get("tx"),
-                }
-                if mode_val == 0:  # WAN
-                    wan_ports.append(summary)
-                else:
-                    lan_ports.append(summary)
+        # Classify WAN / LAN ports
+        wan_ports: list[dict[str, Any]] = []
+        lan_ports: list[dict[str, Any]] = []
+        for ps in port_stats:
+            mode_val = ps.get("mode", -1)
+            summary = {
+                "port": ps.get("port"),
+                "name": ps.get("name") or ps.get("portDesc"),
+                "link_status": "up" if ps.get("status") == 1 else "down",
+                "speed": ps.get("speed"),
+                "ip": ps.get("ip"),
+                "gateway": ps.get("gateway"),
+                "poe_active": ps.get("poe", False),
+                "rx_bytes": ps.get("rx"),
+                "tx_bytes": ps.get("tx"),
+            }
+            if mode_val == 0:  # WAN
+                wan_ports.append(summary)
+            else:
+                lan_ports.append(summary)
 
-            # WAN public IP (from first up WAN port)
-            wan_ipv4: str | None = None
-            public_ip: str | None = None
-            for wp in wan_ports:
-                if wp.get("link_status") == "up":
-                    wan_ipv4 = wp.get("ip")
-                    break
-            # public IP from raw device field
-            public_ip = raw.get("publicIp") or raw.get("wanIp")
+        # WAN public IP (from first up WAN port)
+        wan_ipv4: str | None = None
+        public_ip: str | None = None
+        for wp in wan_ports:
+            if wp.get("link_status") == "up":
+                wan_ipv4 = wp.get("ip")
+                break
+        # public IP from raw device field
+        public_ip = raw.get("publicIp") or raw.get("wanIp")
 
-            return NormalizedGatewayDetail(
-                mac=normalize_mac(raw.get("mac", "")),
-                name=raw.get("name"),
-                model=raw.get("model") or raw.get("showModel"),
-                ip=raw.get("ip"),
-                status=DEVICE_STATUS_MAP.get(raw.get("status"), "unknown"),
-                firmware_version=raw.get("firmwareVersion"),
-                hardware_version=raw.get("hardwareVersion"),
-                serial_number=raw.get("serialNumber") or raw.get("sn"),
-                number_of_ports=len(port_stats),
-                wan_port_count=len(wan_ports),
-                lan_port_count=len(lan_ports),
-                supports_poe=caps.get("supportPoe", False),
-                poe_budget_watts=caps.get("poePower")
-                or raw.get("poePower")
-                or raw.get("poeTotalPower"),
-                poe_consumed_watts=raw.get("poeConsumedPower") or raw.get("poeConsumption"),
-                wan_ipv4=wan_ipv4,
-                public_ip=public_ip,
-                uplink_ip=uplink.get("ip"),
-                uplink_device_mac=uplink.get("mac"),
-                uplink_device_name=uplink.get("name"),
-                combined_gateway=raw.get("combinedGateway", False),
-                lldp_enabled=raw.get("lldpEnable", False),
-                echo_server=raw.get("echoServer"),
-                led_setting=raw.get("ledSetting"),
-                uptime=raw.get("uptimeLong"),
-                cpu_usage=raw.get("cpuUtil"),
-                memory_usage=raw.get("memUtil"),
-                wan_ports=wan_ports,
-                lan_ports=lan_ports,
-            ).model_dump()
-        except Exception as e:
-            logger.error("Failed to get gateway detail for %s: %s", device_mac, e)
-            return {}
+        return NormalizedGatewayDetail(
+            mac=normalize_mac(raw.get("mac", "")),
+            name=raw.get("name"),
+            model=raw.get("model") or raw.get("showModel"),
+            ip=raw.get("ip"),
+            status=DEVICE_STATUS_MAP.get(raw.get("status"), "unknown"),
+            firmware_version=raw.get("firmwareVersion"),
+            hardware_version=raw.get("hardwareVersion"),
+            serial_number=raw.get("serialNumber") or raw.get("sn"),
+            number_of_ports=len(port_stats),
+            wan_port_count=len(wan_ports),
+            lan_port_count=len(lan_ports),
+            supports_poe=caps.get("supportPoe", False),
+            poe_budget_watts=caps.get("poePower")
+            or raw.get("poePower")
+            or raw.get("poeTotalPower"),
+            poe_consumed_watts=raw.get("poeConsumedPower") or raw.get("poeConsumption"),
+            wan_ipv4=wan_ipv4,
+            public_ip=public_ip,
+            uplink_ip=uplink.get("ip"),
+            uplink_device_mac=uplink.get("mac"),
+            uplink_device_name=uplink.get("name"),
+            combined_gateway=raw.get("combinedGateway", False),
+            lldp_enabled=raw.get("lldpEnable", False),
+            echo_server=raw.get("echoServer"),
+            led_setting=raw.get("ledSetting"),
+            uptime=raw.get("uptimeLong"),
+            cpu_usage=raw.get("cpuUtil"),
+            memory_usage=raw.get("memUtil"),
+            wan_ports=wan_ports,
+            lan_ports=lan_ports,
+        ).model_dump()
 
     async def get_gateway_ports(self, device_mac: str) -> list[dict[str, Any]]:
         """Get ALL gateway ports with full status (WAN/LAN, PoE, IP, IPv6, link, traffic)."""
@@ -2432,11 +2411,16 @@ class OmadaAdapter(BaseAdapter):
         """Get clients connected to a specific AP."""
         site_id = await self._ensure_site_id()
         if not site_id:
-            return []
+            raise OmadaApiError(
+                "The controller lists no site to read the clients of an access point of"
+            )
         try:
             rows = await self._client.get_ap_clients(site_id, normalize_mac(device_mac))
-        except OmadaUnsupportedEndpointError:
-            return []  # this firmware has none; any other failure is raised
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: it said that nobody is connected (E1522).
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve its client list: {e}"
+            ) from e
         clients = [self._normalize_client(row).model_dump() for row in rows]
         for client in clients:
             # The access point page shows dBm: Omada's own signal is a percentage.
@@ -2482,11 +2466,14 @@ class OmadaAdapter(BaseAdapter):
         """Get RF scan results for an AP."""
         site_id = await self._ensure_site_id()
         if not site_id:
-            return {}
+            raise OmadaApiError("The controller lists no site to read an RF scan of")
         try:
             return await self._client.get_ap_rf_scan(site_id, normalize_mac(device_mac))
-        except OmadaUnsupportedEndpointError:
-            return {}  # this firmware has none; any other failure is raised
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: it said that the scan found nothing (E1523).
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve an RF scan: {e}"
+            ) from e
 
     # =========================================================================
     # Known Clients / Client Details
@@ -2874,9 +2861,7 @@ class OmadaAdapter(BaseAdapter):
                 existing_name = row.get("name") or row.get("ssid")
                 if existing_name and existing_name.lower() == ssid_name.lower():
                     return AdapterResult.fail(
-                        "duplicate_name",
-                        error_code="DUPLICATE_SSID",
-                        message=f"SSID '{ssid_name}' already exists",
+                        f"SSID '{ssid_name}' already exists", error_code="DUPLICATE_SSID"
                     )
 
         try:
@@ -3007,9 +2992,7 @@ class OmadaAdapter(BaseAdapter):
         now = time.monotonic()
         last_reboot = self._last_reboot_by_device.get(normalized_mac)
         too_soon = AdapterResult.fail(
-            "reboot_rate_limited",
-            error_code="RATE_LIMITED",
-            message="Device reboot requested too recently",
+            "Device reboot requested too recently", error_code="RATE_LIMITED"
         )
         if last_reboot is not None and (now - last_reboot) < REBOOT_COOLDOWN_SECONDS:
             return too_soon
@@ -3064,9 +3047,7 @@ class OmadaAdapter(BaseAdapter):
 
         if raw.get("type") != "ap":
             return AdapterResult.fail(
-                "unsupported_operation",
-                error_code="NOT_SUPPORTED",
-                message="Locate is supported for access points",
+                "Locate is supported for access points", error_code="NOT_SUPPORTED"
             )
 
         try:
@@ -3176,12 +3157,9 @@ class OmadaAdapter(BaseAdapter):
         site_id = await self._ensure_site_id()
         if not site_id:
             return []
-        try:
-            rows = await self._client.get_firewall_rules(site_id)
-            return [self._normalize_firewall_rule(r).model_dump() for r in rows]
-        except Exception as e:
-            logger.error("Failed to get firewall rules: %s", e)
-            return []
+        # A failed read raises: an empty answer read as none there (E1446).
+        rows = await self._client.get_firewall_rules(site_id)
+        return [self._normalize_firewall_rule(r).model_dump() for r in rows]
 
     async def get_vpn_config(self) -> dict[str, Any]:
         """Get VPN settings for active site."""
@@ -3200,39 +3178,36 @@ class OmadaAdapter(BaseAdapter):
         if not found:
             return {}
         site_id, raw = found
-        try:
-            fw = await self._client.get_firmware_info(site_id, normalize_mac(raw.get("mac")))
-            current = (
-                fw.get("curFwVer")
-                or fw.get("currentVersion")
-                or fw.get("firmwareVersion")
-                or raw.get("firmwareVersion")
-            )
-            latest = fw.get("latestFwVer") or fw.get("latestVersion") or fw.get("newFwVer")
-            need_upgrade = fw.get("needUpgrade", False)
-            # Infer need_upgrade from version comparison if API doesn't set it
-            if not need_upgrade and current and latest and current != latest:
-                need_upgrade = True
-            release_notes = fw.get("fwReleaseLog") or fw.get("releaseNotes")
-            normalized = NormalizedFirmwareStatus(
-                mac=normalize_mac(raw.get("mac", "")),
-                device_name=raw.get("name") or raw.get("showModel"),
-                device_type=DEVICE_TYPE_MAP.get(raw.get("type"), "unknown"),
-                model=raw.get("model") or raw.get("showModel"),
-                current_version=current,
-                latest_version=latest,
-                needs_upgrade=need_upgrade,
-                auto_upgrade=fw.get("autoUpgrade", False),
-                release_notes=release_notes,
-                last_upgrade_time=fw.get("lastUpgradeTime"),
-            ).model_dump()
-            normalized["needUpgrade"] = normalized["needs_upgrade"]
-            normalized["latestVersion"] = normalized["latest_version"]
-            normalized["currentVersion"] = normalized["current_version"]
-            return normalized
-        except Exception as e:
-            logger.error("Failed to get firmware info: %s", e)
-            return {}
+        # A failed read raises: an empty answer read as none there (E1446).
+        fw = await self._client.get_firmware_info(site_id, normalize_mac(raw.get("mac")))
+        current = (
+            fw.get("curFwVer")
+            or fw.get("currentVersion")
+            or fw.get("firmwareVersion")
+            or raw.get("firmwareVersion")
+        )
+        latest = fw.get("latestFwVer") or fw.get("latestVersion") or fw.get("newFwVer")
+        need_upgrade = fw.get("needUpgrade", False)
+        # Infer need_upgrade from version comparison if API doesn't set it
+        if not need_upgrade and current and latest and current != latest:
+            need_upgrade = True
+        release_notes = fw.get("fwReleaseLog") or fw.get("releaseNotes")
+        normalized = NormalizedFirmwareStatus(
+            mac=normalize_mac(raw.get("mac", "")),
+            device_name=raw.get("name") or raw.get("showModel"),
+            device_type=DEVICE_TYPE_MAP.get(raw.get("type"), "unknown"),
+            model=raw.get("model") or raw.get("showModel"),
+            current_version=current,
+            latest_version=latest,
+            needs_upgrade=need_upgrade,
+            auto_upgrade=fw.get("autoUpgrade", False),
+            release_notes=release_notes,
+            last_upgrade_time=fw.get("lastUpgradeTime"),
+        ).model_dump()
+        normalized["needUpgrade"] = normalized["needs_upgrade"]
+        normalized["latestVersion"] = normalized["latest_version"]
+        normalized["currentVersion"] = normalized["current_version"]
+        return normalized
 
     async def upgrade_firmware(self, device_id: str) -> AdapterResult:
         """Trigger firmware upgrade for a device (``device_id`` is a MAC)."""
@@ -3702,102 +3677,90 @@ class OmadaAdapter(BaseAdapter):
         if not site_id:
             return NormalizedFirmwareOverview().model_dump()
 
-        try:
-            devices = await self.discover_devices()
-            statuses: list[dict[str, Any]] = []
-            up_to_date = 0
-            needs_upgrade = 0
-            upgrading = 0
-            unknown = 0
+        # A failed read raises: an empty answer read as none there (E1446).
+        devices = await self.discover_devices()
+        statuses: list[dict[str, Any]] = []
+        up_to_date = 0
+        needs_upgrade = 0
+        upgrading = 0
+        unknown = 0
 
-            for device in devices:
-                mac = device.mac_address
-                fw_status = NormalizedFirmwareStatus(
-                    mac=mac,
-                    device_name=device.name,
-                    device_type=device.device_type,
-                    model=device.model,
-                    current_version=device.firmware_version,
-                )
+        for device in devices:
+            mac = device.mac_address
+            fw_status = NormalizedFirmwareStatus(
+                mac=mac,
+                device_name=device.name,
+                device_type=device.device_type,
+                model=device.model,
+                current_version=device.firmware_version,
+            )
 
-                raw = device.raw_data or {}
-                if raw.get("needUpgrade"):
-                    fw_status.needs_upgrade = True
-                    fw_status.latest_version = raw.get("fwDownload") or raw.get(
+            raw = device.raw_data or {}
+            if raw.get("needUpgrade"):
+                fw_status.needs_upgrade = True
+                fw_status.latest_version = raw.get("fwDownload") or raw.get("latestFirmwareVersion")
+                needs_upgrade += 1
+            elif raw.get("status") == 5:  # Omada "upgrading" status
+                fw_status.is_upgrading = True
+                upgrading += 1
+            elif device.firmware_version:
+                up_to_date += 1
+            else:
+                unknown += 1
+
+            # Try to get detailed firmware info
+            try:
+                fw_info = await self.get_firmware_info(mac)
+                if fw_info:
+                    fw_status.latest_version = fw_info.get("latestVersion") or fw_info.get(
                         "latestFirmwareVersion"
                     )
-                    needs_upgrade += 1
-                elif raw.get("status") == 5:  # Omada "upgrading" status
-                    fw_status.is_upgrading = True
-                    upgrading += 1
-                elif device.firmware_version:
-                    up_to_date += 1
-                else:
-                    unknown += 1
+                    fw_status.release_notes = fw_info.get("releaseNotes") or fw_info.get(
+                        "releaseLog"
+                    )
+                    fw_status.release_date = fw_info.get("releaseDate")
+                    fw_status.download_url = fw_info.get("downloadUrl") or fw_info.get("fwUrl")
+                    fw_status.file_size = fw_info.get("fileSize") or fw_info.get("fwSize")
+                    if (
+                        fw_status.latest_version
+                        and fw_status.latest_version != fw_status.current_version
+                    ):
+                        if not fw_status.needs_upgrade:
+                            fw_status.needs_upgrade = True
+                            needs_upgrade += 1
+                            up_to_date = max(0, up_to_date - 1)
+            except Exception:
+                pass
 
-                # Try to get detailed firmware info
-                try:
-                    fw_info = await self.get_firmware_info(mac)
-                    if fw_info:
-                        fw_status.latest_version = fw_info.get("latestVersion") or fw_info.get(
-                            "latestFirmwareVersion"
-                        )
-                        fw_status.release_notes = fw_info.get("releaseNotes") or fw_info.get(
-                            "releaseLog"
-                        )
-                        fw_status.release_date = fw_info.get("releaseDate")
-                        fw_status.download_url = fw_info.get("downloadUrl") or fw_info.get("fwUrl")
-                        fw_status.file_size = fw_info.get("fileSize") or fw_info.get("fwSize")
-                        if (
-                            fw_status.latest_version
-                            and fw_status.latest_version != fw_status.current_version
-                        ):
-                            if not fw_status.needs_upgrade:
-                                fw_status.needs_upgrade = True
-                                needs_upgrade += 1
-                                up_to_date = max(0, up_to_date - 1)
-                except Exception:
-                    pass
+            statuses.append(fw_status.model_dump())
 
-                statuses.append(fw_status.model_dump())
+        total = len(devices)
+        compliance = (up_to_date / total * 100) if total > 0 else 100.0
 
-            total = len(devices)
-            compliance = (up_to_date / total * 100) if total > 0 else 100.0
-
-            return NormalizedFirmwareOverview(
-                total_devices=total,
-                up_to_date=up_to_date,
-                needs_upgrade=needs_upgrade,
-                upgrading=upgrading,
-                unknown=unknown,
-                compliance_percent=round(compliance, 1),
-                devices=statuses,
-            ).model_dump()
-        except Exception as e:
-            logger.error("Failed to get firmware overview: %s", e)
-            return NormalizedFirmwareOverview().model_dump()
+        return NormalizedFirmwareOverview(
+            total_devices=total,
+            up_to_date=up_to_date,
+            needs_upgrade=needs_upgrade,
+            upgrading=upgrading,
+            unknown=unknown,
+            compliance_percent=round(compliance, 1),
+            devices=statuses,
+        ).model_dump()
 
     async def batch_firmware_check(self) -> list[dict[str, Any]]:
         """Check firmware updates for all devices in one call."""
         site_id = await self._ensure_site_id()
         if not site_id:
             return []
-        try:
-            return await self._client.batch_firmware_check(site_id)
-        except Exception as e:
-            logger.error("Batch firmware check failed: %s", e)
-            return []
+        return await self._client.batch_firmware_check(site_id)
 
     async def get_firmware_upgrade_log(self) -> list[dict[str, Any]]:
-        """Get firmware upgrade history."""
+        """Get firmware upgrade history. A failed read raises: as an empty list a controller
+        that refuses it (no lab version serves it) read as one without any upgrade (E1399)."""
         site_id = await self._ensure_site_id()
         if not site_id:
             return []
-        try:
-            return await self._client.get_firmware_upgrade_log(site_id)
-        except Exception as e:
-            logger.error("Failed to get firmware upgrade log: %s", e)
-            return []
+        return await self._client.get_firmware_upgrade_log(site_id)
 
     # =========================================================================
     # Enterprise: DHCP Reservations
@@ -4296,7 +4259,10 @@ class OmadaAdapter(BaseAdapter):
         Tries the Omada macTable API first.  If the firmware doesn't support
         it, builds a synthetic table from connected clients (both wired
         clients on this switch and wireless clients on downstream APs). Raises when
-        the read failed and the clients name none either: that was an empty table (E863).
+        the clients name none either: that was an empty table. NotImplementedError says
+        that this firmware has no MAC table (E1523), any other error that the read failed
+        (E863). The client list alone does not tell: Omada often leaves out on which switch
+        a wired client is.
         """
         site_id = await self._ensure_site_id()
         if not site_id:
@@ -4321,6 +4287,9 @@ class OmadaAdapter(BaseAdapter):
                 ]
         except OmadaUnsupportedEndpointError as e:
             logger.debug("macTable API unavailable for %s: %s", mac, e)
+            failure = NotImplementedError(
+                f"This Omada controller's firmware does not serve the MAC table of a switch: {e}"
+            )
         except Exception as e:
             logger.warning("MAC table of %s not read: %s", mac, e)
             failure = e
@@ -4372,13 +4341,15 @@ class OmadaAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data, message="IGMP config updated")
         except Exception as e:
-            return self._fail_from_exception(e, default_error_code="IGMP_FAILED")
+            return self._setting_not_written(
+                e, "IGMP snooping settings", default_error_code="IGMP_FAILED"
+            )
 
     async def get_switch_acl_rules(self, device_mac: str) -> list[dict[str, Any]]:
         """Get ACL rules for a switch."""
         site_id = await self._ensure_site_id()
         if not site_id:
-            return []
+            raise OmadaApiError("The controller lists no site to read the ACL rules of a switch of")
         try:
             rows = await self._client.get_switch_acl_rules(site_id, normalize_mac(device_mac))
             return [
@@ -4399,8 +4370,11 @@ class OmadaAdapter(BaseAdapter):
                 ).model_dump()
                 for r in rows
             ]
-        except OmadaUnsupportedEndpointError:
-            return []  # this firmware has none; any other failure is raised
+        except OmadaUnsupportedEndpointError as e:
+            # Not an empty answer: it said that the switch has no rules (E1523).
+            raise NotImplementedError(
+                f"This Omada controller's firmware does not serve switch ACL rules: {e}"
+            ) from e
 
     async def create_switch_acl_rule(
         self, device_mac: str, config: dict[str, Any]
@@ -4522,7 +4496,7 @@ class OmadaAdapter(BaseAdapter):
             data = await self._client.update_qos_config(site_id, config)
             return AdapterResult.ok(data, message="QoS config updated")
         except Exception as e:
-            return self._fail_from_exception(e, default_error_code="QOS_FAILED")
+            return self._setting_not_written(e, "QoS settings", default_error_code="QOS_FAILED")
 
     async def get_dhcp_snooping_config(self) -> dict[str, Any]:
         site_id = await self._ensure_site_id()
@@ -4545,7 +4519,9 @@ class OmadaAdapter(BaseAdapter):
             data = await self._client.update_dhcp_snooping_config(site_id, config)
             return AdapterResult.ok(data, message="DHCP snooping config updated")
         except Exception as e:
-            return self._fail_from_exception(e, default_error_code="DHCP_SNOOPING_FAILED")
+            return self._setting_not_written(
+                e, "DHCP snooping settings", default_error_code="DHCP_SNOOPING_FAILED"
+            )
 
     # =========================================================================
     # Enterprise: AP Advanced (Rogue APs, Channel Util, Site Radios)
@@ -4903,12 +4879,9 @@ class OmadaAdapter(BaseAdapter):
         site_id = await self._ensure_site_id()
         if not site_id:
             return []
-        try:
-            rows = await self._client.get_poe_schedules(site_id)
-            return [self._normalize_poe_schedule(r).model_dump() for r in rows]
-        except Exception as e:
-            logger.error("Failed to get PoE schedules: %s", e)
-            return []
+        # A failed read raises: as an empty list the page said "no PoE schedules" (E1399).
+        rows = await self._client.get_poe_schedules(site_id)
+        return [self._normalize_poe_schedule(r).model_dump() for r in rows]
 
     #: 6.3's ``poeScheduleType`` (web UI form, lab 6.3.0.111, 2026-12-15): 0 PoE is
     #: supplied in a time range, 1 the PoE ports are restarted at a time.
@@ -5026,12 +4999,8 @@ class OmadaAdapter(BaseAdapter):
             return self._fail_from_exception(e, default_error_code="BACKUP_FAILED")
 
     async def get_controller_logs(self, limit: int = 100) -> list[dict[str, Any]]:
-        """Get controller maintenance/system logs."""
-        try:
-            return await self._client.get_controller_logs(limit=limit)
-        except Exception as e:
-            logger.error("Failed to get controller logs: %s", e)
-            return []
+        """Get controller maintenance/system logs. A failed read raises (E1399)."""
+        return await self._client.get_controller_logs(limit=limit)
 
     # =========================================================================
     # Enterprise: Full Topology with uplink/downlink/client mapping
@@ -5223,38 +5192,35 @@ class OmadaAdapter(BaseAdapter):
     async def get_firmware_list(self) -> list[dict[str, Any]]:
         """Get firmware status for ALL devices at once (efficient single call).
 
-        Returns a list of NormalizedFirmwareStatus dicts for every device.
+        Returns a list of NormalizedFirmwareStatus dicts for every device. A failed read
+        raises (E1399).
         """
         site_id = await self._ensure_site_id()
         if not site_id:
             return []
-        try:
-            rows = await self._client.get_firmware_list(site_id)
-            results: list[dict[str, Any]] = []
-            for fw in rows:
-                current = fw.get("curFwVer") or fw.get("firmwareVersion")
-                latest = fw.get("latestFwVer") or fw.get("newFwVer")
-                need_upgrade = fw.get("needUpgrade", False)
-                if not need_upgrade and current and latest and current != latest:
-                    need_upgrade = True
-                results.append(
-                    NormalizedFirmwareStatus(
-                        mac=normalize_mac(fw.get("mac", "")),
-                        device_name=fw.get("name") or fw.get("showModel"),
-                        device_type=DEVICE_TYPE_MAP.get(fw.get("type"), "unknown"),
-                        model=fw.get("model") or fw.get("showModel"),
-                        current_version=current,
-                        latest_version=latest,
-                        needs_upgrade=need_upgrade,
-                        auto_upgrade=fw.get("autoUpgrade", False),
-                        release_notes=fw.get("fwReleaseLog"),
-                        last_upgrade_time=fw.get("lastUpgradeTime"),
-                    ).model_dump()
-                )
-            return results
-        except Exception as e:
-            logger.error("Failed to get firmware list: %s", e)
-            return []
+        rows = await self._client.get_firmware_list(site_id)
+        results: list[dict[str, Any]] = []
+        for fw in rows:
+            current = fw.get("curFwVer") or fw.get("firmwareVersion")
+            latest = fw.get("latestFwVer") or fw.get("newFwVer")
+            need_upgrade = fw.get("needUpgrade", False)
+            if not need_upgrade and current and latest and current != latest:
+                need_upgrade = True
+            results.append(
+                NormalizedFirmwareStatus(
+                    mac=normalize_mac(fw.get("mac", "")),
+                    device_name=fw.get("name") or fw.get("showModel"),
+                    device_type=DEVICE_TYPE_MAP.get(fw.get("type"), "unknown"),
+                    model=fw.get("model") or fw.get("showModel"),
+                    current_version=current,
+                    latest_version=latest,
+                    needs_upgrade=need_upgrade,
+                    auto_upgrade=fw.get("autoUpgrade", False),
+                    release_notes=fw.get("fwReleaseLog"),
+                    last_upgrade_time=fw.get("lastUpgradeTime"),
+                ).model_dump()
+            )
+        return results
 
     async def get_firmware_overview_fast(self) -> dict[str, Any]:
         """Get a fast fleet-wide firmware summary using single API call.
@@ -5283,9 +5249,6 @@ class OmadaAdapter(BaseAdapter):
         except OmadaUnsupportedEndpointError as e:
             logger.debug("Controller status not served by this controller: %s", e)
             return {}
-        except Exception as e:
-            logger.error("Failed to get controller status: %s", e)
-            return {}
 
     async def get_system_info(self) -> dict[str, Any]:
         """Get Omada controller system information (version, uptime, etc.)."""
@@ -5293,9 +5256,6 @@ class OmadaAdapter(BaseAdapter):
             return await self._client.get_system_info()
         except OmadaUnsupportedEndpointError as e:
             logger.debug("System info not served by this controller: %s", e)
-            return {}
-        except Exception as e:
-            logger.error("Failed to get system info: %s", e)
             return {}
 
     # =========================================================================

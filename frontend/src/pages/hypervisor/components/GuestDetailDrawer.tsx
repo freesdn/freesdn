@@ -22,6 +22,7 @@ import {
   Save,
 } from 'lucide-react';
 import { useMayOperate } from '../useMayOperate';
+import { useUIStore } from '@/stores';
 import { ReadProblem } from '@/components/ui/empty-state';
 import {
   Sheet,
@@ -81,6 +82,7 @@ export function GuestDetailDrawer({
 }: GuestDetailDrawerProps) {
   const { t } = useTranslation('hypervisor');
   const mayOperate = useMayOperate();
+  const readOnly = useUIStore((s) => s.readOnlyMode);
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -252,9 +254,9 @@ export function GuestDetailDrawer({
 
         {/* Quick action buttons */}
         <div className="flex gap-2 mt-4">
-          {vm.status !== 'running' && (
+          {vm.status === 'stopped' && (
             <Button
-              disabled={!mayOperate}
+              disabled={!mayOperate || readOnly}
               size="sm"
               onClick={() =>
                 onAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'start' })
@@ -263,10 +265,21 @@ export function GuestDetailDrawer({
               <Play className="h-3 w-3 mr-1" /> {t('GuestDetailDrawer.actions.start')}
             </Button>
           )}
+          {vm.status === 'paused' && (
+            <Button
+              disabled={!mayOperate || readOnly}
+              size="sm"
+              onClick={() =>
+                onAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'resume' })
+              }
+            >
+              <Play className="h-3 w-3 mr-1" /> {t('HypervisorPage.vmActions.resume')}
+            </Button>
+          )}
           {vm.status === 'running' && (
             <>
               <Button
-                disabled={!mayOperate}
+                disabled={!mayOperate || readOnly}
                 size="sm"
                 variant="outline"
                 onClick={() => confirmPowerAction('shutdown')}
@@ -274,7 +287,7 @@ export function GuestDetailDrawer({
                 <Power className="h-3 w-3 mr-1" /> {t('GuestDetailDrawer.actions.shutdown')}
               </Button>
               <Button
-                disabled={!mayOperate}
+                disabled={!mayOperate || readOnly}
                 size="sm"
                 variant="outline"
                 onClick={() => confirmPowerAction('reboot')}
@@ -284,6 +297,9 @@ export function GuestDetailDrawer({
             </>
           )}
         </div>
+
+        {/* Above the tabs: it is about Cloud-Init below as much as about the buttons above. */}
+        {readOnly && <p className="mt-3 text-sm text-muted-foreground">{t('DeleteGuestDialog.readOnly')}</p>}
 
         {/* Section tabs */}
         <div role="tablist" className="flex gap-1 mt-4 border-b pb-0 overflow-x-auto">
@@ -296,7 +312,7 @@ export function GuestDetailDrawer({
                 role="tab"
                 aria-selected={activeSection === tab.key}
                 onClick={() => setActiveSection(tab.key)}
-                className={`flex items-center gap-1.5 px-3 py-2 text-sm transition-colors border-b-2 -mb-px ${
+                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-2 text-sm transition-colors border-b-2 -mb-px ${
                   activeSection === tab.key
                     ? 'border-primary text-primary font-medium'
                     : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -518,7 +534,7 @@ export function GuestDetailDrawer({
                   <Button
                     size="sm"
                     onClick={() => updateCiMutation.mutate()}
-                    disabled={!mayOperate || updateCiMutation.isPending || ciUnchanged || netProblem('addressList', ciNameserver)}
+                    disabled={!mayOperate || readOnly || updateCiMutation.isPending || ciUnchanged || netProblem('addressList', ciNameserver)}
                   >
                     {updateCiMutation.isPending ? (
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />
@@ -531,7 +547,7 @@ export function GuestDetailDrawer({
                     size="sm"
                     variant="outline"
                     onClick={() => setRegenerateConfirmOpen(true)}
-                    disabled={!mayOperate || regenerateCiMutation.isPending}
+                    disabled={!mayOperate || readOnly || regenerateCiMutation.isPending}
                   >
                     {regenerateCiMutation.isPending ? (
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />

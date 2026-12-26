@@ -237,7 +237,11 @@ async def test_a_client_certificate_with_a_text_dump_is_tracked() -> None:
         f"{_pem('branch-client', 12)}</cert>\n"
     )
     config = SimpleNamespace(
-        id=uuid4(), openvpn_config_content=ovpn, cert_metadata=None, cert_expires_at=None
+        id=uuid4(),
+        vpn_type="openvpn",
+        openvpn_config_content=ovpn,
+        cert_metadata=None,
+        cert_expires_at=None,
     )
     rows = MagicMock()
     rows.scalars.return_value.all.return_value = [config]

@@ -576,10 +576,11 @@ class TestHealth:
 
 class TestAdapterErrors:
     @pytest.mark.asyncio
-    async def test_get_ports_error_returns_empty(self, adapter: OmadaAdapter):
+    async def test_get_ports_error_is_raised(self, adapter: OmadaAdapter):
+        """An empty list read as a switch without ports (E1446)."""
         adapter._client.get_switch_ports = AsyncMock(side_effect=RuntimeError("boom"))
-        ports = await adapter.get_ports("AA-BB-CC-DD-EE-01")
-        assert ports == []
+        with pytest.raises(RuntimeError):
+            await adapter.get_ports("AA-BB-CC-DD-EE-01")
 
     @pytest.mark.asyncio
     async def test_get_vlans_error_is_raised(self, adapter: OmadaAdapter):

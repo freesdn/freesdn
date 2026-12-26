@@ -19,7 +19,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_credential, is_encrypted
@@ -27,6 +27,9 @@ from app.models.core import Site
 from app.models.vpn import SiteVPNConfiguration
 
 logger = logging.getLogger(__name__)
+
+#: The kinds of VPN whose configuration can hold a certificate.
+_WITH_CERTIFICATES = ("openvpn", "ipsec")
 
 # ---------------------------------------------------------------------------
 # PEM extraction patterns
@@ -87,7 +90,12 @@ class VPNCertLifecycleService:
         stmt = (
             select(SiteVPNConfiguration)
             .where(SiteVPNConfiguration.organization_id == org_id)
-            .where(SiteVPNConfiguration.vpn_type.in_(["openvpn", "ipsec"]))
+            .where(
+                or_(
+                    SiteVPNConfiguration.vpn_type.in_(_WITH_CERTIFICATES),
+                    SiteVPNConfiguration.cert_expires_at.is_not(None),
+                )
+            )
         )
         granted_site_ids = site_ids_for_request()
         if granted_site_ids is not None:
@@ -102,8 +110,15 @@ class VPNCertLifecycleService:
         for cfg in configs:
             scanned += 1
             try:
-                pem_certs = self._extract_certs_for_config(cfg)
+                uses_one = cfg.vpn_type in _WITH_CERTIFICATES
+                pem_certs = self._extract_certs_for_config(cfg) if uses_one else []
                 if not pem_certs:
+                    # The certificate went with a change of the VPN's type or its file, and
+                    # the warning that it expires stayed for good (E1384).
+                    if cfg.cert_expires_at is not None and not (uses_one and self._unread(cfg)):
+                        cfg.cert_metadata = None
+                        cfg.cert_expires_at = None
+                        updated += 1
                     continue
 
                 # Use the *leaf* certificate (first one found in <cert> or
@@ -176,6 +191,7 @@ class VPNCertLifecycleService:
             select(SiteVPNConfiguration, Site.name.label("site_name"))
             .join(Site, SiteVPNConfiguration.site_id == Site.id)
             .where(SiteVPNConfiguration.organization_id == org_id)
+            .where(SiteVPNConfiguration.vpn_type.in_(_WITH_CERTIFICATES))
             .where(SiteVPNConfiguration.cert_expires_at.is_not(None))
             .where(SiteVPNConfiguration.cert_expires_at < horizon)
             .order_by(SiteVPNConfiguration.cert_expires_at.asc())
@@ -253,6 +269,11 @@ class VPNCertLifecycleService:
                 pems.extend(_PEM_BLOCK_RE.findall(existing_pem))
 
         return pems
+
+    def _unread(self, cfg: SiteVPNConfiguration) -> bool:
+        """Whether the stored file could not be decrypted: what it holds is not known."""
+        content = cfg.openvpn_config_content
+        return bool(content) and self._decrypted_config(content) is None
 
     @staticmethod
     def _decrypted_config(value: str | None) -> str | None:

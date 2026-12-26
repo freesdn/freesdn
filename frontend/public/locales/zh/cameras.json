@@ -100,10 +100,25 @@
         "motionDetection": "移动侦测",
         "recording": "录制"
       },
+      "address": {
+        "title": "地址和登录信息",
+        "keepsStored": "保留已保存的内容",
+        "loginHint": "仅在需要替换已保存的用户名或密码时填写。",
+        "passwordAgain": "请重新输入密码：已保存的密码不会发送到新的地址或端口。",
+        "passwordMissing": "未作任何更改。此摄像头有已保存的密码，该密码不会发送到新的地址或端口。请输入密码后重新保存。",
+        "save": "保存地址",
+        "savedToast": "地址和登录信息已保存",
+        "streamsStay": "含有登录信息的视频流地址未改为新的地址或端口。请在“视频流地址”中更改。"
+      },
       "streamUrls": {
         "title": "视频流地址",
         "mainStream": "主码流",
-        "subStream": "子码流"
+        "subStream": "子码流",
+        "description": "实时画面从这些地址读取。FreeSDN 只知道 Hikvision 摄像头的地址；其他品牌请至少填写主码流。不要写入登录信息：会使用摄像头已保存的登录信息。",
+        "hiddenPart": "已保存的地址含有登录信息或其他机密内容，此处不显示。如果更改地址，请重新输入该部分。",
+        "save": "保存地址",
+        "savedToast": "视频流地址已保存",
+        "saveFailedToast": "无法保存视频流地址"
       },
       "encryption": {
         "title": "视频流加密",
@@ -115,6 +130,7 @@
         "saved": "已保存",
         "keyConfigured": "已配置加密密钥",
         "savedToast": "加密密钥已保存",
+        "removedToast": "加密密钥已删除",
         "saveFailedToast": "保存加密密钥失败",
         "removeConfirm": {
           "title": "移除加密密钥？",
@@ -137,6 +153,7 @@
       "mainStreamHd": "主码流 (HD)",
       "subStreamSd": "子码流 (SD)",
       "unavailable": "视频流不可用",
+      "noAddress": "此摄像头没有保存视频流地址。请在“概览”选项卡中填写。",
       "retry": "重试",
       "offline": "摄像头离线",
       "unableToConnect": "无法连接到视频流",
@@ -630,10 +647,11 @@
       "duration": "时长",
       "watermark": "水印",
       "holdN": "保全 {{count}} 个摄像头",
-      "hint": "将网格中每个摄像头的同一时间段封存到防篡改存储，并附带 SHA-256 哈希--每个摄像头一段片段，符合法庭要求的证据链。",
+      "hint": "将网格中每个摄像头的同一时间段封存到防篡改存储，并附带 SHA-256 哈希：每个摄像头一段片段，符合法庭要求的证据链。",
       "held": "已为 {{count}} 个摄像头创建证据保全, 正在后台归档",
       "failed": "无法创建证据保全",
       "releaseFailed": "无法释放证据保全",
+      "viewOnlySite": "这些摄像头中至少有一个位于您只能查看的站点，因此无法在此保全证据。",
       "holdsTitle": "这些摄像头的保全",
       "downloadBundle": "下载打包 ({{count}})",
       "holdsUnavailable": "FreeSDN 无法加载这些摄像头的保全记录，因此可能存在此处未显示的保全。{{reason}}"
@@ -641,7 +659,7 @@
   },
   "CameraReportsPage": {
     "title": "摄像头报告",
-    "description": "每日摄像头系统摘要--在线率、在线摄像头数和事件量",
+    "description": "每日摄像头系统摘要：在线率、在线摄像头数和事件量",
     "dailySummary": "每日摘要",
     "uptime": "在线率",
     "online": "在线",
@@ -704,6 +722,7 @@
       "rebootSent": "已发送重启命令",
       "rebootFailed": "重启命令失败",
       "encKeySaved": "加密密钥已保存",
+      "encKeyRemoved": "加密密钥已删除",
       "encKeySaveFailed": "保存加密密钥失败",
       "searchFailed": "录像搜索失败",
       "redactedUrlCopied": "已将脱敏 URL 复制到剪贴板",
@@ -806,7 +825,7 @@
     "encryption": {
       "title": "视频流加密",
       "configured": "已配置",
-      "description": "此 NVR 上所有摄像头共享的加密密钥，应用于 RTSP 视频流 URL。",
+      "description": "FreeSDN 无法播放开启了 Hikvision 码流加密的视频流。要在此查看这些摄像头，请在摄像头或 NVR 上关闭码流加密。下方保存的密钥会被存储，但目前尚未使用。",
       "placeholder": "输入十六进制加密密钥",
       "saveKey": "保存密钥",
       "remove": "移除",
@@ -879,26 +898,11 @@
       "cachedNote": "缓存值 · 点击刷新获取实时数据",
       "unavailableOffline": "存储数据不可用。NVR 可能已离线。",
       "notAvailable": "存储数据不可用。",
-      "liveError": "无法加载实时存储数据--下方数值可能为缓存或不可用。",
+      "liveError": "无法加载实时存储数据，下方数值可能为缓存或不可用。",
       "notKnown": "未知",
       "noStatusFor_other": "录像机未说明 {{count}} 块磁盘是否正常。",
       "noDisks": "录像机未列出任何磁盘。",
       "reading": "正在读取磁盘…"
-    },
-    "forecast": {
-      "title": "存储预测",
-      "dailyRateLabel": "估计每日速率",
-      "dailyRateValue": "~{{value}} GB/天",
-      "daysRemainingLabel": "剩余天数",
-      "daysRemainingValue": "~{{n}} 天",
-      "criticalTitle": "存储严重不足",
-      "criticalBody": "请考虑启用仅移动侦测录制或扩展存储容量。",
-      "mediumTip": "提示：启用仅移动侦测录制可将存储寿命延长至约 {{n}} 天。",
-      "estimateBadge": "估算",
-      "estimateDisclaimer": "基于单次使用快照估算，而非实测趋势。仅供粗略参考。",
-      "fullNoEstimate": "磁盘已满时不做估算。覆盖最早录像的 NVR 会一直保持满盘；请确认它在正常录像，而不是剩余空间能用多久。",
-      "daysRemainingValueEstimate": "约 {{n}} 天",
-      "watchBody": "预计可用空间正在减少。请在采取措施前留意未来几天的使用情况。"
     },
     "disks": {
       "noNumber": "无编号的磁盘",
@@ -1026,7 +1030,7 @@
       "hideKey": "隐藏加密密钥"
     },
     "overview": {
-      "sysInfoError": "无法加载实时系统信息--CPU、内存和时钟详情可能不可用。"
+      "sysInfoError": "无法加载实时系统信息，CPU、内存和时钟详情可能不可用。"
     },
     "confirmReboot": {
       "title": "重启 NVR？",
@@ -1042,7 +1046,7 @@
     "holidays": {
       "title": "节假日（{{n}}）",
       "description": "节假日时段会覆盖 NVR 上的正常录像计划。",
-      "offline": "NVR 离线--节假日设置不可用。",
+      "offline": "NVR 离线，节假日设置不可用。",
       "loading": "正在加载节假日…",
       "loadError": "无法加载节假日设置。",
       "emptyTitle": "未配置节假日",
@@ -1210,7 +1214,7 @@
     "starting": "正在启动回放…",
     "startFailed": "无法启动录像回放。",
     "notSupported": "此设备不支持录像回放。",
-    "notDecodable": "此 NVR 无法回放该摄像头的录像--其录制的视频流无法解码。实时画面仍可正常查看。",
+    "notDecodable": "此 NVR 无法回放该摄像头的录像，其录制的视频流无法解码。实时画面仍可正常查看。",
     "relayMissing": "录像回放需要视频中继，但它未运行。它随 cameras 配置文件提供。",
     "recorderBehind": "录像机还没有这个时间的录像：它自己的时钟尚未到达这个时间。"
   },
@@ -1276,8 +1280,8 @@
   },
   "RegionEditor": {
     "snapshotAlt": "摄像头快照",
-    "lineHint": "{{count}}/2 个点--点击放置绊线",
-    "polygonHint": "{{count}}/{{max}} 个点--点击添加，拖动移动",
+    "lineHint": "{{count}}/2 个点：点击放置绊线",
+    "polygonHint": "{{count}}/{{max}} 个点：点击添加，拖动移动",
     "removePoint": "删除点",
     "undo": "撤销",
     "clear": "清除"

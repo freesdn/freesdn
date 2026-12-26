@@ -8,18 +8,12 @@ Publication and retained deletion use the explicitly reviewed operation API.
 Legacy binary reads do not adopt or remove old files as a side effect.
 """
 
-import hashlib
 import logging
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any
 from uuid import UUID
-
-if TYPE_CHECKING:
-    # Imported only for the "RemoteAgent | None" forward-ref annotation below;
-    # the runtime import happens locally inside _authenticate_release_download.
-    from app.models.agents import RemoteAgent
 
 from fastapi import (
     APIRouter,
@@ -290,57 +284,6 @@ async def release_public_key() -> str:
             headers={"Retry-After": "1"},
         ) from None
     return public.decode("ascii")
-
-
-async def _authenticate_release_download(
-    session: AsyncSession,
-    agent_id_header: str | None,
-    agent_key_header: str | None,
-) -> "RemoteAgent | None":
-    """Same auth check used by /updates/check.
-
-    Returns the matching RemoteAgent on success, raises 401 otherwise.
-    Reused logic from agent_downloads.py so an agent's existing
-    X-Agent-Key works on both endpoints.
-    """
-
-    generic = HTTPException(
-        status_code=401,
-        detail="Agent authentication required",
-        headers={"WWW-Authenticate": "X-Agent-Key"},
-    )
-    if not agent_id_header or not agent_key_header:
-        raise generic
-    try:
-        agent_uuid = UUID(agent_id_header)
-    except ValueError:
-        raise generic from None
-    key_hash = hashlib.sha256(agent_key_header.encode()).hexdigest()
-    result = await session.execute(select_remote_agent_for_auth(agent_uuid, key_hash))
-    agent = result.scalar_one_or_none()
-    # CONV2-003: a DISABLED agent must not download release binaries — mirror the
-    # update-check authenticator (agent_downloads.py) which rejects is_enabled=False
-    # so lifecycle revocation is consistent across both artifact paths.
-    if not agent or not agent.is_approved or not getattr(agent, "is_enabled", True):
-        raise generic
-    # An agent of a deleted or deactivated organization is refused like any
-    # other dead credential (app.core.organization_access).
-    from app.core.organization_access import organization_admits
-
-    if not await organization_admits(session, agent):
-        raise generic
-    return agent
-
-
-def select_remote_agent_for_auth(agent_uuid: UUID, key_hash: str):
-    """Helper to keep the SELECT shape in one place."""
-    from app.models.agents import RemoteAgent
-
-    return select(RemoteAgent).where(
-        RemoteAgent.id == agent_uuid,
-        RemoteAgent.agent_key == key_hash,
-        RemoteAgent.deleted_at.is_(None),
-    )
 
 
 @router.head(

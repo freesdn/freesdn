@@ -2,9 +2,8 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * Which roles a caller may give (owner, 2026-12-21: site admin is offered too, and nobody assigns a role above their
- * own). Every caller is offered the roles strictly below theirs, as the server enforces. The one exception is that
- * Edit shows the account's current role, so that saving another field never changes it: that role is offered for that
- * account only, and a role nobody changed is not sent.
+ * own). Every caller is offered the roles strictly below theirs, as the server enforces. Edit shows the account's
+ * current role also when it is not one of these; it cannot be changed then, and a role nobody changed is not sent.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { screen, waitFor, within } from '@testing-library/react';
@@ -90,7 +89,6 @@ const MAY_GIVE: Record<string, string[]> = {
   operator: ['viewer'],
   viewer: [],
 };
-const LEVEL = ['viewer', 'operator', 'site_admin', 'org_admin', 'super_admin'];
 
 describe('nobody can assign a role above their own', () => {
   it.each(Object.keys(MAY_GIVE))('%s is offered only lower roles in Add', async (caller) => {
@@ -110,34 +108,37 @@ describe('nobody can assign a role above their own', () => {
     expect(await offered(user, dialog)).toEqual(MAY_GIVE[caller].map((r) => LABEL[r]));
   });
 
-  it.each(Object.keys(MAY_GIVE))('%s is offered only lower roles in Edit, plus the role the account has', async (caller) => {
+  it.each(['org_admin', 'site_admin', 'operator'])('%s is offered only lower roles in Edit', async (caller) => {
     signIn(caller);
     const user = userEvent.setup();
     renderWithProviders(<UsersPage />);
-    // An account at the caller's own level, then a viewer: the first one's role must not follow to the second.
-    const peer = USERS.find((u) => u.role === caller)!;
-    let dialog = await openEdit(user, peer.username);
-    expect(await offered(user, dialog)).toEqual([caller, ...MAY_GIVE[caller]].map((r) => LABEL[r]));
+    expect(await offered(user, await openEdit(user, 'vera'))).toEqual(MAY_GIVE[caller].map((r) => LABEL[r]));
+  });
+
+  it('super_admin sees the role of another super admin in Edit, and it does not follow to the next account', async () => {
+    signIn('super_admin');
+    const user = userEvent.setup();
+    renderWithProviders(<UsersPage />);
+    let dialog = await openEdit(user, 'root');
+    expect(within(dialog).getByRole('combobox', { name: 'Role' })).toHaveTextContent('Super admin');
+    expect(within(dialog).getByRole('combobox', { name: 'Role' })).toBeDisabled();
     await closeDialog(user, dialog);
     dialog = await openEdit(user, 'vera');
-    const forViewer = await offered(user, dialog);
-    expect(forViewer).toEqual((MAY_GIVE[caller].length ? MAY_GIVE[caller] : ['viewer']).map((r) => LABEL[r]));
-    const above = LEVEL.slice(LEVEL.indexOf(caller)).filter((r) => r !== 'viewer').map((r) => LABEL[r]);
-    expect(forViewer.filter((name) => above.includes(name))).toEqual([]);
-  }, 15_000);
+    expect(await offered(user, dialog)).toEqual(MAY_GIVE.super_admin.map((r) => LABEL[r]));
+  });
 
   it('a role that was not changed is not sent, also when it was changed and put back', async () => {
     signIn('org_admin');
     const user = userEvent.setup();
     renderWithProviders(<UsersPage />);
-    const dialog = await openEdit(user, 'olga');
+    const dialog = await openEdit(user, 'sam');
     await choose(user, dialog, 'Operator');
-    await choose(user, dialog, 'Org admin');
+    await choose(user, dialog, 'Site admin');
     const name = within(dialog).getByLabelText('Full name');
     await user.clear(name);
-    await fillIn(user, name, 'Olga R');
+    await fillIn(user, name, 'Sam R');
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(patches).toEqual([{ path: '/users/olga', body: { full_name: 'Olga R' } }]));
+    await waitFor(() => expect(patches).toEqual([{ path: '/users/sam', body: { full_name: 'Sam R' } }]));
   });
 });
 

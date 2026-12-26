@@ -202,6 +202,7 @@ async def _sync_with(
 
 
 def _known(channel: int, status: str = "recording", **fields: Any) -> Any:
+    fields = {"id": uuid4(), "organization_id": uuid4(), "site_id": uuid4(), **fields}
     return SimpleNamespace(
         channel_id=channel, name=f"cam-{channel}", status=status, settings={}, **fields
     )
@@ -242,6 +243,105 @@ async def test_a_channel_its_recorder_reports_offline_is_offline(
 
     # The status list left channel 2 out, as in the health poll it keeps its own.
     assert [camera.status for camera in cameras] == ["offline", "recording"]
+
+
+# ── E1470, E1471, E1472: a list that failed; what a sync tells ──
+
+INPUTS_PATH = "/ISAPI/System/Video/inputs/channels"
+BUSY = httpx.Response(503)
+
+
+def _inputs(*channels: int) -> str:
+    """The recorder's own video inputs, the list that is asked for second."""
+    rows = "".join(f"<VideoInputChannel><id>{n}</id></VideoInputChannel>" for n in channels)
+    return f"<VideoInputChannelList {NS}>{rows}</VideoInputChannelList>"
+
+
+async def test_an_empty_list_behind_one_that_failed_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1471: a recorder too busy for its channel list, with no inputs of its own, had
+    every camera marked offline."""
+    cameras = [_known(1), _known(2)]
+
+    with pytest.raises(CameraError, match="did not give its channel list"):
+        await _sync_with(monkeypatch, {LIST_PATH: BUSY, INPUTS_PATH: _inputs()}, cameras)
+
+    assert [camera.status for camera in cameras] == ["recording", "recording"]
+
+
+async def test_another_list_says_nothing_of_what_it_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1471: the list that stands in for one that failed made camera 2 offline, which it
+    does not name, and camera 1 online, of which it says nothing; camera 1 also lost the
+    recorder's name for it. A recorder that has no first list is read as before."""
+
+    def cameras() -> list[Any]:
+        return [
+            _known(1, "offline", snapshot_url="s"),
+            _known(2, "recording", snapshot_url="s"),
+        ]
+
+    known = cameras()
+    for camera in known:
+        camera.settings = {"source_name": camera.name}
+    db = await _sync_with(monkeypatch, {LIST_PATH: BUSY, INPUTS_PATH: _inputs(1)}, known)
+    assert [camera.status for camera in known] == ["offline", "recording"]
+    assert [camera.name for camera in known] == ["cam-1", "cam-2"]
+    assert db.nvr.channel_count == 0  # as it was
+
+    known = cameras()
+    db = await _sync_with(monkeypatch, {INPUTS_PATH: _inputs(1)}, known)
+    assert [camera.status for camera in known] == ["offline", "offline"]
+    assert db.nvr.channel_count == 1
+
+
+async def test_a_recorder_whose_list_failed_is_not_added(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1470: it was added without cameras and answered as a success, and Discover showed
+    a recorder that has none."""
+    from fastapi import HTTPException
+
+    from app.modules.cameras import api
+    from app.modules.cameras.schemas import NVRConnectionTestRequest
+
+    db = _db()
+    service = NVRDiscoveryService(db)
+    adapter = _hikvision({LIST_PATH: BUSY})
+    adapter.device_info["deviceType"] = "NVR"
+    _finds(service, adapter, monkeypatch)
+
+    with pytest.raises(CameraError, match="did not give its channel list"):
+        await service.import_nvr(organization_id=uuid4(), site_id=uuid4(), **LOGIN)
+    db.add.assert_not_called()
+    db.commit.assert_not_awaited()
+
+    monkeypatch.setattr(api, "assert_can_probe_unsaved", lambda _user: None)
+    monkeypatch.setattr(api, "_refuse_blocked_names", AsyncMock())
+    with pytest.raises(HTTPException) as refused:
+        await api.discover_nvr_channels(NVRConnectionTestRequest(**LOGIN), MagicMock(), service)
+    assert refused.value.status_code == 502
+    assert "did not give its channel list" in str(refused.value.detail)
+
+
+async def test_a_change_a_sync_finds_is_published(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1472: the health poll publishes what it changes, and finds nothing to change after
+    a sync: an alert on a camera that went offline never fired."""
+    from app.modules.cameras import service as camera_service
+
+    published: list[Any] = []
+    bus = SimpleNamespace(publish=AsyncMock(side_effect=published.append))
+    monkeypatch.setattr(camera_service, "get_event_bus", lambda: bus)
+    cameras = [_known(1, "online"), _known(2, "offline"), _known(3, "online"), _known(4, "online")]
+    db = _Db(_nvr("online"), cameras)
+
+    await _sync(monkeypatch, db, {1: False, 2: True, 3: True})
+
+    assert [(e.event_type, e.payload["camera_id"]) for e in published] == [
+        ("camera.status.offline", str(cameras[0].id)),
+        ("camera.status.online", str(cameras[1].id)),
+        ("camera.status.offline", str(cameras[3].id)),
+    ]
 
 
 # ── E175: a name set here ────────────────────────────────────────────────────

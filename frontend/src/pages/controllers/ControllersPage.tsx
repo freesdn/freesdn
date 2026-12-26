@@ -93,6 +93,7 @@ import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
 import { deviceCounts } from '@/lib/deviceCounts';
+import { isPbxPair } from '@/lib/pbxPair';
 
 // ───────────────────────────────────────────────────────────────────
 // Types
@@ -174,13 +175,15 @@ export default function ControllersPage() {
 
   // ── Filter ──
   const controllers = allControllers.filter((controller) => {
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
+    const query = searchQuery.trim().toLowerCase();
+    if (query) {
       const description = controller.description?.toLowerCase() ?? '';
       const matches =
         controller.name.toLowerCase().includes(query) ||
         controller.host.toLowerCase().includes(query) ||
         controller.controller_type.toLowerCase().includes(query) ||
+        // As the row shows it: "TP-Link Omada", not omada.
+        typeLabel(controller.controller_type).toLowerCase().includes(query) ||
         description.includes(query);
       if (!matches) return false;
     }
@@ -201,6 +204,8 @@ export default function ControllersPage() {
   const stats = {
     total: data?.total ?? allControllers.length,
     connected: allControllers.filter((c) => c.status === 'connected').length,
+    // The row of a PBX is never asked here, so it is no part of the share that is connected.
+    asked: (data?.total ?? allControllers.length) - allControllers.filter(isPbxPair).length,
     // `unreachable` is what the heartbeat writes for a controller that stopped answering.
     disconnected: allControllers.filter(
       (c) => c.status === 'disconnected' || c.status === 'error' || c.status === 'unreachable',
@@ -274,7 +279,7 @@ export default function ControllersPage() {
   });
 
   const bulkSyncMutation = useMutation({
-    mutationFn: async ({ ids, skipped }: { ids: string[]; skipped: number }) => {
+    mutationFn: async ({ ids, skipped, pbx }: { ids: string[]; skipped: number; pbx: number }) => {
       // allSettled never rejects: the results are read, or a run in which every request failed reads as started.
       const results = await Promise.allSettled(
         ids.map((id) => controllersApi.sync(id)),
@@ -285,11 +290,15 @@ export default function ControllersPage() {
         failedIds: ids.filter((_, i) => results[i].status === 'rejected'),
         reason: failures.length > 0 ? getApiErrorMessage(failures[0].reason, '') : '',
         skipped,
+        pbx,
       };
     },
-    onSuccess: ({ succeeded, failedIds, reason, skipped }) => {
+    onSuccess: ({ succeeded, failedIds, reason, skipped, pbx }) => {
       const failed = failedIds.length;
-      const leftOut = skipped > 0 ? t('ControllersPage.toast.bulkSyncLeftOut', { skipped }) : '';
+      const leftOut = [
+        skipped > 0 ? t('ControllersPage.toast.bulkSyncLeftOut', { skipped }) : '',
+        pbx > 0 ? t('ControllersPage.toast.bulkSyncLeftOutPbx', { skipped: pbx }) : '',
+      ].filter(Boolean).join(' ');
       if (failed === 0) {
         toast({
           title: t('ControllersPage.toast.bulkSyncStarted.title'),
@@ -352,9 +361,10 @@ export default function ControllersPage() {
     [navigate],
   );
   const handleBulkSync = useCallback(() => {
-    // The server refuses to sync a disabled one, so it is left out, and said, as in useSyncAllControllers.
-    const ids = selectedControllers.filter((c) => c.is_active).map((c) => c.id);
-    bulkSyncMutation.mutate({ ids, skipped: selectedControllers.length - ids.length });
+    // The server refuses to sync a disabled one and a PBX's row, so they are left out, and said, as in useSyncAllControllers.
+    const pbx = selectedControllers.filter(isPbxPair).length;
+    const ids = selectedControllers.filter((c) => c.is_active && !isPbxPair(c)).map((c) => c.id);
+    bulkSyncMutation.mutate({ ids, pbx, skipped: selectedControllers.length - pbx - ids.length });
   }, [selectedControllers, bulkSyncMutation]);
   const handleConfirmBulkDelete = useCallback(() => {
     bulkDeleteMutation.mutate(selectedControllers.map((c) => c.id));
@@ -464,6 +474,13 @@ export default function ControllersPage() {
               <PowerOff className="h-3 w-3" /> {t('ControllersPage.status.disabled')}
             </span>
           )}
+          {isPbxPair(row) && (
+            <span className="text-xs text-muted-foreground">{t('ControllersPage.status.managedUnderVoip')}</span>
+          )}
+          {/* It answers, and the last sync did not read everything. */}
+          {row.status === 'connected' && row.last_error && (
+            <span className="max-w-64 whitespace-normal text-xs text-warning">{row.last_error}</span>
+          )}
         </div>
       ),
     },
@@ -560,7 +577,7 @@ export default function ControllersPage() {
       sortable: false,
       cell: (row) => (
         <div className="flex items-center justify-end gap-1">
-          <TooltipProvider>
+          {!isPbxPair(row) && <TooltipProvider>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -578,7 +595,7 @@ export default function ControllersPage() {
               </TooltipTrigger>
               <TooltipContent>{t('ControllersPage.actions.syncNow')}</TooltipContent>
             </Tooltip>
-          </TooltipProvider>
+          </TooltipProvider>}
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -602,6 +619,7 @@ export default function ControllersPage() {
                 <Settings className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.editSettings')}
               </DropdownMenuItem>
+              {!isPbxPair(row) && <>
               <DropdownMenuItem disabled={!mayWriteAt('controller:update', row.site_id)} onClick={() => handleSync(row)}>
                 <RefreshCw className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.syncNow')}
@@ -610,6 +628,7 @@ export default function ControllersPage() {
                 <TestTube className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.testConnection')}
               </DropdownMenuItem>
+              </>}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 disabled={!mayWriteAt('controller:delete', row.site_id)}
@@ -672,7 +691,8 @@ export default function ControllersPage() {
         stats={[
           {
             title: t('ControllersPage.stats.totalControllers.title'),
-            value: stats.total,
+            // Without the row of a PBX, like the dashboard: with it one controller is neither connected nor not.
+            value: stats.asked,
             icon: Server,
             variant: 'default',
             description: t('ControllersPage.stats.totalControllers.description'),
@@ -683,11 +703,11 @@ export default function ControllersPage() {
             icon: Wifi,
             variant: 'success',
             description:
-              stats.total > 0
+              stats.asked > 0
                 ? t('ControllersPage.stats.connected.percentOnline', {
-                    percent: Math.round((stats.connected / stats.total) * 100),
+                    percent: Math.round((stats.connected / stats.asked) * 100),
                   })
-                : t('ControllersPage.stats.connected.noControllers'),
+                : stats.total > 0 ? undefined : t('ControllersPage.stats.connected.noControllers'),
           },
           {
             title: t('ControllersPage.stats.disconnected.title'),
@@ -771,7 +791,7 @@ export default function ControllersPage() {
             icon: RefreshCw,
             disabled:
               !selectedControllers.every((c) => mayWriteAt('controller:update', c.site_id))
-              || !selectedControllers.some((c) => c.is_active)
+              || !selectedControllers.some((c) => c.is_active && !isPbxPair(c))
               || bulkSyncMutation.isPending,
             onClick: handleBulkSync,
           },

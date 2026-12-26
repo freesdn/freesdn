@@ -31,6 +31,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
+import { useUIStore } from '@/stores';
 import { hypervisorApi } from '@/lib/api';
 import { newHypervisorRequestId, reviewedGuestDigest } from '@/lib/api/hypervisor';
 import type { HypervisorVM, GuestAgentInfo } from '@/lib/api';
@@ -83,6 +84,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
   const { t } = useTranslation('hypervisor');
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const readOnly = useUIStore((s) => s.readOnlyMode);
 
   const [requestId] = useState(newHypervisorRequestId);
   const reviewed = useRef<Awaited<ReturnType<typeof hypervisorApi.getVMConfig>> | null>(null);
@@ -182,7 +184,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
       schema={schema}
       defaultValues={defaultValues}
       submitLabel={updateMutation.isPending ? t('EditConfigDialog.submit.saving') : t('EditConfigDialog.submit.save')}
-      submitDisabled={configLoading || !reviewedGuestDigest(config)}
+      submitDisabled={readOnly || configLoading || !reviewedGuestDigest(config)}
       contentClassName="sm:max-w-2xl max-h-[85vh] overflow-hidden"
       onSubmit={async (values) => {
         await updateMutation.mutateAsync(values);
@@ -194,6 +196,8 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
         if (configError) return <ErrorState variant="compact" error={configError} onRetry={() => void refetchConfig()} />;
         const memoryWatch = form.watch('memory');
         return (
+          <>
+          {readOnly && <p role="alert" className="text-sm">{t('DeleteGuestDialog.readOnly')}</p>}
           <Tabs defaultValue="general" className="flex-1 overflow-hidden">
             <TabsList className="w-full justify-start">
               <TabsTrigger value="general"><Cpu className="h-3.5 w-3.5 mr-1" />{t('EditConfigDialog.tabs.general')}</TabsTrigger>
@@ -406,6 +410,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
               )}
             </div>
           </Tabs>
+          </>
         );
       }}
     </FormDialog>

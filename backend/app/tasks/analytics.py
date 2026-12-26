@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.celery_app import celery_app
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.db.session import get_logdb_celery_factory
+from app.schemas.analytics import THRESHOLD_OPERATORS
 from app.tasks.base import FreeSDNTask
 
 logger = logging.getLogger(__name__)
@@ -72,11 +73,14 @@ async def _resource_points(
     """Build resource metric points for online devices from their synced rows."""
     if not online_ids:
         return []
-    from sqlalchemy import any_, func, literal
+    from sqlalchemy import Float, and_, any_, case, cast, func, literal
     from sqlalchemy.dialects.postgresql import ARRAY
     from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
+    from app.core.config import settings
+    from app.models.core import Controller
     from app.models.devices import RESOURCE_MEASURED_AT, Device, DeviceClient
+    from app.services.alert_rules import SYNC_LOOK_SECONDS, AlertRuleService
 
     def online(column: Any) -> Any:
         # One array parameter, however many devices are online: one parameter per
@@ -98,19 +102,46 @@ async def _resource_points(
             ).where(online(Device.id), Device.deleted_at.is_(None))
         )
     ).all()
-    clients = dict(
-        (
+    # A client's last_seen moves when the sync of its controller reads the clients, and one
+    # that left is marked by the same sync: the list stands until the next one. Read
+    # through 15 minutes, an access point with 20 clients had 0 for most of each hour when
+    # its controller is synced once an hour, and a rule on few clients fired (E1400).
+    every = func.greatest(
+        settings.CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, Controller.sync_interval_seconds
+    )
+    lasts = case(
+        (Controller.id.is_(None), int(_FRESH_FOR.total_seconds())),
+        else_=func.least(
+            every + 2 * SYNC_LOOK_SECONDS + 60, AlertRuleService._READING_GAP_MAX_SECONDS
+        ),
+    )
+    current = DeviceClient.last_seen >= now - func.make_interval(
+        0, 0, 0, 0, 0, 0, cast(lasts, Float)
+    )
+    # Per device: the clients of the last read, and those of older ones.
+    clients = {
+        device_id: (read, older)
+        for device_id, read, older in (
             await session.execute(
-                select(DeviceClient.device_id, func.count(DeviceClient.id))
-                .where(
-                    online(DeviceClient.device_id),
-                    DeviceClient.is_online.is_(True),
-                    DeviceClient.last_seen >= fresh_after,
+                select(
+                    DeviceClient.device_id,
+                    func.count(DeviceClient.id).filter(current),
+                    func.count(DeviceClient.id).filter(~current),
                 )
+                .join(Device, Device.id == DeviceClient.device_id)
+                .outerjoin(
+                    Controller,
+                    and_(
+                        Controller.id == Device.controller_id,
+                        Controller.is_active.is_(True),
+                        Controller.sync_enabled.is_(True),
+                    ),
+                )
+                .where(online(DeviceClient.device_id), DeviceClient.is_online.is_(True))
                 .group_by(DeviceClient.device_id)
             )
         ).all()
-    )
+    }
 
     points: list[dict[str, Any]] = []
     width = len(_RESOURCE_COLUMNS)
@@ -143,10 +174,12 @@ async def _resource_points(
                 points.append(
                     {**base, "metric_name": metric_name, "value": float(value), "timestamp": at}
                 )
-        if str(getattr(device_type, "value", device_type)) in _CLIENT_SERVING_TYPES:
-            points.append(
-                {**base, "metric_name": "device.clients", "value": float(clients.get(device_id, 0))}
-            )
+        read, older = clients.get(device_id, (0, 0))
+        # Only clients of an old read: nobody knows how many there are now. Not 0.
+        if str(getattr(device_type, "value", device_type)) in _CLIENT_SERVING_TYPES and (
+            read or not older
+        ):
+            points.append({**base, "metric_name": "device.clients", "value": float(read)})
     return points
 
 
@@ -161,8 +194,9 @@ def collect_device_metrics(self) -> dict[str, Any]:
     """
     Record device status and resource metrics in the analytics.metric_data hypertable.
 
-    Every device: ``device.status`` (1 online / 0 offline). Every ONLINE device
-    seen in the last ``_FRESH_FOR``: ``device.cpu_usage``, ``device.memory_usage``,
+    Every device: ``device.status`` (1 online or degraded, 0 offline). Every device that
+    is online or degraded and was seen in the last ``_FRESH_FOR``:
+    ``device.cpu_usage``, ``device.memory_usage``,
     ``device.uptime`` and ``device.temperature`` where the controller reports
     them, and ``device.clients`` for devices that serve clients.
 
@@ -199,12 +233,12 @@ def collect_device_metrics(self) -> dict[str, Any]:
         # deleted device kept producing status points forever, and a deleted
         # site's devices were still collected under an organization that no
         # longer lists them.
-        def _devices_with(status: Any) -> Any:
+        def _devices_with(*statuses: Any) -> Any:
             return (
                 select(Device.id, Device.site_id, Site.organization_id)
                 .join(Site, Device.site_id == Site.id)
                 .where(
-                    Device.status == status,
+                    Device.status.in_(statuses),
                     Device.alive(),
                     Site.alive(),
                 )
@@ -227,7 +261,11 @@ def collect_device_metrics(self) -> dict[str, Any]:
                     "skipped": True,
                     "timestamp": datetime.now(UTC).isoformat(),
                 }
-            result = await session.execute(_devices_with(DeviceStatus.ONLINE))
+            # A degraded device answered: without a reading of its own, the alert that it
+            # was offline stayed open until it was wholly well again (E1447).
+            result = await session.execute(
+                _devices_with(DeviceStatus.ONLINE, DeviceStatus.DEGRADED)
+            )
             online_devices = list(result.all())
             result_offline = await session.execute(_devices_with(DeviceStatus.OFFLINE))
             offline_devices = list(result_offline.all())
@@ -347,7 +385,7 @@ _THRESHOLD_CHECK_LOCK_KEY = 779_001_461
 # threshold at once (a storm across a large fleet) are logged and alerted by the next
 # runs, which skip the series already alerted, so a run stays inside its time limit.
 _THRESHOLD_ALERTS_PER_RUN = 200
-_THRESHOLD_OPERATORS = (">", "<", ">=", "<=")
+_THRESHOLD_OPERATORS = THRESHOLD_OPERATORS
 # pg_try_advisory_xact_lock key: one device metrics collection at a time.
 _COLLECT_LOCK_KEY = 779_001_462
 

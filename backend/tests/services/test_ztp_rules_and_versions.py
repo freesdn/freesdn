@@ -17,6 +17,7 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from app.adapters.base import AdapterResult, BaseAdapter
+from app.adapters.exceptions import AdapterTimeoutError
 from app.models.core import Controller, Organization, Site
 from app.models.devices import Device
 from app.models.ztp import AdoptionJob, AutoAdoptionRule, MACPreRegistration
@@ -150,6 +151,8 @@ class _Upgrading(BaseAdapter):
         return False
 
     async def get_firmware_info(self, device_id: str) -> dict[str, Any]:
+        if self.offered == "nobody answered":  # only a read, so nothing was started (E1446)
+            raise AdapterTimeoutError("no answer from the controller")
         return {"current_version": "1.0", "latest_version": self.offered}
 
     async def upgrade_firmware(self, device_id: str, *_a: Any, **_k: Any) -> AdapterResult:
@@ -160,7 +163,7 @@ class _Upgrading(BaseAdapter):
 _Upgrading.__abstractmethods__ = frozenset()  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("offered", ["2.0", "3.1", None])
+@pytest.mark.parametrize("offered", ["2.0", "3.1", None, "nobody answered"])
 async def test_only_the_version_of_the_profile_is_installed(offered) -> None:
     """E420: the job said that version 2.0 was being installed while the controller
     installed the newest one it had."""
@@ -195,6 +198,10 @@ async def test_only_the_version_of_the_profile_is_installed(offered) -> None:
     if offered == "2.0":
         assert adapter.started == [MAC]
         assert "skipped" not in out
+    elif offered == "nobody answered":
+        assert adapter.started == []
+        assert "did not say which version it offers" in out["skipped"]
+        assert "may have started" not in out["skipped"]
     else:
         assert adapter.started == []
         assert f"offers {offered or 'no version'}" in out["skipped"]

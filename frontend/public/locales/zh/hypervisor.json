@@ -931,6 +931,9 @@
     "status": {
       "active": "有效",
       "expired": "已过期",
+      "invalid": "无效",
+      "suspended": "已暂停",
+      "notUsable": "已过期、无效或已暂停",
       "none": "无订阅",
       "unknown": "未知"
     },
@@ -959,7 +962,7 @@
     },
     "empty": {
       "title": "未找到模板",
-      "description": "将 VM 或容器转换为模板后即可在此使用。右键点击任意已停止的 VM/CT 并选择“转换为模板”。"
+      "description": "将 VM 或容器转换为模板后即可在此使用。请在 Proxmox 中操作：右键点击已停止的客户机，然后选择“转换为模板”。"
     },
     "card": {
       "fallbackName": "模板 {{vmid}}",
@@ -1025,6 +1028,7 @@
     }
   },
   "HypervisorPage": {
+    "viewOnlyHere": "您的权限只允许查看此虚拟化平台，不能进行更改。",
     "header": {
       "title": "虚拟化平台",
       "subtitle": "Proxmox VE 集群管理"
@@ -1279,7 +1283,7 @@
       "resizeDisk": "调整磁盘大小",
       "backupNow": "立即备份",
       "editConfig": "编辑配置",
-      "console": "控制台 (VNC)",
+      "console": "在 Proxmox 中打开控制台",
       "delete": "删除",
       "rollback": "回滚"
     },
@@ -1476,10 +1480,12 @@
       "firewallRuleDeleted": "已删除防火墙规则",
       "restoreStarted": "已开始恢复",
       "restoreFailed": "恢复失败",
-      "consoleOpened": "控制台已在新窗口中打开",
+      "consoleOpened": "已在 Proxmox 中打开控制台",
+      "consoleSignIn": "控制台在新窗口中。如有提示，请在那里登录 Proxmox。",
+      "consoleDemo": "演示环境没有 Proxmox 服务器，因此没有可打开的控制台。",
       "consoleFailed": "控制台失败",
       "consolePopupBlocked": "浏览器阻止了控制台窗口。请允许此站点的弹出窗口后重试。",
-      "consoleNoTicket": "Proxmox 未返回此客户机的控制台票据。",
+      "consoleNoAddress": "FreeSDN 不知道此 Proxmox 服务器的地址。",
       "restoreStaged": {
         "title": "还原已暂存",
         "description": "请在“待处理更改”中查看并应用。FreeSDN 不会要求 Proxmox 覆盖：已被使用的 VMID 会被拒绝。"
@@ -1549,6 +1555,8 @@
       "title": "调整磁盘大小 · {{kind}} {{vmid}}",
       "description": "扩展 {{node}} 上的磁盘大小",
       "sizeHint": "使用 +10G 增加 10GB，或使用 50G 设置绝对大小",
+      "format": "请输入整数和单位 K、M、G 或 T，例如 +10G 或 150G。",
+      "noGrowth": "磁盘只能增大：请输入大于 {{size}} 的值，或输入 + 和要增加的大小。",
       "resizing": "正在调整大小…",
       "resize": "调整大小",
       "reviewedSize": "当前大小：{{size}}。客户机文件系统可能需要单独扩容。",
@@ -1663,6 +1671,9 @@
     "limit": "Proxmox 无法在删除时原子校验已审核的配置。请避免在 FreeSDN 之外并发更改。不会清除备份任务或未引用的磁盘。",
     "loading": "正在读取本次审核的客户机配置…",
     "reviewFailed": "无法审核、客户机受保护或已锁定，或控制器已更改。请关闭对话框并重新审核。",
+    "protected": "在 Proxmox 中受保护。请先在那里关闭保护。",
+    "locked": "已被 Proxmox 锁定（{{lock}}）。请等待该任务结束。",
+    "unverified": "无法验证其配置。",
     "readOnly": "只读模式下禁止设备写入。",
     "accepted": "请求已记录。请在待处理更改中检查提供商任务是否完成；已接受不代表已删除。",
     "notAccepted": "请求未被接受",
@@ -1740,7 +1751,7 @@
     "restartWarning": "重启代理可能中断 API 和控制台连接。不重启时，已保存的更改可能尚未生效。",
     "acmeForce": "在正常到期窗口之前续期",
     "review": "验证并审核",
-    "reviewFailed": "审核失败，未发送写入。请重试审核，或关闭后修正证书、私钥或选项。",
+    "reviewFailed": "审核失败，未发送写入。请在此修正证书、私钥或选项，然后重新审核。",
     "endpoint": "已配置端点的节点",
     "options": "覆盖：{{overwrite}} · 重启：{{restart}} · 提前续期：{{acmeForce}}",
     "candidate": "已验证的候选证书",
@@ -1865,7 +1876,8 @@
       "denied": "权限被拒绝",
       "unsupported_or_missing": "不支持或不存在",
       "unavailable": "不可用",
-      "invalid": "提供方响应无效"
+      "invalid": "提供方响应无效",
+      "too_large": "对象数量超出 FreeSDN 的显示上限"
     },
     "failed": "无法读取 SDN 配置。请勿依赖之前显示的内容。",
     "empty": "没有可见对象。权限可能隐藏其他对象。",

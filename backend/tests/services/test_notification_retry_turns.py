@@ -151,3 +151,11 @@ async def test_a_retry_from_before_the_upgrade_has_its_alerts_severity(db_sessio
     assert swept == ["old critical", "newer warning"]
     # One that cannot be read stops nothing: it goes to the dead letters, as before.
     assert swept_rows == {"queued": 2, "lost": 1}
+
+
+def test_no_result_of_a_retry_is_kept():
+    """E1381: Valkey kept the recipient and the text of each retried message for a day.
+    What became of it is on the delivery itself."""
+    from app.tasks.notification_retry import retry_notification_delivery
+
+    assert retry_notification_delivery.ignore_result is True

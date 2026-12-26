@@ -5,7 +5,7 @@
  * a failed load is not an empty list.
  */
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SSOSettingsPage from '@/pages/settings/SSOSettingsPage';
 import { ssoApi } from '@/lib/ssoApi';
@@ -18,7 +18,7 @@ vi.setConfig({ testTimeout: 20_000 });
 vi.mock('@/lib/ssoApi', () => ({
   ssoApi: { listProviders: vi.fn(), updateProvider: vi.fn(), createProvider: vi.fn(), deleteProvider: vi.fn(), testProvider: vi.fn() },
 }));
-const api = ssoApi as unknown as Record<'listProviders' | 'updateProvider' | 'createProvider', Mock>;
+const api = ssoApi as unknown as Record<'listProviders' | 'updateProvider' | 'createProvider' | 'deleteProvider' | 'testProvider', Mock>;
 
 const provider = (over: Record<string, unknown>) => ({
   id: 'p1', name: 'Branch', slug: 'branch', protocol: 'ldap', status: 'active', organization_id: 'o1', display_order: 1,
@@ -154,7 +154,7 @@ describe('SSO provider form: LDAP certificate', () => {
   it('sends the one that is entered', async () => {
     const user = await edit({});
     await fillIn(user, screen.getByLabelText(/CA certificate/), '-----BEGIN CERTIFICATE-----');
-    expect(await save(user)).toMatchObject({ ldap_tls_ca_cert: '-----BEGIN CERTIFICATE-----', ldap_use_tls: true });
+    expect(await save(user)).toEqual({ ldap_tls_ca_cert: '-----BEGIN CERTIFICATE-----' });
   });
 });
 
@@ -184,5 +184,144 @@ describe('SSO provider form: the role a new account gets', () => {
     const user = await edit({ default_role: 'org_admin' });
     expect(screen.getByRole('combobox', { name: /default role/i })).toHaveTextContent('Org admin');
     expect(await save(user)).not.toHaveProperty('default_role');
+  });
+});
+
+describe('SSO provider form: groups, attributes and extra settings', () => {
+  const oidc = { protocol: 'oidc', oidc_client_id: 'c', oidc_issuer: 'https://idp.example.test', oidc_scopes: 'openid' };
+  const as = (role: string) => useAuthStore.setState({ user: { id: 'u', organization_id: 'o1', role } as unknown as User });
+
+  it('gives a role to a group, sends the whole map, and takes one away', async () => {
+    as('org_admin');
+    const user = await edit({ ...oidc, role_mapping: { viewer: 'everybody' } });
+    expect(screen.queryByLabelText('Group for Org admin')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Group for Viewer')).toHaveValue('everybody');
+    await fillIn(user, screen.getByLabelText('Group for Operator'), 'netops');
+    await user.clear(screen.getByLabelText('Group for Viewer'));
+    expect((await save(user)).role_mapping).toEqual({ operator: 'netops' });
+  });
+
+  it('sends none of them when nothing changed', async () => {
+    as('org_admin');
+    const user = await edit({ ...oidc, role_mapping: { viewer: 'everybody' }, attribute_mapping: { email: 'mail', phone: 'tel' }, extra_settings: { allowed_redirect_uris: ['https://b.example.test/auth/sso/callback'], trust_idp_mfa: true } });
+    const sent = await save(user);
+    expect(sent).not.toHaveProperty('role_mapping');
+    expect(sent).not.toHaveProperty('attribute_mapping');
+    expect(sent).not.toHaveProperty('extra_settings');
+  });
+
+  it('does not let the map be changed when it gives a role that is not below the own one', async () => {
+    as('org_admin');
+    await edit({ ...oidc, role_mapping: { org_admin: 'chiefs' } });
+    expect(screen.getByLabelText('Group for Org admin')).toBeDisabled();
+    expect(screen.getByLabelText('Group for Operator')).toBeDisabled();
+    expect(screen.getByText(/only a higher role can change it/)).toBeInTheDocument();
+  });
+
+  it('keeps an attribute the form does not know', async () => {
+    const user = await edit({ ...oidc, attribute_mapping: { email: 'mail', phone: 'tel' } });
+    await fillIn(user, screen.getByLabelText('Username from'), 'login');
+    expect((await save(user)).attribute_mapping).toEqual({ email: 'mail', phone: 'tel', username: 'login' });
+  });
+
+  it('shows the names of a directory once LDAP is chosen for a new provider', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SSOSettingsPage embedded />);
+    await user.click(await screen.findByRole('button', { name: 'Add provider' }));
+    expect(screen.getByLabelText('Username from')).toHaveValue('preferred_username');
+    await user.click(screen.getByRole('combobox', { name: /protocol/i }));
+    await user.click(await screen.findByRole('option', { name: /ldap/i }));
+    expect(screen.getByLabelText('Email address from')).toHaveValue('mail');
+    expect(screen.queryByLabelText('Trust the MFA of the provider')).not.toBeInTheDocument();
+  });
+
+  it('refuses a group filter that finds the same groups for everybody, and sends a right one', async () => {
+    const user = await edit({});
+    const field = screen.getByLabelText(/group filter/i);
+    await fillIn(user, field, '(objectClass=groupOfNames)');
+    expect(screen.getByText(/finds the same groups for everybody/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Update provider' })).toBeDisabled();
+    await user.clear(field);
+    await fillIn(user, field, '(member={user_dn})');
+    expect(await save(user)).toMatchObject({ ldap_group_search_filter: '(member={user_dn})' });
+  });
+
+  it('changes the allowed addresses and keeps what else is stored there', async () => {
+    const user = await edit({ ...oidc, extra_settings: { allowed_redirect_uris: [], trust_idp_mfa: false, other: 1 } });
+    const field = screen.getByLabelText(/more addresses/i);
+    await fillIn(user, field, 'freesdn.example.test');
+    expect(screen.getByRole('button', { name: 'Update provider' })).toBeDisabled();
+    await user.clear(field);
+    await fillIn(user, field, 'https://b.example.test/auth/sso/callback');
+    await user.click(screen.getByRole('switch', { name: 'Trust the MFA of the provider' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/without its code/);
+    expect((await save(user)).extra_settings).toEqual({ allowed_redirect_uris: ['https://b.example.test/auth/sso/callback'], trust_idp_mfa: true, other: 1 });
+  });
+
+  it('does not offer them while the server does not say what is stored', async () => {
+    await edit(oidc);
+    expect(screen.queryByLabelText(/more addresses/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Trust the MFA of the provider')).not.toBeInTheDocument();
+  });
+});
+
+describe('SSO provider form: only what changed', () => {
+  // The server refuses an organization admin every sign-in setting of a provider that a person at or above their role
+  // uses, also one that is sent unchanged; the name alone it takes.
+  const oidc = { protocol: 'oidc', oidc_client_id: 'c', oidc_issuer: 'https://idp.example.test', oidc_scopes: 'openid', oidc_discovery_url: null };
+  const refusal = { response: { status: 403, data: { detail: 'Only a super administrator can change how this provider signs accounts in' } } };
+
+  it.each([['OIDC', oidc], ['LDAP', {}], ['SAML', { protocol: 'saml', saml_entity_id: 'urn:idp', saml_sso_url: 'https://idp.example.test/sso', saml_slo_url: null }]])(
+    'sends a new name of an %s provider alone', async (_label, over) => {
+      const user = await edit(over);
+      await fillIn(user, screen.getByRole('textbox', { name: 'Provider name' }), ' HQ');
+      expect(await save(user)).toEqual({ name: 'Branch HQ' });
+    });
+
+  it('sends the status and the switch for new accounts once they change', async () => {
+    const user = await edit(oidc);
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }));
+    expect(await save(user)).toEqual({ status: 'inactive' });
+  });
+
+  it('says beside the button why nothing was saved, and forgets it when the form is left', async () => {
+    const user = await edit(oidc);
+    api.updateProvider.mockRejectedValue(refusal);
+    await save(user);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/only a super administrator can change/i);
+    // Below the last field, not above the first: the button is two phone screens below the title.
+    expect(screen.getByLabelText('Username from').compareDocumentPosition(alert)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(screen.queryByText(/only a super administrator can change/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('SSO provider list: the connection test', () => {
+  const message = 'OIDC discovery successful. The client ID and the client secret are checked only when somebody signs in.';
+  const run = async () => {
+    api.listProviders.mockResolvedValue({ data: [provider({})] });
+    api.testProvider.mockResolvedValue({ data: { success: true, message } });
+    const user = userEvent.setup();
+    renderWithProviders(<SSOSettingsPage embedded />);
+    await user.click(await screen.findByRole('button', { name: 'Test connection' }));
+    return user;
+  };
+
+  it('shows the result outside the table, whose cells do not wrap, with the name of the provider', async () => {
+    await run();
+    expect(await screen.findByRole('status')).toHaveTextContent(`Branch: ${message}`);
+    expect(within(screen.getByRole('table')).queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it('forgets the result once the provider is changed: it was about the old settings', async () => {
+    const user = await run();
+    await screen.findByText(new RegExp(message));
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await fillIn(user, screen.getByLabelText(/base dn/i), 'dc=other,dc=test');
+    await save(user);
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(message))).not.toBeInTheDocument();
   });
 });

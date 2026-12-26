@@ -1,5 +1,6 @@
 {
   "SiteDetailPage": {
+    "siteLocked": "Your access does not let you change the site itself: its details, gateway and subnets.",
     "common": {
       "active": "Active",
       "inactive": "Inactive",

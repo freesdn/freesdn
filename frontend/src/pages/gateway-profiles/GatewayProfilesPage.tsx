@@ -227,7 +227,8 @@ function ProfileListCard({
           <EmptyState
             icon={Layers}
             title={t('GatewayProfilesPage.list.empty', {
-              label: label.toLowerCase(),
+              // "No rate limits", but "No MAC groups": only a capital before a small letter is lowered.
+              label: label.replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase()),
             })}
           />
         ) : (

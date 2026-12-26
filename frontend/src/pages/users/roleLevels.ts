@@ -20,3 +20,13 @@ export function assignableRolesFor(callerRole: string | undefined): readonly str
   const callerLevel = ROLE_LEVELS[callerRole ?? ''] ?? 0;
   return ASSIGNABLE_ROLES.filter((r) => ROLE_LEVELS[r] < callerLevel);
 }
+
+const isBelow = (role: string, callerRole: string | undefined) =>
+  (ROLE_LEVELS[role] ?? Infinity) < (ROLE_LEVELS[callerRole ?? ''] ?? 0);
+
+/** Whether the caller may change the role this account has now: one below their own, for a super admin too. */
+export const mayChangeRole = (callerRole: string | undefined, role: string) => isBelow(role, callerRole);
+
+/** Whether the caller may change, disable or delete another account, as _assert_may_change_account on the server. */
+export const mayChangeAccount = (callerRole: string | undefined, role: string) =>
+  callerRole === 'super_admin' || isBelow(role, callerRole);

@@ -39,7 +39,7 @@ import ipaddress
 import re
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -72,6 +72,8 @@ _TOOL_FETCH_ALLOWED_KEYS: frozenset[str] = frozenset(
         "keep-result",
     }
 )
+#: Also with something after it, which RouterOS or a file system leaves out.
+_RUN_BY_ROUTEROS = re.compile(r"\.(npk|rsc|scr)[\s./\x00]*$", re.IGNORECASE)
 _TOOL_FETCH_ALLOWED_MODES: frozenset[str] = frozenset({"http", "https", "ftp"})
 _TOOL_FETCH_ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https", "ftp"})
 # Forbidden destinations — cloud metadata services + loopback. We
@@ -145,6 +147,17 @@ def _validate_tool_fetch_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 f"must be one of {sorted(_TOOL_FETCH_ALLOWED_SCHEMES)!r}"
             ),
         )
+
+    # RouterOS installs a package at its next restart and runs an ``.auto.rsc`` by itself.
+    # Installing firmware has its own right (E660), and the upload refuses these too.
+    kept_as = payload.get("dst-path") or unquote(parsed.path)
+    for name in (kept_as, unquote(parsed.path)):
+        if not isinstance(name, str) or _RUN_BY_ROUTEROS.search(name):
+            raise HTTPException(
+                400,
+                detail="tool_fetch does not fetch packages (.npk) or scripts (.rsc, .scr): "
+                "RouterOS installs or runs them. Use the firmware update for a package",
+            )
 
     host = (parsed.hostname or "").lower()
     if not host:

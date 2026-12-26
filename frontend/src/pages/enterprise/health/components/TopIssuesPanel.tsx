@@ -86,6 +86,7 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
                   <div className="flex items-center gap-2">
                     <Link
                       to={`/devices/${issue.device_id}`}
+                      title={issue.device_name}
                       className="font-medium text-sm hover:underline truncate"
                     >
                       {issue.device_name}

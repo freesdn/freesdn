@@ -45,6 +45,7 @@ import {
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { MseLivePlayer } from './MseLivePlayer';
+import { lacksStreamAddress } from './streamAddress';
 import { useCameraControlPermissions } from './cameraPermissions';
 import { PtzPresetNotice } from './PtzPresetNotice';
 import { usePtzPad } from './usePtzPad';
@@ -66,6 +67,9 @@ interface CameraDevice {
   has_ptz?: boolean;
   has_audio?: boolean;
   stream_url?: string;
+  nvr_id?: string | null;
+  device_type?: string | null;
+  rtsp_main_stream?: string | null;
 }
 
 type StreamFit = 'contain' | 'cover' | 'fill';
@@ -367,16 +371,17 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
 
   // Fetch a short-lived stream token for the MJPEG URL, only once we've fallen
   // back from true video (videoError), so we don't open snapshot loops on the
-  // NVR while the <video> path is working.
+  // NVR while the <video> path is working. By the camera's id: the pages hand over a new object at each render.
+  const cameraId = camera ? String(camera.id) : '';
   useEffect(() => {
-    if (!camera || !isOnline || !videoError) {
+    if (!cameraId || !isOnline || !videoError) {
       setStreamUrl('');
       return;
     }
     let cancelled = false;
     setStreamLoading(true);
     setStreamError(false);
-    camerasApi.getMjpegStreamUrlAsync(String(camera.id), quality).then((url) => {
+    camerasApi.getMjpegStreamUrlAsync(cameraId, quality).then((url) => {
       if (!cancelled) setStreamUrl(url);
     }).catch(() => {
       // Stream token fetch failed · show error state
@@ -392,7 +397,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
       // Abort the MJPEG HTTP connection by clearing the img src
       if (imgEl) imgEl.src = '';
     };
-  }, [camera, isOnline, quality, refreshKey, videoError]);
+  }, [cameraId, isOnline, quality, refreshKey, videoError]);
 
   // Reset loading/error when stream URL changes
   useEffect(() => {
@@ -607,8 +612,11 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                 {/* Error, both true video AND the MJPEG fallback failed */}
                 {videoError && streamError && (
                   <div className="text-center text-white/60">
-                    <VideoOff className="h-16 w-16 mx-auto mb-4 text-destructive/60" />
+                    <VideoOff className={cn('h-16 w-16 mx-auto mb-4 text-destructive/60', lacksStreamAddress(camera) && 'hidden sm:block')} />
                     <p className="text-sm">{t('CameraLiveViewModal.stream.unavailable')}</p>
+                    {lacksStreamAddress(camera) && (
+                      <p className="mx-auto mt-1 max-w-md px-4 text-xs text-white/80">{t('CameraLiveViewModal.stream.noAddress')}</p>
+                    )}
                     <Button
                       size="sm"
                       variant="outline"

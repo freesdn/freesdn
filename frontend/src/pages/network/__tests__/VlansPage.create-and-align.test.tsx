@@ -97,6 +97,25 @@ describe('VLAN alignment tab', { timeout: 20_000 }, () => {
     expect(screen.getByRole('button', { name: /try again|retry/i })).toBeInTheDocument();
   });
 
+  // It was a green "100%" over a table of three headers.
+  it('says that a site has no VLANs to compare', async () => {
+    useSiteStore.setState({ selectedSiteId: 's1' });
+    align.mockResolvedValue({ data: { alignment_score: 1, total_vlans: 0, total_controllers: 2, items: [] } } as never);
+    open();
+    expect(await screen.findByText('No VLANs at this site')).toBeInTheDocument();
+    expect(screen.queryByText('100%')).toBeNull();
+    expect(screen.queryByRole('columnheader')).toBeNull();
+  });
+
+  it('names the state of a row for who does not see the icon', async () => {
+    useSiteStore.setState({ selectedSiteId: 's1' });
+    align.mockResolvedValue({ data: { alignment_score: 0.75, total_vlans: 2, total_controllers: 2, items: [{ ...item({}, {}), vlan_id: 10, name: 'Mgmt', all_aligned: true }, item({}, { differs: true })] } } as never);
+    open();
+    const row = async (name: string) => (await screen.findByRole('cell', { name })).closest('tr') as HTMLElement;
+    expect(within(await row('Mgmt')).getByRole('img', { name: 'The same on every controller' })).toBeInTheDocument();
+    expect(within(await row('Voice')).getByRole('img', { name: 'Missing or different on a controller' })).toBeInTheDocument();
+  });
+
   it('turns "Sync all" off when the VLANs only differ', async () => {
     useSiteStore.setState({ selectedSiteId: 's1' });
     align.mockResolvedValue(answer(item({}, { differs: true })));

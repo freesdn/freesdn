@@ -34,6 +34,7 @@ import {
   FileText,
   Keyboard,
   Clock,
+  Settings,
   type LucideIcon,
 } from 'lucide-react';
 import { useUIStore } from '@/stores';
@@ -75,7 +76,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 
   const setTheme = useUIStore((s) => s.setTheme);
   const { logout, user, hasPermission } = useAuthStore();
-  const { isModuleEnabled } = useModuleStore();
+  const { isModuleEnabled, enabledModules } = useModuleStore();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const isInSite = selectedSiteId !== null;
   const recentRoutes = useRecentRoutes();
@@ -101,7 +102,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     const sections = buildSections(0, t);
     const items = flattenItems(sections);
 
-    return items
+    const pages: PaletteCommand[] = items
       .filter((item: NavItem) => {
         // Apply module gating
         if (item.moduleId && !isModuleEnabled(item.moduleId)) return false;
@@ -119,7 +120,19 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         group: item.sectionTitle ?? 'Navigation',
         action: () => navigate(item.href),
       }));
-  }, [navigate, isModuleEnabled, isInSite, user, hasPermission, t]);
+    // The settings stand in the sidebar's footer, not in nav-data. Which page opens is the footer's own rule.
+    pages.push({
+      id: 'nav-settings',
+      label: t('Sidebar.settings'),
+      icon: Settings,
+      keywords: ['settings', 'preferences', 'profile', 'password'],
+      group: t('nav.sections.Administration'),
+      action: () => navigate(hasPermission('settings:read') ? '/settings' : '/settings/security'),
+    });
+    return pages;
+    // enabledModules: the function stays the same one when the modules are read, so the list stayed without their pages.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigate, isModuleEnabled, enabledModules, isInSite, user, hasPermission, t]);
 
   // ── Action commands (real handlers only) ──
   const actionCommands: PaletteCommand[] = React.useMemo(

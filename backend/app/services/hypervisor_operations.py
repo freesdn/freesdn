@@ -57,27 +57,31 @@ class HypervisorOperationService:
         self.user = user
         self.staging = AdapterStagingService(db)
 
-    async def _target(self, controller_id: UUID) -> tuple[Controller, Site]:
+    async def _target(
+        self, controller_id: UUID, *, for_write: bool = True
+    ) -> tuple[Controller, Site]:
         # Re-evaluated inside the applier, with ownership held stable until the
         # write outcome is committed. Never use a cached/detached controller.
-        row = (
-            await self.db.execute(
-                select(Controller, Site)
-                .join(Site, Site.id == Controller.site_id)
-                .where(
-                    Controller.id == controller_id,
-                    tenant_filter(Controller, self.user),
-                    Controller.controller_type.in_(("proxmox", "pve")),
-                    Controller.deleted_at.is_(None),
-                    Controller.is_active.is_(True),
-                    Controller.sync_enabled.is_(True),
-                    Site.deleted_at.is_(None),
-                    Site.is_active.is_(True),
-                )
-                .with_for_update(read=True, of=(Controller, Site))
-                .execution_options(populate_existing=True)
+        # A read holds neither row: it kept both for as long as Proxmox took to answer,
+        # and whoever saved the controller or its site waited (E1438).
+        target = (
+            select(Controller, Site)
+            .join(Site, Site.id == Controller.site_id)
+            .where(
+                Controller.id == controller_id,
+                tenant_filter(Controller, self.user),
+                Controller.controller_type.in_(("proxmox", "pve")),
+                Controller.deleted_at.is_(None),
+                Controller.is_active.is_(True),
+                Controller.sync_enabled.is_(True),
+                Site.deleted_at.is_(None),
+                Site.is_active.is_(True),
             )
-        ).one_or_none()
+            .execution_options(populate_existing=True)
+        )
+        if for_write:
+            target = target.with_for_update(read=True, of=(Controller, Site))
+        row = (await self.db.execute(target)).one_or_none()
         if row is None:
             raise HTTPException(404, detail="Active Proxmox controller not found")
         return row.Controller, row.Site

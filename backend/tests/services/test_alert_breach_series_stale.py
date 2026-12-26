@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 from sqlalchemy.dialects import postgresql
@@ -166,7 +166,9 @@ async def test_a_subject_with_nothing_read_is_never_seen_clear(monkeypatch):
 async def test_the_metric_path_records_when_each_series_breached(monkeypatch):
     """The anomaly path recorded each series' breach time; the metric path did not, so
     a metric alert's series had no age to judge."""
-    service = AlertRuleService(MagicMock())
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=[])  # no device of these was deleted (E1432)
+    service = AlertRuleService(db)
     rule, site, device = _rule(), uuid4(), uuid4()
 
     async def _no_fire(self, _rule, _context):

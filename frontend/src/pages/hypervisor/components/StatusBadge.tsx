@@ -18,7 +18,7 @@ function HypervisorStatusBadge({ status }: { status: string }) {
   const cfg = STATUS_MAP[status] || { variant: 'secondary' as const, icon: Clock };
   const Icon = cfg.icon;
   return (
-    <Badge variant={cfg.variant} className="gap-1">
+    <Badge variant={cfg.variant} className="gap-1 whitespace-nowrap">
       <Icon className="h-3 w-3" />
       {statusText(t, status)}
     </Badge>

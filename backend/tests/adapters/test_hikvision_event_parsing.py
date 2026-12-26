@@ -131,6 +131,22 @@ def test_each_complete_alert_in_the_stream_is_read() -> None:
     ]
 
 
+def test_a_line_crossing_behind_the_motion_of_many_channels_is_read() -> None:
+    """E1468: each busy channel repeats its motion alert once a second, so the first 20
+    alerts of a window were those of four channels and the rest was dropped."""
+    motion = [_part(_alert_xml("VMD", channel=ch)) for _second in range(5) for ch in range(1, 65)]
+    text = "".join(motion) + _part(_alert_xml("linedetection", channel=7))
+    events = HikvisionAdapter._parse_alert_stream(text)
+    assert (events[-1]["event_type"], events[-1]["channel_id"]) == ("linedetection", 7)
+    assert len(events) == 5 * 64 + 1
+
+
+def test_a_device_cannot_make_a_read_endless() -> None:
+    """E1468: the number of alerts one read parses still has an end."""
+    events = HikvisionAdapter._parse_alert_stream(_alert_xml("VMD") * 1200)
+    assert len(events) == 1000
+
+
 async def test_the_read_keeps_what_the_stream_sent_before_its_window_closed() -> None:
     parts = [_part(_heartbeat()), _part(_alert_xml("VMD")), _part(_alert_xml("VMD"))[:120]]
 

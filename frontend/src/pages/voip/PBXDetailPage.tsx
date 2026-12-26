@@ -1184,6 +1184,11 @@ export default function PBXDetailPage() {
     { id: 'old', header: t('PBXDetailPage.columns.old'), cell: (row) => <span className="text-sm">{row.old_messages ?? '-'}</span> },
   ];
 
+  // FreePBX's API answers true or false, its web pages "1" or "0"; a bare true showed an empty badge.
+  const privacyManager = (value: unknown) =>
+    value == null || value === '' ? '-'
+      : [true, 1, '1', 'on', 'yes', 'true'].includes(value as never) ? t('PBXDetailPage.common.yes') : t('PBXDetailPage.common.no');
+
   const didColumns: DataTableColumn<any>[] = [
     {
       id: 'extension',
@@ -1214,7 +1219,7 @@ export default function PBXDetailPage() {
     { id: 'grppre', header: t('PBXDetailPage.columns.cidPrefix'), cell: (row) => row.grppre ? <Badge variant="outline" className="text-xs font-mono">{row.grppre}</Badge> : <span className="text-muted-foreground text-xs">{row.grppre == null ? t('PBXDetailPage.common.notRead') : '-'}</span> },
     { id: 'alertinfo', header: t('PBXDetailPage.columns.alertInfo'), cell: (row) => <span className="text-xs">{row.alertinfo || '-'}</span> },
     { id: 'mohclass', header: t('PBXDetailPage.columns.moh'), cell: (row) => <span className="text-xs">{row.mohclass || t('PBXDetailPage.common.default')}</span> },
-    { id: 'privacyman', header: t('PBXDetailPage.columns.privacy'), cell: (row) => <Badge variant="outline" className="text-xs">{row.privacyman || 'off'}</Badge> },
+    { id: 'privacyman', header: t('PBXDetailPage.columns.privacy'), cell: (row) => <Badge variant="outline" className="text-xs">{privacyManager(row.privacyman)}</Badge> },
     {
       id: 'actions',
       header: '',
@@ -1266,7 +1271,7 @@ export default function PBXDetailPage() {
     {
       id: 'strategy',
       header: t('PBXDetailPage.columns.strategy'),
-      cell: (row) => <Badge variant="outline" className="text-xs">{row.ring_strategy ? ringStrategyLabel(t, row.ring_strategy) : '-'}</Badge>,
+      cell: (row) => <Badge variant="outline" className="text-xs whitespace-nowrap">{row.ring_strategy ? ringStrategyLabel(t, row.ring_strategy) : '-'}</Badge>,
     },
     { id: 'ring_time', header: t('PBXDetailPage.columns.ringTime'), cell: (row) => <span className="text-sm">{formatUnit(row.ring_time, 'second')}</span> },
     { id: 'members', header: t('PBXDetailPage.columns.members'), cell: (row) => <Badge variant="outline">{row.members?.length ?? 0}</Badge> },
@@ -2277,7 +2282,7 @@ export default function PBXDetailPage() {
               {/* Identity */}
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.identity')}</h3>
-                <div className="grid grid-cols-2 gap-y-3 gap-x-4">
+                <div className="grid grid-cols-2 gap-y-3 gap-x-4 break-words">
                   <DetailRow label={t('PBXDetailPage.fields.extension')} value={s.extension || selectedExtension.extension_number} mono />
                   <DetailRow label={t('PBXDetailPage.fields.displayName')} value={s.name || selectedExtension.display_name} />
                   <DetailRow label={t('PBXDetailPage.fields.sipName')} value={s.sipname} />
@@ -2318,7 +2323,7 @@ export default function PBXDetailPage() {
               {/* Call Routing */}
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.callRouting')}</h3>
-                <div className="grid grid-cols-2 gap-y-3 gap-x-4">
+                <div className="grid grid-cols-2 gap-y-3 gap-x-4 break-words">
                   <DetailRow label={t('PBXDetailPage.fields.ringTimer')} value={s.ringtimer ? formatUnit(s.ringtimer, 'second') : undefined} />
                   <DetailRow label={t('PBXDetailPage.fields.noAnswerDest')} value={s.noanswer_dest} mono />
                   <DetailRow label={t('PBXDetailPage.fields.busyDest')} value={s.busy_dest} mono />
@@ -2406,7 +2411,7 @@ export default function PBXDetailPage() {
                   variant="outline"
                   size="sm"
                   className="flex-1"
-                  disabled={!mayWrite}
+                  disabled={!mayWrite || !!callsBlocked}
                   onClick={() => {
                     setCallForm({ extension: selectedExtension.extension_number, destination: '' });
                     setShowCallDialog(true);
@@ -2442,6 +2447,7 @@ export default function PBXDetailPage() {
                   {deleteExtMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Trash2 className="h-4 w-4 mr-2" />} {t('PBXDetailPage.common.delete')}
                 </Button>
               </div>
+              {mayWrite && callsBlocked && <p className="text-xs text-muted-foreground">{callsBlocked}</p>}
             </div>
             );
           })()}
@@ -2533,7 +2539,7 @@ export default function PBXDetailPage() {
                   {/* Connection */}
                   <div className="space-y-3">
                     <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.connection')}</h3>
-                    <div className="grid grid-cols-2 gap-y-3 gap-x-4">
+                    <div className="grid grid-cols-2 gap-y-3 gap-x-4 break-words">
                       <DetailRow label={t('PBXDetailPage.fields.sipServer')} value={trunkObj.sip_server || trunkObj.host} mono />
                       <DetailRow label={t('PBXDetailPage.fields.port')} value={String(trunkObj.sip_server_port || trunkObj.port || '5060')} mono />
                       <DetailRow label={t('PBXDetailPage.fields.username')} value={trunkObj.username} mono />

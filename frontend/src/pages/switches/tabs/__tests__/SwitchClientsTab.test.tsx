@@ -31,6 +31,15 @@ describe('SwitchClientsTab', () => {
     expect(cell.className).toMatch(/py-2/);
   });
 
+  it('says that the controller does not serve the clients (501), with no error and no retry', async () => {
+    const error = Object.assign(new Error('501'), { isAxiosError: true, response: { status: 501, data: { detail: 'This controller does not serve this read' } } });
+    renderWithProviders(<SwitchClientsTab clients={[]} isLoading={false} error={error} onRetry={() => {}} />);
+    expect(await screen.findByText('This controller does not serve this.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
+    expect(screen.queryByText('Total Clients')).toBeNull();
+  });
+
   it("shows the server's reason and a retry instead of zero counters", async () => {
     const response = {
       status: 503,

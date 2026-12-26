@@ -173,3 +173,16 @@ describe.each(secretDeclarations)('Plugin secret intent for %j', (declaration) =
     expect((await save(user)).settings.choice).toBe('second-choice');
   });
 });
+
+describe('a secret that is replaced', () => {
+  it('still reads as configured after the save, when the server masks the new one like the old one', async () => {
+    const user = await open({ type: 'string', secret: true }, { choice: '***' });
+    const field = screen.getByLabelText('Choice');
+    expect(field).toHaveAttribute('placeholder', 'Configured. Type to replace it.');
+    await user.type(field, 'made-up');
+    await save(user);
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(field).toHaveValue('');
+    expect(field).toHaveAttribute('placeholder', 'Configured. Type to replace it.');
+  });
+});

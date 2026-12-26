@@ -153,6 +153,8 @@ interface CameraDevice {
   resolution_width?: number;
   resolution_height?: number;
   nvr_id?: string;
+  device_type?: string;
+  rtsp_main_stream?: string | null;
   nvr_channel?: number;
   nvr?: { id: string; name: string } | null;
 }
@@ -1431,11 +1433,11 @@ export default function CamerasPage() {
 
   const bulkAckMut = useMutation({
     mutationFn: (ids: string[]) => camerasApi.bulkAcknowledgeEvents(ids),
-    onSuccess: (_, ids) => {
+    onSuccess: (res, ids) => {
       queryClient.invalidateQueries({ queryKey: ['camera-events'] });
       queryClient.invalidateQueries({ queryKey: ['camera-events-unack-count'] });
       setSelectedEventIds(new Set());
-      toast({ title: t('CamerasPage.toasts.eventsAcknowledged', { count: ids.length }) });
+      toast({ title: t('CamerasPage.toasts.eventsAcknowledged', { count: res.data?.acknowledged_count ?? ids.length }) });
     },
     onError: (err) => toast({ title: t('CamerasPage.toasts.ackEventsFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
@@ -2427,7 +2429,7 @@ export default function CamerasPage() {
                       <div key={event.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-muted/30 transition-colors">
                         <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: `${typeLabel}, ${cameraName}` })}
                           checked={selectedEventIds.has(event.id)}
-                          disabled={!mayManage || event.is_acknowledged}
+                          disabled={!mayWriteAt('cameras.manage', cam?.site_id) || event.is_acknowledged}
                           onCheckedChange={(v) => {
                             setSelectedEventIds((prev) => {
                               const next = new Set(prev);
@@ -2461,7 +2463,7 @@ export default function CamerasPage() {
                               variant="outline"
                               className="h-7 text-xs"
                               onClick={() => ackEventMut.mutate(event.id)}
-                              disabled={!mayManage || ackEventMut.isPending}
+                              disabled={!mayWriteAt('cameras.manage', cam?.site_id) || ackEventMut.isPending}
                             >
                               {ackEventMut.isPending && ackEventMut.variables === event.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{t('CamerasPage.events.acknowledge')}
                             </Button>
@@ -2761,6 +2763,9 @@ export default function CamerasPage() {
             location: selectedCamera.location,
             model: selectedCamera.model,
             vendor: selectedCamera.vendor,
+            nvr_id: selectedCamera.nvr_id,
+            device_type: selectedCamera.device_type,
+            rtsp_main_stream: selectedCamera.rtsp_main_stream,
             status: selectedCamera.status,
             is_recording: selectedCamera.is_recording,
             has_ptz: selectedCamera.has_ptz || false,

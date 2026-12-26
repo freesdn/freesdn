@@ -40,7 +40,7 @@ interface SubscriptionInfo {
 function statusBadge(status: string | undefined, t: TFunction) {
   const s = (status || '').toLowerCase();
   if (s === 'active') return <Badge className="bg-success text-success-foreground">{t('SubscriptionsTab.status.active')}</Badge>;
-  if (s === 'expired' || s === 'invalid') return <Badge variant="destructive">{t('SubscriptionsTab.status.expired')}</Badge>;
+  if (s === 'expired' || s === 'invalid' || s === 'suspended') return <Badge variant="destructive">{t(`SubscriptionsTab.status.${s}`)}</Badge>;
   if (s === 'new' || s === 'notfound') return <Badge variant="secondary">{t('SubscriptionsTab.status.none')}</Badge>;
   return <Badge variant="secondary">{status || t('SubscriptionsTab.status.unknown')}</Badge>;
 }
@@ -66,7 +66,7 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
   }
 
   const active = subscriptions.filter((s) => (s.status || '').toLowerCase() === 'active').length;
-  const expired = subscriptions.filter((s) => ['expired', 'invalid'].includes((s.status || '').toLowerCase())).length;
+  const notUsable = subscriptions.filter((s) => ['expired', 'invalid', 'suspended'].includes((s.status || '').toLowerCase())).length;
   // Only what a node said: one that did not answer, or sent no status, is unknown and in no card.
   const none = subscriptions.filter((s) => ['new', 'notfound'].includes((s.status || '').toLowerCase())).length;
 
@@ -103,8 +103,8 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
           <CardContent noOffset className="flex items-center gap-3">
             <XCircle className="h-8 w-8 text-destructive" />
             <div>
-              <p className="text-2xl font-bold">{expired}</p>
-              <p className="text-xs text-muted-foreground">{t('SubscriptionsTab.status.expired')}</p>
+              <p className="text-2xl font-bold">{notUsable}</p>
+              <p className="text-xs text-muted-foreground">{t('SubscriptionsTab.status.notUsable')}</p>
             </div>
           </CardContent>
         </Card>

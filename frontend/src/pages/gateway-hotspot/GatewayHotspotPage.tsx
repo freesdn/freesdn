@@ -76,6 +76,9 @@ export default function GatewayHotspotPage() {
   const showOperators = caps.has('hotspot.operators');
   const showSms = caps.has('hotspot.sms_gateway');
   const showFreeAuth = caps.has('hotspot.free_auth');
+  // The first tab, or the one in the address, may be one this controller does not have.
+  const shownTabs = SCOPE_TABS.filter((v) => ({ operators: showOperators, sms: showSms, 'free-auth': showFreeAuth, pending: true })[v]);
+  const openTab = shownTabs.includes(tab) ? tab : shownTabs[0];
 
   const operatorsQuery = useQuery({
     queryKey: ['gw-hotspot-operators', controllerId, siteId],
@@ -145,7 +148,7 @@ export default function GatewayHotspotPage() {
       )}
 
       {ready && (
-        <Tabs value={tab} onValueChange={setTab} className="w-full">
+        <Tabs value={openTab} onValueChange={setTab} className="w-full">
           <TabsList>
             {showOperators && (
               <TabsTrigger value="operators">

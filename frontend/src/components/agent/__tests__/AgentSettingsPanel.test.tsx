@@ -75,6 +75,20 @@ describe('AgentSettingsPanel', () => {
     expect(payload.is_enabled).toBe(true);
   });
 
+  // It went back to the stored value when Save was clicked, which then sent that and said "saved".
+  it('a number out of range is not saved: it stays, with what is allowed', async () => {
+    const user = userEvent.setup();
+    (agentsApi.update as any).mockResolvedValue({ data: agent });
+    renderWithProviders(<AgentSettingsPanel agent={agent} />);
+    const interval = screen.getByDisplayValue('30');
+    await user.clear(interval);
+    await user.type(interval, '7200');
+    await user.click(screen.getByRole('button', { name: /Save settings/i }));
+    expect(interval).toHaveValue(7200);
+    expect(interval).toBeInvalid();
+    expect(agentsApi.update).not.toHaveBeenCalled();
+  });
+
   it('renders the offline-alert banner when offline_notified_at is set', () => {
     const withAlert = {
       ...agent,

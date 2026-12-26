@@ -27,11 +27,10 @@ async def test_standard_provider_patch_returns_committed_response(
 ):
     f = await source_fixture(vault_db, tmp_path, monkeypatch)
     f.user.role = "org_admin"
-    if credential == "jwt":
-        headers = {"Authorization": "Bearer " + create_access_token(
-            subject=str(f.user.id), token_version=f.user.token_version,
-        )}
-    else:
+    owner = headers = {"Authorization": "Bearer " + create_access_token(
+        subject=str(f.user.id), token_version=f.user.token_version,
+    )}
+    if credential == "api_key":
         raw, prefix, key_hash = generate_api_key()
         f.db.add(APIKey(
             id=uuid4(), user_id=f.user.id, name="Owned ordinary provider PATCH key",
@@ -44,8 +43,8 @@ async def test_standard_provider_patch_returns_committed_response(
         app=app, raise_app_exceptions=False,
         client=(f"198.19.{(peer >> 8) & 255}.{peer & 255}", 45126),
     )
-    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as client:
-        creation = await client.post("/api/v1/auth/sso/providers", json={
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        creation = await client.post("/api/v1/auth/sso/providers", headers=owner, json={
             "name": "Owned provider before normal PATCH", "slug": uuid4().hex,
             "organization_id": str(f.org.id), "protocol": "oidc", "status": "active",
             "oidc_issuer": "https://owned-response.example.invalid", "oidc_client_id": "owned-client",
@@ -53,6 +52,7 @@ async def test_standard_provider_patch_returns_committed_response(
         })
         assert creation.status_code == 201, creation.text
         provider_id = UUID(creation.json()["id"])
+        client.headers.update(headers)
         patch = await client.patch(f"/api/v1/auth/sso/providers/{provider_id}", json={
             "name": "Owned provider after normal PATCH",
         })

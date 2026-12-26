@@ -242,6 +242,9 @@ async def test_a_block_that_ran_out_is_not_counted(
     now = await _page(db_session, org, monkeypatch, "super_admin", path)
 
     assert now[blocked] == before[blocked]
+    # E1462: the page of the address said "blocked" until then.
+    activity = await Svc.get_ip_activity(db_session, address, is_super_admin=True)
+    assert (activity["is_blocked"], activity["block_info"]) == (False, None)
     for active_only in (True, False):
         listed, _ = await Svc.get_blocked_ips(db_session, active_only=active_only)
         assert (address in {block.ip_address for block in listed}) is not active_only

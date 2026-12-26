@@ -358,7 +358,7 @@ async def test_unavailable_or_cancelled_owned_artifact_never_creates_release(pub
         path.unlink()
     elif damage == "replaced":
         path.unlink()
-        path.write_bytes(f.data)
+        path.write_bytes(b"\0" * len(f.data))
         path.chmod(0o600)
     else:
         f.action = "cancel"
@@ -367,6 +367,23 @@ async def test_unavailable_or_cancelled_owned_artifact_never_creates_release(pub
     response = await call(f, credential)
     assert response.status_code in (409, 503)
     assert (await releases(f), await reservation_probes.journal(f), preparation_probes.files(f)) == before
+
+
+async def test_the_same_bytes_under_another_file_number_are_published(publisher):
+    """A volume that was moved or restored holds them that way (E1379)."""
+    f = publisher
+    configure(f, organization=f.org)
+    credential = await lifecycle_probes.headers(f)
+    await prepare_owned(f, credential)
+    path = f.artifacts / str(f.publication.operation_id) / "payload"
+    kept = path.with_name("kept")
+    path.rename(kept)
+    path.write_bytes(f.data)
+    path.chmod(0o600)
+    assert path.stat().st_ino != kept.stat().st_ino
+    kept.unlink()
+    assert (await call(f, credential)).status_code == 200
+    assert len(await releases(f)) == 1
 
 
 @pytest.mark.parametrize("fault", ["invalid-signature", "unexpected-exception"])

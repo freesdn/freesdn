@@ -27,6 +27,7 @@ import {
   Database,
   Eye,
   Pencil,
+  AlertTriangle,
 } from 'lucide-react';
 
 export function CompleteStep() {
@@ -121,6 +122,14 @@ export function CompleteStep() {
             {t('CompleteStep.done.subtitle')}
           </p>
         </div>
+
+        {/* Setup counts as done without it, so nothing else would tell. */}
+        {installSampleData && result.sample_data?.success !== true && (
+          <div role="alert" className="flex items-start gap-2 rounded-lg border border-warning/20 bg-warning/10 p-3 text-sm">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <span>{t('CompleteStep.done.sampleDataFailed')}</span>
+          </div>
+        )}
 
         <Card>
           <CardHeader>
@@ -275,7 +284,7 @@ export function CompleteStep() {
               onCheckedChange={(checked) => setInstallSampleData(!!checked)}
             />
             <div className="flex items-center gap-2">
-              <Database className="h-4 w-4 text-muted-foreground" />
+              <Database className="h-4 w-4 shrink-0 text-muted-foreground" />
               <div>
                 <span>{t('CompleteStep.options.installSampleData')}</span>
                 <p className="text-xs text-muted-foreground">
@@ -291,7 +300,7 @@ export function CompleteStep() {
               onCheckedChange={(checked) => setStartDiscovery(!!checked)}
             />
             <div className="flex items-center gap-2">
-              <Radar className="h-4 w-4 text-muted-foreground" />
+              <Radar className="h-4 w-4 shrink-0 text-muted-foreground" />
               <span>{t('CompleteStep.options.startDiscovery')}</span>
             </div>
           </label>

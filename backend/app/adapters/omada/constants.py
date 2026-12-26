@@ -313,7 +313,6 @@ PATH_DEVICE_FORGET: Final[str] = "/sites/{site_id}/cmd/devices/{mac}/forget"
 
 # Firmware endpoints (with fallback paths)
 PATH_FIRMWARE_INFO: Final[str] = "/sites/{site_id}/devices/{mac}/firmware"
-PATH_FIRMWARE_INFO_ALT: Final[str] = "/sites/{site_id}/firmware/devices/{mac}"
 PATH_FIRMWARE_UPGRADE: Final[str] = "/sites/{site_id}/cmd/devices/{mac}/upgrade"
 PATH_FIRMWARE_UPGRADE_ALT: Final[str] = "/sites/{site_id}/devices/{mac}/firmware/upgrade"
 PATH_FIRMWARE_LIST: Final[str] = "/sites/{site_id}/firmware"
@@ -328,7 +327,6 @@ PATH_DEVICE_TRACEROUTE: Final[str] = "/sites/{site_id}/cmd/devices/{mac}/tracero
 PATH_SWITCH_IGMP: Final[str] = "/sites/{site_id}/switches/{mac}/igmpSnooping"
 PATH_SWITCH_ACL: Final[str] = "/sites/{site_id}/switches/{mac}/acl"
 PATH_SWITCH_LAGS: Final[str] = "/sites/{site_id}/switches/{mac}/lags"
-PATH_SWITCH_MIRROR: Final[str] = "/sites/{site_id}/switches/{mac}/mirror"
 PATH_SWITCH_MAC_TABLE: Final[str] = "/sites/{site_id}/switches/{mac}/macTable"
 PATH_SWITCH_DOT1X: Final[str] = "/sites/{site_id}/setting/lan/dot1x"
 

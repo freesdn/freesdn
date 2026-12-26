@@ -292,6 +292,12 @@ def port_forward_edit(vendor: str | None, body: Body, opened: Mapping[str, Any] 
     and stays; the dialog does not show it."""
     name = str(vendor or "").lower()
     changes = _forward_changes(body, opened)
+    if name == "openwrt" and "target_port" in body and not changes.get("target_port"):
+        # Said in fw4's own names: its adapter refuses the API's without ``target_port``, as
+        # a script of before 26.12 meant other ports by them. The dialog sends it and it was
+        # left out as unchanged, so no edit of the outside port alone was made (E1487).
+        fw4 = {"destination_port": "src_dport", "source_port": "src_port"}
+        return {fw4.get(key, key): value for key, value in changes.items()}
     if name not in ("pfsense", "opnsense"):
         return changes
     if name == "pfsense":

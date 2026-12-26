@@ -88,3 +88,52 @@ it.each([['guest', ['cameras.view'], 0], ['operator', ['cameras.view', 'cameras.
     await waitFor(() => expect(asked).toBe(reads));
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+/** A site admin limited to sites: "admin" at the first, the level given at the second. */
+const limited = (level: 'read' | 'write') => {
+  signInAs('site_admin', ['cameras.*']);
+  const user = useAuthStore.getState().user!;
+  useAuthStore.setState({ user: { ...user, site_access: { 'site-hq': 'admin', 'site-branch': level } } });
+};
+
+it.each([['read', false], ['write', true]] as const)(
+  'multi-playback with a camera of a site with "%s": one hold for all cameras is offered: %s, a release never', async (level, may) => {
+    limited(level);
+    renderWithProviders(
+      <EvidenceExportPanel cameraIds={['cam-hq', CAMERA]} playheadMs={Date.UTC(2026, 10, 13, 10)}
+        siteOf={(cid) => (cid === CAMERA ? 'site-branch' : 'site-hq')} />,
+    );
+    await userEvent.setup().click(screen.getByRole('button', { name: /Evidence/ }));
+    for (const release of await screen.findAllByRole('button', { name: /^Release hold/ })) expect(release).toBeDisabled();
+    const holdAll = screen.getByRole('button', { name: /^Hold/ });
+    if (may) expect(holdAll).toBeEnabled(); else expect(holdAll).toBeDisabled();
+    expect(screen.queryAllByText(/site of at least one of these cameras is view only/)).toHaveLength(may ? 0 : 1);
+    // A download changes nothing: it stays.
+    expect(screen.queryAllByRole('link')).toHaveLength(3);
+  });
+
+it.each(['read', 'write'] as const)('camera page at a site with "%s": a hold is not released', async (level) => {
+  const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config) => {
+    const reply = await answer(config);
+    if (config.url === `/cameras/${CAMERA}`) reply.data.site_id = 'site-branch';
+    return reply;
+  };
+  limited(level);
+  renderWithProviders(<CameraDetailPage />, { initialPath: `/cameras/${CAMERA}/recordings`, routePath: '/cameras/:id/:tab' });
+  for (const release of await screen.findAllByRole('button', { name: /^Release hold/ }, { timeout: 15_000 })) expect(release).toBeDisabled();
+});
+
+it.each([['viewer', ['cameras.view', 'cameras.playback'], 0], ['site_admin', ['cameras.*'], 1]])(
+  'camera page: a %s with %j finds "Export this clip" on %s of the one recording', async (role, permissions, times) => {
+    const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+    api.defaults.adapter = async (config) => {
+      const reply = await answer(config);
+      if (config.url === `/cameras/${CAMERA}/timeline`) reply.data = { segments: [{ start: '2026-11-13T10:00:00Z', end: '2026-11-13T10:10:00Z', recording_type: 'motion' }] };
+      return reply;
+    };
+    signInAs(role, permissions);
+    renderWithProviders(<CameraDetailPage />, { initialPath: `/cameras/${CAMERA}/recordings`, routePath: '/cameras/:id/:tab' });
+    expect(await screen.findByText(/^Duration: 10/, undefined, { timeout: 15_000 })).toBeInTheDocument();
+    expect(screen.queryAllByRole('button', { name: 'Export this clip' })).toHaveLength(times);
+  });

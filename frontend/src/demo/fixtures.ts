@@ -151,12 +151,13 @@ export const demoOmadaRuntime = { cpu_util: 42, mem_util: 58, disk_util: 65, upt
 // Shaped like the API's ControllerResponse (status enum, port, sync fields):
 // rows written as 'online' with no port rendered as "Neutral", "host:" and
 // "0% connected" on the Controllers pages of the public demo.
+/** FreePBX Voice is the row of a PBX (`isPbxPair`): the server makes it for the PBX's pending changes and never syncs it. */
 export const controllers = [
   { id: demoIds.omada, name: 'Omada OC300 - HQ', controller_type: 'omada', vendor: 'omada', host: 'omada-hq.example.test', port: 8043, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 28, last_sync_at: iso(4), created_at: iso(9000), updated_at: iso(4) },
   { id: demoIds.opnsense, name: 'OPNsense HA Pair', controller_type: 'opnsense', vendor: 'opnsense', host: 'fw-hq.example.test', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 2, last_sync_at: iso(6), created_at: iso(8500), updated_at: iso(6) },
   { id: demoIds.proxmox, name: 'PVE Cluster A', controller_type: 'proxmox', vendor: 'proxmox', host: 'pve-a.example.test', port: 8006, status: 'connected', site_id: demoIds.dc, site_name: 'Datacenter', device_count: 9, last_sync_at: iso(3), created_at: iso(8200), updated_at: iso(3) },
   { id: demoIds.hikvision, name: 'Hikvision NVR HQ', controller_type: 'hikvision', vendor: 'hikvision', host: 'nvr-hq.example.test', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 8, last_sync_at: iso(7), created_at: iso(7500), updated_at: iso(7) },
-  { id: demoIds.freepbx, name: 'FreePBX Voice', controller_type: 'freepbx', vendor: 'freepbx', host: 'pbx.example.test', port: 443, status: 'connected', site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 22, last_sync_at: iso(5), created_at: iso(7000), updated_at: iso(5) },
+  { id: demoIds.freepbx, name: 'FreePBX Voice', controller_type: 'freepbx', vendor: 'freepbx', host: 'pbx.example.test', port: 443, status: 'unknown', sync_enabled: false, config: { paired_from: 'voip.pbx', runtime_status: {} }, site_id: demoIds.hq, site_name: 'HQ Campus', device_count: 22, last_sync_at: null, created_at: iso(7000), updated_at: iso(5) },
   { id: demoIds.truenas, name: 'TrueNAS Backup Pool', controller_type: 'truenas', vendor: 'truenas', host: 'truenas.example.test', port: 443, status: 'connected', site_id: demoIds.dc, site_name: 'Datacenter', device_count: 1, last_sync_at: iso(10), created_at: iso(6800), updated_at: iso(10) },
   { id: demoIds.unifi, name: 'UniFi Branch', controller_type: 'unifi', vendor: 'unifi', host: 'unifi-branch.example.test', port: 443, status: 'connected', site_id: demoIds.branch, site_name: 'Branch Office', device_count: 12, last_sync_at: iso(9), created_at: iso(6500), updated_at: iso(9) },
 ].map((c) => ({
@@ -546,7 +547,6 @@ export const switchPortFixtures = [
 export const switchLags = [
   { id: 'lag-hq-core-01', device_id: 'dev-sw-core', name: 'LAG1 · Core stack', lag_id: 1, mode: 'lacp', member_ports: [26], lacp_mode: 'active', lacp_timeout: 'fast', status: 'up', active_ports: 1, aggregate_speed: 10000 },
   { id: 'lag-hq-core-02', device_id: 'dev-sw-hq-core-02', name: 'LAG1 · Core stack', lag_id: 1, mode: 'lacp', member_ports: [26], lacp_mode: 'active', lacp_timeout: 'fast', status: 'up', active_ports: 1, aggregate_speed: 10000 },
-  { id: 'lag-br-core-01', device_id: 'dev-sw-br-01', name: 'LAG1 · Uplink to aggregation', lag_id: 1, mode: 'lacp', member_ports: [25, 26], lacp_mode: 'active', lacp_timeout: 'slow', status: 'up', active_ports: 2, aggregate_speed: 20000 },
 ];
 
 // ── Network clients ───────────────────────────────────────────────────────
@@ -4979,8 +4979,9 @@ export const demoFleetByType = demoDeviceMetrics.reduce<
 >((acc, d) => {
   if (!acc[d.type]) acc[d.type] = { total: 0, online: 0, offline: 0 };
   acc[d.type].total += 1;
+  // As the server counts: one with a warning is neither.
   if (d.status === 'online') acc[d.type].online += 1;
-  else acc[d.type].offline += 1;
+  else if (d.status === 'offline') acc[d.type].offline += 1;
   return acc;
 }, {});
 
@@ -6199,7 +6200,7 @@ export const enterpriseAnalytics = {
     name: site.name,
     devices: site.device_count,
     online: site.online_device_count,
-    offline: Math.max(0, site.device_count - site.online_device_count),
+    offline: Math.max(0, site.device_count - site.online_device_count - devices.filter((d) => d.site_id === site.id && d.status !== 'online' && d.status !== 'offline').length),
     health: site.status === 'healthy' ? 96 : 82,
   })),
   controllers: controllers.map((c) => ({

@@ -1,5 +1,6 @@
 {
   "ControllerDetailPage": {
+    "pbxPair": "Esta centralita se gestiona en VoIP, donde se guarda su acceso. Esta entrada solo le asocia sus cambios pendientes, por lo que aquí no se puede sincronizar ni probar.",
     "common": {
       "notAvailable": "N/D",
       "enabled": "Habilitado",
@@ -201,7 +202,8 @@
       "lastSync": "Última sincronización"
     },
     "status": {
-      "disabled": "Deshabilitado"
+      "disabled": "Deshabilitado",
+      "managedUnderVoip": "Se gestiona en VoIP"
     },
     "statusLabels": {
       "connected": "Conectado",
@@ -262,6 +264,7 @@
     },
     "toast": {
       "bulkSyncLeftOut": "Omitidos por estar desactivados: {{skipped}}.",
+      "bulkSyncLeftOutPbx": "Omitidos porque se gestionan en VoIP: {{skipped}}.",
       "syncStarted": {
         "title": "Sincronización iniciada",
         "description": "Se ha iniciado la sincronización del controlador."

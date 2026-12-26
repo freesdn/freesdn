@@ -159,7 +159,11 @@ def _parse_v9(
                     if fs_offset + 4 > len(flowset_data):
                         break
                     ftype, flen = struct.unpack_from("!HH", flowset_data, fs_offset)
-                    fields.append((ftype, flen))
+                    # A field without a length says nothing, and thousands of them were
+                    # gone through for every four bytes of data: one packet held the
+                    # whole collector for seconds (E1450).
+                    if flen:
+                        fields.append((ftype, flen))
                     fs_offset += 4
                 # Mark recently-used and store.
                 template_cache.pop(tmpl_id, None)
@@ -219,16 +223,21 @@ class _NetFlowProtocol(asyncio.DatagramProtocol):
         pass
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        if len(self._receiver._pending) < self._receiver._max_pending:
-            asyncio.create_task(self._receiver._handle(data, addr[0])).add_done_callback(
-                _task_error_handler
-            )
-        else:
-            self._receiver._dropped_packets += 1
+        if not self._receiver.admit(addr[0]):
+            return
+        task = asyncio.create_task(self._receiver._handle(data, addr[0]))
+        task.add_done_callback(_task_error_handler)
+        task.add_done_callback(self._receiver.release)
 
     def error_received(self, exc: Exception) -> None:
         logger.warning("NetFlow UDP error: %s", exc)
 
+
+#: Packets worked on at once, as for syslog and traps.
+_MAX_INFLIGHT = 2048
+
+#: How long a stop waits for flows that are being stored.
+_LAST_WRITE_SECONDS = 8.0
 
 #: The most bind parameters the PostgreSQL protocol carries in one statement.
 _MAX_STATEMENT_PARAMETERS = 32_767
@@ -280,6 +289,9 @@ class NetFlowReceiver:
         # NOTE(H3): lock guards mutation of _pending / _pending_retry /
         # counters across concurrent receive coroutines.
         self._pending_lock = asyncio.Lock()
+        # Held while flows are stored: a stop waits for it.
+        self._flush_lock = asyncio.Lock()
+        self._inflight: int = 0
         self._max_pending: int = 100000
         self._dropped_packets: int = 0
         self._rejected_packets: int = 0
@@ -321,7 +333,14 @@ class NetFlowReceiver:
             self._transport.close()
             self._transport = None
         if self._flush_task:
-            self._flush_task.cancel()
+            # Cancelled in the middle of storing, the flows of that minute were lost: they
+            # had left the list the last pass below writes (E1456).
+            try:
+                async with asyncio.timeout(_LAST_WRITE_SECONDS), self._flush_lock:
+                    self._flush_task.cancel()
+            except TimeoutError:
+                logger.warning("NetFlow: the database did not take the last flows in time")
+                self._flush_task.cancel()
             try:
                 await self._flush_task
             except asyncio.CancelledError:
@@ -343,16 +362,29 @@ class NetFlowReceiver:
                 self._templates_by_source.pop(oldest, None)
         return cache
 
+    def admit(self, source_ip: str) -> bool:
+        """Whether this packet is worth a task, as the syslog and trap receivers ask: its
+        address can be forged, so a refused one must cost next to nothing (E1461)."""
+        from app.modules.collector.services.manager import ip_allowed
+
+        if not ip_allowed(source_ip, self._allowlist):
+            self._rejected_packets += 1
+            return False
+        if self._inflight >= _MAX_INFLIGHT or len(self._pending) >= self._max_pending:
+            self._dropped_packets += 1
+            return False
+        self._inflight += 1
+        return True
+
+    def release(self, _task: object = None) -> None:
+        self._inflight -= 1
+
     async def _handle(self, data: bytes, source_ip: str) -> None:
         # NOTE(C3): allowlist guard before any parsing work.
         from app.modules.collector.services.manager import ip_allowed
 
         if not ip_allowed(source_ip, self._allowlist):
             self._rejected_packets += 1
-            logger.info(
-                "collector.netflow.rejected source_ip=%s reason=allowlist",
-                source_ip,
-            )
             return
 
         version = struct.unpack_from("!H", data, 0)[0] if len(data) >= 2 else 0
@@ -427,7 +459,10 @@ class NetFlowReceiver:
 
         # NOTE(H3): mutate _pending under the lock.
         async with self._pending_lock:
-            self._pending.extend(flows)
+            # One packet holds up to thousands of flows.
+            room = max(self._max_pending - len(self._pending), 0)
+            self._dropped_packets += max(len(flows) - room, 0)
+            self._pending.extend(flows[:room])
 
     async def _flush_loop(self) -> None:
         """Bulk insert pending flows every 60 seconds.
@@ -469,7 +504,10 @@ class NetFlowReceiver:
         """One pass of the flush loop — swaps _pending and persists."""
         if not self._session_factory:
             return
+        async with self._flush_lock:
+            await self._store_pending()
 
+    async def _store_pending(self) -> None:
         # NOTE(H3): drain under lock so we never race a concurrent
         # ``.extend(...)`` from the receive path.
         async with self._pending_lock:

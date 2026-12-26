@@ -276,6 +276,8 @@ JOINED_CLAIM_KEY = "_joined_claim"
 JOINED_SENT_KEY = "_joined_sent"
 JOINED_DEVICES_KEY = "_joined_devices"
 JOINED_AT_KEY = "_joined_at"
+#: Per recipient told of the first of those names when more devices came: how many of them.
+JOINED_TOLD_KEY = "_joined_told"
 # An OPNsense load cut FreeSDN off, and what did it was, or can have been, a saved change
 # that is not FreeSDN's own: this on its alert is all that says so, also once a plugin or an
 # automation resolved that (``opnsense_waiting_loads.what_is_held``). Its value: the
@@ -297,6 +299,7 @@ INTERNAL_ALERT_KEYS = frozenset(
         JOINED_ANNOUNCE_KEY,
         JOINED_ANNOUNCED_KEY,
         JOINED_ATTEMPTS_KEY,
+        JOINED_TOLD_KEY,
         JOINED_CLAIM_KEY,
         JOINED_SENT_KEY,
         JOINED_DEVICES_KEY,

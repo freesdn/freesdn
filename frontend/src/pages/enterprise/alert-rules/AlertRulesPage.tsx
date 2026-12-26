@@ -16,6 +16,7 @@
 
 import { useState, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { humanizeValue, statusText } from '@/lib/statusText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -38,7 +39,7 @@ import {
 import { changedDescription } from '@/lib/changedDescription';
 import { pausedByItsConditions, pausedReasonText } from './pausedReason';
 import { StillToSettleNote } from '@/components/alerts/StillToSettleNote';
-import { canResolveAlert, mayResolveAlert } from '@/components/alerts/settling';
+import { canResolveAlert, mayResolveAlert, shownAlertStatus } from '@/components/alerts/settling';
 import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { PageHeader, PageToolbar } from '@/components/layout';
@@ -50,7 +51,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
-import { TypeBadge } from '@/components/ui/type-badge';
+import { TypeBadge, typeLabel } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Label } from '@/components/ui/label';
@@ -151,6 +152,9 @@ const CHANNEL_ICONS: Record<string, React.ElementType> = {
   in_app: Bell,
 };
 
+const ruleTypeLabel = (type: string, t: TFunction): string =>
+  t(`AlertRulesPage.ruleTypes.${type}`, { defaultValue: typeLabel(type) });
+
 // Channel keys that drive the channel-label/summary UI. Labels are
 // translated at the render site via ``buildChannelLabels(t)`` because
 // module-scope cannot call the i18n hook.
@@ -208,7 +212,8 @@ export default function AlertRulesPage() {
   // the alerts and an evaluation too.
   // A new rule is for the whole organization (the form offers nothing else), which the server refuses a limited account.
   const siteLimited = useSiteLimited();
-  const mayCreate = useMayWrite('alert:create') && !siteLimited;
+  const mayAdd = useMayWrite('alert:create');
+  const mayCreate = mayAdd && !siteLimited;
   const mayUpdate = useMayWrite('alert:update');
   const mayDelete = useMayWrite('alert:delete');
   // A rule for sites takes "write" at each of them, an alert at its own site.
@@ -284,24 +289,26 @@ export default function AlertRulesPage() {
     onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.updateFailed')), variant: "destructive" }); },
   });
 
-  const deleteRuleMutation = useMutation({
-    mutationFn: (id: string) => alertRulesApi.deleteRule(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alert-rules'] });
-      queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
-    },
-    onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.deleteFailed')), variant: "destructive" }); },
-  });
-
-  const bulkRun = useBulkRun();
   const rulesChanged = () => {
     queryClient.invalidateQueries({ queryKey: ['alert-rules'] });
     queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
   };
+  // The server resolves the open alerts of a rule it deletes, and tells nobody.
+  const rulesDeleted = () => {
+    queryClient.invalidateQueries({ queryKey: ['alert-rules'] });
+    forgetAlertLists(queryClient);
+  };
+  const deleteRuleMutation = useMutation({
+    mutationFn: (id: string) => alertRulesApi.deleteRule(id),
+    onSuccess: () => rulesDeleted(),
+    onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.deleteFailed')), variant: "destructive" }); },
+  });
+
+  const bulkRun = useBulkRun();
   const toggleRuleMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) =>
       alertRulesApi.updateRule(id, { status }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['alert-rules'] }),
+    onSuccess: () => rulesChanged(),
     onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.toggleFailed')), variant: "destructive" }); },
   });
 
@@ -364,8 +371,10 @@ export default function AlertRulesPage() {
   const stats: AlertRuleStats | null = statsQuery.data || null;
   const rules: AlertRule[] = useMemo(() => rulesQuery.data?.rules ?? [], [rulesQuery.data?.rules]);
   const alerts: AlertInstance[] = useMemo(() => alertsQuery.data?.alerts ?? [], [alertsQuery.data?.alerts]);
+  // An alert ends by itself: the open details follow the list, not the row as it was when it was opened.
+  const openAlert = selectedAlert && (alerts.find((a) => a.id === selectedAlert.id) ?? selectedAlert);
   const providers: NotificationProvider[] = useMemo(() => providersQuery.data ?? [], [providersQuery.data]);
-  const providerTypes: ProviderType[] = providerTypesQuery.data || [];
+  const providerTypes: ProviderType[] = useMemo(() => providerTypesQuery.data ?? [], [providerTypesQuery.data]);
 
   // ── Filtered data ──
 
@@ -378,11 +387,13 @@ export default function AlertRulesPage() {
         (r) =>
           r.name.toLowerCase().includes(q) ||
           r.rule_type.toLowerCase().includes(q) ||
-          r.severity.toLowerCase().includes(q)
+          ruleTypeLabel(r.rule_type, t).toLowerCase().includes(q) ||
+          r.severity.toLowerCase().includes(q) ||
+          statusText(t, r.severity).toLowerCase().includes(q)
       );
     }
     return list;
-  }, [rules, search, statusFilter]);
+  }, [rules, search, statusFilter, t]);
 
   const hasActiveFilters = search !== '' || statusFilter !== 'all';
 
@@ -393,9 +404,11 @@ export default function AlertRulesPage() {
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.provider_type.toLowerCase().includes(q) ||
-        p.channel.toLowerCase().includes(q)
+        providerTypeLabel(p.provider_type, providerTypes, t).toLowerCase().includes(q) ||
+        p.channel.toLowerCase().includes(q) ||
+        (channelLabels[p.channel] ?? '').toLowerCase().includes(q)
     );
-  }, [providers, search]);
+  }, [providers, providerTypes, channelLabels, search, t]);
 
   const filteredAlerts = useMemo(() => {
     if (!search) return alerts;
@@ -404,9 +417,10 @@ export default function AlertRulesPage() {
       (a) =>
         a.title.toLowerCase().includes(q) ||
         a.message.toLowerCase().includes(q) ||
-        a.severity.toLowerCase().includes(q)
+        a.severity.toLowerCase().includes(q) ||
+        statusText(t, a.severity).toLowerCase().includes(q)
     );
-  }, [alerts, search]);
+  }, [alerts, search, t]);
 
   // ── Rule columns ──
 
@@ -429,7 +443,7 @@ export default function AlertRulesPage() {
       header: t('AlertRulesPage.ruleColumns.type'),
       accessorKey: 'rule_type',
       sortable: true,
-      cell: (row) => <TypeBadge type={row.rule_type} />,
+      cell: (row) => <TypeBadge type={row.rule_type} label={ruleTypeLabel(row.rule_type, t)} />,
     },
     {
       id: 'severity',
@@ -595,7 +609,7 @@ export default function AlertRulesPage() {
       sortable: true,
       cell: (row) => {
         if (row.still_to_settle) return <StatusBadge variant="warning">{t('alerts:AlertsPage.status.still_to_settle')}</StatusBadge>;
-        const s = row.suppressed ? 'suppressed' : row.status;
+        const s = shownAlertStatus(row);
         return (
           <StatusBadge variant={ALERT_STATUS_VARIANT[s] || 'neutral'}>
             {statusText(t, s)}
@@ -702,6 +716,9 @@ export default function AlertRulesPage() {
       </motion.div>
 
       <ViewOnlyNote show={!mayCreate && !mayUpdate && !mayDelete} />
+      {mayAdd && siteLimited && (mayUpdate || mayDelete) && (
+        <p className="text-sm text-muted-foreground">{t('AlertRulesPage.limitedNote')}</p>
+      )}
 
       {/* Query Error Banner, also surfaces notification-channel
           query failures (previously silent: the Channels tab just
@@ -763,11 +780,11 @@ export default function AlertRulesPage() {
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}>
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList>
-            <TabsTrigger value="rules">{t('AlertRulesPage.tabs.rules')}{!(rulesQuery.isError && !rulesQuery.data) && <TabCount>{rules.length}</TabCount>}</TabsTrigger>
-            <TabsTrigger value="alerts">{t('AlertRulesPage.tabs.alerts')}{!(alertsQuery.isError && !alertsQuery.data) && <TabCount>{alertsQuery.data?.total ?? alerts.length}</TabCount>}</TabsTrigger>
+            <TabsTrigger value="rules">{t('AlertRulesPage.tabs.rules')}{rulesQuery.data && <TabCount>{rules.length}</TabCount>}</TabsTrigger>
+            <TabsTrigger value="alerts">{t('AlertRulesPage.tabs.alerts')}{alertsQuery.data && <TabCount>{alertsQuery.data.total ?? alerts.length}</TabCount>}</TabsTrigger>
             {isOrgAdmin && (
               <TabsTrigger value="channels">
-                {t('AlertRulesPage.tabs.channels')}{!(providersQuery.isError && !providersQuery.data) && <TabCount>{providers.length}</TabCount>}
+                {t('AlertRulesPage.tabs.channels')}{providersQuery.data && <TabCount>{providers.length}</TabCount>}
               </TabsTrigger>
             )}
           </TabsList>
@@ -781,7 +798,8 @@ export default function AlertRulesPage() {
               onSelectionChange={setSelectedRules}
               searchable={false}
               paginated
-              defaultPageSize={20}
+              defaultPageSize={25}
+              isLoading={rulesQuery.isPending}
               itemName={t('AlertRulesPage.itemNames.rules')}
               getRowId={(r) => r.id}
               emptyState={
@@ -835,7 +853,7 @@ export default function AlertRulesPage() {
                       destructive: true,
                     });
                     if (ok) {
-                      void bulkRun(selectedRules, (r) => r.name, (r) => alertRulesApi.deleteRule(r.id), rulesChanged);
+                      void bulkRun(selectedRules, (r) => r.name, (r) => alertRulesApi.deleteRule(r.id), rulesDeleted);
                       setSelectedRules([]);
                     }
                   },
@@ -855,6 +873,7 @@ export default function AlertRulesPage() {
               searchable={false}
               paginated
               defaultPageSize={25}
+              isLoading={alertsQuery.isPending}
               itemName={t('AlertRulesPage.itemNames.alerts')}
               emptyState={
                 // "All clear" is a claim that nothing is firing: only an answer can make it.
@@ -898,8 +917,8 @@ export default function AlertRulesPage() {
 
       {/* Alert Detail Dialog */}
       <AlertDetailDialog
-        alert={selectedAlert}
-        mayUpdate={!!selectedAlert && mayResolveAlert(selectedAlert, mayWriteAt)}
+        alert={openAlert}
+        mayUpdate={!!openAlert && mayResolveAlert(openAlert, mayWriteAt)}
         onClose={() => setSelectedAlert(null)}
         onAcknowledge={(id) => {
           acknowledgeAlertMutation.mutate(id);
@@ -1120,7 +1139,7 @@ function ChannelsTab({
                     const Icon = CHANNEL_ICONS[pt.channel] || Globe;
                     return <Icon className="h-3 w-3 mr-1.5" />;
                   })()}
-                  {pt.name}
+                  {providerTypeLabel(pt.type, providerTypes, t)}
                 </Badge>
               ))}
             </div>
@@ -2061,7 +2080,7 @@ function AlertDetailDialog({
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
               <Label className="text-muted-foreground">{t('AlertRulesPage.detail.status')}</Label>
-              <p className="mt-1">{alert.still_to_settle ? t('alerts:AlertsPage.status.still_to_settle') : statusText(t, alert.suppressed ? 'suppressed' : alert.status)}</p>
+              <p className="mt-1">{alert.still_to_settle ? t('alerts:AlertsPage.status.still_to_settle') : statusText(t, shownAlertStatus(alert))}</p>
             </div>
             <div>
               <Label className="text-muted-foreground">{t('AlertRulesPage.detail.occurrences')}</Label>

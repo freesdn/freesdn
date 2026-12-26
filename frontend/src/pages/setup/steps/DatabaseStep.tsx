@@ -121,9 +121,9 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
               <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                 <div className="flex items-center gap-3">
                   {data.connected ? (
-                    <CheckCircle2 className="h-5 w-5 text-success" />
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                   ) : (
-                    <XCircle className="h-5 w-5 text-destructive" />
+                    <XCircle className="h-5 w-5 shrink-0 text-destructive" />
                   )}
                   <div>
                     <p className="font-medium">{t('DatabaseStep.connection.label')}</p>
@@ -142,7 +142,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   {/* Database Type */}
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
-                      <CheckCircle2 className="h-5 w-5 text-success" />
+                      <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                       <div>
                         <p className="font-medium">{t('DatabaseStep.databaseType.label')}</p>
                         <p className="text-sm text-muted-foreground">
@@ -161,9 +161,9 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
                       {data.timescale_enabled ? (
-                        <CheckCircle2 className="h-5 w-5 text-success" />
+                        <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                       ) : (
-                        <XCircle className="h-5 w-5 text-destructive" />
+                        <XCircle className="h-5 w-5 shrink-0 text-destructive" />
                       )}
                       <div>
                         <p className="font-medium">TimescaleDB</p>
@@ -188,9 +188,9 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
                       {data.logdb_connected ? (
-                        <CheckCircle2 className="h-5 w-5 text-success" />
+                        <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                       ) : (
-                        <XCircle className="h-5 w-5 text-destructive" />
+                        <XCircle className="h-5 w-5 shrink-0 text-destructive" />
                       )}
                       <div>
                         <p className="font-medium">{t('DatabaseStep.logDatabase.label')}</p>
@@ -210,9 +210,9 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                   <div className="flex items-center justify-between p-3 rounded-lg bg-accent/50">
                     <div className="flex items-center gap-3">
                       {data.schema_current ? (
-                        <CheckCircle2 className="h-5 w-5 text-success" />
+                        <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
                       ) : (
-                        <XCircle className="h-5 w-5 text-warning" />
+                        <XCircle className="h-5 w-5 shrink-0 text-warning" />
                       )}
                       <div>
                         <p className="font-medium">{t('DatabaseStep.migrations.label')}</p>

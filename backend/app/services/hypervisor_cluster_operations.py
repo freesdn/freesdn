@@ -77,6 +77,31 @@ _SID = re.compile(r"(?:vm|ct):[1-9][0-9]{2,8}")
 # Proxmox's pve-configid; a rule FreeSDN writes is at most 63 long, one it lists any length.
 _RULE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,62}")
 _RULE_LISTED = re.compile(r"[A-Za-z][A-Za-z0-9_-]+")
+# What Proxmox says a guest does: "stopped", "unknown" on a node that does not answer, and
+# QEMU's own names for a virtual machine (its RunState).
+_GUEST_STATES = frozenset(
+    {
+        "colo",
+        "debug",
+        "finish-migrate",
+        "guest-panicked",
+        "inmigrate",
+        "internal-error",
+        "io-error",
+        "paused",
+        "postmigrate",
+        "preconfig",
+        "prelaunch",
+        "restore-vm",
+        "running",
+        "save-vm",
+        "shutdown",
+        "stopped",
+        "suspended",
+        "unknown",
+        "watchdog",
+    }
+)
 _KEY = {"resources": "sid", "groups": "group", "rules": "rule"}
 
 
@@ -301,7 +326,9 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
             or not 100 <= guest["vmid"] <= 999999999
             or guest.get("type") not in ("qemu", "lxc")
             or guest.get("node") not in {n["name"] for n in nodes}
-            or guest.get("status") not in ("running", "stopped", "paused", "unknown")
+            # One guest in io-error, or suspended, refused every node and HA operation
+            # (E1389). The review names the state as Proxmox does.
+            or str(guest.get("status")) not in _GUEST_STATES
             or not isinstance(guest.get("name", ""), str)
         ):
             raise HTTPException(502, detail="Guest impact inventory is malformed")

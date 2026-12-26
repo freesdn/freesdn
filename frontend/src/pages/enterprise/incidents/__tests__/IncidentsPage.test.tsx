@@ -17,7 +17,7 @@ import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   correlationApi: {
-    getStats: vi.fn(), listIncidents: vi.fn(), listRules: vi.fn(), getIncidentEvents: vi.fn(), createRule: vi.fn(), updateIncident: vi.fn(),
+    getStats: vi.fn(), listIncidents: vi.fn(), listRules: vi.fn(), getIncidentEvents: vi.fn(), createRule: vi.fn(), updateRule: vi.fn(), deleteRule: vi.fn(), updateIncident: vi.fn(),
   },
   usersApi: { list: vi.fn(), getById: vi.fn() },
 }));
@@ -75,6 +75,15 @@ it('shows the scope of a rule in words', async () => {
   renderPage('/incidents/rules');
   await screen.findByText('Uplink storm');
   expect(screen.getByText('Device group')).toBeInTheDocument();
+});
+
+it('marks a rule whose author lost access', async () => {
+  const rule = { id: 'r-1', name: 'Uplink storm', scope: 'site', status: 'active', severity: 'high', time_window_seconds: 300, fire_count: 0, event_patterns: [] };
+  vi.mocked(correlationApi.listRules).mockResolvedValue({ data: { rules: [{ ...rule, author_lost_access: true }, { ...rule, id: 'r-2', name: 'Flapping port' }], total: 2 } } as never);
+  renderPage('/incidents/rules');
+  const row = (await screen.findByText('Uplink storm')).closest('tr') as HTMLElement;
+  expect(within(row).getByText('Author lost access')).toBeInTheDocument();
+  expect(screen.getAllByText('Author lost access')).toHaveLength(1);
 });
 
 it('says who an incident is assigned to, by name', async () => {
@@ -208,3 +217,26 @@ it('reads the alerts of an incident again each time it is opened', async () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   }
 }, 20_000);
+
+it('counts the active rules again after one was switched off or deleted', async () => {
+  useAuthStore.setState({ user: { id: 'u-1', is_org_admin: true, permissions: ['event:*'] } as User, isAuthenticated: true });
+  vi.mocked(correlationApi.updateRule).mockResolvedValue({ data: {} } as never);
+  vi.mocked(correlationApi.deleteRule).mockResolvedValue({ data: undefined } as never);
+  const user = renderPage('/incidents/rules');
+  await user.click(await screen.findByRole('button', { name: 'Disable Uplink storm' }));
+  await waitFor(() => expect(correlationApi.updateRule).toHaveBeenCalled());
+  await waitFor(() => expect(correlationApi.getStats).toHaveBeenCalledTimes(2));
+  await user.click(screen.getByRole('button', { name: 'Delete Uplink storm' }));
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Delete/ }));
+  await waitFor(() => expect(correlationApi.deleteRule).toHaveBeenCalledWith('r-1'));
+  await waitFor(() => expect(correlationApi.getStats).toHaveBeenCalledTimes(3));
+});
+
+it('says why an account limited to some sites cannot change the rules', async () => {
+  const permissions = ['event:read', 'event:write'];
+  useAuthStore.setState({ user: { id: 'u-1', permissions, site_access: { 's-1': 'write' } } as unknown as User });
+  renderPage('/incidents/rules');
+  await screen.findByText('Uplink storm');
+  expect(screen.getByRole('button', { name: 'New rule' })).toBeDisabled();
+  expect(screen.getByText(/^Correlation rules cover the whole organization/)).toBeInTheDocument();
+});

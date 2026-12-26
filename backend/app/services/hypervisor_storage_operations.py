@@ -32,6 +32,7 @@ from app.core.dependencies import CurrentUser
 from app.core.site_access import assert_site_access_for_request
 from app.core.transaction_keepalive import keep_alive
 from app.models.core import Controller, Site
+from app.models.staging import AdapterPendingChange
 from app.modules.hypervisor.schemas import (
     StorageOperationRequest,
     StorageOperationResponse,
@@ -469,6 +470,24 @@ class HypervisorStorageOperationService:
         except Exception:
             logger.warning("The file of a refused storage upload requires cleanup")
 
+    async def _remove_unnamed_sources(self) -> None:
+        """Remove what a stopped worker or a database that failed left on the upload volume:
+        files half received, and complete ones that no saved change names a day later. Up to
+        4 GiB each, they stayed until a person removed them (E1430)."""
+        await asyncio.to_thread(blobs.sweep_abandoned, blobs._root())
+        found = await asyncio.to_thread(blobs.day_old_sources)
+        if not found:
+            return
+        named = set(
+            await self.ops.db.scalars(
+                select(AdapterPendingChange.id).where(AdapterPendingChange.id.in_(found))
+            )
+        )
+        for change_id in found.keys() - named:
+            for path in found[change_id]:
+                logger.warning("Removed an upload file that no saved change names")
+                await asyncio.to_thread(path.unlink, missing_ok=True)
+
     async def submit(
         self,
         controller_id: UUID,
@@ -508,6 +527,7 @@ class HypervisorStorageOperationService:
         if body.action == "upload":
             if file is None or file.filename != body.filename:
                 raise HTTPException(400, detail="Upload filename differs from reviewed filename")
+            await self._remove_unnamed_sources()
             checksum = await blobs.spool(file, change_id, body.size)
         elif file is not None:
             raise HTTPException(400, detail="Deletion must not include a file")

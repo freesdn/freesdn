@@ -73,7 +73,7 @@ import {
 import { networkApi, Vlan, VlanCreate, VlanUpdate } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PageHeader, PageTabs, PageToolbar } from '@/components/layout';
-import { useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -92,6 +92,7 @@ import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage, isOutcomeUnknown } from '@/lib/api/errors';
 import { readControllerDelete, readControllerWarningCode, readControllerWrite, NOT_CREATED_BY_FREESDN } from '@/lib/api/controllerSync';
 import { SiteField } from './SiteField';
+import { SiteLine, useSiteOfRow } from './siteOfRow';
 import { VlanManageDialog } from './VlanManageDialog';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useRecordOnly } from '@/hooks/useRecordOnly';
@@ -243,7 +244,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border p-4">
+            <div className="flex items-center justify-between gap-3 rounded-lg border p-4">
               <div className="space-y-0.5">
                 <Label>{t('VlansPage.form.dhcpServer')}</Label>
                 <p className="text-sm text-muted-foreground">
@@ -311,6 +312,10 @@ export default function VlansPage() {
   // The server's own rule for every change here (network.py).
   const siteAllows = useSiteAllows('write');
   const mayWrite = useMayWrite('config:write') && siteAllows;
+  // With all sites on screen the rows are of different sites, and the server asks for the row's own.
+  const mayWriteAt = useMayWriteAt();
+  const mayWriteRow = (vlan: Vlan) => mayWrite && mayWriteAt('config:write', vlan.site_id);
+  const siteOf = useSiteOfRow();
   const queryClient = useQueryClient();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const ask = useAskedRequest();
@@ -547,6 +552,11 @@ export default function VlansPage() {
         </div>
       ),
     },
+    ...(allVlans.some(siteOf) ? [{
+      id: 'site',
+      header: t('SiteField.label'),
+      cell: (vlan: Vlan) => <span className="whitespace-nowrap text-sm">{siteOf(vlan) ?? '-'}</span>,
+    }] : []),
     {
       id: 'gateway',
       header: t('VlansPage.columns.gateway'),
@@ -590,16 +600,16 @@ export default function VlansPage() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={!mayWrite} onClick={() => setEditingVlan(vlan)}>
+            <DropdownMenuItem disabled={!mayWriteRow(vlan)} onClick={() => setEditingVlan(vlan)}>
               <Pencil className="mr-2 h-4 w-4" />
               {t('VlansPage.actions.edit')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!mayWrite} onClick={() => setManaging({ vlan, notCreated: false })}>
+            <DropdownMenuItem disabled={!mayWriteRow(vlan)} onClick={() => setManaging({ vlan, notCreated: false })}>
               <Link2 className="mr-2 h-4 w-4" />
               {t('VlansPage.manage.action')}
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={!mayWrite}
+              disabled={!mayWriteRow(vlan)}
               onClick={() => setDeletingVlan(vlan)}
               className="text-destructive focus:text-destructive"
             >
@@ -779,6 +789,7 @@ export default function VlansPage() {
             searchable={false}
             itemName={t('VlansPage.itemNamePlural')}
             getRowId={(row) => row.id}
+            getRowLabel={vlanLabel}
           />
 
                 <BulkActionsBar
@@ -790,6 +801,7 @@ export default function VlansPage() {
                       label: t('VlansPage.actions.delete'),
                       icon: Trash2,
                       variant: 'destructive',
+                      disabled: !selected.every(mayWriteRow),
                       onClick: async () => {
                         if (selected.length === 0) return;
                         const targets = [...selected];
@@ -797,7 +809,7 @@ export default function VlansPage() {
                           title: t('VlansPage.confirm.bulkDelete.title', { count: targets.length }),
                           description: t('VlansPage.confirm.bulkDelete.body'),
                           count: targets.length,
-                          items: targets.map((v) => `${v.vlan_id} ${v.name}`),
+                          items: targets.map((v) => [`${v.vlan_id} ${v.name}`, siteOf(v)].filter(Boolean).join(' · ')),
                           confirmLabel: t('VlansPage.confirm.bulkDelete.action', { count: targets.length }),
                           destructive: true,
                         });
@@ -840,7 +852,10 @@ export default function VlansPage() {
                     <Skeleton className="h-[320px] rounded-xl" />
                   </div>
                 )}
-                {alignment && (
+                {alignment && !alignment.items?.length && (
+                  <EmptyState icon={Network} title={t('VlansPage.alignment.noVlansTitle')} description={t('VlansPage.alignment.noVlansDescription')} />
+                )}
+                {alignment && alignment.items?.length > 0 && (
                   <div className="space-y-4">
                     {/* Score card · symmetric padding via direct div (Card's CardContent default has pt-0 on sm+) */}
                     <Card>
@@ -869,8 +884,8 @@ export default function VlansPage() {
                     {/* Alignment matrix */}
                     <Card>
                       <CardHeader>
-                        <div className="flex items-center justify-between">
-                          <div>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1 basis-60">
                             <CardTitle>{t('VlansPage.alignment.matrixTitle')}</CardTitle>
                             <CardDescription>
                               {t('VlansPage.alignment.matrixDescription')}
@@ -990,9 +1005,9 @@ export default function VlansPage() {
                                   ))}
                                   <TableCell>
                                     {item.all_aligned ? (
-                                      <CheckCircle className="h-4 w-4 text-success" />
+                                      <CheckCircle role="img" aria-label={t('VlansPage.alignment.aligned')} className="h-4 w-4 text-success" />
                                     ) : (
-                                      <AlertCircle className="h-4 w-4 text-warning" />
+                                      <AlertCircle role="img" aria-label={t('VlansPage.alignment.notAligned')} className="h-4 w-4 text-warning" />
                                     )}
                                   </TableCell>
                                 </TableRow>
@@ -1048,6 +1063,7 @@ export default function VlansPage() {
             <AlertDialogTitle>{t('VlansPage.deleteDialog.title')}</AlertDialogTitle>
             <AlertDialogDescription>
               {t('VlansPage.deleteDialog.description', { vlanId: deletingVlan?.vlan_id, name: deletingVlan?.name })}
+              <SiteLine name={siteOf(deletingVlan)} />
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

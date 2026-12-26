@@ -8,6 +8,7 @@ Business logic for camera management and streaming.
 """
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -22,7 +23,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -157,6 +158,10 @@ class CameraError(Exception):
     """Base camera error."""
 
     pass
+
+
+class CameraLoginWouldMove(CameraError):
+    """A camera's address changed without its password: the stored one is not sent there."""
 
 
 class NVRLoginWouldMove(CameraError):
@@ -454,6 +459,20 @@ class CameraService:
         """Update a camera."""
         camera = await self.get_camera(camera_id, organization_id=organization_id)
 
+        # The stored login goes only to the address it was given for, as a recorder's does
+        # (``update_nvr``, E168). ``web_port`` is another port of the same device.
+        new_host = data.get("ip_address") or camera.ip_address
+        old_port = int(camera.port or 0)
+        moved = int(data.get("port") or old_port) != old_port or (
+            normalize_host(new_host or "") != normalize_host(camera.ip_address or "")
+        )
+        if moved and camera.password_encrypted and not data.get("password_encrypted"):
+            raise CameraLoginWouldMove(
+                "Changing this camera's address or port needs its password again in the same "
+                "request; a stored password is never sent to a new address."
+            )
+        old_host, old_web_port = camera.ip_address or "", camera_web_port(camera, None)
+
         # Allowlist of fields that may be updated
         _ALLOWED = {
             "name",
@@ -487,6 +506,22 @@ class CameraService:
                         raise CameraError("Port must be between 1 and 65535")
                 setattr(camera, key, value)
         _default_device_type(camera)
+        web_ports = (old_web_port, camera_web_port(camera, None))
+        if camera.nvr_id is None and (moved or web_ports[0] != web_ports[1]):
+            # Its own addresses go with it, as those of a recorder's cameras do: left at
+            # the old host, live view opened that without the login (E1475, E1510). One
+            # given in this request is taken as it is. ``port`` is its RTSP port.
+            rtsp_ports = (old_port, int(camera.port or 0))
+            for field, ports in (
+                ("rtsp_main_stream", rtsp_ports),
+                ("rtsp_sub_stream", rtsp_ports),
+                ("snapshot_url", web_ports),
+            ):
+                if not data.get(field):
+                    url = _url_at_new_host(
+                        getattr(camera, field), old_host, camera.ip_address, ports
+                    )
+                    setattr(camera, field, url)
 
         await self.db.commit()
         await self.db.refresh(camera)
@@ -577,12 +612,17 @@ def _default_device_type(camera: Any) -> None:
         camera.device_type = "hikvision"
 
 
+#: The port an address that names none is opened on.
+_DEFAULT_PORTS = {"rtsp": 554, "rtsps": 322, "http": 80, "https": 443}
+
+
 def _url_at_new_host(
-    url: str | None, old_host: str, new_host: str, web_ports: tuple[int, int] | None = None
+    url: str | None, old_host: str, new_host: str, ports: tuple[int, int] | None = None
 ) -> str | None:
     """``url`` with ``new_host`` where it named ``old_host``; any other URL as it was.
 
-    ``web_ports`` is the device's old and new web port, for a URL of its web API. A URL
+    ``ports`` is the old and new port of what the URL is for: the device's web port, or the
+    RTSP port of a camera without a recorder. A URL on another port keeps that one. A URL
     with a login typed into it stays: that login was given for the old address.
     """
     if not url:
@@ -594,8 +634,9 @@ def _url_at_new_host(
         return url
     if "@" in parts.netloc or normalize_host(parts.hostname) != normalize_host(old_host):
         return url
-    if web_ports is not None and port == web_ports[0]:
-        port = web_ports[1]
+    if ports is not None and ports[0] != ports[1]:
+        if (port or _DEFAULT_PORTS.get(parts.scheme.lower())) == ports[0]:
+            port = ports[1]
     host = url_host(new_host)
     return urlunsplit(parts._replace(netloc=f"{host}:{port}" if port else host))
 
@@ -752,6 +793,46 @@ def camera_web_port(camera: Any, nvr: Any | None, vendor: str | None = None) -> 
     if (chosen or "").lower().strip() == "hikvision":
         return 80
     return int(getattr(camera, "port", None) or 80)
+
+
+#: Ports of a web interface, not of RTSP: a camera imported before 27.01 has the one it was
+#: imported on in ``port``, and no ``web_port``.
+_WEB_PORTS = frozenset({80, 443, 8000, 8080, 8443})
+
+
+def known_rtsp_port(camera: Any, device_host: str | None) -> int:
+    """The port to open an RTSP address on that FreeSDN makes up for ``camera``, live or
+    recorded. ``device_host`` is the stored host of the device it is reached at (its
+    recorder, or the camera).
+
+    It was 554 also for a device that is known to have another one (E1528): the stream
+    addresses the device gave name it, and a camera without a recorder has it in ``port``.
+    """
+    for name in ("rtsp_main_stream", "rtsp_sub_stream"):
+        stored = getattr(camera, name, None)
+        if not isinstance(stored, str):
+            continue
+        try:
+            parts = urlsplit(stored)
+            port = parts.port
+        except ValueError:
+            continue
+        if (
+            port
+            and parts.scheme.lower() == "rtsp"
+            and device_host
+            and normalize_host(parts.hostname) == normalize_host(device_host)
+        ):
+            return port
+    port = getattr(camera, "port", None)
+    if (
+        getattr(camera, "nvr_id", None) is None
+        and isinstance(port, int)
+        and 1 <= port <= 65535
+        and (getattr(camera, "web_port", None) is not None or port not in _WEB_PORTS)
+    ):
+        return port
+    return _RTSP_PORT
 
 
 def recorder_adapter_vendor(nvr: Any | None) -> str | None:
@@ -1368,6 +1449,7 @@ class RecordingService:
             # time-positioned recording-frame grab today. ONVIF / UniFi
             # Protect have no equivalent ISAPI playback track.
             raise RecordingError(f"Playback frame not supported by the {vendor} adapter")
+        adapter.rtsp_port = known_rtsp_port(camera, host)
 
         # Normalise to UTC ISO so the adapter's parser is unambiguous.
         if playback_time.tzinfo is None:
@@ -2807,6 +2889,13 @@ class NVRDiscoveryService:
                 "groups_taken_over": sync_counts.get("groups_taken_over", 0),
             }
 
+        if not channels and not discovery.get("channels_read", True):
+            # Its list was not read, it is not empty: the recorder was added without its
+            # cameras, and that read as a success (E1470).
+            raise CameraError(
+                "the recorder did not give its channel list. Nothing was added; try again"
+            )
+
         # One without a serial number, at the address of another that has its MAC address:
         # recorder software on another port of one computer, or the same on a new port. It
         # is added; the reply names the other one.
@@ -3173,7 +3262,9 @@ class NVRDiscoveryService:
             began=began,
         )
         live_channels = {ch["channel_id"]: ch for ch in discovery["channels"]}
-        if not discovery.get("channels_read", True):
+        # False with channels: a list that may leave some out (E1471).
+        channels_read = discovery.get("channels_read", True)
+        if not channels_read and not live_channels:
             # No list, not an empty one: every camera was marked offline and the NVR
             # stored with 0 channels (E164).
             raise CameraError(
@@ -3211,6 +3302,7 @@ class NVRDiscoveryService:
         added: list[Any] = []
         removed: list[Any] = []
         updated: list[Any] = []
+        status_before = [(cam, cam.status) for cam in existing.values()]
 
         # 4. New channels → create cameras
         for ch_id, ch in live_channels.items():
@@ -3252,7 +3344,8 @@ class NVRDiscoveryService:
                     ).items():
                         if url and getattr(cam, field) in (None, "", guessed[field]):
                             setattr(cam, field, url)
-                _apply_recorder_name(cam, ch.get("name"))
+                if channels_read:  # another list may know it as "Channel 1" only
+                    _apply_recorder_name(cam, ch.get("name"))
                 # The channel list carries no online state of its own. When the status
                 # read failed or left this channel out, the camera keeps its status, as
                 # in the health poll: one failed read marked every camera offline (E164).
@@ -3264,7 +3357,7 @@ class NVRDiscoveryService:
 
         # 5. Missing channels → mark offline (one in maintenance keeps it, R12)
         for ch_id, cam in existing.items():
-            if ch_id not in live_channels:
+            if ch_id not in live_channels and channels_read:
                 cam.status = _synced_camera_status(cam.status, False)
                 removed.append(cam)
 
@@ -3273,7 +3366,8 @@ class NVRDiscoveryService:
         if storage and "total_gb" in storage:
             nvr.storage_total_gb = storage["total_gb"]
             nvr.storage_used_gb = storage.get("used_gb")
-        nvr.channel_count = len(live_channels)
+        if channels_read:
+            nvr.channel_count = len(live_channels)
         # Saved without a vendor, a recorder's own pages asked it over ONVIF, also a
         # Hikvision one, whose recordings and settings failed. What it says is kept (E1257).
         if not (nvr.vendor or "").strip() and discovery.get("vendor"):
@@ -3286,6 +3380,10 @@ class NVRDiscoveryService:
             nvr.status = "online"
 
         await self.db.commit()
+        # As the health poll does: it finds nothing changed after this, so a camera that
+        # a sync found offline never told anyone (E1472).
+        for cam, previous in status_before:
+            await publish_camera_status_change(cam, previous)
 
         logger.info(
             "NVR sync %s: +%d -%d ~%d",
@@ -4191,6 +4289,17 @@ class HLSStreamService:
             with contextlib.suppress(OSError):
                 handle.close()
 
+    async def _kill_all(self) -> None:
+        """End every session (the caller holds ``_lock``), all at the same time: each may take
+        ten seconds, and one after the other they outlasted the stop (E1413)."""
+        ended = await asyncio.gather(
+            *(self._kill_session(sid, meta) for sid, meta in list(self._sessions.items())),
+            return_exceptions=True,
+        )
+        for failure in ended:
+            if isinstance(failure, BaseException):
+                logger.warning("An HLS session did not end cleanly: %s", type(failure).__name__)
+
     async def _kill_session(self, session_id: str, meta: dict[str, Any]) -> None:
         """Terminate FFmpeg process and remove output directory."""
         process: asyncio.subprocess.Process = meta["process"]
@@ -4927,6 +5036,82 @@ class ThermalService:
 # =============================================================================
 
 
+def _lpr_request(
+    config: Mapping[str, Any], snapshot: bytes, api_key: str | None
+) -> tuple[str, dict[str, Any]]:
+    """The address and the request of one plate reading, as its provider takes them (E1511).
+
+    Plate Recognizer: the picture as the form's file ``upload``, ``regions`` beside it, and
+    "Token" before the key. OpenALPR (Rekor): the picture in base64, everything else, the key
+    included, in the address. "custom": the picture itself, and "Bearer" before the key.
+    """
+    url, provider = str(config["api_url"]), config.get("provider")
+    regions = [str(r).strip().lower() for r in config.get("regions") or [] if str(r).strip()]
+    if provider == "plate_recognizer":
+        request: dict[str, Any] = {"files": {"upload": ("snapshot.jpg", snapshot, "image/jpeg")}}
+        if regions:
+            request["data"] = {"regions": regions}
+        if api_key:
+            request["headers"] = {"Authorization": f"Token {api_key}"}
+        return url, request
+    if provider == "openalpr":
+        parts = urlsplit(url)
+        query = {"recognize_vehicle": "1", "country": ",".join(regions) or "us"}
+        query |= dict(parse_qsl(parts.query))
+        if api_key:
+            query["secret_key"] = api_key
+        address = urlunsplit(parts._replace(query=urlencode(query)))
+        return address, {
+            "content": base64.b64encode(snapshot),
+            "headers": {"Content-Type": "text/plain"},
+        }
+    headers = {"Content-Type": "application/octet-stream"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return url, {"content": snapshot, "headers": headers}
+
+
+def _lpr_share(value: Any, full: float = 1.0) -> float | None:
+    """A confidence as 0..1; None when none was given."""
+    try:
+        return min(1.0, max(0.0, float(value) / full))
+    except (ValueError, TypeError):
+        return None
+
+
+def _lpr_reading(provider: Any, answer: Any) -> tuple[str, float | None, str]:
+    """The plate, its confidence and the kind of vehicle in a provider's answer.
+
+    Plate Recognizer and OpenALPR list every plate in the picture: the surest one is taken.
+    The first rates from 0 to 1, the second from 0 to 100.
+    """
+    row: Any = answer
+    confidence: float | None = None
+    kind: Any = None
+    if provider in ("plate_recognizer", "openalpr"):
+        rows = answer.get("results") if isinstance(answer, dict) else None
+        rated, full = ("score", 1.0) if provider == "plate_recognizer" else ("confidence", 100.0)
+        if isinstance(rows, list):
+            read = [r for r in rows if isinstance(r, dict) and r.get("plate")]
+            row = max(read, key=lambda r: _lpr_share(r.get(rated), full) or 0.0, default={})
+            confidence = _lpr_share(row.get(rated), full)
+            vehicle = row.get("vehicle")
+            if isinstance(vehicle, dict):
+                kind = vehicle.get("type")
+                bodies = vehicle.get("body_type")
+                if isinstance(bodies, list) and bodies and isinstance(bodies[0], dict):
+                    kind = bodies[0].get("name")
+        else:
+            row = None
+    elif isinstance(answer, dict):
+        confidence, kind = _lpr_share(answer.get("confidence")), answer.get("vehicle_type")
+    if not isinstance(row, dict):
+        raise CameraError("The LPR API did not answer with a plate reading")
+    said = row.get("plate")
+    written = isinstance(said, str | int) and not isinstance(said, bool)
+    return str(said).strip()[:20] if written else "", confidence, str(kind or "unknown")[:50]
+
+
 class LPRService:
     """License plate recognition integration.
 
@@ -4949,7 +5134,9 @@ class LPRService:
         ``CameraEvent`` of type ``license_plate``.
 
         Returns:
-            Dict with ``plate``, ``confidence``, ``vehicle_type``, ``event_id``.
+            Dict with ``plate``, ``confidence``, ``vehicle_type``, ``event_id``. The plate
+            is "" when none was read. That, and one read with less confidence than the
+            camera's ``confidence_threshold``, is not stored: ``event_id`` is None (E1476).
         """
         from app.modules.cameras.models import Camera, CameraEvent
 
@@ -4973,9 +5160,12 @@ class LPRService:
         if not api_url:
             raise CameraError("LPR API URL is not configured")
 
-        # Get snapshot
+        # Get snapshot. The camera, and then the LPR service for up to 30 s, are waited for
+        # without a database connection.
         stream_svc = StreamService(self.db)
-        snapshot = await stream_svc.get_snapshot(camera_id, organization_id=organization_id)
+        snapshot = await stream_svc.get_snapshot(
+            camera_id, organization_id=organization_id, free_connection=True
+        )
         if snapshot is None:
             raise CameraError("Failed to capture snapshot for LPR")
 
@@ -4988,35 +5178,37 @@ class LPRService:
         # Call LPR API — safe_http_request resolves + IP-pins the hostname to
         # prevent DNS-rebinding (TOCTOU) attacks on the attacker-controllable URL.
         # LPR providers are public services; private ranges are blocked by default.
-        headers: dict[str, str] = {"Content-Type": "application/octet-stream"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
+        address, request = _lpr_request(lpr_config, snapshot, api_key)
         try:
             from app.core.security_utils import safe_http_request
 
-            response = await safe_http_request(
-                "POST",
-                api_url,
-                content=snapshot,
-                headers=headers,
-                timeout=30.0,
-            )
-            response.raise_for_status()
-            lpr_result = response.json()
+            response = await safe_http_request("POST", address, timeout=30.0, **request)
         except ValueError as e:
             logger.error("LPR API URL blocked (SSRF) for camera %s: %s", camera_id, e)
             raise CameraError(f"LPR API URL is not allowed: {e}")
         except Exception as e:
-            logger.error("LPR API request failed for camera %s: %s", camera_id, e)
-            raise CameraError("LPR API request failed")
-
-        plate = str(lpr_result.get("plate", ""))[:20]
+            # Its text may hold the address, and OpenALPR's holds the key.
+            logger.error("LPR API request failed for camera %s: %s", camera_id, type(e).__name__)
+            raise CameraError("LPR API request failed") from None
+        if not 200 <= response.status_code < 300:
+            logger.error("LPR API answered %s for camera %s", response.status_code, camera_id)
+            raise CameraError(f"The LPR API answered with HTTP {response.status_code}")
         try:
-            confidence = min(1.0, max(0.0, float(lpr_result.get("confidence", 0))))
-        except (ValueError, TypeError):
-            confidence = 0.0
-        vehicle_type = str(lpr_result.get("vehicle_type", "unknown"))[:50]
+            lpr_result = response.json()
+        except ValueError:
+            lpr_result = None
+        plate, rating, vehicle_type = _lpr_reading(lpr_config.get("provider"), lpr_result)
+        confidence = rating or 0.0
+        # A reader that gave no confidence did not say that it is unsure.
+        unsure = rating is not None and rating < float(lpr_config.get("confidence_threshold") or 0)
+        if not plate or unsure:
+            return {
+                "plate": plate,
+                "confidence": confidence,
+                "vehicle_type": vehicle_type,
+                "event_id": None,
+                "camera_id": str(camera_id),
+            }
 
         # Store as camera event
         event = CameraEvent(

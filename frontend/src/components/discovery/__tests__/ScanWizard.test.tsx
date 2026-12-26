@@ -53,3 +53,26 @@ it('has no options for a controller scan', async () => {
   await user.click(screen.getByRole('button', { name: 'Start scan' }));
   expect(onStartControllerScan).toHaveBeenCalledWith('c-1');
 }, 15_000);
+
+it('does not scan the subnets of the site before for a site without any', async () => {
+  const user = userEvent.setup();
+  useSiteStore.setState({ selectedSiteId: 's-1' });
+  renderWithProviders(
+    <ScanWizard sites={[site, { id: 's-2', name: 'South' }]} controllers={[]} onStartScan={vi.fn()} onStartControllerScan={vi.fn()} onCancel={vi.fn()} />,
+  );
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  const targets = screen.getByRole('textbox');
+  const choose = async (name: string) => {
+    await user.click(screen.getByRole('combobox', { name: 'Site' }));
+    await user.click(await screen.findByRole('option', { name }));
+  };
+  expect(targets).toHaveValue('10.0.0.0/24');
+  await choose('South');
+  expect(targets).toHaveValue('');
+  // What was typed stays.
+  await user.type(targets, '10.9.0.0/24');
+  await choose('North');
+  await user.type(targets, ', 10.8.0.1');
+  await choose('South');
+  expect(targets).toHaveValue('10.0.0.0/24, 10.8.0.1');
+}, 15_000);

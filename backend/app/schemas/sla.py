@@ -124,6 +124,8 @@ class SLAPolicyResponse(BaseModel):
     last_evaluated_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    #: Whoever last saved it can no longer change it. It goes on all the same (E1374).
+    author_lost_access: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -169,6 +171,11 @@ class SLABreachResponse(BaseModel):
     notes: str | None
 
     model_config = {"from_attributes": True}
+
+    @field_validator("context")
+    @classmethod
+    def _without_the_servers_marks(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in v.items() if not key.startswith("_")}
 
 
 class SLABreachAcknowledge(BaseModel):

@@ -48,7 +48,7 @@ import {
 } from 'lucide-react';
 import { isValid } from 'date-fns';
 import { StillToSettleNote } from '@/components/alerts/StillToSettleNote';
-import { canResolveAlert, mayResolveAlert } from '@/components/alerts/settling';
+import { canResolveAlert, mayResolveAlert, shownAlertStatus } from '@/components/alerts/settling';
 import { useMayWrite, useMayWriteAt, useSiteLimited } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { DataTable, type DataTableColumn, type SelectionInfo } from '@/components/ui/data-table';
@@ -78,6 +78,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
+import { DisabledReason } from '@/components/ui/disabled-reason';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   api,
@@ -193,7 +194,7 @@ function normalizeAlertInstance(a: AlertInstance): UnifiedAlert {
     severity: a.severity,
     title: a.title,
     description: a.message,
-    status: a.still_to_settle ? 'still_to_settle' : a.suppressed ? 'suppressed' : a.status,
+    status: shownAlertStatus(a),
     timestamp: a.fired_at,
     raw: a,
   };
@@ -484,6 +485,9 @@ export default function AlertsPage() {
     return all;
   }, [alertInstancesQuery.data?.alerts, incidentsQuery.data?.incidents, securityQuery.data, t]);
 
+  // An alert ends by itself: the open details follow the list, not the row as it was when it was opened.
+  const openUnified = selectedUnified && (unifiedAlerts.find((a) => a.id === selectedUnified.id) ?? selectedUnified);
+
   // ── Filters ──
 
   function filterAlerts(list: UnifiedAlert[]): UnifiedAlert[] {
@@ -539,7 +543,15 @@ export default function AlertsPage() {
       ? listed[tab]
       : Object.values(listed).reduce((sum, list) => ({ shown: sum.shown + list.shown, total: sum.total + Math.max(list.shown, list.total) }), { shown: 0, total: 0 });
 
-  const isLoading = alertInstancesQuery.isLoading && incidentsQuery.isLoading && (securityQuery.isLoading || !maySeeSecurity);
+  // Rows and counts of a list that is still on its way are unknown, not none.
+  const securityPending = maySeeSecurity && securityQuery.isPending;
+  const tabPending: Record<AlertTab, boolean> = {
+    all: alertInstancesQuery.isPending || incidentsQuery.isPending || securityPending,
+    rules: alertInstancesQuery.isPending,
+    incidents: incidentsQuery.isPending,
+    security: securityPending,
+  };
+  const statsPending = tabPending.all || alertRuleStatsQuery.isPending || correlationStatsQuery.isPending;
   const isRefreshing = alertInstancesQuery.isFetching || incidentsQuery.isFetching || securityQuery.isFetching;
   const hasQueryError = alertRuleStatsQuery.isError || alertInstancesQuery.isError || correlationStatsQuery.isError || incidentsQuery.isError || securityQuery.isError;
 
@@ -732,15 +744,17 @@ export default function AlertsPage() {
                 <Play className="h-4 w-4 mr-2" />
                 {t('AlertsPage.actions.evaluateRules')}
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => triggerCorrelationMutation.mutate()}
-                disabled={!mayChangeIncidents || siteLimited || triggerCorrelationMutation.isPending}
-              >
-                <Zap className="h-4 w-4 mr-2" />
-                {t('AlertsPage.actions.correlate')}
-              </Button>
+              <DisabledReason reason={mayChangeIncidents && !siteLimited ? undefined : t('AlertsPage.correlateNeeds')}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => triggerCorrelationMutation.mutate()}
+                  disabled={!mayChangeIncidents || siteLimited || triggerCorrelationMutation.isPending}
+                >
+                  <Zap className="h-4 w-4 mr-2" />
+                  {t('AlertsPage.actions.correlate')}
+                </Button>
+              </DisabledReason>
               <Button asChild size="sm"><Link to="/alert-rules">
                 <Settings className="h-4 w-4 mr-2" />
                 {t('AlertsPage.actions.manageRules')}
@@ -749,6 +763,10 @@ export default function AlertsPage() {
           }
         />
       </motion.div>
+
+      {!mayChangeAlerts && !mayChangeIncidents && (
+        <p className="text-sm text-muted-foreground">{t('AlertsPage.viewOnly')}</p>
+      )}
 
       {hasQueryError && (
         <Card className="border-destructive">
@@ -762,7 +780,7 @@ export default function AlertsPage() {
       {/* Stats Row */}
       <StatsGrid
         columns={maySeeSecurity ? 5 : 4}
-        isLoading={isLoading}
+        isLoading={statsPending}
         stats={[
           { title: t('AlertsPage.stats.activeAlerts'), value: unknown(anyListFailed, totalActive), icon: Siren, variant: 'destructive' },
           { title: t('AlertsPage.stats.critical'), value: unknown(anyListFailed, totalCritical), icon: AlertCircle, variant: 'destructive' },
@@ -845,11 +863,11 @@ export default function AlertsPage() {
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}>
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList>
-            <TabsTrigger value="all">{t('AlertsPage.tabs.all')}<TabCount>{unknown(tabFailed.all, tabData.all.length)}</TabCount></TabsTrigger>
-            <TabsTrigger value="rules">{t('AlertsPage.tabs.rules')}<TabCount>{unknown(tabFailed.rules, tabData.rules.length)}</TabCount></TabsTrigger>
-            <TabsTrigger value="incidents">{t('AlertsPage.tabs.incidents')}<TabCount>{unknown(tabFailed.incidents, tabData.incidents.length)}</TabCount></TabsTrigger>
+            <TabsTrigger value="all">{t('AlertsPage.tabs.all')}{!tabPending.all && <TabCount>{unknown(tabFailed.all, tabData.all.length)}</TabCount>}</TabsTrigger>
+            <TabsTrigger value="rules">{t('AlertsPage.tabs.rules')}{!tabPending.rules && <TabCount>{unknown(tabFailed.rules, tabData.rules.length)}</TabCount>}</TabsTrigger>
+            <TabsTrigger value="incidents">{t('AlertsPage.tabs.incidents')}{!tabPending.incidents && <TabCount>{unknown(tabFailed.incidents, tabData.incidents.length)}</TabCount>}</TabsTrigger>
             {maySeeSecurity && (
-              <TabsTrigger value="security">{t('AlertsPage.tabs.security')}<TabCount>{unknown(tabFailed.security, tabData.security.length)}</TabCount></TabsTrigger>
+              <TabsTrigger value="security">{t('AlertsPage.tabs.security')}{!tabPending.security && <TabCount>{unknown(tabFailed.security, tabData.security.length)}</TabCount>}</TabsTrigger>
             )}
           </TabsList>
 
@@ -866,7 +884,7 @@ export default function AlertsPage() {
                 defaultPageSize={25}
                 itemName={t('AlertsPage.dataTable.itemName')}
                 getRowId={(row) => row.id}
-                isLoading={isLoading}
+                isLoading={tabPending[tab] && tabData[tab].length === 0}
                 emptyState={
                   tabFailed[tab] ? (
                     <ErrorState onRetry={refetchAll} />
@@ -903,7 +921,7 @@ export default function AlertsPage() {
                 </div>
               </div>
               <div className="flex items-center gap-3 text-muted-foreground">
-                <span className="text-sm">{t('AlertsPage.engineCard.activeRules', { count: ruleStats?.active_rules || 0 })}</span>
+                {ruleStats && <span className="text-sm">{t('AlertsPage.engineCard.activeRules', { count: ruleStats.active_rules || 0 })}</span>}
                 <ArrowRight className="h-4 w-4" />
               </div>
             </div>
@@ -915,8 +933,8 @@ export default function AlertsPage() {
       <UnifiedAlertDetail
         // The suppress form belongs to the alert it was opened for.
         key={selectedUnified?.id ?? 'none'}
-        alert={selectedUnified}
-        mayChange={!!selectedUnified && mayChange(selectedUnified)}
+        alert={openUnified}
+        mayChange={!!openUnified && mayChange(openUnified)}
         onClose={() => setSelectedUnified(null)}
         onAcknowledge={handleAcknowledge}
         onResolve={handleResolve}
@@ -1201,10 +1219,10 @@ function IncidentDetail({ incident, events, eventsLoading, eventsFailed, onRetry
         ) : (
           <div className="space-y-2 max-h-48 overflow-y-auto">
             {events.map((ev) => (
-              <div key={ev.id} className="flex items-center gap-2 text-sm border rounded p-2">
+              <div key={ev.id} className="flex flex-wrap items-center gap-2 text-sm border rounded p-2">
                 <Badge variant="outline">{ev.event_type || t('AlertsPage.incidentDetail.unknownEventType')}</Badge>
                 <span className="text-muted-foreground">{ev.event_timestamp && isValid(new Date(ev.event_timestamp)) ? formatDateTime(new Date(ev.event_timestamp), 'dateTime') : ''}</span>
-                {ev.matched_pattern && <span className="ml-auto text-xs text-muted-foreground">{t('AlertsPage.incidentDetail.pattern', { pattern: ev.matched_pattern })}</span>}
+                {ev.matched_pattern && <span className="text-xs text-muted-foreground sm:ml-auto">{t('AlertsPage.incidentDetail.pattern', { pattern: ev.matched_pattern })}</span>}
               </div>
             ))}
           </div>
@@ -1225,9 +1243,11 @@ function SecurityDetail({ event }: { event: SecurityEvent }) {
         </div>
         <div>
           <Label className="text-muted-foreground">{t('AlertsPage.securityDetail.status')}</Label>
-          <StatusBadge variant={event.success ? 'success' : 'error'} hideIcon size="sm">
-            {event.success ? t('AlertsPage.securityDetail.success') : t('AlertsPage.securityDetail.failed')}
-          </StatusBadge>
+          <div className="mt-1">
+            <StatusBadge variant={event.success ? 'success' : 'error'} hideIcon size="sm">
+              {event.success ? t('AlertsPage.securityDetail.success') : t('AlertsPage.securityDetail.failed')}
+            </StatusBadge>
+          </div>
         </div>
         {event.user_email && (
           <div>

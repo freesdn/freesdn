@@ -4,7 +4,7 @@ import { api } from './client';
 import { deleteParams, type DeleteOptions } from './asked';
 import type {
   SwitchSummary, SwitchPort, PortUpdate, SwitchPortProfile, SwitchLAG,
-  STPConfig, ACLRule, IGMPConfig, MirrorConfig, StaticRoute,
+  STPConfig, ACLRule, IGMPConfig, StaticRoute,
   DHCPSnoopingConfig, QoSConfig, MACTableEntry, LLDPNeighbor,
   SwitchEvent, SwitchClient, BandwidthControl, StormControl,
   CableTestResult, PingResult, TracerouteResult,
@@ -174,12 +174,6 @@ export const switchesApi = {
   listLAGs: (switchId: string) =>
     api.get<SwitchLAG[]>(`/switches/${switchId}/lags`),
 
-  createLAG: (switchId: string, data: Partial<SwitchLAG>) =>
-    api.post<SwitchLAG>(`/switches/${switchId}/lags`, data),
-
-  updateLAG: (switchId: string, lagId: number, data: Partial<SwitchLAG>) =>
-    api.put<SwitchLAG>(`/switches/${switchId}/lags/${lagId}`, data),
-
   deleteLAG: (switchId: string, lagId: number) =>
     api.delete(`/switches/${switchId}/lags/${lagId}`),
 
@@ -218,12 +212,6 @@ export const switchesApi = {
   // Port Isolation
   setPortIsolation: (switchId: string, portIndex: number, enabled: boolean) =>
     api.post(`/switches/${switchId}/ports/${portIndex}/isolation`, { enabled }),
-
-  // Port Mirroring
-  getMirrorConfig: (switchId: string) =>
-    api.get<MirrorConfig>(`/switches/${switchId}/mirror`),
-  updateMirrorConfig: (switchId: string, config: Partial<MirrorConfig>) =>
-    api.put(`/switches/${switchId}/mirror`, config),
 
   // Static Routes
   getStaticRoutes: (switchId: string) =>

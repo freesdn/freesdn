@@ -468,8 +468,9 @@ async def discover_overlay(
     docs.freesdn.org.
 
     ``mode`` is "off" only when there is no overlay to read here and no connection to one is
-    saved. ``unread`` names the meshes in use whose daemon did not answer: their peers are
-    missing from the list.
+    saved. ``unread`` names the meshes in use whose daemon did not answer, ``disconnected``
+    those whose daemon says that this node is off the mesh (disconnected, logged out or not
+    approved yet): the peers of both are missing from the list.
     """
     from app.models import Device
     from app.services.overlay_discovery import (
@@ -479,11 +480,12 @@ async def discover_overlay(
         read_overlay,
     )
 
-    devices, not_read, _disconnected = await read_overlay()
+    devices, not_read, off = await read_overlay()
     # The setting alone said "off" for the shipped stack, whose Tailscale runs in a
     # container of its own, and a mesh that did not answer looked empty: that container
     # stopped, too, when a connection is saved (E867).
     unread = [p for p in sorted(not_read) if await _overlay_in_use(session, user, p)]
+    disconnected = [p for p in sorted(off) if await _overlay_in_use(session, user, p)]
     mode = settings.resolved_vpn_mode
     if mode == "off" and (unread or not await overlay_off()):
         mode = "sidecar"
@@ -508,6 +510,7 @@ async def discover_overlay(
         "count": len(devices),
         "mode": mode,
         "unread": unread,
+        "disconnected": disconnected,
     }
 
 
@@ -1081,8 +1084,9 @@ async def get_tailscale_status(
             dns_name=sn.dns_name,
             tailscale_ip=sn.primary_ip,
             tailscale_ips=sn.tailscale_ips,
-            status="online",
-            online=True,
+            # As tailscaled says: a node that was taken down was shown online (E1525).
+            status="online" if sn.online else "offline",
+            online=sn.online,
             os=sn.os,
         )
 

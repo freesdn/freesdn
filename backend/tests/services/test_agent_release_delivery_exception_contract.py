@@ -59,7 +59,7 @@ async def test_response_keeps_error_mapping_and_owned_cleanup(started, wrapped, 
         "os": OSError("synthetic-private-detail"),
     }[kind]
 
-    async def run(self, scope, receive, send):
+    async def run(self, scope, receive, send, limit):
         if wrapped:
             raise ExceptionGroup("owned nested group", [ExceptionGroup("inner", [failure])])
         raise failure
@@ -78,7 +78,7 @@ async def test_response_keeps_error_mapping_and_owned_cleanup(started, wrapped, 
 async def test_multiple_independent_failures_are_preserved(started):
     failures = [ValueError("first-" + uuid4().hex), RuntimeError("second-" + uuid4().hex)]
 
-    async def run(self, scope, receive, send):
+    async def run(self, scope, receive, send, limit):
         raise ExceptionGroup("owned simultaneous failures", failures)
 
     item = response(run, started)
@@ -93,7 +93,7 @@ async def test_multiple_independent_failures_are_preserved(started):
 async def test_raw_cancellation_is_not_converted_to_completion(started):
     entered = asyncio.Event()
 
-    async def run(self, scope, receive, send):
+    async def run(self, scope, receive, send, limit):
         entered.set()
         await asyncio.Event().wait()
 

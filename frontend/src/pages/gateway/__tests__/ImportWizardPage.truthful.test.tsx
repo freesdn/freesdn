@@ -38,11 +38,14 @@ const oldAdapter = api.defaults.adapter;
 let session: Record<string, unknown> | null = null;
 let posted: Array<{ path: string; body: { payload?: Record<string, unknown> } }> = [];
 let cancelFails = false;
+/** What the session is once this request has been answered; a string refuses the request (400) with it. */
+let then: Record<string, { session: Record<string, unknown>; refused?: string }> = {};
 
 beforeEach(() => {
   session = null;
   posted = [];
   cancelFails = false;
+  then = {};
   api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     const path = String(config.url);
     if (!/firewall\/import\//.test(path)) return (await demoAxiosAdapter(config)) as AxiosResponse;
@@ -53,6 +56,9 @@ beforeEach(() => {
     if (config.method === 'post') {
       posted.push({ path, body: config.data ? JSON.parse(String(config.data)) : {} });
       if (cancelFails && path.endsWith('/cancel')) throw fail(500, 'The session could not be saved');
+      const next = then[path.split('/').pop() ?? ''];
+      if (next) session = next.session;
+      if (next?.refused) throw fail(400, next.refused);
     }
     if (!session) throw fail(404, 'Import session not found');
     return { config, status: 200, statusText: 'OK', headers: {}, data: session } as AxiosResponse;
@@ -204,6 +210,62 @@ describe('a cancelled session', () => {
     open({ ...base, status: 'cancelled' });
     expect(await screen.findByText(/No changes were made/)).toBeInTheDocument();
     expect(screen.queryByText(/stay saved/)).not.toBeInTheDocument();
+  });
+
+  // The server ends a run that was cancelled with what it did until then (import_service.submit_reconciliation).
+  const STOPPED = {
+    ...base, status: 'cancelled', current_step: 5, role_assignments: ROLES, distribution_ids: ['a'],
+    reconciliation_decisions: { 'vlan:30': 'import', 'vlan:40': 'import' },
+    verification_report: {
+      status: 'mismatches_found', imported: [30],
+      mismatches: [{ vlan_tag: 40, type: 'not_applied', issue: 'Not applied: the import was cancelled before that.' }],
+    },
+  };
+
+  it('names what a run had imported before it was cancelled', async () => {
+    open(STOPPED);
+    expect(await screen.findByText('Import cancelled')).toBeInTheDocument();
+    expect(screen.getByText(/What was imported before that stays: VLAN 30/)).toBeInTheDocument();
+    expect(screen.getByText('Not applied: the import was cancelled before that.')).toBeInTheDocument();
+    expect(screen.getByText(/1 distribution ran/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing was imported/)).not.toBeInTheDocument();
+  });
+
+  it('does not say nothing was imported while the cancelled run has no report', async () => {
+    open({ ...STOPPED, distribution_ids: [], verification_report: {} });
+    expect(await screen.findByText('Import cancelled')).toBeInTheDocument();
+    expect(screen.getByText(/VLANs imported or sent before that stay/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing was imported/)).not.toBeInTheDocument();
+  });
+
+  it('stays to show it when the run is cancelled here', async () => {
+    then = { cancel: { session: STOPPED } };
+    const user = userEvent.setup();
+    open({ ...STOPPED, status: 'in_progress', distribution_ids: [], verification_report: {} });
+    await user.click((await screen.findAllByRole('button', { name: /Cancel/ }))[0]);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel import' }));
+    expect(await screen.findByText(/What was imported before that stays: VLAN 30/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('is shown as such when a step is refused because of it', async () => {
+    then = { step: { session: { ...base, status: 'cancelled' }, refused: 'This import is cancelled: start a new one' } };
+    const user = userEvent.setup();
+    open(base);
+    await user.click(await screen.findByRole('button', { name: /Scan devices/ }));
+    expect(await screen.findByText('This import is cancelled: start a new one')).toBeInTheDocument();
+    expect(await screen.findByText('Import cancelled')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Scan devices/ })).not.toBeInTheDocument();
+  });
+
+  it('is not offered any more once the import is over', async () => {
+    then = { cancel: { session: finished({ status: 'verified', imported: [30], mismatches: [] }), refused: 'This import is completed: there is nothing to cancel' } };
+    const user = userEvent.setup();
+    open(base);
+    await user.click((await screen.findAllByRole('button', { name: /Cancel/ }))[0]);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel import' }));
+    expect(await screen.findByText('Import verified')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('says a cancel that failed did not happen', async () => {

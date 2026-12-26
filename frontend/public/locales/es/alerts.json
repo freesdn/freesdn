@@ -1,5 +1,7 @@
 {
   "AlertsPage": {
+    "viewOnly": "Tu acceso te permite leer las alertas y marcarlas como leídas, pero no evaluar reglas ni cambiar una alerta.",
+    "correlateNeeds": "La correlación abarca toda la organización. Requiere el derecho a cambiar incidentes y acceso a todos los sitios.",
     "header": {
       "title": "Alertas",
       "description": "Consola unificada de alertas · alertas basadas en reglas, incidentes correlacionados y eventos de seguridad"

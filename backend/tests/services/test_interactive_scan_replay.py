@@ -184,3 +184,17 @@ async def test_a_cancelled_task_s_late_result_sent_again_saves_its_hosts_once(wo
     assert task.result == first
     assert task.result["scanner"] == "arp"
     assert ra.LATE_RESULT_SAVED in task.result
+
+
+async def test_a_very_long_report_is_cut_as_a_scheduled_one_is(world) -> None:
+    """E1349: an interactive scan stored the whole list, and its error text, in one row."""
+    task = _task()
+    world.using(task)
+    report = _result(task.id, [{"ip_address": "192.0.2.1"}] * 5003)
+    report.payload |= {"status": "failed", "error": "x" * 9000}
+
+    await _deliver(world.registry, report)
+
+    assert len(task.result["devices"]) == 5000
+    assert task.result["total"] == 5003
+    assert len(task.error_message) == 4000

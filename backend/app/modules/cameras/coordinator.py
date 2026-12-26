@@ -445,8 +445,7 @@ async def shutdown_coordinator(*, permanent: bool = False) -> None:
         if owner.server is not None:
             await owner.server.wait_closed()
         async with owner.service._lock:
-            for sid, meta in list(owner.service._sessions.items()):
-                await owner.service._kill_session(sid, meta)
+            await owner.service._kill_all()
         info = _socket_info(owner.directory_fd)
         if (info.st_dev, info.st_ino) != owner.socket_identity:
             raise HLSCoordinatorError("HLS coordinator unavailable")

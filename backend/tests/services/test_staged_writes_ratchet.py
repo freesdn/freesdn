@@ -57,7 +57,8 @@ WITH_TABLE = sorted(n for n, (m, _) in SERVICES.items() if hasattr(m, "_APPLY") 
 
 
 def test_the_services_are_found() -> None:
-    assert len(WITH_TABLE) >= 81
+    # 80 since the switch settings no Omada controller offers went, with their service.
+    assert len(WITH_TABLE) >= 80
     assert "unifi_dns" in WITH_TABLE  # an applier inherited from the UniFi base
     assert "unifi_common" not in SERVICES  # a base, not a service
     assert set(SERVICES) >= EXEMPT

@@ -1735,10 +1735,17 @@ async def _sync_controller_metadata(
     status_data: dict[str, Any] = {}
     sysinfo_data: dict[str, Any] = {}
 
+    # Each on its own: one that failed does not take the other's answer with it.
     if hasattr(adapter, "get_controller_status"):
-        status_data = _unwrap(await adapter.get_controller_status(), {}) or {}
+        try:
+            status_data = _unwrap(await adapter.get_controller_status(), {}) or {}
+        except Exception as exc:
+            logger.warning("Controller status of %s not read: %s", controller.id, exc)
     if hasattr(adapter, "get_system_info"):
-        sysinfo_data = _unwrap(await adapter.get_system_info(), {}) or {}
+        try:
+            sysinfo_data = _unwrap(await adapter.get_system_info(), {}) or {}
+        except Exception as exc:
+            logger.warning("System information of %s not read: %s", controller.id, exc)
 
     if not status_data and not sysinfo_data:
         return {"skipped": True}
@@ -1860,12 +1867,15 @@ def _map_port_status(raw: str, link_up: bool | None = None) -> PortStatus:
 
 def _map_port_type(p: dict[str, Any]) -> PortType:
     raw = str(p.get("type") or p.get("port_type") or p.get("media") or "").lower()
-    if "sfp+" in raw or "10g" in raw:
+    raw = raw.replace("-", "").replace(" ", "")
+    # Before "sfp", which is a part of it (E1524).
+    if "qsfp" in raw:
+        return PortType.QSFP
+    copper = any(word in raw for word in ("rj45", "baset", "copper"))
+    if "sfp+" in raw or ("10g" in raw and ("sfp" in raw or not copper)):
         return PortType.SFP_PLUS
     if "sfp" in raw:
         return PortType.SFP
-    if "qsfp" in raw:
-        return PortType.QSFP
     return PortType.ETHERNET
 
 

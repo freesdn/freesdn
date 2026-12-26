@@ -637,6 +637,10 @@ async def identify_by_api(
 
 # The device type of a product the scanner named by its page or Server header (the
 # controllers, cameras and phones are typed in _classify_device itself).
+#: UniFi by name, not "unified", "unificado" or "unifiziert": FreeSDN's own page has the
+#: English word.
+UNIFI_NAME = re.compile(r"unifi(?!e|é|ca(?:[cdrtz]|\b)|zier)", re.IGNORECASE)
+
 _PRODUCT_TYPES = {
     "openwrt": "router",
     "proxmox": "hypervisor",
@@ -1146,7 +1150,7 @@ class NetworkScanner:
                     title = (port_info.get("title") or "").lower()
                     if "omada" in lt or "omada" in title:
                         types.append("omada_controller")
-                    elif "unifi" in lt or "unifi" in title:
+                    elif "unifi" in lt or UNIFI_NAME.search(title):
                         types.append("unifi_controller")
                     elif "mikrotik" in lt or "routeros" in title or "webfig" in title:
                         types.append("router")

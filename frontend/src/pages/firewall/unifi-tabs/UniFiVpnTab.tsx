@@ -135,7 +135,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
         <div>
           <CardTitle className="flex items-center gap-2">
             <Lock className="h-4 w-4" /> {t('UniFiVpnTab.title')}
-            <Badge variant="default">{networks.length}</Badge>
+            {query.data && <Badge variant="default">{networks.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiVpnTab.siteLabel')}{' '}
@@ -172,7 +172,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiVpnTab.loading')}
           </div>
-        ) : networks.length === 0 ? (
+        ) : !query.data ? null : networks.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiVpnTab.empty')}
           </div>

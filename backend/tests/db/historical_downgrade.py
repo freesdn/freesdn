@@ -69,6 +69,7 @@ _ADDED_COLUMNS = {
     "core.notification_deliveries": ("retry_due_at", "retry_payload"),  # 052
     "core.controllers": ("reach_revision",),  # 057
     "core.notification_providers": ("owner_check_pending",),  # 077
+    "agents.agent_schedules": ("updated_by",),  # 078
     "devices.devices": (
         "cpu_measured_at",
         "memory_measured_at",
@@ -102,7 +103,7 @@ def require_current_audit_protection(url, engine, target, record_property):
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     head = ScriptDirectory.from_config(config).get_current_head()
-    assert head == "077_provider_owner_check"
+    assert head == "078_router_state_without_site"
     run_alembic(url, "upgrade", "head")
     before = _snapshot(engine)
     for name, rows in historical.items():

@@ -128,3 +128,21 @@ async def test_hard_age_ceiling_remains_even_with_recent_activity(owned_hls):
     assert await service.heartbeat(sid)
     assert await service.cleanup_stale_sessions() == 1
     assert meta["process"].returncode is not None
+
+
+async def test_all_sessions_are_ended_at_the_same_time(monkeypatch):
+    """E1413: each may take ten seconds to end; one after the other they outlasted the
+    stop of the server. One that fails does not keep the others."""
+    cls = cameras.HLSStreamService
+    monkeypatch.setattr(cls, "_sessions", {name: {} for name in ("a", "broken", "c")})
+    everyone, ended = asyncio.Barrier(3), []
+
+    async def ending(_self, sid, _meta):
+        await everyone.wait()
+        if sid == "broken":
+            raise RuntimeError("no process")
+        ended.append(sid)
+
+    monkeypatch.setattr(cls, "_kill_session", ending)
+    await asyncio.wait_for(cls()._kill_all(), timeout=5)
+    assert sorted(ended) == ["a", "c"]

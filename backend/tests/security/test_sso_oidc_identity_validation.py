@@ -42,6 +42,8 @@ def owned_signing_keys():
     # E957: a provider whose clock is a little ahead was refused as if somebody else had
     # signed. Expiry gets the same seconds and no more.
     "clock_ahead", "clock_far_ahead", "expired_within_the_leeway", "expired",
+    # E1352: the test of the provider let the slash go, and every sign-in was refused.
+    "issuer_typed_with_a_slash", "wrong_issuer",
 ])
 async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
     vault_db, tmp_path, monkeypatch, request, owned_signing_keys, scenario,
@@ -53,7 +55,8 @@ async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
     provider = SSOProvider(
         id=uuid4(), organization_id=f.org.id, name="Owned OIDC identity probe", slug=identity,
         protocol=SSOProtocol.OIDC, status=SSOProviderStatus.ACTIVE,
-        oidc_issuer=issuer, oidc_client_id="owned-client", jit_provisioning=True,
+        oidc_issuer=issuer + ("/" if scenario == "issuer_typed_with_a_slash" else ""),
+        oidc_client_id="owned-client", jit_provisioning=True,
         default_role="viewer", role_mapping={"org_admin": "owned-administrators"},
         attribute_mapping={"email": "email", "username": "preferred_username", "full_name": "name"},
     )
@@ -79,6 +82,8 @@ async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
         claims.pop("sub")
     elif scenario == "id_token_empty_subject":
         claims["sub"] = ""
+    elif scenario == "wrong_issuer":
+        claims["iss"] = issuer + "/other"
     elif scenario == "wrong_nonce":
         claims["nonce"] = uuid4().hex
     elif scenario in {"clock_ahead", "clock_far_ahead"}:
@@ -167,7 +172,7 @@ async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
         ("upstream_calls", len(observed_calls)),
     ])
     if scenario in {"id_token_missing", "id_token_missing_subject", "id_token_empty_subject",
-                    "wrong_signature", "wrong_nonce",
+                    "wrong_signature", "wrong_nonce", "wrong_issuer",
                     "clock_far_ahead", "expired"}:
         assert (refused, account is None, access_accepted) == (True, True, False)
     elif scenario in {"userinfo_mismatched_subject", "userinfo_missing_subject"}:
@@ -182,7 +187,8 @@ async def test_oidc_identity_and_enrichment_remain_bound_to_validated_subject(
             assert account.sso_provider_id == provider_id and account.full_name == claims["name"]
     else:
         assert not refused and account is not None and access_accepted
-        enriched = {"userinfo_matching", "clock_ahead", "expired_within_the_leeway"}
+        enriched = {"userinfo_matching", "clock_ahead", "expired_within_the_leeway",
+                    "issuer_typed_with_a_slash"}
         assert account.role == ("org_admin" if scenario in enriched else "viewer")
         assert account.external_id == "owned-subject" and account.sso_provider_id == provider_id
         assert completion is not None

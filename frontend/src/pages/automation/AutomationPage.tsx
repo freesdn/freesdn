@@ -548,6 +548,10 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
   // Integrations page and the webhook validator read.
   const eventsQuery = useEventCategories(isOpen);
   const eventCategories = eventsQuery.data ?? [];
+  // FreeSDN names its event groups on the Integrations page already; one it does not know keeps the server's words.
+  const { t: tIntegrations } = useTranslation('integrations');
+  const eventGroupText = (name: string) =>
+    tIntegrations(`IntegrationsPage.eventGroups.${name.replace(/ events$/i, '').toLowerCase().replace(/\W+/g, '_')}`, { defaultValue: name });
 
   // Actions work the same way: the engine reports which action types have a
   // handler. This picker used to offer all fifteen below, and nine of them
@@ -702,7 +706,7 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
                     <SelectContent>
                       {eventCategories.map((cat) => (
                         <SelectGroup key={cat.name}>
-                          <SelectLabel>{cat.name}</SelectLabel>
+                          <SelectLabel>{eventGroupText(cat.name)}</SelectLabel>
                           {cat.events.map((ev) => (
                             <SelectItem key={ev} value={ev}>{ev}</SelectItem>
                           ))}
@@ -898,7 +902,8 @@ export default function AutomationPage() {
     setFilterEnabled('');
   };
 
-  if (loading) {
+  // Only before there is something to show: reading again after a switch keeps the rules and the place in the list.
+  if (loading && rules.length === 0 && executions.length === 0) {
     return (
       <div className="space-y-6">
         <Skeleton className="h-10 w-1/3" />
@@ -965,7 +970,7 @@ export default function AutomationPage() {
                   <SelectItem value="false">{t('AutomationPage.filters.disabled')}</SelectItem>
                 </SelectContent>
               </Select>
-              <Button variant="outline" onClick={loadData}>
+              <Button variant="outline" onClick={loadData} disabled={loading}>
                 {t('AutomationPage.filters.refresh')}
               </Button>
             </div>

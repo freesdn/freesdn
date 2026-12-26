@@ -10,8 +10,9 @@ device state.  Creates DriftEvent records for mismatches.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
@@ -30,6 +31,8 @@ from app.modules.gateway.models import (
     CanonicalDHCPScope,
     CanonicalDNSRecord,
     CanonicalVLAN,
+    DistributionRecord,
+    DistributionStatus,
     DriftEvent,
     DriftResolution,
     DriftSeverity,
@@ -65,6 +68,11 @@ def _still_there_key(device_id: Any, resource_type: str, resource_id: Any) -> _D
     return (str(device_id), str(DriftType.RESOURCE_ADDED), resource_type, str(resource_id))
 
 
+def _switched_off_key(device_id: Any, resource_id: Any) -> _DriftKey:
+    """The key of "this VLAN is there, switched off" (``_drift_key``)."""
+    return (str(device_id), str(DriftType.RESOURCE_MODIFIED), "vlan", str(resource_id))
+
+
 class DriftEventNotFoundError(ValueError):
     """No such drift event. Every other ``ValueError`` of ``resolve_event`` refuses an
     event that is there."""
@@ -97,7 +105,10 @@ def _may_contact(gw: GatewayConnection | None) -> TypeIs[GatewayConnection]:
 _NO_BRAIN = "No gateway of this site has the brain role"
 _BUSY = "FreeSDN is already talking to this gateway: try again in a minute"
 _NOT_READABLE = "FreeSDN cannot read this from this type of gateway"
+_NO_GATEWAY = "This is a network controller: FreeSDN compares VLANs on gateways only"
 _NO_ANSWER = "The gateway did not answer"
+#: How many VLANs one line of ``not_checked`` names.
+_NAMED = 10
 
 
 def _why_not_contacted(gw: GatewayConnection | None) -> str:
@@ -146,39 +157,84 @@ def _answers_dhcp(scope: dict[str, Any]) -> bool:
 
 
 @asynccontextmanager
-async def _contact(gw: GatewayConnection, adapter: Any, holder: str) -> AsyncIterator[Any]:
+async def _contact(
+    gw: GatewayConnection,
+    adapter: Any,
+    holder: str,
+    *,
+    by_user: bool = False,
+    limit: float | None = None,
+) -> AsyncIterator[Any]:
     """``adapter`` connected, or ``None`` while another poller holds the device.
 
     Takes the device's slot first (one request group per device across every
     poller), so a drift read never lands on a firewall that the full sync, the
     health poll, a config backup or a UI read is already talking to. A busy
     device is simply checked on the next 15-minute run.
+
+    ``by_user``: a step an operator started has no next run, so it waits for its turn as
+    a page's read does (E1490). ``limit``: the seconds the device gets, once connected to.
     """
-    from app.core.device_slot import device_slots, gateway_slot_key
+    from app.core.config import settings
+    from app.core.device_slot import API_TTL_SECONDS, SHARED, device_slots, gateway_slot_key
 
     key = gateway_slot_key(gw)
-    lease = await device_slots.acquire(key, holder)
+    if by_user:
+        wait = float(settings.DEVICE_UI_READ_MAX_WAIT_SECONDS)
+        lease = await device_slots.acquire(key, holder, mode=SHARED, wait=wait, ttl=API_TTL_SECONDS)
+    else:
+        lease = await device_slots.acquire(key, holder)
     if lease is None:
         logger.info(
-            "Drift check skipped for gateway %s: %s", gw.id, await device_slots.abusy_reason(key)
+            "%s skipped for gateway %s: %s", holder, gw.id, await device_slots.abusy_reason(key)
         )
         yield None
         return
     try:
-        async with adapter:
+        async with asyncio.timeout(limit), adapter:
             yield adapter
     finally:
         await device_slots.arelease(lease)
 
 
-def _managed_vlans(role_map: SiteRoleMap) -> Select[CanonicalVLAN]:
-    """The VLANs of the map's site that FreeSDN keeps in line (org-scoped)."""
+async def _end_read_transaction(db: AsyncSession) -> None:
+    """Close the read transaction before a gateway is contacted.
+
+    Each check reads the database, then the device, then builds events that
+    are written at the end of the run. A slow firewall used to hold the
+    transaction from the first read open across every device read (and,
+    behind PgBouncer, a server connection). Nothing is pending at this point
+    in a drift run; a session with unflushed changes is left alone.
+    """
+    in_transaction = getattr(db, "in_transaction", None)
+    if in_transaction is None or not in_transaction():
+        return
+    if db.new or db.dirty or db.deleted:
+        return
+    await db.commit()
+
+
+def _site_vlans(role_map: SiteRoleMap, *states: ManagementState) -> Select[CanonicalVLAN]:
+    """The VLANs of the map's site in one of these states (org-scoped)."""
     return select(CanonicalVLAN).where(
         CanonicalVLAN.organization_id == role_map.organization_id,
         CanonicalVLAN.site_id == role_map.site_id,
         CanonicalVLAN.deleted_at.is_(None),
-        CanonicalVLAN.management_state == ManagementState.MANAGED,
+        CanonicalVLAN.management_state.in_(states),
     )
+
+
+def _managed_vlans(role_map: SiteRoleMap) -> Select[CanonicalVLAN]:
+    """The VLANs FreeSDN keeps in line. One an import took over from the brain is one of
+    them: it is distributed like any other, and no check ever looked at it (E1488)."""
+    return _site_vlans(role_map, ManagementState.MANAGED, ManagementState.ADOPTED)
+
+
+def _only_monitored(vlans: Sequence[CanonicalVLAN]) -> str:
+    """Why these VLANs were not compared, for the operator."""
+    named = ", ".join(f"{v.vlan_id} ({v.name})" for v in vlans[:_NAMED])
+    more = f" and {len(vlans) - _NAMED} more" if len(vlans) > _NAMED else ""
+    return f"FreeSDN only monitors VLAN {named}{more} and does not compare it with the gateway"
 
 
 class DriftService:
@@ -211,20 +267,7 @@ class DriftService:
         return []
 
     async def _end_read_transaction(self) -> None:
-        """Close the read transaction before a gateway is contacted.
-
-        Each check reads the database, then the device, then builds events that
-        are written at the end of the run. A slow firewall used to hold the
-        transaction from the first read open across every device read (and,
-        behind PgBouncer, a server connection). Nothing is pending at this point
-        in a drift run; a session with unflushed changes is left alone.
-        """
-        in_transaction = getattr(self.db, "in_transaction", None)
-        if in_transaction is None or not in_transaction():
-            return
-        if self.db.new or self.db.dirty or self.db.deleted:
-            return
-        await self.db.commit()
+        await _end_read_transaction(self.db)
 
     # ── Check ────────────────────────────────────────────────────────────
 
@@ -264,6 +307,7 @@ class DriftService:
         self._cleared = set()
         self._dhcp_read = set()
         events.extend(await self._check_brain_vlans(role_map))
+        events.extend(await self._check_limb_vlans(role_map))
         events.extend(await self._check_brain_dhcp(role_map))
         events.extend(await self._check_brain_dns(role_map))
         events.extend(await self._check_suppressions(role_map))
@@ -272,7 +316,9 @@ class DriftService:
         # used to add another copy of a resource that was still missing. That holds for
         # one the operator ignored or accepted too: it came back as a new event on the
         # next run (E114). Once a run finds the resource on the device again that
-        # answer is used up, and the next time it is missing is news.
+        # answer is used up, and the next time it is missing is news. One nobody answered
+        # is over then too: it stayed open for good, and the page went on calling a VLAN
+        # missing that was back (E1489).
         found = {_drift_key(ev) for ev in events}
         self._cleared -= found
         if events or self._cleared or self._dhcp_read:
@@ -300,21 +346,22 @@ class DriftService:
             over = [
                 row.id
                 for row in rows
-                if (
-                    _drift_key(row) in self._cleared
-                    or (
-                        row.drift_type == DriftType.SUPPRESSION_VIOLATED
-                        and str(row.device_id) in self._dhcp_read
-                        and _drift_key(row) not in found
-                    )
+                if _drift_key(row) in self._cleared
+                or (
+                    row.drift_type == DriftType.SUPPRESSION_VIOLATED
+                    and str(row.device_id) in self._dhcp_read
+                    and _drift_key(row) not in found
                 )
-                and row.resolution != DriftResolution.PENDING
             ]
             if over:
                 await self.db.execute(
                     update(DriftEvent)
                     .where(DriftEvent.id.in_(over))
-                    .values(resolution=DriftResolution.AUTO_FIXED)
+                    .values(
+                        resolution=DriftResolution.AUTO_FIXED,
+                        # An answered one keeps the time of its answer.
+                        resolved_at=func.coalesce(DriftEvent.resolved_at, datetime.now(UTC)),
+                    )
                     .execution_options(synchronize_session=False)
                 )
             seen = {_drift_key(row) for row in rows}
@@ -400,12 +447,75 @@ class DriftService:
         # Load canonical VLANs for this site (org-scoped for defense-in-depth)
         cv_result = await self.db.execute(_managed_vlans(role_map))
         canonical_vlans = list(cv_result.scalars().all())
+        skipped = partial(self._skipped, "vlan", device_id=brain.gateway_id, gw=gw)
+        monitored = await self.db.execute(
+            _site_vlans(role_map, ManagementState.MONITORED).order_by(CanonicalVLAN.vlan_id)
+        )
+        if left_out := list(monitored.scalars().all()):
+            skipped(_only_monitored(left_out))
         if not canonical_vlans:
             return []
-        skipped = partial(self._skipped, "vlan", device_id=brain.gateway_id, gw=gw)
         if not _may_contact(gw):
             return skipped(_why_not_contacted(gw))
 
+        return await self._compare_vlans(gw, canonical_vlans, "brain")
+
+    async def _check_limb_vlans(self, role_map: SiteRoleMap) -> list[DriftEvent]:
+        """Compare the VLANs FreeSDN put on the site's other gateways with what these have.
+
+        Only the brain was read: a VLAN taken off a second firewall by hand made no event,
+        and the check answered that there is no drift (E1538). A limb is asked for the VLANs
+        whose last distribution ended well and had a step there. One that failed, or was
+        undone, says so itself on the distribution page."""
+        limbs = [a for a in role_map.assignments if a.role == NetworkRole.LIMB]
+        if not limbs:
+            return []
+        vlans = (await self.db.execute(_managed_vlans(role_map))).scalars().all()
+        runs = await self.db.execute(
+            select(
+                DistributionRecord.resource_id,
+                DistributionRecord.status,
+                DistributionRecord.step_results,
+            )
+            .where(
+                DistributionRecord.site_id == role_map.site_id,
+                DistributionRecord.resource_type == "vlan",
+                DistributionRecord.resource_id.in_([v.id for v in vlans]),
+            )
+            .distinct(DistributionRecord.resource_id)
+            .order_by(DistributionRecord.resource_id, DistributionRecord.created_at.desc())
+        )
+        put_on: dict[str, set[UUID]] = {}
+        for vlan_id, status, steps in runs.all():
+            if status != DistributionStatus.COMPLETED:
+                continue
+            for step in steps or []:
+                if step.get("action") == "create_vlan" and step.get("status") == "success":
+                    put_on.setdefault(str(step.get("device_id")), set()).add(vlan_id)
+
+        events: list[DriftEvent] = []
+        for limb in limbs:
+            device_id = limb.gateway_id or limb.controller_id
+            wanted = [v for v in vlans if v.id in put_on.get(str(device_id), ())]
+            if not wanted:
+                continue
+            if limb.gateway_id is None:
+                self._skipped("vlan", _NO_GATEWAY, device_id=device_id)
+                continue
+            # freesdn:include-deleted: a removed one is named as such, and not contacted.
+            gw = await self.db.get(GatewayConnection, limb.gateway_id, populate_existing=True)
+            if _may_contact(gw):
+                events.extend(await self._compare_vlans(gw, wanted, "limb"))
+            else:
+                self._skipped("vlan", _why_not_contacted(gw), device_id=device_id, gw=gw)
+        return events
+
+    async def _compare_vlans(
+        self, gw: GatewayConnection, canonical_vlans: Sequence[CanonicalVLAN], role: str
+    ) -> list[DriftEvent]:
+        """An event for each of these VLANs that the gateway does not have, or has
+        switched off."""
+        skipped = partial(self._skipped, "vlan", device_id=gw.id, gw=gw)
         events: list[DriftEvent] = []
         await self._end_read_transaction()
         adapter = build_adapter(gw)
@@ -416,7 +526,8 @@ class DriftService:
                 vlan_result = await adapter.get_vlan_devices()
                 if not vlan_result.success:
                     logger.warning(
-                        "Could not probe VLANs on brain %s: %s",
+                        "Could not probe VLANs on %s %s: %s",
+                        role,
                         gw.id,
                         vlan_result.error,
                     )
@@ -426,36 +537,56 @@ class DriftService:
                 # MikroTik or OpenWrt brain raised "'list' object has no attribute
                 # 'get'", which was logged and answered with no events at all
                 # (lab, 2026-12-09): a VLAN removed by hand went unseen.
-                device_tags: set[int] = set()
+                # By tag, whether one of its interfaces is on. Only RouterOS tells.
+                device_tags: dict[int, bool] = {}
                 for v in table_rows(vlan_result.data, "vlans"):
                     tag = vlan_tag(v.get("tag")) or vlan_tag(v.get("vlan_id"))
                     if tag is not None:
-                        device_tags.add(tag)
+                        on = v.get("disabled") is not True
+                        device_tags[tag] = device_tags.get(tag, False) or on
 
                 for cv in canonical_vlans:
-                    if cv.vlan_id in device_tags:
-                        self._cleared.add(_missing_key(brain.gateway_id, "vlan", cv.id))
+                    if (on_device := device_tags.get(cv.vlan_id)) is not None:
+                        self._cleared.add(_missing_key(gw.id, "vlan", cv.id))
+                    if on_device:
+                        self._cleared.add(_switched_off_key(gw.id, cv.id))
+                        continue
+                    common = {
+                        "organization_id": cv.organization_id,
+                        "site_id": cv.site_id,
+                        "device_id": gw.id,
+                        "resource_type": "vlan",
+                        "resource_id": cv.id,
+                        "severity": DriftSeverity.CRITICAL,
+                        "expected_value": {
+                            "vlan_id": cv.vlan_id,
+                            "name": cv.name,
+                            "subnet": cv.subnet,
+                        },
+                    }
+                    if on_device is None:
+                        events.append(
+                            DriftEvent(
+                                **common,
+                                drift_type=DriftType.RESOURCE_MISSING,
+                                actual_value=None,
+                                message=f"VLAN {cv.vlan_id} ({cv.name}) missing on {role} device",
+                            )
+                        )
                     else:
                         events.append(
                             DriftEvent(
-                                organization_id=cv.organization_id,
-                                site_id=cv.site_id,
-                                device_id=brain.gateway_id,
-                                drift_type=DriftType.RESOURCE_MISSING,
-                                resource_type="vlan",
-                                resource_id=cv.id,
-                                expected_value={
-                                    "vlan_id": cv.vlan_id,
-                                    "name": cv.name,
-                                    "subnet": cv.subnet,
-                                },
-                                actual_value=None,
-                                severity=DriftSeverity.CRITICAL,
-                                message=f"VLAN {cv.vlan_id} ({cv.name}) missing on brain device",
+                                **common,
+                                drift_type=DriftType.RESOURCE_MODIFIED,
+                                actual_value={"vlan_id": cv.vlan_id, "disabled": True},
+                                message=(
+                                    f"VLAN {cv.vlan_id} ({cv.name}) is switched off on the "
+                                    f"{role} device: switch it on there"
+                                ),
                             )
                         )
         except Exception as exc:
-            logger.warning("Drift check failed for brain %s: %s", gw.id, exc)
+            logger.warning("Drift check failed for %s %s: %s", role, gw.id, exc)
             skipped(_why_failed(exc))
 
         return events
@@ -659,6 +790,10 @@ class DriftService:
                 # domain, OpenWrt's a hostname, MikroTik's static entries a
                 # whole name, in a bare list (read as a dict, it raised).
                 device_hostnames: set[str] = set()
+                # The hosts of the entries with a domain of their own: a record with a
+                # short name is there under the domain it was given on the gateway, and
+                # was called missing on every check (E1494).
+                short_names: set[str] = set()
                 for entry in table_rows(dns_data.data, "overrides"):
                     host = str(
                         entry.get("host") or entry.get("hostname") or entry.get("name") or ""
@@ -666,13 +801,16 @@ class DriftService:
                     domain = str(entry.get("domain") or "").lower()
                     if host and domain:
                         device_hostnames.add(f"{host}.{domain}")
+                        short_names.add(host)
                     elif host:
                         device_hostnames.add(host)
 
                 for cr in canonical_dns:
                     # Canonical hostname may be FQDN or short name
                     canonical_name = cr.hostname.lower()
-                    if canonical_name in device_hostnames:
+                    if canonical_name in device_hostnames or (
+                        "." not in canonical_name and canonical_name in short_names
+                    ):
                         self._cleared.add(_missing_key(brain.gateway_id, "dns_record", cr.id))
                     else:
                         events.append(
@@ -901,8 +1039,9 @@ class DriftService:
         """The live VLAN whose distribution puts back what ``event`` misses: the VLAN
         itself, or the VLAN a DHCP scope belongs to. None for other resources, and for
         a scope or VLAN that is gone or belongs to another site. None too for DHCP that is
-        still there: a distribution takes no scope away (E647)."""
-        if event.drift_type == DriftType.RESOURCE_ADDED:
+        still there: a distribution takes no scope away (E647). Nor does it switch on a
+        VLAN that is there."""
+        if event.drift_type in (DriftType.RESOURCE_ADDED, DriftType.RESOURCE_MODIFIED):
             return None
         vlan_id = event.resource_id
         if event.resource_type == "dhcp_scope":
@@ -979,6 +1118,8 @@ class DriftService:
         q = select(DriftEvent).where(DriftEvent.id == event_id)
         if org_id is not None:
             q = q.where(DriftEvent.organization_id == org_id)
+        # Two people on the same event: the second waits, then reads how it ended.
+        q = q.with_for_update().execution_options(populate_existing=True)
         result = await self.db.execute(q)
         event = result.scalar_one_or_none()
         if event is None:
@@ -991,6 +1132,10 @@ class DriftService:
         from app.core.site_access import assert_site_access_for_request
 
         assert_site_access_for_request(event.site_id, detail="Drift event not found")
+
+        if event.resolved_at is not None:
+            # A second "reapply" queued a second distribution under a key of its own (E1340).
+            raise ValueError("This event is already resolved. Reload the page to see how.")
 
         if action == "reapply":
             # Schedule the VLAN's re-distribution via Celery: it puts back a missing
@@ -1028,9 +1173,20 @@ class DriftService:
             event.resolution = DriftResolution.MANUALLY_FIXED
         elif action == "accept":
             event.resolution = DriftResolution.ACCEPTED
-            # For missing resources, downgrade canonical to MONITORED so
-            # the distribution engine no longer tries to push it
-            if event.resource_type == "vlan" and event.resource_id:
+            # For a VLAN missing on the brain, downgrade canonical to MONITORED so
+            # the distribution engine no longer tries to push it. One missing on a limb
+            # goes on being compared on the site's other gateways.
+            on_a_limb = await self.db.scalar(
+                select(SiteRoleAssignment.id)
+                .join(SiteRoleMap, SiteRoleMap.id == SiteRoleAssignment.role_map_id)
+                .where(
+                    SiteRoleMap.site_id == event.site_id,
+                    SiteRoleAssignment.role == NetworkRole.LIMB,
+                    SiteRoleAssignment.gateway_id == event.device_id,
+                )
+                .limit(1)
+            )
+            if event.resource_type == "vlan" and event.resource_id and on_a_limb is None:
                 cv_result = await self.db.execute(
                     select(CanonicalVLAN).where(
                         CanonicalVLAN.id == event.resource_id,

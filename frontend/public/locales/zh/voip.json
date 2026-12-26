@@ -641,7 +641,7 @@
     },
     "reboot": {
       "title": "重启此话机？",
-      "description": "{{ip}}（{{model}}）在重启期间将有约 30 秒不可达。此设备上的活动通话将中断。",
+      "description": "{{ip}}（{{model}}）在重启期间将有约两分钟不可达。此设备上的活动通话将中断。",
       "confirm": "重启"
     },
     "factoryReset": {
@@ -658,6 +658,8 @@
     "toasts": {
       "noSipPassword": "话机的新配置中没有 SIP 密码。",
       "previewFailed": "预览失败",
+      "outcomeUnknown": "结果未知",
+      "rebootUnknown": "无法确定话机是否已接受重启。如果几分钟内没有重启，请在 15 分钟内给它断电重启，以便获取新配置。",
       "rebootRefused": "话机未接受重启。请在 15 分钟内给它断电重启，以便获取新配置。",
       "zeroTouchFailed": "无法更改零接触配置",
       "sipConfigPushed": "SIP 配置已下发",
@@ -1184,7 +1186,7 @@
     "actions": {
       "markRead": "标记为已读",
       "download": "下载",
-      "downloadUnavailable": "音频播放不可用--录音仅存储在 PBX 上。",
+      "downloadUnavailable": "音频播放不可用，录音仅存储在 PBX 上。",
       "delete": "删除"
     },
     "stats": {
@@ -1252,6 +1254,7 @@
     }
   },
   "PhonesListPage": {
+    "readOnlyReboot": "只读模式已开启：重启话机会被拒绝。",
     "common": {
       "cancel": "取消",
       "done": "完成"
@@ -1273,6 +1276,7 @@
     },
     "stats": {
       "totalPhones": {
+        "filtered": "符合筛选条件",
         "title": "话机总数",
         "description": "设备群中"
       },
@@ -1296,9 +1300,9 @@
       "lifecycle": {
         "firmwareUpdating": "正在更新固件",
         "placeholder": "生命周期",
-        "all": "所有状态",
+        "all": "所有生命周期",
         "discovered": "已发现",
-        "onboarding": "纳管中",
+        "onboarding": "接入中",
         "managed": "已纳管",
         "maintenance": "维护中",
         "decommissioned": "已停用"
@@ -1444,7 +1448,7 @@
         },
         "none": {
           "title": "没有可关联的话机",
-          "skipped": "{{skipped}} 台话机已跳过, 原因请查看服务器日志",
+          "skipped": "{{skipped}} 台话机已跳过（无 SIP 信息或无匹配分机）",
           "noSip": "没有带 SIP 信息的可发现话机"
         },
         "failed": "自动关联失败"
@@ -1643,6 +1647,8 @@
       "title": "扫描结果",
       "devicesFound": "发现 {{count}} 台设备",
       "empty": "此扫描中没有设备",
+      "incomplete": "未能全部扫描或保存：{{reason}}",
+      "stillRunning": "扫描仍在进行。结束后将在此列出其设备。",
       "failedReason": "扫描失败：{{reason}}",
       "failedNoReason": "扫描失败，未记录原因。"
     },
@@ -1838,7 +1844,7 @@
       "recordings": "录音",
       "featureCodes": "功能代码",
       "modules": "模块",
-      "outboundRoutes": "出局路由",
+      "outboundRoutes": "出站路由",
       "announcements": "公告",
       "certificates": "证书",
       "backupJobs": "备份任务",
@@ -1932,12 +1938,12 @@
   },
   "PBXActiveCallsTab": {
     "title": "活动通话",
-    "subtitle": "实时通话监控 • 每 5 秒自动刷新",
+    "subtitle": "每个通道一行：双方通话有两个通道 • 每 5 秒自动刷新",
     "actions": {
       "refresh": "刷新",
       "originate": "发起通话"
     },
-    "itemName": "活动通话",
+    "itemName": "通道",
     "empty": {
       "title": "无活动通话",
       "monitoring": "监控中…"

@@ -55,6 +55,7 @@ from app.adapters.validation import validate_id
 from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_preflight_common import payload_flag
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.adapter_redaction import redact_list
 
@@ -277,8 +278,8 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
                     storage = payload.get("storage")
                     if storage is not None:
                         storage = validate_id(str(storage), label="storage")
-                    start = bool(payload.get("start", False))
-                    unique = bool(payload.get("unique", True))
+                    start = payload_flag(payload, "start", False)
+                    unique = payload_flag(payload, "unique", True)
                     return await method(
                         node,
                         vm_type,

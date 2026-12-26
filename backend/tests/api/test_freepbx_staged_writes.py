@@ -179,6 +179,9 @@ class _GenericRecorder:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
 
+    async def disconnect(self) -> None:
+        """Every change closes its connection (E1496); no call to the PBX."""
+
     def __getattr__(self, name: str):
         async def _rec(*args, **kwargs):
             self.calls.append((name, args, kwargs))

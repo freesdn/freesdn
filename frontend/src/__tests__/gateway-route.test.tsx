@@ -27,6 +27,7 @@ vi.mock('@/components/auth', () => {
 });
 vi.mock('@/components/layout', () => ({ MainLayout: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/pages/dashboard/DashboardPage', () => ({ default: () => <p>Dashboard page</p> }));
+vi.mock('@/pages/pending-changes/PendingChangesPage', () => ({ default: () => <p>Pending page</p> }));
 vi.mock('@/modules/ModuleRoutes', async () => {
   const { Route } = await import('react-router-dom');
   return { renderModuleRoutes: () => [<Route key="fw" path="/firewall/*" element={<p>Firewall page</p>} />] };
@@ -35,7 +36,8 @@ vi.mock('@/modules/ModuleRoutes', async () => {
 import App from '@/App';
 
 function Where() {
-  return <output aria-label="location">{useLocation().pathname}</output>;
+  const { pathname, search } = useLocation();
+  return <output aria-label="location">{pathname + search}</output>;
 }
 
 describe('/gateway', () => {
@@ -50,5 +52,18 @@ describe('/gateway', () => {
     expect(await screen.findByText('Firewall page')).toBeInTheDocument();
     expect(screen.getByLabelText('location')).toHaveTextContent('/firewall/gateways');
     expect(screen.queryByText('Dashboard page')).toBeNull();
+  });
+
+  // Advanced Switching is gone (no recording of a controller holds its reads); its staged changes are listed there too.
+  it('leads the old address of Advanced Switching to the pending changes', async () => {
+    render(
+      <MemoryRouter initialEntries={['/gateway/switch-advanced?controller=c1&site=s1']}>
+        <App />
+        <Where />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Pending page')).toBeInTheDocument();
+    expect(screen.getByLabelText('location')).toHaveTextContent('/gateway/pending?controller=c1&site=s1');
   });
 });

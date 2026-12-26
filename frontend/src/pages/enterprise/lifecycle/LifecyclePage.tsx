@@ -338,7 +338,7 @@ export default function LifecyclePage() {
     },
     {
       id: 'trigger', header: t('LifecyclePage.historyColumns.trigger'), accessorKey: 'trigger',
-      cell: (r) => <TypeBadge type={r.trigger} />,
+      cell: (r) => <TypeBadge type={r.trigger} label={t(`LifecyclePage.triggers.${r.trigger}`, { defaultValue: humanizeValue(r.trigger) })} />,
     },
     {
       id: 'details', header: t('LifecyclePage.historyColumns.details'),

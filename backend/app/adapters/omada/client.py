@@ -4083,42 +4083,6 @@ class OmadaApiClient:
 
         raise OmadaApiError("Request exhausted retries")
 
-    async def _request_with_fallback(
-        self,
-        method: str,
-        paths: list[str],
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        """
-        Try multiple endpoint paths for controller-version compatibility.
-
-        Falls back on ``OmadaNotFoundError``, ``OmadaSessionExpiredError``,
-        and ``OmadaApiError`` (endpoint-level errors, not auth errors).
-        """
-        if not paths:
-            raise OmadaApiError("No endpoint paths provided")
-
-        last_error: Exception | None = None
-        for index, path in enumerate(paths):
-            try:
-                return await self._request(method, path, **kwargs)
-            except AdapterOutcomeUnknownError:
-                # The first path may have made it: another would do it twice.
-                raise
-            except (OmadaNotFoundError, OmadaSessionExpiredError, OmadaApiError) as exc:
-                last_error = exc
-                if index < len(paths) - 1:
-                    logger_http.debug(
-                        "endpoint fallback",
-                        extra={"from": path, "to": paths[index + 1]},
-                    )
-                    continue
-                raise
-
-        if last_error:
-            raise last_error
-        raise OmadaApiError("Endpoint fallback exhausted")
-
     async def _retry_sleep(self, attempt: int, reason: str, path: str) -> None:
         self._retry_count += 1
         # Decorrelated jitter (uniform 0.8–1.2× the backoff) avoids
@@ -5526,14 +5490,6 @@ class OmadaApiClient:
         self._invalidate_on_write()
         return result
 
-    async def get_switch_mirror_config(self, site_id: str, mac: str) -> dict[str, Any]:
-        """Get port mirror config for a switch."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/switches/{mac}/mirror",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
     async def get_switch_igmp_config(self, site_id: str, mac: str) -> dict[str, Any]:
         """Get IGMP snooping config for a switch."""
         return await self._request(
@@ -6120,12 +6076,11 @@ class OmadaApiClient:
         return result
 
     async def get_firmware_info(self, site_id: str, mac: str) -> dict[str, Any]:
-        return await self._request_with_fallback(
+        # The one of 5.15.24.18, 6.2.14.11 and 6.3.0.111. A second one, which none of them
+        # has, was asked after any failure, so that every one read as "not offered" (E1449).
+        return await self._request(
             "GET",
-            [
-                f"/sites/{site_id}/devices/{mac}/firmware",
-                f"/sites/{site_id}/firmware/devices/{mac}",
-            ],
+            f"/sites/{site_id}/devices/{mac}/firmware",
             cache_ttl=self.config.cache_ttl_config,
         )
 
@@ -10779,7 +10734,6 @@ class OmadaApiClient:
     # =========================================================================
     # Methods below fill in the rest of what an enterprise operator
     # would expect: bulk operations, controller/system management,
-    # switch advanced (sFlow / mirror sessions / QinQ / PoE budget),
     # WiFi WIDS-WIPS / mesh detail / regulatory domain, hotspot
     # operator accounts / SMS / free-auth, advanced routing (VRRP /
     # IPv6 / BGP), site time / NTP / notifications, site cloning,
@@ -11854,182 +11808,6 @@ class OmadaApiClient:
     ) -> dict[str, Any]:
         return await self._write_whole(
             "site notification settings", "PUT", f"/sites/{site_id}/setting/notifications", config
-        )
-
-    # ─────────────────────────────────────────────────────────────────
-    # SWITCH advanced: sFlow, mirror sessions, LLDP-MED, QinQ,
-    # per-port jumbo, PoE budget
-    # ─────────────────────────────────────────────────────────────────
-
-    async def get_switch_sflow_config(self, site_id: str, mac: str) -> dict[str, Any]:
-        """sFlow agent config (collector IP, sampling rate, polling)."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/sflow",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
-    async def update_switch_sflow_config(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """``config``: ``enabled``, ``collectorIp``, ``collectorPort``,
-        ``samplingRate``, ``pollingIntervalSec``, ``ports`` (list)."""
-        return await self._write_whole(
-            "sFlow settings", "PUT", f"/sites/{site_id}/setting/switch/{mac}/sflow", config
-        )
-
-    async def list_switch_mirror_sessions(self, site_id: str, mac: str) -> list[dict[str, Any]]:
-        """Multi-session port-mirror config (vs. the older single-session
-        ``get_switch_mirror_config``)."""
-        data = await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/mirrorSessions",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-        return data if isinstance(data, list) else data.get("data", [])
-
-    async def create_switch_mirror_session(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """``config``: ``sessionId``, ``sourcePorts`` (list with direction
-        rx|tx|both), ``destinationPort``, ``mode`` (local|rspan)."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/setting/switch/{mac}/mirrorSessions",
-            json_data=config,
-        )
-        self._invalidate_on_write()
-        return result
-
-    async def update_switch_mirror_session(
-        self,
-        site_id: str,
-        mac: str,
-        session_id: str,
-        config: dict[str, Any],
-    ) -> dict[str, Any]:
-        return await self._write_whole(
-            "mirror session",
-            "PATCH",
-            f"/sites/{site_id}/setting/switch/{mac}/mirrorSessions",
-            config,
-            row_id=session_id,
-        )
-
-    async def delete_switch_mirror_session(
-        self, site_id: str, mac: str, session_id: str
-    ) -> dict[str, Any]:
-        result = await self._request(
-            "DELETE",
-            f"/sites/{site_id}/setting/switch/{mac}/mirrorSessions/{session_id}",
-        )
-        self._invalidate_on_write()
-        return result
-
-    async def get_switch_lldp_med_config(self, site_id: str, mac: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/lldpMed",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
-    async def update_switch_lldp_med_config(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """LLDP-MED extensions (PoE+ negotiation, voice VLAN advertise)."""
-        return await self._write_whole(
-            "LLDP-MED settings", "PUT", f"/sites/{site_id}/setting/switch/{mac}/lldpMed", config
-        )
-
-    async def get_switch_qinq_config(self, site_id: str, mac: str) -> dict[str, Any]:
-        """802.1ad Q-in-Q (provider VLAN tag stacking)."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/qinq",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
-    async def update_switch_qinq_config(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        return await self._write_whole(
-            "QinQ settings", "PUT", f"/sites/{site_id}/setting/switch/{mac}/qinq", config
-        )
-
-    async def get_switch_per_port_jumbo(
-        self, site_id: str, mac: str, port_id: int
-    ) -> dict[str, Any]:
-        """Per-port jumbo-frame override (vs. the switch-global setting)."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/ports/{port_id}/jumboFrame",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
-    async def update_switch_per_port_jumbo(
-        self,
-        site_id: str,
-        mac: str,
-        port_id: int,
-        config: dict[str, Any],
-    ) -> dict[str, Any]:
-        return await self._write_whole(
-            "port jumbo frame settings",
-            "PUT",
-            f"/sites/{site_id}/setting/switch/{mac}/ports/{port_id}/jumboFrame",
-            config,
-        )
-
-    async def get_switch_poe_budget(self, site_id: str, mac: str) -> dict[str, Any]:
-        """PoE budget allocation: total wattage, used, per-port reservations."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/poeBudget",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
-    async def update_switch_poe_budget(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """``config``: ``perPortReservations`` (list of {portId, watts}),
-        ``priorityMode`` (firstCome|highPriorityFirst)."""
-        return await self._write_whole(
-            "PoE budget settings", "PUT", f"/sites/{site_id}/setting/switch/{mac}/poeBudget", config
-        )
-
-    async def get_switch_voice_vlan_per_switch(self, site_id: str, mac: str) -> dict[str, Any]:
-        """Voice VLAN per-switch override (vs. the site-level config)."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/voiceVlan",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
-    async def update_switch_voice_vlan_per_switch(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        return await self._write_whole(
-            "switch voice VLAN settings",
-            "PUT",
-            f"/sites/{site_id}/setting/switch/{mac}/voiceVlan",
-            config,
-        )
-
-    async def get_switch_mstp_config(self, site_id: str, mac: str) -> dict[str, Any]:
-        """Multiple Spanning Tree (802.1s) — per-instance config."""
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/switch/{mac}/mstp",
-            cache_ttl=self.config.cache_ttl_config,
-        )
-
-    async def update_switch_mstp_config(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """``config``: ``enabled``, ``regionName``, ``revision``,
-        ``instances`` (list of {instanceId, vlans, priority, rootPort})."""
-        return await self._write_whole(
-            "MSTP settings", "PUT", f"/sites/{site_id}/setting/switch/{mac}/mstp", config
         )
 
     # ─────────────────────────────────────────────────────────────────

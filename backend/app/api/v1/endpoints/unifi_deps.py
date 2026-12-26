@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request
@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.adapters.apply_context import count_device_read
 from app.adapters.exceptions import AdapterConnectionError, AdapterError
 from app.adapters.unifi import UniFiAdapter
 from app.api.v1.deps import CurrentUser, get_current_user, get_session
@@ -253,6 +254,65 @@ async def shared_unifi_adapter(controller: Controller) -> UniFiAdapter:
     return adapter  # type: ignore[no-any-return]
 
 
+class UniFiSessionAtTurn:
+    """A UniFi console's shared session, taken when a write's exclusive turn begins.
+
+    ``within`` enters it inside the turn; only then is the session taken from the
+    pool (``shared_unifi_adapter``), logging in if none is pooled. A write route that
+    took it when it loaded the controller logged in before its turn: a cold login
+    reached a console busy with another write, even for a write then refused (tracked
+    Medium, UniFi piece).
+
+    Until it is entered it has none of the adapter's methods. What a route asks before
+    that, whether the vendor has a write at all, is answered by ``adapter_class``
+    (``device_writes.adapter_kind``).
+    """
+
+    adapter_class: ClassVar[type[UniFiAdapter]] = UniFiAdapter
+
+    def __init__(self, controller: Controller) -> None:
+        self._controller = controller
+        self._adapter: Any = None
+
+    async def __aenter__(self) -> Any:
+        # Asked of the pool each time: a change to several controllers enters it for its
+        # check and again for its write, and a save in between retires the session.
+        # A login is no write: one that fails before the apply sent any leaves nothing
+        # of the change unknown (``count_device_read``). A login that timed out made it
+        # one left for reconciliation (12-17 evening logic review, Medium).
+        self._adapter = await count_device_read(shared_unifi_adapter(self._controller))
+        return await count_device_read(self._adapter.__aenter__())
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        return await self._adapter.__aexit__(*exc)
+
+    async def disconnect(self) -> None:
+        """For a caller that closes what it could not enter: then there is nothing."""
+        if self._adapter is not None:
+            await self._adapter.disconnect()
+
+    def __getattr__(self, name: str) -> Any:
+        adapter = self.__dict__.get("_adapter")
+        if adapter is None or name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(adapter, name)
+
+
+def session_at_turn(controller: Any) -> UniFiSessionAtTurn | None:
+    """The shared session of a UniFi controller for a page's read or write, not logged in
+    yet; None for any other vendor, whose adapter the caller builds.
+
+    The device and network pages built an adapter per request, and each logged in: a few
+    changes in a row ran into the console's login limit (E1535). For request handlers
+    only: the pool belongs to an API worker, a Celery task builds its own adapter
+    (``build_adapter_for_controller``)."""
+    if str(getattr(controller, "controller_type", "") or "").lower() not in ("unifi", "ubiquiti"):
+        return None
+    # Refused here, as building an adapter does, and not once the write has its turn.
+    _decrypt_if_needed(controller.password)
+    return UniFiSessionAtTurn(controller)
+
+
 def _unifi_kwargs(port: Any, use_ssl: Any, verify_ssl: Any, cfg: dict[str, Any]) -> dict[str, Any]:
     """The connection settings a UniFi session is built with, from a controller's."""
     common: dict[str, Any] = {
@@ -383,4 +443,6 @@ __all__ = [
     "_build_adapter",
     "get_adapter_for_controller",
     "shared_unifi_adapter",
+    "session_at_turn",
+    "UniFiSessionAtTurn",
 ]

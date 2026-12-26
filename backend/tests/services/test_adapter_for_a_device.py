@@ -20,6 +20,9 @@ from uuid import uuid4
 import pytest
 
 from app.adapters.base import AdapterResult
+from app.adapters.pool import adapter_pool
+from app.adapters.unifi import UniFiAdapter
+from app.api.v1.endpoints import unifi_deps
 from app.core import controller_reach, runtime_flags
 from app.models.core import Controller
 from app.models.devices import Device
@@ -93,10 +96,26 @@ def _no_turn(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(("build", "name"), CALLERS)
-async def test_a_unifi_adapter_works_in_the_configured_site(build: Any, name: str) -> None:
+async def test_a_unifi_adapter_works_in_the_configured_site(
+    monkeypatch: pytest.MonkeyPatch, build: Any, name: str
+) -> None:
     """E234: every write went to the site "default"."""
-    adapter = await build(name, _device("unifi", {"site": "branch"}))
-    assert adapter._default_site == "branch"
+    device = _device("unifi", {"site": "branch"})
+    adapter = await build(name, device)
+    if build is not _page:
+        assert adapter._default_site == "branch"
+        return
+
+    # A page takes the console's shared session, once its turn begins (E1535).
+    async def logged_in(session: UniFiAdapter) -> None:
+        session._connected = True
+
+    monkeypatch.setattr(UniFiAdapter, "connect", logged_in)
+    monkeypatch.setattr(UniFiAdapter, "disconnect", AsyncMock())
+    monkeypatch.setattr(unifi_deps, "_refuse_older_settings", AsyncMock())
+    async with adapter as session:
+        assert session._default_site == adapter._default_site == "branch"
+    adapter_pool.retire(str(device.controller_id), session)
 
 
 @pytest.mark.parametrize(("build", "name"), CALLERS)

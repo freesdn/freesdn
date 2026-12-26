@@ -16,6 +16,7 @@
     "actions": {
       "export": "导出",
       "addIntegration": "添加集成",
+      "useTemplate": "使用模板",
       "sendTestEvent": "发送测试事件",
       "deliveryHistory": "投递历史",
       "delete": "删除",
@@ -112,7 +113,7 @@
     "validation": {
       "typeRequired": "请选择集成类型",
       "nameRequired": "集成名称为必填项",
-      "urlInvalid": "必须是有效的 URL"
+      "urlInvalid": "必须是以 https:// 开头的有效 URL"
     },
     "wizard": {
       "title": "新建集成",
@@ -154,7 +155,7 @@
         "defaultsPreselected": "已预选此集成类型的默认事件。",
         "selectedCount": "已选择 {{count}} 种事件类型",
         "selectedCountPlural": "已选择 {{count}} 种事件类型",
-        "noneMeansAll": "如果一个都不勾选，将发送除进度更新外的所有事件。",
+        "noneMeansAll": "如果一个都不勾选，将发送除进度更新和个人通知外的所有事件。",
         "noneMeansDefaults": "如果一个都不勾选，将使用默认事件：{{events}}。"
       },
       "success": {
@@ -183,7 +184,8 @@
     },
     "needsPlugin": "需要插件",
     "useNotifications": "使用通知",
-    "sendsAll": "发送除进度更新外的所有事件。",
+    "templateTitle": "使用模板新建集成",
+    "sendsAll": "发送除进度更新和个人通知外的所有事件。",
     "types": {
       "n8n": {
         "label": "n8n",

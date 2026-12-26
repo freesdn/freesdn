@@ -167,7 +167,7 @@ export default function DiscoveredDeviceCard({
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-0.5">
               <span title={device.ip} className="font-mono text-sm font-semibold truncate">{device.ip}</span>
-              <StatusIcon className={cn('h-3.5 w-3.5 shrink-0', statusInfo.color)} />
+              <StatusIcon role="img" aria-label={t(`DiscoveredDeviceCard.${statusInfo.labelKey}`)} className={cn('h-3.5 w-3.5 shrink-0', statusInfo.color)} />
             </div>
             {device.hostname && (
               <p title={device.hostname} className="text-xs text-muted-foreground truncate">{device.hostname}</p>
@@ -185,9 +185,11 @@ export default function DiscoveredDeviceCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => onViewDetails?.(device)}>
-                <Eye className="h-4 w-4 mr-2" /> {t('DiscoveredDeviceCard.actions.viewDetails')}
-              </DropdownMenuItem>
+              {onViewDetails && (
+                <DropdownMenuItem onClick={() => onViewDetails(device)}>
+                  <Eye className="h-4 w-4 mr-2" /> {t('DiscoveredDeviceCard.actions.viewDetails')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={() => void copyIp()}>
                 <Copy className="h-4 w-4 mr-2" /> {t('DiscoveredDeviceCard.actions.copyIp')}
               </DropdownMenuItem>
@@ -200,13 +202,17 @@ export default function DiscoveredDeviceCard({
                   <ExternalLink className="h-4 w-4 mr-2" /> {t('DiscoveredDeviceCard.actions.openInBrowser')}
                 </DropdownMenuItem>
               ) : null}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => onIgnore?.(device)}
-                className="text-muted-foreground"
-              >
-                <Trash2 className="h-4 w-4 mr-2" /> {t('DiscoveredDeviceCard.actions.ignoreDevice')}
-              </DropdownMenuItem>
+              {onIgnore && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => onIgnore(device)}
+                    className="text-muted-foreground"
+                  >
+                    <Trash2 className="h-4 w-4 mr-2" /> {t('DiscoveredDeviceCard.actions.ignoreDevice')}
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

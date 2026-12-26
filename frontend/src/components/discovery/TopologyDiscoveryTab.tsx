@@ -166,57 +166,44 @@ function layoutGraph(
   subnets: DiscoveryTopologySubnetNode[],
 ): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = [];
-  // Subnets in a horizontal row at the top
-  const subnetSpacing = 360;
-  subnets.forEach((s, idx) => {
-    nodes.push({
-      id: s.id,
-      type: 'subnet',
-      position: { x: idx * subnetSpacing, y: 0 },
-      data: { subnet: s },
-      draggable: true,
-    });
-  });
-
-  // Hosts: bucket by subnet_id, then lay each bucket out as a grid below the subnet
-  const bucketed: Record<string, DiscoveryTopologyHostNode[]> = {};
-  const orphans: DiscoveryTopologyHostNode[] = [];
-  for (const h of hosts) {
-    if (h.subnet_id) {
-      bucketed[h.subnet_id] = bucketed[h.subnet_id] || [];
-      bucketed[h.subnet_id].push(h);
-    } else {
-      orphans.push(h);
-    }
-  }
-
-  const subnetIndex: Record<string, number> = {};
-  subnets.forEach((s, i) => (subnetIndex[s.id] = i));
-
   const HOST_COL_WIDTH = 170;
   const HOST_ROW_HEIGHT = 90;
   const PER_ROW = 5;
+  const SUBNET_SPACING = 360;
+  const GAP = 40;
+  /** From a subnet's left edge to its middle, which its hosts are centred on. */
+  const SUBNET_HALF = 100;
 
-  for (const [subnetId, members] of Object.entries(bucketed)) {
-    const baseX = (subnetIndex[subnetId] ?? 0) * subnetSpacing;
+  // Hosts: bucket by subnet_id, then lay each bucket out as a grid below the subnet
+  const bucketed: Record<string, DiscoveryTopologyHostNode[]> = Object.fromEntries(subnets.map((s) => [s.id, []]));
+  const orphans: DiscoveryTopologyHostNode[] = [];
+  for (const h of hosts) ((h.subnet_id && bucketed[h.subnet_id]) || orphans).push(h);
+
+  // Subnets in a horizontal row at the top, each as far from the last one as the hosts below them need
+  let x = 0;
+  let halfOfLast = 0;
+  subnets.forEach((s, idx) => {
+    const members = bucketed[s.id];
+    const half = (Math.min(members.length, PER_ROW) * HOST_COL_WIDTH) / 2;
+    if (idx > 0) x += Math.max(SUBNET_SPACING, halfOfLast + half + GAP);
+    halfOfLast = half;
+    nodes.push({ id: s.id, type: 'subnet', position: { x, y: 0 }, data: { subnet: s }, draggable: true });
     members.forEach((h, i) => {
-      const col = i % PER_ROW;
-      const row = Math.floor(i / PER_ROW);
       nodes.push({
         id: h.id,
         type: 'host',
         position: {
-          x: baseX - (PER_ROW * HOST_COL_WIDTH) / 2 + col * HOST_COL_WIDTH + 100,
-          y: 150 + row * HOST_ROW_HEIGHT,
+          x: x + SUBNET_HALF - half + (i % PER_ROW) * HOST_COL_WIDTH,
+          y: 150 + Math.floor(i / PER_ROW) * HOST_ROW_HEIGHT,
         },
         data: { host: h },
         draggable: true,
       });
     });
-  }
+  });
 
-  // Orphans (no subnet match) in a row at the far right
-  const orphanX = subnets.length * subnetSpacing + 100;
+  // Orphans (no subnet match) in a column at the far right
+  const orphanX = SUBNET_HALF + (subnets.length ? x + Math.max(SUBNET_SPACING, halfOfLast + GAP) : 0);
   orphans.forEach((h, i) => {
     nodes.push({
       id: h.id,

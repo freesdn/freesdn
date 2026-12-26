@@ -544,6 +544,7 @@ class AgentSchedule(Base, UUIDMixin, SoftDeleteMixin):
         server_default=func.now(),
     )
     created_by: Mapped[UUID | None] = mapped_column(nullable=True)
+    updated_by: Mapped[UUID | None] = mapped_column(nullable=True)
 
 
 class AgentScheduleRun(Base, UUIDMixin):

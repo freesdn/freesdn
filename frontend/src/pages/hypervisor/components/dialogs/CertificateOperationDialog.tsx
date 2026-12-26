@@ -50,6 +50,8 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       return hypervisorApi.reviewCertificate(target.controllerId, target.node, draft.current);
     },
     onSuccess: () => { setCert(''); setKey(''); },
+    // Nothing was approved, so the certificate and options can be corrected and reviewed again.
+    onError: () => { draft.current = null; setFrozen(false); },
   });
   const reviewed = review.data?.data;
   // A certificate on a node FreeSDN does not talk to directly: FreeSDN cannot check the result itself, so the change
@@ -101,6 +103,7 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       </fieldset>}
       {!reviewed && <Button onClick={startReview} disabled={pending || changed || (target.action === 'upload' && !cert && !draft.current)}>{t('CertificateOperationDialog.review')}</Button>}
       {(review.isError || (review.isSuccess && !valid)) && <p role="alert">{t('CertificateOperationDialog.reviewFailed')}</p>}
+      {review.isError && <p className="text-sm">{getApiErrorMessage(review.error)}</p>}
       {valid && reviewed && <div className="space-y-3 text-sm">
         <p>{t('CertificateOperationDialog.endpoint')}: {reviewed.snapshot.endpoint_node}</p>
         {offEndpoint && <p className="text-warning">{t('CertificateOperationDialog.offEndpoint', { node: target.node, endpoint: reviewed.snapshot.endpoint_node })}</p>}

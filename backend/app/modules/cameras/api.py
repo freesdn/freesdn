@@ -9,7 +9,10 @@ REST API endpoints for camera management and streaming.
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
+import secrets
 import string
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -21,7 +24,7 @@ from uuid import UUID, uuid4
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, WebSocket, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy import event as sa_event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -148,6 +151,7 @@ from app.modules.cameras.schemas import (
     NVRPlaybackResponse,
     NVRRebootResponse,
     NVRRecordingSearchResponse,
+    NVRRef,
     NVRResponse,
     NVRStatsResponse,
     NVRStorageSummary,
@@ -204,6 +208,7 @@ from app.modules.cameras.schemas import (
 from app.modules.cameras.service import (
     CameraError,
     CameraEventService,
+    CameraLoginWouldMove,
     CameraNotFoundError,
     CameraService,
     NVRDiscoveryService,
@@ -219,6 +224,7 @@ from app.modules.cameras.service import (
     camera_web_port,
     group_cameras,
     group_members,
+    known_rtsp_port,
     polled_over_isapi,
     recorder_adapter_vendor,
     recorder_cameras,
@@ -833,9 +839,10 @@ _snapshot_cache = _SnapshotCache()
 class _HikvisionAdapterCache:
     """LRU cache of authenticated HikvisionAdapter instances.
 
-    Keyed by ``(host, port, username)``; password is implicitly
-    pinned (an adapter is only retrieved by callers passing the
-    same credentials). Entries expire after :attr:`_TTL_SECONDS`.
+    Keyed by the address and the whole login: without the password in it, a record with a
+    wrong one, or with none, was given the connection another record had signed in with.
+    Only a keyed digest of the password is held. Entries expire after
+    :attr:`_TTL_SECONDS`.
     """
 
     _TTL_SECONDS = 30
@@ -843,18 +850,22 @@ class _HikvisionAdapterCache:
 
     def __init__(self) -> None:
         # value = (cached_at_monotonic, adapter)
-        self._cache: dict[tuple[str, int, str], tuple[float, Any]] = {}
+        self._cache: dict[tuple[str, int, str, bytes], tuple[float, Any]] = {}
         self._lock = asyncio.Lock()
+        self._digest_key = secrets.token_bytes(32)
 
-    @staticmethod
-    def _make_key(host: str, port: int, username: str) -> tuple[str, int, str]:
-        return (host, int(port), username)
+    def _make_key(
+        self, host: str, port: int, username: str, password: str | None
+    ) -> tuple[str, int, str, bytes]:
+        digest = hashlib.blake2b((password or "").encode(), key=self._digest_key).digest()
+        return (host, int(port), username, digest)
 
-    async def get(self, host: str, port: int, username: str) -> Any | None:
+    async def get(self, host: str, port: int, username: str, password: str | None) -> Any | None:
         import time
 
+        key = self._make_key(host, port, username, password)
         async with self._lock:
-            entry = self._cache.get(self._make_key(host, port, username))
+            entry = self._cache.get(key)
             if not entry:
                 return None
             cached_at, adapter = entry
@@ -862,10 +873,10 @@ class _HikvisionAdapterCache:
                 # Expired — drop the entry and the caller will create
                 # a fresh adapter. We do NOT close the expired adapter
                 # here because another request may still be using it.
-                self._cache.pop(self._make_key(host, port, username), None)
+                self._cache.pop(key, None)
                 return None
             # Mark it freshly-used (simple LRU).
-            self._cache[self._make_key(host, port, username)] = (
+            self._cache[key] = (
                 time.monotonic(),
                 adapter,
             )
@@ -876,12 +887,13 @@ class _HikvisionAdapterCache:
         host: str,
         port: int,
         username: str,
+        password: str | None,
         adapter: Any,
     ) -> None:
         import time
 
         async with self._lock:
-            self._cache[self._make_key(host, port, username)] = (
+            self._cache[self._make_key(host, port, username, password)] = (
                 time.monotonic(),
                 adapter,
             )
@@ -946,7 +958,7 @@ async def get_or_create_hikvision_adapter(
     """
     from app.adapters.hikvision.adapter import HikvisionAdapter
 
-    cached = await _hikvision_adapter_cache.get(host, port, username)
+    cached = await _hikvision_adapter_cache.get(host, port, username, password)
     if cached is not None:
         # Hot path — adapter is already connected.
         yield cached
@@ -959,7 +971,7 @@ async def get_or_create_hikvision_adapter(
         port=port,
     )
     await adapter.connect()
-    await _hikvision_adapter_cache.put(host, port, username, adapter)
+    await _hikvision_adapter_cache.put(host, port, username, password, adapter)
     yield adapter
 
 
@@ -1038,6 +1050,14 @@ async def _camera_device_host(camera: Any, session: AsyncSession) -> str | None:
     stored stream URL may carry the stored login to."""
     nvr = await _camera_nvr(camera, session)
     return nvr.ip_address if nvr else getattr(camera, "ip_address", None)
+
+
+async def _camera_rtsp_port(camera: Any, session: AsyncSession) -> int:
+    """:func:`known_rtsp_port`, with the device's host read only for a stored stream
+    address to be compared with."""
+    stored = getattr(camera, "rtsp_main_stream", None) or getattr(camera, "rtsp_sub_stream", None)
+    host = await _camera_device_host(camera, session) if stored else None
+    return known_rtsp_port(camera, host)
 
 
 def _rtsp_with_login(url: str, username: str, password: str) -> str:
@@ -1173,8 +1193,9 @@ async def _stream_with_login(
         if brand and not getattr(camera, "nvr_id", None) and not _is_hikvision_camera(camera):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_NO_STREAM_ADDRESS)
         channel = (camera.channel_id or 1) * 100 + (2 if sub else 1)
+        known = await _camera_rtsp_port(camera, session)
         return _rtsp_with_login(
-            f"rtsp://{url_host(address)}:554/Streaming/Channels/{channel}", username, password
+            f"rtsp://{url_host(address)}:{known}/Streaming/Channels/{channel}", username, password
         )
     # The masked login a camera imported before 27.01 was stored with: none at all (E161).
     stored = stored.replace("://***:***@", "://", 1)
@@ -1493,6 +1514,11 @@ async def update_camera(
         await _refuse_public_addresses(data, cam)
         await _enforce_stream_address(service.db, current_user, cam, data)
 
+        # The refusal of a move without the password asked for a field this request did
+        # not have: a camera with a login of its own could not move at all (E1444).
+        if password := data.pop("password", None):
+            data["password_encrypted"] = encrypt_credential(password)
+
         # Persist stream_encryption_key into the settings JSONB
         enc_key = data.pop("stream_encryption_key", None)
         if enc_key is not None:
@@ -1521,7 +1547,7 @@ async def update_camera(
             changes={
                 k: {"new": ("[redacted]" if k in ("rtsp_main_stream", "rtsp_sub_stream") else v)}
                 for k, v in data.items()
-                if k != "settings"
+                if k not in ("password_encrypted", "settings")
             },
         )
         return updated
@@ -1530,6 +1556,8 @@ async def update_camera(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Camera not found",
         )
+    except CameraLoginWouldMove as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reply_text(exc)) from exc
 
 
 @router.delete(
@@ -2209,6 +2237,23 @@ async def get_camera_timeline(
     )
 
 
+def _picture_request(text: Any) -> str | None:
+    """What of a browser's message goes on to go2rtc: its request for the picture, written
+    anew. The same socket of go2rtc also takes a WebRTC offer, which can send sound to the
+    camera and names servers of its own to connect to: talking has its own permission and
+    is refused in read-only mode, and whoever may only watch is no way around that."""
+    if not isinstance(text, str) or len(text) > 4096:
+        return None
+    try:
+        message = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("type") != "mse":
+        return None
+    value = message.get("value", "")
+    return json.dumps({"type": "mse", "value": value}) if isinstance(value, str) else None
+
+
 @router.websocket("/{camera_id}/live/mse")
 async def live_mse_ws(
     websocket: WebSocket,
@@ -2222,7 +2267,7 @@ async def live_mse_ws(
     The browser speaks go2rtc's MSE protocol (sends an ``mse`` request, receives
     the mime + binary fMP4 segments); FreeSDN authenticates the connection
     (httpOnly cookie or ``?token=``), org-scopes the camera, ensures the go2rtc
-    stream, and relays both directions. go2rtc stays internal; viewers share one
+    stream, and relays that request and the picture. go2rtc stays internal; viewers share one
     NVR pull. Lower latency than the progressive-fMP4 <video> path.
     """
     import websockets
@@ -2364,15 +2409,13 @@ async def live_mse_ws(
         async with websockets.connect(upstream_url, max_size=None, open_timeout=10) as upstream:
 
             async def client_to_go2rtc() -> None:
-                # Browser → go2rtc (the initial mse handshake + keepalives).
+                # Browser → go2rtc: the request for the picture, nothing else.
                 while True:
                     msg = await websocket.receive()
                     if msg.get("type") == "websocket.disconnect":
                         return
-                    if msg.get("text") is not None:
-                        await upstream.send(msg["text"])
-                    elif msg.get("bytes") is not None:
-                        await upstream.send(msg["bytes"])
+                    if (request := _picture_request(msg.get("text"))) is not None:
+                        await upstream.send(request)
 
             async def go2rtc_to_client() -> None:
                 # go2rtc → browser (json mime msg + binary fMP4 segments).
@@ -3451,6 +3494,7 @@ async def _get_adapter_for_camera(camera: Any, session: AsyncSession) -> tuple[A
     host, port, username, password = await _resolve_credentials(camera, session, vendor="hikvision")
     await _camera_turn(camera, session)
     adapter = HikvisionAdapter(host=host, username=username, password=password, port=port)
+    adapter.rtsp_port = await _camera_rtsp_port(camera, session)
     try:
         await adapter.connect()
     except Exception as e:
@@ -5037,7 +5081,6 @@ async def discover_nvr_channels(
             password=body.password,
             vendor=body.vendor,
         )
-        return result
     except CameraHostRefused as exc:
         raise _host_refused(exc) from None
     except CameraError as exc:
@@ -5052,6 +5095,13 @@ async def discover_nvr_channels(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not communicate with device — check IP address and port",
         )
+    if not result["channels"] and not result.get("channels_read", True):
+        # Not a recorder without cameras (E1470).
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The recorder did not give its channel list. Try again.",
+        )
+    return result
 
 
 @nvr_router.post("/import", response_model=NVRImportResponse, status_code=status.HTTP_201_CREATED)
@@ -5676,10 +5726,9 @@ async def reboot_nvr(
             perform=lambda: adapter.reboot_device(device_id="", force=_API_WRITE_FORCE),
         )
         if result.success:
-            # Mark NVR as rebooting
-            await nvr_service.update_nvr(
-                nvr_id, {"status": "rebooting"}, organization_id=org_scope_or_platform(current_user)
-            )
+            # No state is stored: the table knows none for it, and that refusal answered
+            # "failed" for a reboot the recorder had accepted (E1448). The polls say when
+            # it is back.
             outcome = "ok"
             return {
                 "status": "ok",
@@ -6156,6 +6205,13 @@ class PushSubscribeRequest(BaseModel):
 
     endpoint: str = Field(..., max_length=2048)
     keys: _PushKeys
+
+    @field_validator("endpoint")
+    @classmethod
+    def _public_https_endpoint(cls, value: str) -> str:
+        from app.modules.cameras.push_service import valid_push_endpoint
+
+        return valid_push_endpoint(value)
 
 
 class PushUnsubscribeRequest(BaseModel):
@@ -8250,6 +8306,7 @@ async def start_playback_hls_stream(
             status_code=501,
             detail="Recorded HLS playback is not supported for this device",
         )
+    adapter.rtsp_port = await _camera_rtsp_port(camera, session)
     try:
         await adapter.connect()
         rtsp_url = await adapter.get_playback_rtsp_url(
@@ -9311,7 +9368,8 @@ async def get_time_drift_summary(
     session: Annotated[AsyncSession, Depends(get_session)],
     threshold: int = Query(30, ge=1, le=3600),
 ) -> Any:
-    """Check NVR time synchronization drift across all NVRs."""
+    """Check NVR time synchronization drift across all NVRs. ``unread`` names those whose
+    clock is not known: they did not answer, or it is not read from their kind."""
     from dateutil.parser import parse as parse_dt  # type: ignore[import-untyped]
 
     from app.adapters.hikvision.adapter import HikvisionAdapter
@@ -9330,10 +9388,9 @@ async def get_time_drift_summary(
         .limit(50)
     )
     nvrs = result.scalars().all()
-    server_now = datetime.now(UTC)
 
     async def _check_nvr_drift(nvr: Any, threshold_seconds: int) -> TimeDriftEntry | None:
-        """Check time drift for a single NVR with timeout."""
+        """The clock of one NVR, with a timeout; None when it was not read."""
         # Skip NVRs that aren't Hikvision (only adapter that supports get_time_info), and
         # one that was added over ONVIF: its ISAPI did not answer then. One the polls read
         # over ISAPI is asked under any name (E1198): skipped, its clock would look right.
@@ -9358,6 +9415,9 @@ async def get_time_drift_summary(
         try:
             await asyncio.wait_for(adapter.connect(), timeout=10.0)
             time_info = await asyncio.wait_for(adapter.get_time_info(), timeout=10.0)
+            # At its own answer: taken once before all of them, the time a recorder waited
+            # for its turn read as drift (E1477).
+            server_now = datetime.now(UTC)
             device_time_str = time_info.get("device_time", "")
             if not device_time_str:
                 return None
@@ -9370,15 +9430,14 @@ async def get_time_drift_summary(
                 severity = "critical"
             elif drift > threshold_seconds:
                 severity = "warning"
-            if drift > threshold_seconds:
-                return TimeDriftEntry(
-                    nvr_id=nvr.id,
-                    nvr_name=nvr.name,
-                    drift_seconds=round(drift, 1),
-                    device_time=device_time_str,
-                    server_time=server_now.isoformat(),
-                    severity=severity,
-                )
+            return TimeDriftEntry(
+                nvr_id=nvr.id,
+                nvr_name=nvr.name,
+                drift_seconds=round(drift, 1),
+                device_time=device_time_str,
+                server_time=server_now.isoformat(),
+                severity=severity,
+            )
         except Exception:
             logger.debug("Time drift check failed for NVR %s", nvr.id)
         finally:
@@ -9396,11 +9455,14 @@ async def get_time_drift_summary(
         *[bounded_check(n) for n in nvrs],
         return_exceptions=True,
     )
-    drifted = [r for r in results if isinstance(r, TimeDriftEntry)]
+    read = [r for r in results if isinstance(r, TimeDriftEntry)]
+    drifted = [entry for entry in read if entry.severity != "normal"]
+    known = {entry.nvr_id for entry in read}
 
     return TimeDriftSummaryResponse(
         threshold_seconds=threshold,
         total_nvrs=len(nvrs),
         drifted_count=len(drifted),
         drifted=drifted,
+        unread=[NVRRef(id=nvr.id, name=nvr.name) for nvr in nvrs if nvr.id not in known],
     )

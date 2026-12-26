@@ -766,7 +766,7 @@ class _Jane:
     [
         ("account_inactive", "Account is unavailable"),
         ("account_locked", "Account is temporarily locked"),
-        ("account_not_linked", "Existing account requires explicit authenticated linking"),
+        ("account_not_linked", "email address exists already and signs in another way"),
         ("account_missing", "JIT provisioning is disabled"),
         ("account_without_email", "No email claim"),
         ("account_refused", "Invalid account profile"),
@@ -1065,7 +1065,11 @@ async def test_asking_who_changes_accounts_is_in_nobodys_way(db_session) -> None
     [
         ("account_inactive", "Account is unavailable"),
         ("account_locked", "Account is temporarily locked"),
-        ("account_not_linked", "Existing account requires explicit authenticated linking"),
+        (
+            "account_not_linked",
+            "An account with this email address exists already and signs in another way. "
+            "An administrator has to delete it before you can sign in with this provider.",
+        ),
         ("account_missing", "User does not exist and JIT provisioning is disabled"),
         ("account_without_email", "No email claim in IdP response"),
         (None, "Account lifecycle changed; start a new sign-in"),

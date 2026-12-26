@@ -7,7 +7,7 @@
  * with staged rollout support, progress tracking, and failure threshold.
  */
 
-import { useState, useMemo } from 'react';
+import { useCallback, useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -108,10 +108,10 @@ function jobStage(job: BulkOperation, jobs: BulkOperation[]): number | null {
 
 export default function BulkOperationsPage() {
   const { t } = useTranslation('enterprise');
-  const operationLabel = (operation: string) =>
+  const operationLabel = useCallback((operation: string): string =>
     t(`BulkOperationsPage.operations.${operation.replace(/_(\w)/g, (_m: string, c: string) => c.toUpperCase())}`, {
       defaultValue: humanizeValue(operation),
-    });
+    }), [t]);
   const { toast } = useToast();
   const STATUS_LABEL = useMemo(() => buildStatusLabel(t), [t]);
   const [showCreate, setShowCreate] = useState(false);
@@ -273,9 +273,11 @@ export default function BulkOperationsPage() {
       (o) =>
         o.job_id.toLowerCase().includes(q) ||
         o.operation.toLowerCase().includes(q) ||
-        o.status.toLowerCase().includes(q),
+        operationLabel(o.operation).toLowerCase().includes(q) ||
+        o.status.toLowerCase().includes(q) ||
+        (STATUS_LABEL[o.status] ?? '').toLowerCase().includes(q),
     );
-  }, [allOps, searchQuery]);
+  }, [allOps, searchQuery, operationLabel, STATUS_LABEL]);
 
   const countedOps = everyJob.data ?? [];
   const statusCounts = countedOps.reduce((acc, op) => {

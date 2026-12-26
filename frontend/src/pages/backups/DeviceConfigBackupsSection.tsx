@@ -271,6 +271,8 @@ export function DeviceConfigBackupsSection() {
     queryKey: ['config-backup-targets'],
     queryFn: configBackupApi.list,
     retry: false,
+    // A capture runs on after "Back up now" was answered; read again until none runs.
+    refetchInterval: (query) => (query.state.data?.some((target) => target.capture_running) ? 5_000 : false),
   });
   const capture = useMutation({
     mutationFn: (target: ConfigBackupTarget) => configBackupApi.capture(target.id),
@@ -310,12 +312,12 @@ export function DeviceConfigBackupsSection() {
             <table className="ui-table w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.device')}</th>
-                  <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.status')}</th>
-                  <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.lastSuccess')}</th>
-                  <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.versions')}</th>
-                  <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.schedule')}</th>
-                  <th className="py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.nextRun')}</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.device')}</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.status')}</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.lastSuccess')}</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.versions')}</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.schedule')}</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">{t('DeviceConfigBackups.columns.nextRun')}</th>
                   <th className="py-2 font-medium" aria-label={t('common:actions')} />
                 </tr>
               </thead>
@@ -330,7 +332,7 @@ export function DeviceConfigBackupsSection() {
                       <span className="ml-2 text-xs text-muted-foreground">{vendorLabel(target.vendor)}</span>
                     </td>
                     <td className="py-2 pr-3">
-                      <Badge variant={STATUS_VARIANT[target.last_status] ?? 'muted'}>
+                      <Badge variant={STATUS_VARIANT[target.last_status] ?? 'muted'} className="whitespace-nowrap">
                         {t(`DeviceConfigBackups.status.${target.last_status}`, {
                           defaultValue: target.last_status,
                         })}

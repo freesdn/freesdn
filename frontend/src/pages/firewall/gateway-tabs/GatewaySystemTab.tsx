@@ -178,6 +178,9 @@ export function GatewaySystemTab({
           <Power className="h-4 w-4 mr-1" /> {t('GatewaySystemTab.actions.halt')}
         </Button>
       </div>
+      {onDownloadConfig && mayWrite && !mayDownload && (
+        <p className="text-sm text-muted-foreground">{t('GatewayDetailPage.roleNotes.export')}</p>
+      )}
 
       <Card className="border-border/50">
         <CardHeader className="pb-4"><CardTitle>{t('GatewaySystemTab.packages.title')}</CardTitle></CardHeader>

@@ -1012,6 +1012,11 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       type: 'dynamic',
     })));
   }
+  // What an Omada controller answers for the other settings: the tested versions do not offer the spanning tree and
+  // IGMP reads, and a switch without ACL rules has none. Without these the pages got the list of all switches.
+  if (/^\/switches\/[^/]+\/(stp|igmp)$/.test(path)) notSupported(config, 'This controller does not serve this read');
+  if (/^\/switches\/[^/]+\/acl$/.test(path)) return [];
+  if (/^\/switches\/[^/]+\/(qos|dhcp\/snooping)$/.test(path)) return {};
   if (path === '/switches') {
     const rows = fleetDevices(q).filter((d) => d.device_type === 'switch').map(switchSummary);
     return paginated(rows, Number(q.page || 1), Number(q.per_page || 200));
@@ -1227,6 +1232,19 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       featurePrefixes: [`${changesByVendor[1]}.`],
       status: typeof q.status === 'string' ? q.status : 'pending',
     });
+  }
+
+  // The UniFi console's Clients tab (adapter_unifi_clients.py): the clients of the site that controller runs.
+  const unifiClients = /^\/gateway-unifi-clients\/([^/]+)\/sites\/([^/]+)\/clients$/.exec(path);
+  if (unifiClients) {
+    return {
+      controller_id: unifiClients[1],
+      site: unifiClients[2],
+      items: networkClients
+        .filter((c) => c.site === demoIds.branch && c.status === 'online')
+        .map((c) => ({ mac: c.mac, hostname: c.host, ip: c.ip, blocked: c.blocked, is_wired: c.type !== 'wireless' })),
+      fetched_at: new Date().toISOString(),
+    };
   }
 
   // ── Firewall module: orchestration (canonical VLANs, drift, imported cache) ──
@@ -2358,7 +2376,8 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       adapter_id: controller?.vendor,
       adapter_name: String(controller?.vendor || 'demo'),
       vendor: controller?.vendor,
-      capabilities: ['read', 'stage_write', 'health', 'inventory'],
+      // The Omada adapter has the three hotspot parts, which decide the tabs of /gateway/hotspot.
+      capabilities: ['read', 'stage_write', 'health', 'inventory', ...(controller?.vendor === 'omada' ? ['hotspot.operators', 'hotspot.sms_gateway', 'hotspot.free_auth'] : [])],
       by_device_type: { switch: ['ports', 'vlans', 'poe'], camera: ['snapshot'], firewall: ['rules', 'vpn'] },
       supports_bulk_operations: true,
     };
@@ -2400,7 +2419,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       client_count: ownedClients,
       poe_budget: { total_budget_watts: poeBudget, total_consumed_watts: poeUsed, total_remaining_watts: poeBudget - poeUsed, switches_with_poe: poeSwitches.length },
       firmware: { total_devices: owned.length, up_to_date: owned.length - needsUpgrade, needs_upgrade: needsUpgrade, devices: owned.map((d) => ({ mac: d.mac_address, name: d.name, current: d.firmware_version || null, latest: d.update_available ? null : d.firmware_version || null, needs_upgrade: Boolean(d.update_available) })) },
-      sync: { last_sync: controller?.last_sync_at, last_sync_duration_seconds: 12.5, last_error: null, error_history: [] },
+      sync: { last_sync: controller?.last_sync_at, last_sync_duration_seconds: controller?.last_sync_at ? 12.5 : null, last_error: null, error_history: [] },
       site_mappings: demoSiteMappings(controller),
       devices: owned.map((d) => ({ id: d.id, name: d.name, type: d.device_type, status: d.status, mac: d.mac_address, ip: d.ip_address, model: d.model, firmware_version: d.firmware_version, cpu_usage: d.cpu_usage, memory_usage: d.memory_usage, uptime: d.uptime, poe_budget_watts: null, poe_consumed_watts: null, radios: null, clients: null })),
     };
@@ -2534,7 +2553,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (path === '/backups/schedules' || path === '/backups/schedules/') return [];
   if (path.startsWith('/backups')) return paginated([{ id: 'backup-1', name: 'HQ nightly config snapshot', status: 'success', created_at: new Date().toISOString(), size_bytes: 842_000 }]);
 
-  if (path.startsWith('/enterprise/health/') || path === '/enterprise/health') {
+  if (path.startsWith('/enterprise/health/') || path === '/enterprise/health' || /^\/enterprise\/devices\/[^/]+\/health$/.test(path)) {
     // Per-device health as recompute_device_health scores it today: only reachability (100 up, 0 down) is measured.
     // Config drift needs a recorded running configuration, which nothing writes, and latency, error rate, utilization
     // and firmware have no collector: all stay null (the page marks them preview and shows them as not available).
@@ -2583,6 +2602,8 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       uptime_percent: null, // not measured by the server
     });
 
+    const one = path.match(/^\/enterprise\/devices\/([^/]+)\/health$/);
+    if (one) return healthRows.find((r) => r.device_id === one[1]) ?? null;
     if (path === '/enterprise/health/devices') {
       const rows = healthRows
         .filter((r) => !q.site_id || r.site_id === q.site_id)
@@ -2723,9 +2744,10 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (/^\/agents\/site\/[^/]+$/.test(path)) {
     const siteId = path.split('/')[3];
     return [
-      { id: 'agent-hq', name: 'HQ Scanner', status: 'online', site_id: demoIds.hq, last_seen: new Date().toISOString() },
-      { id: 'agent-branch', name: 'Branch scanner', status: 'online', site_id: demoIds.branch, last_seen: new Date().toISOString() },
-    ].filter((a) => a.site_id === siteId);
+      { id: 'agent-hq', name: 'HQ Scanner', site_id: demoIds.hq, last_ip: '10.10.0.40' },
+      { id: 'agent-branch', name: 'Branch scanner', site_id: demoIds.branch, last_ip: '10.30.0.40' },
+    ].filter((a) => a.site_id === siteId)
+      .map((a) => ({ ...a, agent_type: 'scanner', status: 'online', is_approved: true, is_enabled: true, last_heartbeat: iso(1) }));
   }
   if (path === '/agents/schedules' || path === '/agents/schedules/') {
     const allSchedules = [
@@ -3024,9 +3046,9 @@ function badGateway(config: InternalAxiosRequestConfig, detail: string): never {
   });
 }
 
-function notSupported(config: InternalAxiosRequestConfig): never {
+function notSupported(config: InternalAxiosRequestConfig, message = 'This gateway does not support this read'): never {
   const res = response(config, {
-    error: { code: 501, type: 'capability_not_supported', message: 'This gateway does not support this read' },
+    error: { code: 501, type: 'capability_not_supported', message },
   }, 501, {});
   throw new AxiosError('Request failed with status code 501', AxiosError.ERR_BAD_RESPONSE, config, {}, {
     ...res,

@@ -232,5 +232,5 @@ async def test_a_device_with_an_ipv6_address_is_reached(monkeypatch: pytest.Monk
     assert await device.reported_addresses(1) == {
         "rtsp_main_stream": "rtsp://[fd00::30]:8554/live",
         "rtsp_sub_stream": "rtsp://[fd00::30]:8554/live",
-        "snapshot_url": "http://[fd00::30]:80/snap.jpg",
+        "snapshot_url": "http://[fd00::30]/snap.jpg",
     }

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test-utils/render';
+import { signInAs } from '@/pages/voip/__tests__/viewOnly';
+import { useAuthStore } from '@/stores/authStore';
 import { AgentSchedulesPanel } from '../AgentSchedulesPanel';
 
 vi.mock('@/lib/api/agents', () => ({
@@ -39,6 +41,38 @@ describe('AgentSchedulesPanel', () => {
     expect(
       await screen.findByText(/No scheduled scans yet/i),
     ).toBeInTheDocument();
+  });
+
+  it('marks only a schedule whose author may no longer change it', async () => {
+    const row = {
+      organization_id: 'org-1', site_id: SITE_ID, agent_id: null, scan_type: 'quick', cron: '0 2 * * *', targets: ['198.51.100.0/24'],
+      interface: null, enabled: true, last_fired_at: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    };
+    (agentSchedulesApi.list as any).mockResolvedValue({
+      data: [{ ...row, id: 's-1', name: 'nightly', author_lost_access: true }, { ...row, id: 's-2', name: 'weekly', author_lost_access: false }],
+    });
+    renderWithProviders(<AgentSchedulesPanel siteId={SITE_ID} />);
+    const nightly = (await screen.findByText('nightly')).closest('tr') as HTMLElement;
+    expect(within(nightly).getByText('Author lost access')).toBeInTheDocument();
+    expect(screen.getAllByText('Author lost access')).toHaveLength(1);
+  });
+
+  it('says why a site admin cannot add a schedule: that needs another permission', async () => {
+    (agentSchedulesApi.list as any).mockResolvedValue({ data: [] });
+    const oldAuth = useAuthStore.getState();
+    try {
+      signInAs('site_admin', ['discovery:run', 'agent:write']);
+      const view = renderWithProviders(<AgentSchedulesPanel siteId={SITE_ID} />);
+      expect(await screen.findByText('Your access lets you view these schedules, but not change them.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'New schedule' })).toBeDisabled();
+      view.unmount();
+      signInAs('org_admin', ['discovery:run', 'discovery:write']);
+      renderWithProviders(<AgentSchedulesPanel siteId={SITE_ID} />);
+      expect(await screen.findByRole('button', { name: 'New schedule' })).toBeEnabled();
+      expect(screen.queryByText(/lets you view these schedules/)).not.toBeInTheDocument();
+    } finally {
+      useAuthStore.setState(oldAuth);
+    }
   });
 
   it('renders rows for existing schedules', async () => {

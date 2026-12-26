@@ -44,6 +44,17 @@ it('leaves disabled controllers out, so that they are no failures', async () => 
   await waitFor(() => expect(asked).toHaveBeenCalledWith(2));
 });
 
+it('leaves the row of a PBX out, and still reads every page of the list', async () => {
+  const pages = [[{ id: 'pbx', config: { paired_from: 'voip.pbx' } }], [{ id: 'on-3', config: {} }]];
+  vi.spyOn(api, 'get').mockImplementation(async (_url, config) => (
+    { data: { items: pages[Number((config?.params as { page?: number }).page ?? 1) - 1] ?? [], total: 2 } }
+  ));
+  const sync = vi.spyOn(controllersApi, 'sync').mockResolvedValue({ data: {} } as never);
+  await run();
+  expect(await screen.findByText('Sync initiated for 1 controller.')).toBeInTheDocument();
+  expect(sync.mock.calls.map(([id]) => id)).toEqual(['on-3']);
+});
+
 it('keeps to the site it is given', async () => {
   list();
   const sync = vi.spyOn(controllersApi, 'sync').mockResolvedValue({ data: {} } as never);

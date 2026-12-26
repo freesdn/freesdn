@@ -29,6 +29,8 @@ from app.core.owned_async import complete_before_cancellation
 from app.db import session as sessions
 from app.models.agent_release_operations import AgentReleaseOperation
 from app.models.agents import AgentRelease
+from app.services.agent_release_artifact_store import transfer_seconds
+from app.services.agent_release_authority import ReleaseBusy
 from app.services.agent_release_delete_request import DeletionMetadata, ReleaseDeletionRequest
 from app.services.agent_release_delivery import (
     ManagedReleaseResponse,
@@ -36,7 +38,9 @@ from app.services.agent_release_delivery import (
     ReadIntent,
     ReleaseSnapshot,
     _current,
+    _lock_is_held,
     _ReadStorage,
+    _when_free,
 )
 from app.services.agent_release_legacy_storage import (
     LegacyReleaseFile,
@@ -220,18 +224,20 @@ async def _observe_local(
     except HTTPException:
         await _current(authority)
         raise
-    except (SQLAlchemyError, TimeoutError, RuntimeError, ValueError):
+    except (SQLAlchemyError, TimeoutError, RuntimeError, ValueError) as error:
         await _current(authority)
-        raise HTTPException(
-            503, "Current release state unavailable; no fallback file is authorized"
-        ) from None
+        reason = "Current release state unavailable; no fallback file is authorized"
+        if _lock_is_held(error):
+            raise ReleaseBusy(503, reason) from None
+        raise HTTPException(503, reason) from None
 
 
 class _LegacyReadStorage(_ReadStorage):
     def _acquire(self, root: str, expected: ReadIntent) -> VerifiedLegacyFile:
         # LegacyReleaseResponse selects this factory and supplies its validated
         # LegacyReleaseFile; the base wrapper owns the shared cancellation flow.
-        self.lease = LegacyReleaseLease.acquire(root, cast(LegacyReleaseFile, expected))
+        file = cast(LegacyReleaseFile, expected)
+        self.lease = LegacyReleaseLease.acquire(root, file, seconds=transfer_seconds(file.size))
         return self.lease.verified
 
 
@@ -254,16 +260,20 @@ class LegacyReleaseResponse(ManagedReleaseResponse):
         self._storage = _LegacyReadStorage()
 
     async def _check(self, *, attest: bool = False) -> LegacyBinarySnapshot:
-        return await _observe_local(
-            self.authority,
-            self.release_id,
-            expected=self._snapshot,
-            identity=self._identity,
-            attest=attest,
+        return await _when_free(
+            lambda: _observe_local(
+                self.authority,
+                self.release_id,
+                expected=self._snapshot,
+                identity=self._identity,
+                attest=attest,
+            )
         )
 
     async def _prepare(self) -> tuple[str, int, str, int]:
-        self._snapshot = await _observe_local(self.authority, self.release_id, attest=True)
+        self._snapshot = await _when_free(
+            lambda: _observe_local(self.authority, self.release_id, attest=True)
+        )
         metadata = self._snapshot.metadata()
         if not metadata["signature"]:
             raise HTTPException(
@@ -298,12 +308,14 @@ class LegacyReleaseResponse(ManagedReleaseResponse):
         )
 
     async def _record_download(self) -> None:
-        await _observe_local(
-            self.authority,
-            self.release_id,
-            expected=self._snapshot,
-            identity=self._identity,
-            count=True,
+        await _when_free(
+            lambda: _observe_local(
+                self.authority,
+                self.release_id,
+                expected=self._snapshot,
+                identity=self._identity,
+                count=True,
+            )
         )
 
 
@@ -313,7 +325,9 @@ async def create_release_binary_response(
     """Choose from a current, attested row/history observation, never exceptions."""
     if type(policy) is not ReleaseRuntimePolicy:
         raise HTTPException(503, "Release storage policy is unavailable")
-    kind = await _observe_local(authority, release_id, classify=True, attest=True)
+    kind = await _when_free(
+        lambda: _observe_local(authority, release_id, classify=True, attest=True)
+    )
     if kind == "managed":
         return ManagedReleaseResponse(
             authority=authority, release_id=release_id, root=policy.managed_root

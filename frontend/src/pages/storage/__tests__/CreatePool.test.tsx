@@ -58,12 +58,16 @@ describe('create pool dialog', () => {
     expect(screen.getByRole('checkbox', { name: 'sdy' })).toBeDisabled();
     expect(screen.getByText('Holds the exported pool old-tank; creating a pool would destroy it')).toBeInTheDocument();
     expect(screen.queryByText(/did not say which disks are unused/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/is erased/)).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox', { name: 'Pool name' }), { target: { value: 'backup' } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'sdb' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stage pool' }));
     expect(await screen.findByText('Mirror: at least 2 disks')).toBeInTheDocument();
     expect(stage).not.toHaveBeenCalled();
+    // What the change costs, by name, before it is even staged.
+    expect(screen.getByText(/all data on this disk is erased:/)).toHaveTextContent('erased: sdb');
     fireEvent.click(screen.getByRole('checkbox', { name: 'sdc' }));
+    expect(screen.getByText(/all data on these disks is erased:/)).toHaveTextContent('erased: sdb, sdc');
     fireEvent.click(screen.getByRole('button', { name: 'Stage pool' }));
     await waitFor(() => expect(stage).toHaveBeenCalledTimes(1));
     expect(stage).toHaveBeenCalledWith({

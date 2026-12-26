@@ -856,7 +856,7 @@ async def _probe_controller_outcome(adapter: Any) -> tuple[str | None, bool]:
     """``(why it failed or None, whether the controller itself did not answer)``.
 
     A probe is the adapter's own connect -- for Omada the login, for Proxmox
-    the ticket or token check, for TrueNAS the authenticated WebSocket -- under
+    the ticket and one read, for TrueNAS the authenticated WebSocket -- under
     one deadline. It used to be ``adapter.get_devices()``, i.e. a FULL device
     discovery of every controller every 2 minutes, run one controller after
     another: a slow or recovering controller made the whole check overrun
@@ -865,11 +865,16 @@ async def _probe_controller_outcome(adapter: Any) -> tuple[str | None, bool]:
     """
     from app.adapters import io_policy
     from app.adapters.omada.adapter import OmadaAdapter
+    from app.adapters.proxmox.adapter import ProxmoxAdapter
 
     if isinstance(adapter, OmadaAdapter) and adapter.connection_mode != "cloud":
         return await _probe_omada_keeping_session(adapter)
+
     try:
-        connected = await asyncio.wait_for(adapter.connect(), timeout=_HEALTH_PROBE_TIMEOUT)
+        async with asyncio.timeout(_HEALTH_PROBE_TIMEOUT):
+            connected = await adapter.connect()
+            if connected is not False and isinstance(adapter, ProxmoxAdapter):
+                await adapter.answers()
     except Exception as e:  # noqa: BLE001 - every failure is a probe result
         detail = exception_text(e)
         text = (f"{type(e).__name__}: {detail}" if detail else type(e).__name__)[:500]

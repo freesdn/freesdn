@@ -36,7 +36,6 @@ import {
   BarChart3,
   LayoutDashboard,
   ArrowRight,
-  AlertTriangle,
   Plus,
   RotateCcw,
   Settings2,
@@ -55,6 +54,7 @@ import {
 import { everySite } from '@/lib/api/everyRow';
 import type { Site } from '@/lib/api/types';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { InlineErrorBanner } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import {
@@ -500,6 +500,9 @@ export default function DashboardPage() {
     queryClient.invalidateQueries({ queryKey: ['dashboard-enterprise-analytics'] });
   }, [navigate, queryClient, selectedSiteId, syncAllControllers]);
 
+  const readAgain = () =>
+    queryClient.refetchQueries({ type: 'active', predicate: (q) => DASHBOARD_QUERIES.test(q.queryKey.slice(0, 2).join('/')) });
+
   // Seed defaults the first time the user lands on the dashboard. An emptied dashboard is a choice and stays.
   useEffect(() => {
     if (storedWidgets === null) setEnabledWidgets(DASHBOARD_DEFAULT_ENABLED);
@@ -584,7 +587,14 @@ export default function DashboardPage() {
       alertsLoading || ruleAlertsLoading ? (
         <Skeleton className="h-[120px] w-full rounded-lg" />
       ) : (
-        <AlertsWidget alerts={alerts} unreadable={alertsError || ruleAlertsError} onViewAll={() => navigate('/alerts')} />
+        <AlertsWidget
+          alerts={alerts}
+          // The two lists stop at ten each; the summary counts them all.
+          total={summary?.active_alerts}
+          critical={summary?.critical_alerts}
+          unreadable={alertsError || ruleAlertsError}
+          onViewAll={() => navigate('/alerts')}
+        />
       ),
     'activity': () =>
       summaryLoading ? (
@@ -654,7 +664,7 @@ export default function DashboardPage() {
                 })
               : (currentSite?.name ?? t('DashboardPage.subtitle.defaultSite'))
         }
-        onRefresh={() => queryClient.refetchQueries({ type: 'active', predicate: (q) => DASHBOARD_QUERIES.test(q.queryKey.slice(0, 2).join('/')) })}
+        onRefresh={readAgain}
         refreshing={isLoading}
         actions={
           isCustomizing ? (
@@ -741,12 +751,7 @@ export default function DashboardPage() {
       <DemoStartCard />
 
       {hasQueryError && (
-        <Card className="border-destructive">
-          <CardContent noOffset className="p-4 flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
-            <span className="text-sm">{t('DashboardPage.error.partialLoad')}</span>
-          </CardContent>
-        </Card>
+        <InlineErrorBanner onRetry={() => void readAgain()}>{t('DashboardPage.error.partialLoad')}</InlineErrorBanner>
       )}
 
       {/* Stats Grid · greeting card always first, then mode-specific stats.
@@ -960,7 +965,7 @@ function buildCameraList(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   camerasData: any,
   t: TFunction,
-): { id: string; name: string; status: 'online' | 'offline' | 'recording' | 'error'; location?: string }[] {
+): { id: string; name: string; status: 'online' | 'offline' | 'recording' | 'error' | 'unknown'; location?: string }[] {
   if (!camerasData) return [];
 
   // camerasApi.getAll may return { items: [...] } or a plain array
@@ -972,11 +977,13 @@ function buildCameraList(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return items.map((cam: any) => {
-    let status: 'online' | 'offline' | 'recording' | 'error' = 'offline';
+    let status: 'online' | 'offline' | 'recording' | 'error' | 'unknown' = 'offline';
     const rawStatus = (cam.status ?? '').toLowerCase();
     if (rawStatus === 'recording') status = 'recording';
     else if (rawStatus === 'online' || rawStatus === 'connected') status = 'online';
     else if (rawStatus === 'error') status = 'error';
+    // Added and not asked yet: the server does not know that it is offline.
+    else if (rawStatus === 'unknown') status = 'unknown';
 
     return {
       id: cam.id,

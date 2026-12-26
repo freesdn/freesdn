@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 from app.modules.network.module import NetworkModule
 
@@ -91,23 +92,33 @@ class TestBulkApplierResolvesOmadaSiteId:
 
     @pytest.mark.asyncio
     async def test_applier_keeps_explicit_omada_site_id(self) -> None:
-        # A REST-staged change already carries omada_site_id — don't re-resolve.
+        # A REST-staged change carries omada_site_id: it goes there while its FreeSDN site
+        # still belongs to it (E1367).
         from app.services.adapter_omada_bulk import GatewayBulkService
 
-        ctrl = SimpleNamespace(id=uuid4(), organization_id=uuid4(), site_mappings={})
+        site_id = uuid4()
+        ctrl = SimpleNamespace(
+            id=uuid4(), organization_id=uuid4(),
+            site_mappings={"omada-explicit": str(site_id)},
+        )
         client = SimpleNamespace(bulk_reboot_devices=AsyncMock(return_value={"ok": True}))
         svc = GatewayBulkService(AsyncMock())
         svc._get_controller = AsyncMock(return_value=ctrl)
         svc._get_client = AsyncMock(return_value=client)
-        svc.db.get = AsyncMock(return_value=None)
+        svc.db.get = AsyncMock(return_value=SimpleNamespace(id=site_id))
 
         change = SimpleNamespace(
             controller_id=ctrl.id, organization_id=ctrl.organization_id,
-            omada_site_id="omada-explicit", site_id=uuid4(),
+            omada_site_id="omada-explicit", site_id=site_id,
             feature="bulk.device.reboot", operation="create",
             payload={"macs": ["AA:BB:CC:00:00:02"]}, target_id=None,
         )
         await svc.build_applier(change)(change)
 
         client.bulk_reboot_devices.assert_awaited_once_with("omada-explicit", ["AA:BB:CC:00:00:02"])
-        svc.db.get.assert_not_awaited()  # no resolution needed
+
+        ctrl.site_mappings = {"omada-another": str(site_id)}
+        with pytest.raises(HTTPException) as refused:
+            await svc.build_applier(change)(change)
+        assert refused.value.status_code == 409
+        client.bulk_reboot_devices.assert_awaited_once()

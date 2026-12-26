@@ -57,6 +57,14 @@ SERVERS = [
         "invalid": "true",
         "name": "orphan",
     },
+    {
+        ".id": "*5",
+        "address-pool": "lan-pool",
+        "disabled": "false",
+        "interface": "ether4",
+        "invalid": "true",
+        "name": "idle",
+    },
 ]
 POOLS = [
     {".id": "*1", "name": "FreeSdn_vlan3999_pool", "ranges": "192.0.2.100-192.0.2.150"},
@@ -84,7 +92,9 @@ def test_routeros_servers_are_scopes_named_as_the_engine_names_them() -> None:
     )
     assert rows["off"]["enabled"] is False
     # RouterOS's own flag, reported as it is: an invalid server is not a switched-off one
-    assert (rows["orphan"]["enabled"], rows["orphan"]["invalid"]) == (True, True)
+    assert (rows["idle"]["enabled"], rows["idle"]["invalid"]) == (True, True)
+    # Its interface was removed (*9 is what is left of its name): it runs nowhere (E1539).
+    assert (rows["orphan"]["enabled"], rows["orphan"]["invalid"]) == (False, True)
     assert rows["lan"]["invalid"] is False
     assert rows["off"]["range_start"] is None  # static-only: no pool
 
@@ -99,7 +109,7 @@ async def test_the_mikrotik_adapter_lists_them() -> None:
         get_vlan_interfaces=AsyncMock(return_value=VLANS),
     )
     result = await adapter.get_dhcp_scopes()
-    assert result.success and result.data["count"] == 4
+    assert result.success and result.data["count"] == 5
 
     adapter._api.get_ip_pools = AsyncMock(side_effect=TimeoutError())
     failed = await adapter.get_dhcp_scopes()
@@ -205,6 +215,21 @@ def test_an_openwrt_section_is_known_by_its_interface_not_its_own_name() -> None
     assert "lan" in rows["vlan30"]["names"] and rows["vlan30"]["enabled"]
     assert rows["cfg0a1b2c"]["names"] == []
     assert (rows["cfg0a1b2c"]["enabled"], rows["cfg0a1b2c"]["answers"]) == (False, False)
+
+
+def test_an_openwrt_range_ends_where_it_was_asked_to() -> None:
+    """E1495: the start is moved to .2 (the first address is the router's), and the count was
+    not lowered with it: a range to .50 handed out .51."""
+
+    def handed_out(start: str, end: str, subnet: str = "192.0.2.0/24") -> tuple[int, int]:
+        offset, count = OpenWRTAdapter._ip_range_to_offset(start, end, subnet)
+        return offset, offset + count - 1
+
+    assert handed_out("192.0.2.1", "192.0.2.50") == (2, 50)
+    assert handed_out("192.0.2.0", "192.0.2.50") == (2, 50)
+    assert handed_out("192.0.2.1", "192.0.2.50", "") == (2, 50)
+    assert handed_out("192.0.2.100", "192.0.2.150") == (100, 150)
+    assert handed_out("192.0.2.130", "192.0.2.140", "192.0.2.128/25") == (2, 12)
 
 
 async def test_the_openwrt_adapter_lists_them() -> None:

@@ -6,6 +6,8 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -758,3 +760,77 @@ class PrivatePlugin(FreeSDNPlugin):
 
     assert response.status_code == 401
     assert response.json()["detail"] == "Authentication required for this plugin route"
+
+
+async def _public_request(headers: dict[str, str], redis: Any, monkeypatch: Any) -> Any:
+    from app.plugins import public_auth
+
+    monkeypatch.setattr(public_auth, "_get_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr(
+        public_auth, "get_public_webhook_secret", AsyncMock(return_value="public-secret")
+    )
+    request = SimpleNamespace(
+        headers=headers,
+        method="POST",
+        url=SimpleNamespace(path="/api/v1/p/webhook", query=""),
+        body=AsyncMock(return_value=b"{}"),
+    )
+    return await public_auth.verify_public_plugin_request(request, SimpleNamespace(), "p")
+
+
+async def test_a_signed_request_is_remembered_as_long_as_it_is_valid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1345: stamped five minutes ahead, it is valid for ten, and its nonce was forgotten
+    after five."""
+    from app.plugins.public_auth import PLUGIN_PUBLIC_MAX_SKEW_SECONDS as SKEW
+
+    kept: list[int] = []
+
+    async def _set(_key: str, _value: str, *, ex: int, nx: bool) -> bool:
+        kept.append(ex)
+        return nx
+
+    org_id, stamp, nonce = uuid4(), int(time.time()) + SKEW - 5, "n" * 24
+    signature = sign_public_plugin_request(
+        "public-secret",
+        timestamp=stamp,
+        nonce=nonce,
+        method="POST",
+        path="/api/v1/p/webhook",
+        query="",
+        organization_id=org_id,
+        body=b"{}",
+    )
+    headers = {
+        PLUGIN_PUBLIC_ORG_HEADER: str(org_id),
+        PLUGIN_PUBLIC_TIMESTAMP_HEADER: str(stamp),
+        PLUGIN_PUBLIC_NONCE_HEADER: nonce,
+        PLUGIN_PUBLIC_SIGNATURE_HEADER: signature,
+    }
+    await _public_request(headers, SimpleNamespace(set=_set), monkeypatch)
+    assert kept[0] > 2 * SKEW
+
+    # Not a 500 for whoever sends it.
+    from app.plugins.public_auth import PublicPluginAuthError
+
+    headers[PLUGIN_PUBLIC_SIGNATURE_HEADER] = "sch\u00f6n"
+    with pytest.raises(PublicPluginAuthError, match="verification failed"):
+        await _public_request(headers, SimpleNamespace(set=_set), monkeypatch)
+
+
+@pytest.mark.parametrize("where", [".venv/lib/python3.14/site-packages/x.py", "p/.venv/pyvenv.cfg"])
+async def test_a_package_does_not_bring_an_environment_of_its_own(where: str) -> None:
+    """E1348: its packages joined the import path, past the switch for dependencies and
+    their checksums."""
+    import io
+    import zipfile
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr("plugin.yaml", "id: p")
+        archive.writestr(where, "x = 1")
+    with pytest.raises(Exception, match=r"brings its own \.venv"):
+        await PluginLoader().install_plugin(
+            source=raw.getvalue(), db=SimpleNamespace(), installed_by_id=uuid4()
+        )

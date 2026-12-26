@@ -41,7 +41,7 @@ afterEach(() => {
 async function enable() {
   const user = userEvent.setup();
   renderWithProviders(<PluginsPage />);
-  await user.click(await screen.findByRole('button', { name: /Example plugin · disabled/ }));
+  await user.click(await screen.findByRole('button', { name: /Example plugin · Disabled/ }));
   await user.click(await screen.findByRole('button', { name: 'Enable' }));
 }
 

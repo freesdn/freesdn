@@ -44,11 +44,14 @@ export default function SSOCallbackPage() {
     const code = searchParams.get('code');
     const error = searchParams.get('error');
     const errorDescription = searchParams.get('error_description');
+    // The page to open afterwards, put there by the login page before it went to the identity provider.
+    const next = safeReturnPath(searchParams.get('next')) ?? safeReturnPath(sessionStorage.getItem('sso_next'));
 
     // Clean up session storage immediately so a stale/replayed value
     // cannot be accepted by a second invocation of this page.
     sessionStorage.removeItem('sso_protocol');
     sessionStorage.removeItem('sso_state');
+    sessionStorage.removeItem('sso_next');
 
     // Check for IdP error
     if (error) {
@@ -119,7 +122,6 @@ export default function SSOCallbackPage() {
         | undefined;
       if (ssoShape?.require_mfa === true && (ssoShape as { mfa_token?: string })?.mfa_token) {
         setMfaPending((ssoShape as { mfa_token: string }).mfa_token);
-        const next = safeReturnPath(searchParams.get('next'));
         const target = next ? `/login?next=${encodeURIComponent(next)}` : '/login';
         navigate(target, { replace: true });
         return;
@@ -135,7 +137,7 @@ export default function SSOCallbackPage() {
       setStatus('success');
       // Redirect to dashboard after brief success flash
       setTimeout(() => {
-        navigate(safeReturnPath(searchParams.get('next')) ?? '/dashboard', { replace: true });
+        navigate(next ?? '/dashboard', { replace: true });
       }, 500);
     } catch (e: unknown) {
       setStatus('error');
@@ -144,7 +146,7 @@ export default function SSOCallbackPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background">
+    <div className="flex min-h-screen items-center justify-center bg-background p-4">
       <Card className="w-full max-w-sm">
         <CardContent noOffset className="p-8 text-center">
         {status === 'processing' && (

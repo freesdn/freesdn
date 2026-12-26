@@ -231,7 +231,7 @@ export default function CollectorPage() {
   // Status and settings both need this right. Asked without it, the refusal read as "stopped" and "switched off".
   const canConfigure = useAuthStore((s) => s.hasPermission('collector.config'));
 
-  const { data: statusData, isLoading: statusLoading, isError: statusError } = useQuery<CollectorStatus>({
+  const { data: statusData, isLoading: statusLoading, isError: statusError, refetch: refetchStatus } = useQuery<CollectorStatus>({
     // Collector is org-scoped (no per-site dimension), site selector must not refetch.
     queryKey: ['collector-status'],
     queryFn: () => api.get('/collector/status').then((r) => r.data),
@@ -239,13 +239,13 @@ export default function CollectorPage() {
     enabled: canConfigure,
   });
 
-  const { data: config, isLoading: configLoading, isError: configError } = useQuery<CollectorConfig>({
+  const { data: config, isLoading: configLoading, isError: configError, refetch: refetchConfig } = useQuery<CollectorConfig>({
     queryKey: ['collector-config'],
     queryFn: () => api.get('/collector/config').then((r) => r.data),
     enabled: canConfigure,
   });
 
-  const { data: recentLogs, refetch: refetchLogs, isLoading: logsInitialLoading, isFetching: logsLoading, isError: logsError } = useQuery<{
+  const { data: recentLogs, refetch: refetchLogs, isLoading: logsInitialLoading, isFetching: logsLoading, isError: logsError, error: logsErrorObj } = useQuery<{
     logs: LogEntry[];
     total: number;
   }>({
@@ -257,7 +257,7 @@ export default function CollectorPage() {
     refetchInterval: 5_000,
   });
 
-  const { data: statsData, isLoading: statsLoading, isError: statsError } = useQuery<LogStats>({
+  const { data: statsData, isLoading: statsLoading, isError: statsError, refetch: refetchStats } = useQuery<LogStats>({
     queryKey: ['collector-stats'],
     queryFn: () =>
       api.get('/collector/logs/stats', { params: { hours: 24 } }).then((r) => r.data),
@@ -320,7 +320,11 @@ export default function CollectorPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => refetchLogs()}
+              onClick={() => {
+                void refetchLogs();
+                void refetchStats();
+                if (canConfigure) { void refetchStatus(); void refetchConfig(); }
+              }}
               disabled={logsLoading}
             >
               <RefreshCw className={`mr-2 h-4 w-4 ${logsLoading ? 'animate-spin' : ''}`} />
@@ -425,6 +429,8 @@ export default function CollectorPage() {
             <CardDescription>{t('CollectorPage.config.description')}</CardDescription>
           </CardHeader>
           <CardContent>
+            {/* A form, so a number out of range stops the save and keeps its text and message. */}
+            <form noValidate onSubmit={(e) => { e.preventDefault(); handleSaveConfig(); }}>
             <div className="grid gap-4 md:grid-cols-3">
               <div className="space-y-3">
                 <p className="text-sm font-medium">{t('CollectorPage.config.snmpTrap')}</p>
@@ -516,13 +522,14 @@ export default function CollectorPage() {
               </p>
             </div>
             <div className="mt-4 flex gap-2">
-              <Button size="sm" onClick={handleSaveConfig} disabled={updateConfig.isPending || !hasChanges}>
+              <Button size="sm" type="submit" disabled={updateConfig.isPending || !hasChanges}>
                 {t('CollectorPage.actions.saveConfiguration')}
               </Button>
               <Button size="sm" variant="ghost" onClick={closeConfig}>
                 {t('CollectorPage.actions.close')}
               </Button>
             </div>
+            </form>
           </CardContent>
         </Card>
       )}
@@ -621,7 +628,7 @@ export default function CollectorPage() {
               ))}
             </div>
           ) : logsError && !(recentLogs?.logs ?? []).length ? (
-            <ErrorState onRetry={() => void refetchLogs()} variant="card" />
+            <ErrorState error={logsErrorObj} onRetry={() => void refetchLogs()} variant="card" />
           ) : recentLogs && (recentLogs.logs ?? []).length > 0 ? (
             <Table>
               <TableHeader>
@@ -650,7 +657,7 @@ export default function CollectorPage() {
                       <SeverityBadge severity={log.severity} />
                     </TableCell>
                     <TableCell className="text-xs font-mono">{log.source_ip}</TableCell>
-                    <TableCell className="max-w-0 truncate text-sm text-muted-foreground">
+                    <TableCell className="min-w-60 max-w-0 truncate text-sm text-muted-foreground max-sm:whitespace-normal max-sm:break-words">
                       {log.hostname && (
                         <span className="mr-2 font-medium text-foreground">{log.hostname}</span>
                       )}

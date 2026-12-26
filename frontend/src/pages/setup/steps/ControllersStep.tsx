@@ -55,10 +55,12 @@ type FormStep = 'connection' | 'site-binding';
 
 export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
   const { t } = useTranslation('setup');
-  const { siteId, addController, setAvailableControllerTypes, availableControllerTypes } = useSetupStore();
+  const { siteId, addController, controllersAdded, setAvailableControllerTypes, availableControllerTypes } = useSetupStore();
   const [loading, setLoading] = useState(true);
   const [controllerTypes, setControllerTypes] = useState<ControllerType[]>([]);
   const [addedControllers, setAddedControllers] = useState<AddedController[]>([]);
+  // The list above is empty again after a reload or a step back; the count is kept.
+  const anyAdded = addedControllers.length > 0 || controllersAdded > 0;
   const [showForm, setShowForm] = useState(false);
   const [testing, setTesting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -745,7 +747,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
           <CardContent noOffset className="py-8 text-center">
             <Network className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
             <p className="text-muted-foreground mb-4">
-              {addedControllers.length > 0
+              {anyAdded
                 ? t('ControllersStep.empty.addAnother')
                 : t('ControllersStep.empty.none')}
             </p>
@@ -772,7 +774,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
             {t('ControllersStep.actions.previous')}
           </Button>
           <Button onClick={onNext}>
-            {addedControllers.length > 0 ? t('ControllersStep.actions.continue') : t('ControllersStep.actions.skipForNow')}
+            {anyAdded ? t('ControllersStep.actions.continue') : t('ControllersStep.actions.skipForNow')}
             <ChevronRight className="ml-2 h-4 w-4" />
           </Button>
         </div>

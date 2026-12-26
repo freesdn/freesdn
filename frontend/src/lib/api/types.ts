@@ -35,16 +35,16 @@ export interface SwitchSummary {
   poe_ports: number;
   sfp_ports: number;
   status: string;
-  uptime: number;
-  cpu_usage: number;
-  memory_usage: number;
+  uptime: number | null;
+  cpu_usage: number | null;
+  memory_usage: number | null;
   temperature?: number;
   fan_status?: string;
   ports_up: number;
   ports_down: number;
   ports_disabled: number;
-  poe_budget: number;
-  poe_used: number;
+  poe_budget: number | null;
+  poe_used: number | null;
   firmware_version: string;
   hardware_version?: string;
   update_available: boolean;
@@ -202,14 +202,6 @@ export interface IGMPConfig {
   query_interval?: number;
   max_response_time?: number;
   last_member_query_interval?: number;
-}
-
-export interface MirrorConfig {
-  enabled?: boolean;
-  session_id?: number;
-  source_ports?: number[];
-  destination_port?: number;
-  direction?: string; // "ingress" | "egress" | "both"
 }
 
 export interface StaticRoute {
@@ -1754,6 +1746,8 @@ export type TailscaleSetupState =
   | 'daemon_stopped'
   | 'needs_login'
   | 'awaiting_auth'
+  | 'needs_approval'
+  | 'starting'
   | 'disconnected'
   | 'connected'
   | 'error';
@@ -2535,24 +2529,26 @@ export interface PoEPortStatus {
   device_id: string;
   device_name: string;
   poe_enabled: boolean;
-  poe_mode: string;
+  /** Mode, draw and limit are null when the switch did not say. */
+  poe_mode: string | null;
   poe_status: string;
-  power_draw: number;
-  power_limit: number;
-  power_class?: number;
-  voltage?: number;
-  current?: number;
-  pd_type?: string;
+  power_draw: number | null;
+  power_limit: number | null;
+  power_class?: number | null;
+  voltage?: number | null;
+  current?: number | null;
+  pd_type?: string | null;
 }
 
 export interface PoESwitchSummary {
   device_id: string;
   device_name: string;
-  model: string;
-  power_budget: number;
-  power_used: number;
-  power_available: number;
-  power_percentage: number;
+  model: string | null;
+  /** Null for what the switch did not say; ``power_used`` is the sum of the ports whose draw was read. */
+  power_budget: number | null;
+  power_used: number | null;
+  power_available: number | null;
+  power_percentage: number | null;
   total_poe_ports: number;
   active_poe_ports: number;
   disabled_poe_ports: number;
@@ -3636,8 +3632,8 @@ export interface NetworkClient {
   connected_device_id?: string;
   ssid?: string;
   signal_strength?: number;
-  rx_bytes: number;
-  tx_bytes: number;
+  rx_bytes: number | null;
+  tx_bytes: number | null;
   first_seen?: string;
   last_seen?: string;
 }
@@ -4186,6 +4182,8 @@ export interface CorrelationRule {
   notification_channels: Record<string, any> | null;
   fire_count: number;
   last_fired_at: string | null;
+  /** Whoever last saved it can no longer change it. It goes on all the same (E1374). */
+  author_lost_access?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -4255,6 +4253,8 @@ export interface SLAPolicy {
   escalation_policy: Record<string, any> | null;
   current_compliance_percent: number | null;
   last_evaluated_at: string | null;
+  /** Whoever last saved it can no longer change it. It goes on all the same (E1374). */
+  author_lost_access?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -4391,7 +4391,9 @@ export interface AlertRule {
   /** Set while the worker no longer evaluates the rule because whoever saved it last can no longer act on it;
    * null while it runs. An edit by someone allowed to edit it runs it again. */
   paused_reason?: string | null;
-  paused_reason_code?: 'author_cannot_edit' | 'author_lacks_all_sites' | 'author_lacks_site' | null;
+  paused_reason_code?:
+    | 'author_cannot_edit' | 'author_lacks_all_sites' | 'author_lacks_site'
+    | 'conditions_unreadable' | 'comparison_unreadable' | 'targets_gone' | 'event_never_recorded' | null;
   /** The lost site's name (several joined with ", "); only for author_lacks_site. */
   paused_site_name?: string | null;
 }
@@ -5208,14 +5210,6 @@ export interface HypervisorTaskDetail {
 export interface HypervisorTaskLogEntry {
   n: number;
   t: string;
-}
-
-export interface HypervisorConsoleProxy {
-  ticket: string;
-  port: number | string;
-  user: string;
-  cert: string;
-  upid: string;
 }
 
 export interface HypervisorDiskInfo {

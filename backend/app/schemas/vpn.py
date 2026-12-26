@@ -733,7 +733,14 @@ class TailscaleStatusResponse(BaseSchema):
 class TailscaleSetupStatusResponse(BaseSchema):
     """Full Tailscale agent setup status."""
 
-    state: str = "not_installed"  # not_installed | daemon_stopped | needs_login | awaiting_auth | disconnected | connected | error
+    state: str = Field(
+        "not_installed",
+        description=(
+            "not_installed, daemon_stopped, starting, needs_login, awaiting_auth, "
+            "needs_approval (logged in; an admin of the tailnet must approve this node), "
+            "disconnected, connected or error"
+        ),
+    )
     installed: bool = False
     daemon_running: bool = False
     authenticated: bool = False

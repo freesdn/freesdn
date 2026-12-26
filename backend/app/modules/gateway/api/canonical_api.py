@@ -224,7 +224,10 @@ async def create_dhcp_scope(
 ):
     """Create a DHCP scope for a canonical VLAN."""
     org_id = _org_id(current_user)
-    scope = await svc.create_dhcp_scope(org_id, **body.model_dump(exclude_unset=True))
+    try:
+        scope = await svc.create_dhcp_scope(org_id, **body.model_dump(exclude_unset=True))
+    except VLANNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "VLAN not found") from None
     return DHCPScopeResponse.model_validate(scope)
 
 

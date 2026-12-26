@@ -100,10 +100,25 @@
         "motionDetection": "Detección de movimiento",
         "recording": "Grabación"
       },
+      "address": {
+        "title": "Dirección y acceso",
+        "keepsStored": "Se mantiene el guardado",
+        "loginHint": "Rellena el usuario o la contraseña solo para sustituir los guardados.",
+        "passwordAgain": "Vuelve a escribir la contraseña: la guardada no se envía a una dirección o un puerto nuevos.",
+        "passwordMissing": "No se cambió nada. Esta cámara tiene una contraseña guardada, que no se envía a una dirección o un puerto nuevos. Escribe la contraseña y guarda de nuevo.",
+        "save": "Guardar dirección",
+        "savedToast": "Dirección y acceso guardados",
+        "streamsStay": "Una URL de transmisión que incluye un inicio de sesión no se ha pasado a la nueva dirección o al nuevo puerto. Cámbiala en URL de transmisión."
+      },
       "streamUrls": {
         "title": "URL de transmisión",
         "mainStream": "Transmisión principal",
-        "subStream": "Transmisión secundaria"
+        "subStream": "Transmisión secundaria",
+        "description": "Las direcciones de las que se lee la imagen en vivo. FreeSDN las conoce en las cámaras Hikvision; para otra marca, introduce al menos la transmisión principal. No escribas las credenciales: se usan las guardadas de la cámara.",
+        "hiddenPart": "La dirección guardada contiene credenciales u otro secreto que no se muestra. Si cambias la dirección, vuelve a escribir esa parte.",
+        "save": "Guardar direcciones",
+        "savedToast": "Direcciones de transmisión guardadas",
+        "saveFailedToast": "No se pudieron guardar las direcciones de transmisión"
       },
       "encryption": {
         "title": "Cifrado de transmisión",
@@ -115,6 +130,7 @@
         "saved": "Guardado",
         "keyConfigured": "Clave de cifrado configurada",
         "savedToast": "Clave de cifrado guardada",
+        "removedToast": "Clave de cifrado eliminada",
         "saveFailedToast": "No se pudo guardar la clave de cifrado",
         "removeConfirm": {
           "title": "¿Quitar la clave de cifrado?",
@@ -137,6 +153,7 @@
       "mainStreamHd": "Transmisión principal (HD)",
       "subStreamSd": "Transmisión secundaria (SD)",
       "unavailable": "Transmisión no disponible",
+      "noAddress": "Esta cámara no tiene guardada ninguna dirección de transmisión. Introdúcela en la pestaña Resumen.",
       "retry": "Reintentar",
       "offline": "Cámara sin conexión",
       "unableToConnect": "No se puede conectar a la transmisión",
@@ -648,6 +665,7 @@
       "held_one": "Retención de evidencia creada para {{count}} cámara, archivando en segundo plano",
       "failed": "No se pudieron crear las retenciones de evidencia",
       "releaseFailed": "No se pudo liberar la retención de evidencia",
+      "viewOnlySite": "Al menos una de estas cámaras está en un sitio que solo puedes ver, así que aquí no se puede retener nada.",
       "holdsTitle": "Retenciones de estas cámaras",
       "downloadBundle": "Descargar paquete ({{count}})",
       "holdsUnavailable": "FreeSDN no pudo cargar las retenciones de estas cámaras, así que puede existir una que no se muestra aquí. {{reason}}"
@@ -718,6 +736,7 @@
       "rebootSent": "Comando de reinicio enviado",
       "rebootFailed": "Error en el comando de reinicio",
       "encKeySaved": "Clave de cifrado guardada",
+      "encKeyRemoved": "Clave de cifrado eliminada",
       "encKeySaveFailed": "Error al guardar la clave de cifrado",
       "searchFailed": "Error en la búsqueda de grabaciones",
       "redactedUrlCopied": "URL redactada copiada al portapapeles",
@@ -820,7 +839,7 @@
     "encryption": {
       "title": "Cifrado de transmisión",
       "configured": "Configurado",
-      "description": "Clave de cifrado compartida por todas las cámaras de este NVR. Se aplica a las URL de transmisión RTSP.",
+      "description": "FreeSDN no puede reproducir una transmisión con el cifrado de transmisión de Hikvision activado. Para ver estas cámaras aquí, desactiva el cifrado de transmisión en las cámaras o el NVR. Una clave guardada abajo se almacena, pero aún no se usa.",
       "placeholder": "Introduce la clave de cifrado hexadecimal",
       "saveKey": "Guardar clave",
       "remove": "Quitar",
@@ -833,7 +852,7 @@
       }
     },
     "channels": {
-      "lastSynced": "Esta grabadora no informa del estado de los canales en directo. Las tarjetas muestran el estado de la última sincronización.",
+      "lastSynced": "Esta grabadora no informa del estado de los canales en vivo. Las tarjetas muestran el estado de la última sincronización.",
       "empty": "No se encontraron canales. Intenta sincronizar el NVR.",
       "syncNow": "Sincronizar ahora",
       "chShort": "CH {{n}}",
@@ -902,24 +921,6 @@
       "noStatusFor_other": "El grabador no dice si {{count}} discos están en buen estado.",
       "noDisks": "El grabador no ha indicado ningún disco.",
       "reading": "Leyendo los discos…"
-    },
-    "forecast": {
-      "title": "Previsión de almacenamiento",
-      "dailyRateLabel": "Tasa diaria estimada",
-      "dailyRateValue": "~{{value}} GB/día",
-      "daysRemainingLabel": "Días restantes",
-      "daysRemainingValue": "~{{n}} días",
-      "daysRemainingValue_one": "~{{n}} día",
-      "criticalTitle": "Almacenamiento críticamente bajo",
-      "criticalBody": "Considera habilitar la grabación solo por movimiento o ampliar la capacidad de almacenamiento.",
-      "mediumTip": "Consejo: Habilita la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} días.",
-      "mediumTip_one": "Consejo: Habilita la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} día.",
-      "estimateBadge": "Estimación",
-      "estimateDisclaimer": "Estimado a partir de una sola muestra de uso, no de una tendencia medida. Tómalo como una guía aproximada.",
-      "fullNoEstimate": "Sin estimación mientras los discos están llenos. Un NVR que sobrescribe las grabaciones más antiguas sigue lleno; comprueba que graba, no cuánto dura el espacio.",
-      "daysRemainingValueEstimate": "~{{n}} días",
-      "daysRemainingValueEstimate_one": "~{{n}} día",
-      "watchBody": "El espacio libre estimado se está agotando. Vigila la utilización durante los próximos días antes de actuar."
     },
     "disks": {
       "noNumber": "Disco sin número",

@@ -214,12 +214,8 @@ async def _get_alerts(
     q = select(Alert).where(
         Alert.resolved_at.is_(None),
         Alert.organization_id == user.organization_id,
-        # per-user site grant — site-limited users see org-level alerts
-        # (site_id NULL) plus alerts for granted sites only.
-        or_(
-            Alert.site_id.is_(None),
-            site_scope_filter(user, Alert.site_id),
-        ),
+        # As the Alerts page: a person limited to sites gets theirs only (E1459).
+        site_scope_filter(user, Alert.site_id),
     )
     if severity:
         q = q.where(Alert.severity == severity)

@@ -11,8 +11,10 @@ Design notes:
     config. Both are imported/read defensively: if either is missing, push is
     simply *disabled* (``push_enabled()`` is False, endpoints 503, dispatch is a
     no-op) — the app never crashes for lack of push.
-  * ``pywebpush`` does blocking HTTP, so every send runs in a thread
-    (``asyncio.to_thread``) to avoid stalling the event loop.
+  * The address of a subscription is what a browser, or anyone signed in, sent. So
+    ``pywebpush`` only encrypts and signs a message (in a thread, that is computing
+    work); it is sent over ``safe_http_request``: https, to a public address that was
+    checked and is the one connected to, with a timeout and no redirects (E1466).
   * A push service returning 404/410 means the subscription is permanently gone
     (browser uninstalled / unsubscribed) — those rows are pruned automatically.
 """
@@ -20,9 +22,13 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ipaddress
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -35,15 +41,64 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 try:  # optional dependency — push is disabled if it's not installed
-    from pywebpush import WebPushException, webpush
+    from pywebpush import webpush
 except Exception:  # pragma: no cover - import guard
     webpush = None  # type: ignore[assignment]
-    WebPushException = Exception  # type: ignore[assignment,misc]
 
 
 def push_enabled() -> bool:
     """True only when the dependency is installed AND VAPID keys are configured."""
     return bool(webpush is not None and settings.VAPID_PUBLIC_KEY and settings.VAPID_PRIVATE_KEY)
+
+
+#: The longest one push may take, name lookup to answer.
+PUSH_TIMEOUT_S = 10.0
+
+
+class _KeptRequest:
+    """The session ``pywebpush`` posts its finished request with: keeps it, sends nothing."""
+
+    body: bytes = b""
+    headers: dict[str, str]
+
+    def post(self, _url: str, *, data: bytes, headers: dict[str, Any], **_kw: Any) -> Any:
+        self.body = data
+        self.headers = {name: str(value) for name, value in headers.items()}
+        return SimpleNamespace(status_code=201, reason="", text="", headers={})
+
+
+def valid_push_endpoint(endpoint: str) -> str:
+    """The address, when a browser's push service could have given it: https, with a host
+    that is not itself a private address. What a name points to is checked when sending."""
+    from app.core.security_utils import is_private_ip
+
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in endpoint):
+        raise ValueError("endpoint must not contain spaces or control characters")
+    parts = urlsplit(endpoint)
+    host = parts.hostname
+    if parts.scheme != "https" or not host:
+        raise ValueError("endpoint must be an https address")
+    with contextlib.suppress(ValueError):
+        ipaddress.ip_address(host)
+        if is_private_ip(host):
+            host = None
+    if host is None or host.lower().rstrip(".") == "localhost":
+        raise ValueError("endpoint must be a public address")
+    return endpoint
+
+
+def _push_request(sub_info: dict[str, Any], data: str) -> _KeptRequest:
+    """The encrypted body and the signed headers of one push."""
+    kept = _KeptRequest()
+    webpush(  # type: ignore[misc]
+        subscription_info=sub_info,
+        data=data,
+        vapid_private_key=settings.VAPID_PRIVATE_KEY,
+        vapid_claims={"sub": settings.VAPID_SUBJECT},
+        ttl=60,
+        requests_session=kept,  # type: ignore[arg-type]
+    )
+    return kept
 
 
 def vapid_public_key() -> str:
@@ -106,23 +161,30 @@ class PushService:
         return cast(CursorResult[Any], result).rowcount or 0
 
     @staticmethod
-    def _send_one(sub_info: dict[str, Any], data: str) -> int | None:
-        """Blocking send of one push. Returns an HTTP status code on failure
-        (for dead-endpoint pruning) or None on success."""
+    async def _send_one(sub_info: dict[str, Any], data: str) -> int | None:
+        """Send one push. Returns an HTTP status code on failure (for dead-endpoint
+        pruning; 0 when nothing was sent or no answer came) or None on success."""
+        from app.core.security_utils import safe_http_request
+
+        endpoint = str(sub_info["endpoint"])
         try:
-            webpush(  # type: ignore[misc]
-                subscription_info=sub_info,
-                data=data,
-                vapid_private_key=settings.VAPID_PRIVATE_KEY,
-                vapid_claims={"sub": settings.VAPID_SUBJECT},
-                ttl=60,
-            )
-            return None
-        except WebPushException as exc:  # type: ignore[misc]
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            return int(status) if status else 0
-        except Exception:  # pragma: no cover - defensive
+            request = await asyncio.to_thread(_push_request, sub_info, data)
+            async with asyncio.timeout(PUSH_TIMEOUT_S):
+                response = await safe_http_request(
+                    "POST",
+                    endpoint,
+                    allowed_schemes=frozenset({"https"}),
+                    timeout=PUSH_TIMEOUT_S,
+                    content=request.body,
+                    headers=request.headers,
+                )
+        except Exception as exc:  # noqa: BLE001 (one push must not cost the others theirs)
+            # The host only: the rest of the address is what lets anyone push to it.
+            host = endpoint.partition("://")[2].partition("/")[0].rpartition("@")[2]
+            logger.warning("Push to %.100r was not sent: %s", host, type(exc).__name__)
             return 0
+        status = int(response.status_code)
+        return None if status <= 202 else status
 
     async def _recipient_user_ids(
         self, organization_id: UUID, site_id: UUID | None
@@ -214,7 +276,19 @@ class PushService:
         if recipient_ids is not None and not recipient_ids:
             return 0
 
-        q = select(PushSubscription).where(PushSubscription.organization_id == organization_id)
+        from app.models.core import User
+
+        # A subscription outlives its account's sign-in: a disabled or deleted account
+        # kept getting the alerts on its phone (E1473).
+        q = (
+            select(PushSubscription)
+            .join(User, User.id == PushSubscription.user_id)
+            .where(
+                PushSubscription.organization_id == organization_id,
+                User.is_active.is_(True),
+                User.deleted_at.is_(None),
+            )
+        )
         if recipient_ids is not None:
             q = q.where(PushSubscription.user_id.in_(recipient_ids))
         rows = (await self.db.execute(q)).scalars().all()
@@ -231,7 +305,7 @@ class PushService:
                 "endpoint": row.endpoint,
                 "keys": {"p256dh": row.p256dh, "auth": row.auth},
             }
-            status = await asyncio.to_thread(self._send_one, sub_info, data)
+            status = await self._send_one(sub_info, data)
             if status is None:
                 delivered += 1
             elif status in (404, 410):

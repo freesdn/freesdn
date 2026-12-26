@@ -1,5 +1,6 @@
 {
   "SiteDetailPage": {
+    "siteLocked": "您的权限不能更改站点本身：其信息、网关和子网。",
     "common": {
       "active": "活动",
       "inactive": "未激活",

@@ -108,7 +108,7 @@ _CALL = re.compile(
 )
 
 # const prefix = (controllerId: string, siteId: string) =>
-#   `/gateway-switch-advanced/${controllerId}/sites/${siteId}`;
+#   `/gateway-routing/${controllerId}/sites/${siteId}`;
 #
 # Every gateway-* client composes its routes from a module-local helper like
 # this, so its call paths do not begin with "/" and the _CALL regex -- which

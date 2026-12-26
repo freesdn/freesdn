@@ -121,6 +121,7 @@
       "defaultRoleNote": "Not applied to new users yet.",
       "permissionsLabel": "Permissions",
       "permissionsCount": "{{selected}} of {{total}}",
+      "ownPermissionsOnly": "You can give only permissions that you hold yourself.",
       "nameRequired": "Name is required"
     },
     "viewDialog": {

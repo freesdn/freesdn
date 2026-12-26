@@ -50,9 +50,11 @@ function toDiscoveredDevice(d: OverlayDiscoveredDevice): DiscoveredDevice {
 
 interface OverlayDiscoveryTabProps {
   active: boolean;
+  /** Neither Tailscale nor NetBird is connected: a daemon that waits for its login still answers with a mode. */
+  noMesh?: boolean;
 }
 
-export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps) {
+export default function OverlayDiscoveryTab({ active, noMesh = false }: OverlayDiscoveryTabProps) {
   const { t } = useTranslation('vpn');
   const { toast } = useToast();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -72,6 +74,7 @@ export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps
 
   const mode = data?.mode ?? 'off';
   const unread = data?.unread ?? [];
+  const disconnected = data?.disconnected ?? [];
   const devices = useMemo(
     () => (data?.devices ?? []).filter((d) => !ignored.has(d.address)),
     [data, ignored],
@@ -126,18 +129,25 @@ export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps
         </p>
       )}
 
+      {disconnected.length > 0 && (
+        <p role="status" className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+          {t('VPNPage.overlayDiscovery.disconnected', { names: disconnected.map((p) => typeLabel(p)).join(', ') })}
+        </p>
+      )}
+
       {isError && !data ? null : isLoading ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-40 w-full" />
           ))}
         </div>
-      ) : devices.length === 0 && unread.length > 0 ? null : devices.length === 0 ? (
+      ) : devices.length === 0 && unread.length + disconnected.length > 0 ? null : devices.length === 0 ? (
         <EmptyState
           icon={Radar}
           title={t('VPNPage.overlayDiscovery.emptyTitle')}
           description={
-            mode === 'off'
+            mode === 'off' || noMesh
               ? t('VPNPage.overlayDiscovery.emptyOffBody')
               : t('VPNPage.overlayDiscovery.emptyOnBody')
           }

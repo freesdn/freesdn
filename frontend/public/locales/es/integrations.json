@@ -16,6 +16,7 @@
     "actions": {
       "export": "Exportar",
       "addIntegration": "Agregar integración",
+      "useTemplate": "Usar una plantilla",
       "sendTestEvent": "Enviar evento de prueba",
       "deliveryHistory": "Historial de entregas",
       "delete": "Eliminar",
@@ -112,7 +113,7 @@
     "validation": {
       "typeRequired": "Elige un tipo de integración",
       "nameRequired": "El nombre de la integración es obligatorio",
-      "urlInvalid": "Debe ser una URL válida"
+      "urlInvalid": "Debe ser una URL válida que empiece por https://"
     },
     "wizard": {
       "title": "Nueva integración",
@@ -154,7 +155,7 @@
         "defaultsPreselected": "Los valores predeterminados para este tipo de integración están preseleccionados.",
         "selectedCount": "{{count}} tipo de evento seleccionado",
         "selectedCountPlural": "{{count}} tipos de eventos seleccionados",
-        "noneMeansAll": "Si no marcas ninguno, se envían todos los eventos excepto las actualizaciones de progreso.",
+        "noneMeansAll": "Si no marcas ninguno, se envían todos los eventos excepto las actualizaciones de progreso y las notificaciones personales.",
         "noneMeansDefaults": "Si no marcas ninguno, se usan los predeterminados: {{events}}."
       },
       "success": {
@@ -184,7 +185,8 @@
     },
     "needsPlugin": "Requiere un complemento",
     "useNotifications": "Usa Notificaciones",
-    "sendsAll": "Envía todos los eventos excepto las actualizaciones de progreso.",
+    "templateTitle": "Nueva integración a partir de una plantilla",
+    "sendsAll": "Envía todos los eventos excepto las actualizaciones de progreso y las notificaciones personales.",
     "types": {
       "n8n": {
         "label": "n8n",

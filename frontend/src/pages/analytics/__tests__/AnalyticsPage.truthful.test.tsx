@@ -8,7 +8,7 @@
  * a green 0 for the failed logins and IP blocks the server withholds.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { enterpriseAnalytics } from '@/demo/fixtures';
 import { demoIds } from '@/demo/identity';
@@ -95,7 +95,7 @@ it('names the sites that have no health, and draws no empty chart', async () => 
   const [first] = enterpriseAnalytics.sites;
   reply = { ...reply, sites: [first, { ...emptyFleet.sites[0], health: null }] };
   const { unmount } = show('overview');
-  expect(await screen.findByText('No data (no devices): New site')).toBeInTheDocument();
+  expect(await screen.findByText('No data (no device with a known state): New site')).toBeInTheDocument();
   unmount();
   reply = { ...reply, ...emptyFleet };
   show('overview');
@@ -210,3 +210,43 @@ it('works out the wired ones of a server that does not send them, without the on
   show('clients');
   expect((await card('Wired')).textContent).toBe('4Wired');
 });
+
+it('says the state of each controller, and warns of none that nobody asked', async () => {
+  const states = ['connected', 'unreachable', 'disconnected', 'error', 'unknown'];
+  reply = { ...reply, controllers: states.map((status) => ({ id: status, name: `is-${status}`, type: 'omada', host: 'c.example.test', status, device_count: 1 })) };
+  show('overview');
+  await screen.findByText('is-connected');
+  const dot = (status: string) => (screen.getByText(`is-${status}`).closest('.border') as HTMLElement).querySelector('.rounded-full') as HTMLElement;
+  for (const status of ['unreachable', 'disconnected', 'error']) expect(dot(status)).toHaveClass('bg-destructive');
+  expect(dot('unknown')).toHaveClass('bg-muted-foreground');
+  expect(dot('unreachable').parentElement).toHaveTextContent('Unreachable');
+  expect(dot('unknown').parentElement).toHaveTextContent('Unknown');
+}, 15_000);
+
+it('writes its measured values as the reader writes numbers', async () => {
+  reply = {
+    ...reply,
+    fleet: { ...enterpriseAnalytics.fleet, max_cpu: 87.6543, avg_temp: 46.98, max_temp: 61.25 },
+    ports: { ...enterpriseAnalytics.ports, total_poe_watts: 1284.56 },
+  };
+  show('overview');
+  expect((await card('Avg temperature')).textContent).toMatch(/47 °C.*Peak 61\.3 °C/);
+  expect((await card('Avg CPU')).textContent).toMatch(/Peak 87\.7%/);
+}, 15_000);
+
+it('groups the digits of the PoE power', async () => {
+  reply = { ...reply, ports: { ...enterpriseAnalytics.ports, total_poe_watts: 1284.56 } };
+  show('traffic');
+  expect(await screen.findByText('1,284.6 W')).toBeInTheDocument();
+}, 15_000);
+
+it('keeps the numbers on the page when a later read fails, and says how old they are', async () => {
+  const { queryClient } = show('insights');
+  await card('Total traffic');
+  const working = api.defaults.adapter;
+  api.defaults.adapter = () => Promise.reject(new Error('Network Error'));
+  await act(() => queryClient.refetchQueries({ queryKey: ['enterprise-analytics'] }));
+  expect(await screen.findByText(/^Could not refresh/)).toBeInTheDocument();
+  expect(await card('Total traffic')).toBeInTheDocument();
+  api.defaults.adapter = working;
+}, 15_000);

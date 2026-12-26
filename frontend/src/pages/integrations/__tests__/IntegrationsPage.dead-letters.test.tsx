@@ -57,3 +57,21 @@ it('counts and offers to send again those that wait on a later page', async () =
   expect(tab).toHaveTextContent('2');
   expect(dialog.getByRole('button', { name: /Replay all/i })).toBeEnabled();
 });
+
+it.each([[812, 1], [4, 0]])('of %i deliveries it says whether there are more than it shows', async (total, notes) => {
+  const letters = api.defaults.adapter as (c: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+    if (!/\/deliveries$/.test(String(config.url))) return letters(config);
+    const items = Array.from({ length: Math.min(total, 30) }, (_, i) => ({
+      id: `r${i}`, webhook_id: 'w', event_type: 'alert.fired', status: 'delivered', attempt_number: 1, response_code: 200, created_at: '2026-12-20T10:00:00Z',
+    }));
+    return { config, data: { items, total, page: 1, per_page: 30 }, status: 200, statusText: '', headers: {} } as AxiosResponse;
+  };
+  const user = userEvent.setup();
+  renderWithProviders(<IntegrationsPage />, { initialPath: '/integrations' });
+  await user.click((await screen.findAllByRole('button', { name: /^Actions for/ }))[0]);
+  await user.click(await screen.findByRole('menuitem', { name: 'Delivery history' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findAllByText('alert.fired')).toHaveLength(Math.min(total, 30));
+  expect(dialog.queryAllByText('Showing the first 30 of 812.')).toHaveLength(notes);
+});

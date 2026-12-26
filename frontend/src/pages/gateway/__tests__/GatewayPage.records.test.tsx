@@ -296,7 +296,10 @@ describe('Drift check', () => {
     expect(screen.queryByText('Not compared in this check')).not.toBeInTheDocument();
   });
 
-  it('shows why a re-apply was refused, and reads the list again when the event is gone', async () => {
+  it.each([
+    [404, 'Drift event not found'],
+    [409, 'This event is already resolved. Reload the page to see how.'],
+  ])('shows why a re-apply was refused, and reads the list again when the event is no longer open (%i)', async (status, why) => {
     const event = driftEvents.find((e) => e.site_id === demoIds.hq && e.resolution === 'pending')!;
     reply('get', /\/drift\/events$/, page([event]));
     reply('post', /\/resolve$/, new Refusal(409, 'This VLAN was deleted. Nothing was sent and the event stays open'));
@@ -310,9 +313,10 @@ describe('Drift check', () => {
     expect(await screen.findByText(/Nothing was sent and the event stays open/)).toBeInTheDocument();
     expect(screen.queryByText('Event marked as fixed')).not.toBeInTheDocument();
 
-    reply('post', /\/resolve$/, new Refusal(404, 'Drift event not found'));
+    reply('post', /\/resolve$/, new Refusal(status, why));
     reply('get', /\/drift\/events$/, page([]));
     await reapply();
+    expect(await screen.findByText(why)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument());
   }, 20_000);
 });

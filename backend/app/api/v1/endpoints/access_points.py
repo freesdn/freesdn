@@ -25,6 +25,7 @@ from sqlalchemy.orm import selectinload
 
 from app.adapters.exceptions import AdapterError
 from app.adapters.omada.client import RADIO_WIDTHS, radio_channel, radio_width
+from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import (
     adapter_read_data,
     controller_error,
@@ -234,6 +235,8 @@ async def _get_adapter_for_device(device: Device) -> Any:
     from app.services.device_live_read import take_device_turn
 
     await take_device_turn(controller_slot_key(ctrl))
+    if (shared := session_at_turn(ctrl)) is not None:
+        return shared
 
     # The shared builder: a copy of it here left out the site a UniFi controller is
     # configured for, and Omada's site of this device.
@@ -524,7 +527,7 @@ async def get_ap_clients(
             clients = await adapter.get_ap_clients(device.mac_address)
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     return [
         APClientOut(
@@ -565,7 +568,7 @@ async def get_ap_radios(
             radios = await adapter.get_ap_radios(device.mac_address)
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     return [_radio_out(r, device.device_metadata or {}) for r in adapter_read_data(radios) or []]
 
@@ -636,7 +639,7 @@ async def get_ap_ssid_overrides(
             overrides = await adapter.get_ap_ssid_overrides(device.mac_address)
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     return adapter_read_data(overrides)
 
@@ -698,7 +701,7 @@ async def get_ap_lan_port(
             lan_port = await adapter.get_ap_lan_port(device.mac_address)
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     return adapter_read_data(lan_port)
 
@@ -896,7 +899,7 @@ async def get_ap_rf_scan(
             scan = await adapter.get_ap_rf_scan(device.mac_address)
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     return adapter_read_data(scan)
 
@@ -1141,6 +1144,8 @@ async def get_ap_firmware_info(
     try:
         async with adapter:
             info = await adapter.get_firmware_info(device.mac_address)
+    except AdapterError:
+        raise  # answered by its kind: a controller without this read is a 501
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")

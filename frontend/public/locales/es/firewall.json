@@ -113,6 +113,7 @@
       "assignToSite": "Asignar a un sitio…",
       "noSite": "Sin sitio",
       "siteBindHint": "Vincula esta puerta de enlace a un sitio para la referencia entre dispositivos",
+      "siteNeeded": "Tu cuenta está limitada a ciertos sitios. Elige el sitio de esta puerta de enlace para agregarla.",
       "siteBindHintOmada": "Vincula a un sitio para la referencia entre dispositivos con Omada y otros controladores",
       "cannotBeChanged": "(no se puede cambiar)",
       "verifySsl": "Verificar certificado SSL",
@@ -382,6 +383,12 @@
     }
   },
   "GatewayDetailPage": {
+    "lastSyncFailed": "La última sincronización falló. {{reason}}",
+    "roleNotes": {
+      "reboot": "Solo un administrador de la organización puede reiniciar o detener esta puerta de enlace.",
+      "export": "Solo un superadministrador puede descargar la configuración, porque contiene los secretos de la puerta de enlace.",
+      "update": "Solo un administrador de la organización puede descargar o instalar una actualización."
+    },
     "header": {
       "subtitle": "{{vendor}} en {{host}}:{{port}}"
     },
@@ -772,7 +779,7 @@
     },
     "confirm": {
       "title": "¿{{action}} {{name}}?",
-      "description": "¿{{action}} {{name}}? Los clientes conectados pueden desconectarse.",
+      "description": "Los clientes conectados pueden desconectarse.",
       "vpnStop": "Es posible que el propio FreeSDN llegue a esta puerta de enlace por esta VPN. En ese caso, al detenerla FreeSDN también pierde la conexión y hay que iniciarla de nuevo en la propia puerta de enlace.",
       "vpnRestart": "Es posible que el propio FreeSDN llegue a esta puerta de enlace por esta VPN. En ese caso, FreeSDN pierde la conexión hasta que la VPN vuelva a funcionar."
     },
@@ -1484,7 +1491,7 @@
     },
     "delete": {
       "title": "Eliminar {{resource}}",
-      "successMsg": "{{resource}} eliminado",
+      "successMsg": "Se eliminó: {{resource}}",
       "confirmBefore": "¿Seguro que deseas eliminar ",
       "confirmAfter": "? Esto se aplicará de inmediato a la puerta de enlace y no se puede deshacer."
     },
@@ -1594,9 +1601,9 @@
       "title": "Nueva tubería de modelado",
       "description": "Tubería limitadora de ancho de banda.",
       "created": "Tubería de modelado creada",
-      "titleEdit": "Editar canal del limitador",
-      "descriptionEdit": "Cambia el canal tal como lo guarda el firewall.",
-      "updated": "Canal del limitador actualizado"
+      "titleEdit": "Editar tubería de modelado",
+      "descriptionEdit": "Cambia la tubería tal como la guarda el firewall.",
+      "updated": "Tubería de modelado actualizada"
     },
     "shaperQueue": {
       "title": "Nueva cola de modelado",
@@ -2238,6 +2245,7 @@
       "title": "Alertas de IDS ({{count}})",
       "description": "Alertas recientes de detección de intrusiones",
       "searchPlaceholder": "Buscar alertas…",
+      "titleUnread": "Alertas de IDS",
       "titleFirst": "Alertas de IDS (primeras {{count}})",
       "descriptionFirst": "Alertas recientes de detección de intrusiones. FreeSDN lee como máximo esta cantidad; puede haber más en el firewall."
     },
@@ -2292,7 +2300,7 @@
     "dialogs": {
       "clearAlerts": {
         "title": "¿Borrar todas las alertas de IDS?",
-        "description": "¿Borrar todas las alertas de IDS? Esta acción es irreversible."
+        "description": "Esta acción es irreversible."
       },
       "updateRules": {
         "title": "¿Actualizar las reglas de IDS?",
@@ -2618,7 +2626,7 @@
   "OpenWrtTab": {
     "common": {
       "loading": "Cargando…",
-      "disabled": "deshabilitado",
+      "disabled": "Deshabilitado",
       "cancel": "Cancelar"
     },
     "tabs": {
@@ -2693,7 +2701,7 @@
       "col": {
         "name": "Nombre",
         "srcDest": "Origen → Destino",
-        "target": "Destino",
+        "target": "Acción",
         "proto": "Protocolo",
         "status": "Estado"
       },
@@ -3187,7 +3195,8 @@
       "running": "En ejecución",
       "stopped": "Detenido",
       "online": "En línea",
-      "offline": "Sin conexión"
+      "offline": "Sin conexión",
+      "unknown": "Desconocido"
     },
     "common": {
       "yes": "Sí",
@@ -3382,7 +3391,7 @@
     },
     "flushArpDialog": {
       "title": "¿Vaciar tabla ARP?",
-      "description": "¿Vaciar tabla ARP? Esto interrumpirá brevemente todas las conversaciones de capa 2 en la LAN."
+      "description": "Esto interrumpirá brevemente todas las conversaciones de capa 2 en la LAN."
     },
     "actions": {
       "flushArp": "Vaciar ARP",
@@ -3631,7 +3640,7 @@
     },
     "form": {
       "create": "Crear {{resource}}",
-      "createOnConsole": "Un {{resource}} necesita ajustes que este formulario aún no recoge, y el controlador rechaza uno creado solo con un nombre. Créalo en la consola de UniFi."
+      "createOnConsole": "Crear {{resource}} requiere ajustes que este formulario aún no recoge, y el controlador rechaza lo que se crea solo con un nombre. Hazlo en la consola de UniFi."
     },
     "actions": {
       "stageCreate": "Preparar creación",
@@ -3688,7 +3697,7 @@
     },
     "form": {
       "create": "Crear {{resource}}",
-      "createOnConsole": "Un {{resource}} necesita ajustes que este formulario aún no recoge, y el controlador rechaza uno creado solo con un nombre. Créalo en la consola de UniFi."
+      "createOnConsole": "Crear {{resource}} requiere ajustes que este formulario aún no recoge, y el controlador rechaza lo que se crea solo con un nombre. Hazlo en la consola de UniFi."
     },
     "actions": {
       "stageCreate": "Preparar creación",

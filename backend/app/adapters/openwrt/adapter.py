@@ -61,7 +61,9 @@ from app.adapters.exceptions import (
 from app.adapters.openwrt import dhcp_scopes
 from app.adapters.openwrt.client import (
     OpenWRTAPIError,
+    OpenWRTBatchRefusedError,
     OpenWRTClient,
+    OpenWRTInterfaceDownError,
     OpenWRTUnsettledWriteError,
     _permission_denied,
     is_diagnostic_target,
@@ -218,6 +220,9 @@ def _route_type(target: Any) -> str:
 
 # netifd names the WireGuard device after the interface: a Linux ifname.
 _WG_IFACE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+#: The services FreeSDN reaches an OpenWrt through: the web server, the login and calls
+#: behind it, and the network.
+_CARRIES_FREESDN = frozenset({"uhttpd", "rpcd", "network"})
 
 
 # fw4's ``identifier`` (``parse_identifier`` in /usr/share/ucode/fw4.uc). fw4
@@ -2599,6 +2604,14 @@ class OpenWRTAdapter(BaseAdapter):
             return AdapterResult.fail(exception_text(exc))
 
     async def stop_service(self, service_name: str) -> AdapterResult:
+        if service_name in _CARRIES_FREESDN:
+            # Nothing FreeSDN sends could start it again (E1484).
+            return AdapterResult.fail(
+                f"Stopping {service_name} would end FreeSDN's own connection to the router, and "
+                "it could not be started from here again. Nothing was sent: restart it instead, "
+                f"or run '/etc/init.d/{service_name} stop' on the router",
+                error_code="SERVICE_NOT_ALLOWED",
+            )
         _ALLOWED_SERVICES = {
             "network",
             "firewall",
@@ -3329,9 +3342,34 @@ class OpenWRTAdapter(BaseAdapter):
         with it (they come back at the next handshake), as with LuCI's restart."""
         if not _WG_IFACE.match(iface):
             return None  # a section name UCI made; never a call built from it
+        by_hand = f"run 'ifup {iface}' on the router, or restart {iface} in LuCI"
         try:
             await self._api.restart_interface(iface)
+        except OpenWRTInterfaceDownError as exc:
+            return AdapterResult.fail(
+                f"The change is saved on the router, but OpenWrt took the WireGuard "
+                f"interface {iface} down and did not set it up again ({exception_text(exc)}): "
+                f"it is down now, and none of its peers can connect. To set it up, {by_hand}",
+                error_code="INTERFACE_DOWN",
+            )
+        except OpenWRTBatchRefusedError as exc:
+            return AdapterResult.fail(
+                f"The change is saved on the router, but the WireGuard interface {iface} was "
+                "not restarted: it still has its previous peers. This router does not take "
+                f"down and up in one request ({exception_text(exc)}), and sent one by one they "
+                f"would leave {iface} down if FreeSDN reaches the router through it. To put "
+                f"the change into effect, {by_hand}",
+                error_code="INTERFACE_NOT_RESTARTED",
+            )
         except Exception as exc:  # noqa: BLE001 - the reason is the answer
+            if answer_lost(exc):
+                return AdapterResult.fail(
+                    f"The change is saved on the router and the restart of the WireGuard "
+                    f"interface {iface} was sent, but its answer was lost "
+                    f"({exception_text(exc)}) and the router did not say how the interface "
+                    f"is: it may be down. Check it; to set it up, {by_hand}",
+                    error_code=OUTCOME_UNKNOWN,
+                )
             return AdapterResult.fail(
                 f"The change is saved on the router, but OpenWrt did not restart the "
                 f"WireGuard interface {iface} ({exception_text(exc)}): the running "
@@ -3339,6 +3377,10 @@ class OpenWRTAdapter(BaseAdapter):
                 error_code="INTERFACE_NOT_RESTARTED",
             )
         return None
+
+    #: For the tunnel health check: the empty answer below does not say that the router has
+    #: no peer (E1387).
+    shows_wireguard_handshakes = False
 
     async def get_wireguard_handshakes(self) -> AdapterResult:
         # Not available via ubus
@@ -3598,17 +3640,50 @@ class OpenWRTAdapter(BaseAdapter):
                         error_code="ALIAS_EXISTS",
                     )
                 values["name"] = alias["name"]
+                if own and alias["name"] != current.get("name", own):
+                    if refused := self._alias_in_use(raw, own, "renaming it"):
+                        return refused
             if "match" in alias:
                 values["match"] = alias["match"]
             if "enabled" in alias:
                 # ``"1" if value else "0"`` made the string "0" enabled.
                 values["enabled"] = _uci_bool(alias["enabled"])
+                was_on = _uci_bool(current.get("enabled", "1")) == "1"
+                if own and was_on and values["enabled"] == "0":
+                    if refused := self._alias_in_use(raw, own, "turning it off"):
+                        return refused
             if "description" in alias:
                 # None (the page's empty description) went to rpcd as a null.
                 values["comment"] = alias["description"] or ""
             return await self._uci_update("firewall", "ipset", uuid, values, "firewall")
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
+
+    def _alias_in_use(self, raw: dict[str, Any], own: str, change: str) -> AdapterResult | None:
+        """The refusal of a ``change`` that takes the address set ``own`` from the rules that
+        name it, or None when none does. fw4 leaves a rule naming a set it does not have out
+        of the ruleset, with a warning only the router's log holds: a block rule blocked
+        nothing from then on, and the change said success (E1486)."""
+        sets = dict(self._uci_sections(raw, "ipset"))
+        name = str(sets.get(own, {}).get("name", own))
+        if any(n != own and s.get("name", n) == name for n, s in sets.items()):
+            return None  # another section makes a set of this name
+        users = [
+            str(section.get("name") or section_name)
+            for section_name, section in self._uci_sections(raw)
+            if section.get(".type") != "ipset"
+            # ``[!]name [direction]``
+            and (str(section.get("ipset") or "").lstrip("! ").split() or [""])[0] == name
+        ]
+        if not users:
+            return None
+        more = f" and {len(users) - 5} more" if len(users) > 5 else ""
+        return AdapterResult.fail(
+            f"The address set {name!r} is used by {', '.join(map(repr, users[:5]))}{more} in the "
+            f"router's firewall, and {change} would leave OpenWrt without them: it skips a rule "
+            "whose set is not there. Nothing was changed: change or delete those rules first",
+            error_code="CONFLICT",
+        )
 
     @staticmethod
     def _alias_refusal(name: Any, entries: list[str]) -> AdapterResult | None:
@@ -3659,6 +3734,8 @@ class OpenWRTAdapter(BaseAdapter):
                         message=f"ipset {name or uuid!r} not found",
                     )
                 return AdapterResult.fail("Either uuid or name required")
+            if refused := self._alias_in_use(raw, target_section, "deleting it"):
+                return refused
 
             await self._api.uci_delete("firewall", target_section)
             await self._api.uci_commit("firewall")
@@ -4494,16 +4571,39 @@ class OpenWRTAdapter(BaseAdapter):
                     await self._api.uci_revert(config)
             return AdapterResult.fail(exception_text(exc))
 
+    async def _dhcp_sections_of(self, interface: str) -> tuple[dict[str, Any], str | None, str]:
+        """The DHCP sections of an interface, the one a removal takes (FreeSDN's own, else
+        the first) and the name FreeSDN gives its own."""
+        raw = await self._api.uci_get_all("dhcp")
+        sections = {
+            name: section
+            for name, section in self._uci_sections(raw, "dhcp")
+            if section.get("interface") == interface
+        }
+        ours = interface.replace("vlan", "dhcp_vlan")
+        return sections, ours if ours in sections else next(iter(sections), None), ours
+
     @_reports_unloaded
     async def delete_dhcp_scope(self, interface: str) -> AdapterResult:
         try:
-            # Find the DHCP section for this interface
-            raw = await self._api.uci_get_all("dhcp")
-            target = None
-            for name, section in self._uci_sections(raw, "dhcp"):
-                if section.get("interface") == interface:
-                    target = name
-                    break
+            # FreeSDN's own section for this interface, or the only one there is. Of two,
+            # the first was deleted, whoever's it was, and the other kept serving while
+            # the step said the scope was gone.
+            sections, target, ours = await self._dhcp_sections_of(interface)
+            others = [name for name in sections if name != target]
+            if others and target != ours:
+                return AdapterResult.fail(
+                    f"The router has {len(sections)} DHCP sections for {interface} and none is "
+                    "FreeSDN's; nothing was changed",
+                    error_code="DHCP_NOT_OURS",
+                )
+            serving = sorted(name for name in others if dhcp_scopes.answers(sections[name]))
+            left = (
+                f"the router's own DHCP section for {interface} ({', '.join(serving)}) was left "
+                "and still hands out addresses"
+                if serving
+                else ""
+            )
 
             rule = await self._delete_sections("firewall", f"fsdn_dhcp_{interface}")
             if rule:
@@ -4522,8 +4622,8 @@ class OpenWRTAdapter(BaseAdapter):
             await self._reload("dnsmasq")
 
             return AdapterResult.ok(
-                data={"interface": interface},
-                message=f"Deleted DHCP scope for {interface}",
+                data={"interface": interface, **({"left_in_place": left} if left else {})},
+                message=f"Deleted DHCP scope for {interface}" + (f"; {left}" if left else ""),
             )
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
@@ -4577,6 +4677,21 @@ class OpenWRTAdapter(BaseAdapter):
                     "server off on the router, then try again. Nothing was changed",
                     error_code="DHCP_NOT_OURS",
                 )
+            sections, target, ours = await self._dhcp_sections_of(interface)
+            serving = sorted(name for name in sections if dhcp_scopes.answers(sections[name]))
+            if serving and serving != [target]:
+                # Removing one section would leave another that hands out addresses.
+                return AdapterResult.fail(
+                    f"More than FreeSDN's own DHCP section serves {interface} "
+                    f"({', '.join(serving)}): turn the router's own off on the router, then "
+                    "try again. Nothing was changed",
+                    error_code="DHCP_NOT_OURS",
+                )
+            if not serving and len(sections) > 1 and target != ours:
+                return AdapterResult.ok(
+                    data={"interface": interface, "already_absent": True},
+                    message=f"DHCP on {interface} is already off",
+                )
             return await self.delete_dhcp_scope(interface)
         except Exception as exc:
             return AdapterResult.fail(
@@ -4602,7 +4717,9 @@ class OpenWRTAdapter(BaseAdapter):
         """Convert IP range to dnsmasq offset + limit.
 
         Returns ``(start_offset, limit)`` where ``start_offset``
-        is the offset from the network address.
+        is the offset from the network address: 2 at the least, which leaves the
+        first address to the router. The end stays the one asked for: the count was
+        not lowered with it, and a range from .1 to .50 handed out .51 (E1495).
         """
         import ipaddress
 
@@ -4617,8 +4734,8 @@ class OpenWRTAdapter(BaseAdapter):
                 # Guess /24 network from start IP
                 net_addr = int(start_ip) & 0xFFFFFF00
 
-            offset = int(start_ip) - net_addr
-            limit = int(end_ip) - int(start_ip) + 1
-            return max(offset, 2), max(limit, 1)
+            offset = max(int(start_ip) - net_addr, 2)
+            limit = int(end_ip) - net_addr - offset + 1
+            return offset, max(limit, 1)
         except Exception:
             return 100, 150  # sensible defaults

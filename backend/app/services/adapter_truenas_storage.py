@@ -41,6 +41,7 @@ from app.core.device_address import reached_address
 from app.core.url_secrets import exception_text, reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_preflight_common import payload_flag
 
 _APPLY: dict[tuple[str, str], str] = {
     ("storage.store_blob", "create"): "upload_file",
@@ -287,7 +288,7 @@ async def _apply_management(adapter: TrueNASAdapter, change: Any, payload: dict[
         return await adapter.create_snapshot(
             dataset=_validate_zfs_path(str(payload.get("dataset", "")), field="dataset"),
             name=_validate_zfs_path(str(payload.get("name", "")), field="name", max_segments=1),
-            recursive=bool(payload.get("recursive", False)),
+            recursive=payload_flag(payload, "recursive", False),
             force=True,
         )
 

@@ -3186,7 +3186,9 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
         letters pfSense accepts, as the description of the interface it assigns. Both
         take the new name; the interface's only while it still has the name FreeSDN
         gave it (one set on the box stays), and then the interface change is applied,
-        which pfSense does by reconfiguring that interface. Tag and parent stay.
+        which pfSense does by reconfiguring that interface, and every other one with a
+        change waiting: refused then, before either name is written (E1485). Tag and
+        parent stay.
         Before this the edit was answered "does not support 'update_vlan'" (lab,
         pfSense 2.8.1, 2026-12-06).
         """
@@ -3211,6 +3213,22 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                 )
             vlan = vlans[0]
             old_name = str(vlan.get("descr") or "")
+            real_if = self._vlanif(vlan, tag)
+            iface = next(
+                (i for i in await self._interfaces() if str(i.get("if", "")) == real_if),
+                None,
+            )
+            new_descr = _interface_descr(name, tag)
+            rename_too = ""
+            if (
+                iface is not None
+                and iface.get("id")
+                and str(iface.get("descr") or "") == _interface_descr(old_name, tag)
+                and str(iface.get("descr") or "") != new_descr
+            ):
+                rename_too = str(iface["id"])
+                if refusal := await self._others_wait(rename_too, f"renaming VLAN {tag}"):
+                    return refusal
             changed: list[str] = []
             if old_name != name:
                 await self._api.update_vlan(
@@ -3219,25 +3237,14 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                     force=self._direct_write_force,
                 )
                 changed.append("VLAN")
-            real_if = self._vlanif(vlan, tag)
-            iface = next(
-                (i for i in await self._interfaces() if str(i.get("if", "")) == real_if),
-                None,
-            )
-            new_descr = _interface_descr(name, tag)
-            if (
-                iface is not None
-                and iface.get("id")
-                and str(iface.get("descr") or "") == _interface_descr(old_name, tag)
-                and str(iface.get("descr") or "") != new_descr
-            ):
+            if rename_too:
                 await self._api.update_interface(
-                    str(iface["id"]),
+                    rename_too,
                     {"descr": new_descr},
                     force=self._direct_write_force,
                     apply=True,
                 )
-                changed.append(f"interface {iface['id']}")
+                changed.append(f"interface {rename_too}")
             if not changed:
                 return AdapterResult.ok(
                     data={"vlan_id": tag, "unchanged": True},

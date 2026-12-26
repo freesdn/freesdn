@@ -794,7 +794,7 @@ function PluginRow({
           role="button"
           tabIndex={0}
           aria-expanded={expanded}
-          aria-label={`${plugin.name} · ${plugin.status}`}
+          aria-label={`${plugin.name} · ${t(`PluginsPage.status.${plugin.status}`, { defaultValue: plugin.status })}`}
           // min-w-0 is load-bearing: without it this flex child refuses to shrink
           // below its content's min-content width, so the `truncate` on the
           // description inside could never take effect and a long description ran
@@ -807,7 +807,7 @@ function PluginRow({
             <Package className="h-5 w-5 text-muted-foreground" />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-medium">{plugin.name}</span>
               <Badge variant="outline" className="text-xs">{plugin.version}</Badge>
               <StatusBadge variant={PLUGIN_STATUS_VARIANT[plugin.status] || 'neutral'}>
@@ -821,7 +821,7 @@ function PluginRow({
               )}
             </div>
             {plugin.description && (
-              <p title={plugin.description} className="mt-0.5 truncate text-sm text-muted-foreground">{plugin.description}</p>
+              <p title={plugin.description} className={cn('mt-0.5 text-sm text-muted-foreground', expanded ? 'wrap-break-word' : 'truncate')}>{plugin.description}</p>
             )}
           </div>
           <ChevronRight

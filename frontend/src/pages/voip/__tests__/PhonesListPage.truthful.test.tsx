@@ -4,11 +4,15 @@
  * Until 2026-12-21 "Add phone" sent no site, so with a site selected the new phone went to the organization's oldest
  * site and was not in the list on screen; Re-provision in a row's menu rebooted the phone on one click; and a phone
  * that was decommissioned already was offered Decommission again. Until 2026-12-22 a configuration without the SIP
- * password, and why a phone of a bulk provision failed, were in the reply and not on the page.
+ * password, and why a phone of a bulk provision failed, were in the reply and not on the page. Until 2026-12-26
+ * auto-link said "All phones already linked" with phones left out, and a bulk reboot in read-only mode "Reboot queued",
+ * though the worker refuses every one and tells nobody; a phone being onboarded was offered no Provision, its next
+ * step; a filtered list was "In fleet"; and Bulk connect opened with the password of the last attempt.
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { useUIStore } from '@/stores';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
 import PhonesListPage from '../PhonesListPage';
@@ -24,11 +28,20 @@ const PHONES = [
 ];
 
 let provisioned: Record<string, unknown>;
-beforeEach(() => { provisioned = {}; });
+let autoLinked: Record<string, unknown>;
+let list = PHONES;
+beforeEach(() => {
+  list = PHONES;
+  provisioned = {};
+  autoLinked = {};
+  act(() => useUIStore.setState({ readOnlyMode: false }));
+});
 
 const { writes } = fakeApi(({ method, path }) => {
   if (method === 'POST' && path.endsWith('/provision')) return provisioned;
-  if (method === 'GET' && path === '/voip/phones') return { items: PHONES, total: PHONES.length };
+  if (path === '/voip/phones/auto-link') return { counts: autoLinked };
+  if (path === '/voip/fleet/bulk/reboot') return { operation: 'bulk_reboot', total: 2, succeeded: 2, failed: 0, skipped: 0, errors: [] };
+  if (method === 'GET' && path === '/voip/phones') return { items: list, total: list.length };
   return method === 'POST' ? {} : undefined;
 });
 
@@ -113,4 +126,78 @@ it('does not offer Decommission for a decommissioned phone', async () => {
   const menu = await openMenu(user, 'Old phone');
   expect(within(menu).getByRole('menuitem', { name: /Delete/ })).toBeInTheDocument();
   expect(within(menu).queryByRole('menuitem', { name: /Decommission/ })).toBeNull();
+});
+
+describe('auto-link', () => {
+  const autoLink = async (counts: Record<string, number>) => {
+    autoLinked = counts;
+    const user = userEvent.setup();
+    renderWithProviders(<PhonesListPage />);
+    await screen.findByText('Front desk');
+    await user.click(screen.getByRole('button', { name: /Auto-link to PBX/ }));
+  };
+
+  it.each([
+    ['skipped', { linked: 0, already_linked: 2, skipped: 1, conflicts: 0 }],
+    ['matching two PBX systems', { linked: 0, already_linked: 2, skipped: 0, conflicts: 1 }],
+  ])('does not say all phones are linked with one %s', async (_why, counts) => {
+    await autoLink(counts);
+    expect(await screen.findByText(/^2 already linked, 1 skipped/)).toBeInTheDocument();
+    expect(screen.queryByText('All phones already linked')).not.toBeInTheDocument();
+  });
+
+  it('says why phones are left out, not to look in a log that does not say it', async () => {
+    await autoLink({ linked: 0, already_linked: 0, skipped: 3, conflicts: 0 });
+    expect(await screen.findByText(/^3 phones skipped \(no SIP info/)).toBeInTheDocument();
+    expect(screen.queryByText(/server logs/)).not.toBeInTheDocument();
+  });
+
+  it('says all are linked when none is left out', async () => {
+    await autoLink({ linked: 0, already_linked: 2, skipped: 0, conflicts: 0 });
+    expect(await screen.findByText('All phones already linked')).toBeInTheDocument();
+  });
+});
+
+it('sends no bulk reboot in read-only mode, and says why', async () => {
+  act(() => useUIStore.setState({ readOnlyMode: true }));
+  const user = userEvent.setup();
+  renderWithProviders(<PhonesListPage />);
+  await screen.findByText('Front desk');
+  await user.click(screen.getByRole('checkbox', { name: /Select all/i }));
+  await user.click(await screen.findByRole('button', { name: 'Reboot' }));
+  expect(await screen.findByText('Read-only mode is on: rebooting phones is refused.')).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(writes()).toEqual([]);
+});
+
+it('offers Provision to a phone being onboarded, and asks first', async () => {
+  list = [phone('33333333-3333-4333-8333-333333333333', 'New phone', 'onboarding')];
+  const user = userEvent.setup();
+  renderWithProviders(<PhonesListPage />);
+  await user.click(within(await openMenu(user, 'New phone')).getByRole('menuitem', { name: 'Provision' }));
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Provision and reboot' }));
+  await waitFor(() => expect(writes().map((w) => w.path)).toEqual([`/voip/phones/${list[0].id}/provision`]));
+});
+
+it('does not call the phones a search leaves the fleet', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<PhonesListPage />);
+  await screen.findByText('Front desk');
+  expect(screen.getByText('In fleet')).toBeInTheDocument();
+  await user.type(screen.getByPlaceholderText(/^Search by name/), 'desk');
+  expect(await screen.findByText('Matching the filters')).toBeInTheDocument();
+  expect(screen.queryByText('In fleet')).not.toBeInTheDocument();
+});
+
+it('opens Bulk connect without the password of the last attempt', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<PhonesListPage />);
+  await screen.findByText('Front desk');
+  await user.click(screen.getByRole('checkbox', { name: /Select all/i }));
+  await user.click(await screen.findByRole('button', { name: 'Connect' }));
+  await user.type(await screen.findByLabelText('Password'), 'typed-once');
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await user.click(screen.getByRole('button', { name: 'Connect' }));
+  expect(await screen.findByLabelText('Password')).toHaveValue('');
 });

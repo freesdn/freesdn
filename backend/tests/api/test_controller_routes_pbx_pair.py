@@ -98,6 +98,19 @@ async def test_the_remote_sites_read_refuses_the_pairing_row(built: list[str]) -
     assert built == []
 
 
+async def test_sync_now_refuses_the_pairing_row(built: list[str]) -> None:
+    """E1422: it answered "Sync started" and the entry then said "Discovery failed"."""
+    s = _setup(PAIR)
+    s.row.is_active = True
+    later = MagicMock()
+    with pytest.raises(HTTPException) as exc:
+        await controllers.sync_controller(s.row.id, s.user, s.session, later)
+    _assert_refused(exc)
+    assert built == [] and s.row.status == "unknown"
+    later.add_task.assert_not_called()
+    s.session.commit.assert_not_awaited()
+
+
 @pytest.mark.parametrize("config", [{}, {"paired_from": "firewall.gateway"}, None])
 async def test_any_other_row_still_builds_its_adapter(
     built: list[str], config: dict[str, Any] | None

@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.channel_secrets import channels_for_storage, stored_channels_held
 from app.core.dependencies import CurrentUser, is_unscoped_superuser, require_permissions
-from app.core.site_access import assert_can_access_site
+from app.core.site_access import assert_can_access_site, reachable_site_ids
 from app.core.tenancy import tenant_filter
 from app.db import get_session
 from app.models.agents import AgentSchedule, AgentScheduleRun, RemoteAgent
@@ -41,6 +41,7 @@ from app.services.agent_schedule_contract import (
     cron_problem,
     worst_agent_load,
 )
+from app.services.author_access import mark_lost_authors
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,8 @@ class AgentScheduleResponse(BaseModel):
     notify_on_new_devices: int = 0
     created_at: datetime
     updated_at: datetime
+    #: Whoever last saved it can no longer change it. It goes on all the same (E1374).
+    author_lost_access: bool = False
 
     @field_validator("notification_channels", mode="after")
     @classmethod
@@ -308,7 +311,13 @@ async def list_schedules(
         q = q.where(AgentSchedule.agent_id == agent_id)
     q = q.order_by(AgentSchedule.created_at.desc())
     rows = (await session.execute(q)).scalars().all()
+    await mark_lost_authors(session, rows, "discovery:write", _may_change)
     return [AgentScheduleResponse.model_validate(r, from_attributes=True) for r in rows]
+
+
+async def _may_change(author: CurrentUser, schedule: AgentSchedule) -> bool:
+    sites = reachable_site_ids(author, need="write")
+    return sites is None or schedule.site_id in sites
 
 
 async def _validate_schedule_agent(
@@ -527,6 +536,7 @@ async def update_schedule_endpoint(
             context=str(row.id),
         )
     row.updated_at = datetime.now(UTC)
+    row.updated_by = current_user.id
     try:
         await session.commit()
     except IntegrityError:

@@ -66,7 +66,7 @@ import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { StatsGrid, type StatItem } from '@/components/ui/stats-grid';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { cn } from '@/lib/utils';
@@ -77,7 +77,7 @@ import { clientsOnlineBy } from '@/lib/clientCounts';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useAuthStore } from '@/stores/authStore';
-import { formatPercent } from '@/lib/number';
+import { formatDecimal, formatMeasure, formatPercent } from '@/lib/number';
 import { typeLabel } from '@/components/ui/type-badge';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -261,6 +261,7 @@ function MiniPie({
 }) {
   const { t } = useTranslation('analytics');
   const hasData = total > 0 && data.length > 0;
+  const shownTotal = formatDecimal(total, 0);
   return (
     <div className="flex items-center gap-4">
       <div className="relative h-24 w-24 shrink-0">
@@ -270,8 +271,8 @@ function MiniPie({
               data={hasData ? data : [{ name: 'empty', value: 1, color: COLORS.muted }]}
               cx="50%"
               cy="50%"
-              innerRadius={28}
-              outerRadius={42}
+              innerRadius={33}
+              outerRadius={44}
               dataKey="value"
               isAnimationActive={false}
             >
@@ -282,8 +283,9 @@ function MiniPie({
           </PieChart>
         </ResponsiveContainer>
         <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-          <span className="text-xl font-bold tabular-nums text-foreground">{total}</span>
-          <span className="text-[9px] uppercase tracking-wide text-muted-foreground">{label}</span>
+          {/* Both have to fit in the hole, also a long number and a long word ("dispositivos"). */}
+          <span className={cn(shownTotal.length > 5 ? 'text-xs' : 'text-lg', 'font-bold leading-tight tabular-nums text-foreground')}>{shownTotal}</span>
+          <span className="text-[9px] leading-tight text-muted-foreground">{label}</span>
         </div>
       </div>
       <div className="flex-1 space-y-1.5 text-xs min-w-0">
@@ -294,7 +296,7 @@ function MiniPie({
                 <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
                 <span title={item.name} className="text-muted-foreground truncate">{item.name}</span>
               </span>
-              <span className="font-medium tabular-nums shrink-0">{item.value}</span>
+              <span className="font-medium tabular-nums shrink-0">{formatDecimal(item.value, 0)}</span>
             </div>
           ))
         ) : (
@@ -305,7 +307,8 @@ function MiniPie({
   );
 }
 
-/** Time range segmented selector. Only the security and audit events have a period; the rest are current values. */
+/** Time range segmented selector. Only the security and audit events and the clients seen have a period; the rest are
+ * current values. */
 function TimeRangeSelector({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const { t } = useTranslation('analytics');
   const label = t('AnalyticsPage.timeRange');
@@ -456,23 +459,23 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
       value: fleet.avg_cpu === null ? '-' : `${formatPercent(fleet.avg_cpu)}`,
       icon: Cpu,
       variant: getResourceVariant(fleet.avg_cpu),
-      description: fleet.max_cpu != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_cpu }) : t('AnalyticsPage.overview.noTelemetry'),
+      description: fleet.max_cpu != null ? t('AnalyticsPage.overview.peak', { value: formatPercent(fleet.max_cpu) }) : t('AnalyticsPage.overview.noTelemetry'),
     },
     {
       title: t('AnalyticsPage.overview.stats.avgMemory'),
       value: fleet.avg_memory === null ? '-' : `${formatPercent(fleet.avg_memory)}`,
       icon: MemoryStick,
       variant: getResourceVariant(fleet.avg_memory),
-      description: fleet.max_memory != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_memory }) : t('AnalyticsPage.overview.noTelemetry'),
+      description: fleet.max_memory != null ? t('AnalyticsPage.overview.peak', { value: formatPercent(fleet.max_memory) }) : t('AnalyticsPage.overview.noTelemetry'),
     },
     {
       title: t('AnalyticsPage.overview.stats.avgTemperature'),
-      value: fleet.avg_temp != null ? `${fleet.avg_temp}°C` : '-',
+      value: formatMeasure(fleet.avg_temp, '°C'),
       icon: Thermometer,
       variant: fleet.avg_temp != null ? getResourceVariant(fleet.avg_temp) : 'default',
       description:
         fleet.max_temp != null
-          ? t('AnalyticsPage.overview.peakTemp', { value: fleet.max_temp })
+          ? t('AnalyticsPage.overview.peak', { value: formatMeasure(fleet.max_temp, '°C') })
           : t('AnalyticsPage.overview.noTelemetry'),
     },
     {
@@ -535,7 +538,7 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
                   axisLine={false}
                   tickFormatter={(v) => `${formatPercent(v)}`}
                 />
-                <Tooltip contentStyle={tooltipStyle} formatter={(v) => [`${Number(v)}%`, t('AnalyticsPage.overview.siteHealth.tooltip')]} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(v) => [formatPercent(Number(v)), t('AnalyticsPage.overview.siteHealth.tooltip')]} />
                 <Bar dataKey="health" name={t('AnalyticsPage.overview.siteHealth.barName')} radius={[4, 4, 0, 0]}>
                   {siteData.map((s, i) => (
                     <Cell key={i} fill={s.health === null ? COLORS.muted : getHealthColor(s.health)} />
@@ -606,19 +609,23 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
         >
           <div className="space-y-2">
             {d.controllers.map((c) => {
+              // The colours of the controllers list. Nobody has asked an "unknown" one, a PBX for example: no warning.
               const dotColor =
                 c.status === 'connected' || c.status === 'online'
                   ? 'bg-success'
-                  : c.status === 'error'
+                  : ['error', 'unreachable', 'disconnected', 'offline'].includes(c.status)
                     ? 'bg-destructive'
-                    : 'bg-warning';
+                    : c.status === 'syncing'
+                      ? 'bg-info'
+                      : 'bg-muted-foreground';
               return (
                 <div
                   key={c.id}
                   className="flex items-center justify-between gap-3 p-3 rounded-lg border bg-muted/30 hover:bg-muted/50 transition-colors"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className={cn('h-2.5 w-2.5 rounded-full shrink-0', dotColor)} />
+                    <span title={statusText(t, c.status)} className={cn('h-2.5 w-2.5 rounded-full shrink-0', dotColor)} />
+                    <span className="sr-only">{statusText(t, c.status)}</span>
                     <div className="min-w-0">
                       <p title={c.name} className="text-sm font-medium truncate">{c.name}</p>
                       <p className="text-xs text-muted-foreground truncate font-mono">
@@ -662,7 +669,7 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
                   axisLine={false}
                   width={95}
                 />
-                <Tooltip contentStyle={tooltipStyle} formatter={(v) => [`${Number(v)}%`, t('AnalyticsPage.overview.cpuLabel')]} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(v) => [formatPercent(Number(v)), t('AnalyticsPage.overview.cpuLabel')]} />
                 <Bar dataKey="cpu" name={t('AnalyticsPage.overview.cpuBarName')} radius={[0, 4, 4, 0]}>
                   {d.top_devices_cpu.map((dev, i) => (
                     <Cell
@@ -704,7 +711,7 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
                 axisLine={false}
                 width={95}
               />
-              <Tooltip contentStyle={tooltipStyle} formatter={(v) => [`${Number(v)}%`, t('AnalyticsPage.overview.memoryLabel')]} />
+              <Tooltip contentStyle={tooltipStyle} formatter={(v) => [formatPercent(Number(v)), t('AnalyticsPage.overview.memoryLabel')]} />
               <Bar dataKey="memory" name={t('AnalyticsPage.overview.memoryBarName')} radius={[0, 4, 4, 0]}>
                 {d.top_devices_memory.map((dev, i) => (
                   <Cell
@@ -799,7 +806,7 @@ function InsightsTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
     },
     {
       title: t('AnalyticsPage.insights.stats.avgClientSignal'),
-      value: d.clients.avg_signal_dbm != null ? `${d.clients.avg_signal_dbm} dBm` : '-',
+      value: formatMeasure(d.clients.avg_signal_dbm, 'dBm'),
       icon: Signal,
       variant: d.clients.avg_signal_dbm == null ? 'default' : SIGNAL_VARIANT[signalRating(d.clients.avg_signal_dbm)],
     },
@@ -924,11 +931,12 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
   const signalData = useMemo(() => {
     const order = ['excellent', 'good', 'fair', 'weak', 'poor'];
     const labels: Record<string, string> = {
-      excellent: '> -45 dBm',
+      // Without the unit, which the card names: on a phone the first label had no room and was left out.
+      excellent: '> -45',
       good: '-45 ~ -55',
       fair: '-55 ~ -65',
       weak: '-65 ~ -75',
-      poor: '< -75 dBm',
+      poor: '< -75',
     };
     const colors: Record<string, string> = {
       excellent: COLORS.success,
@@ -974,7 +982,7 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
     },
     {
       title: t('AnalyticsPage.wifi.stats.avgSignal'),
-      value: c.avg_signal_dbm != null ? `${c.avg_signal_dbm} dBm` : '-',
+      value: formatMeasure(c.avg_signal_dbm, 'dBm'),
       icon: Signal,
       variant: c.avg_signal_dbm == null ? 'default' : SIGNAL_VARIANT[signalRating(c.avg_signal_dbm)],
     },
@@ -1015,7 +1023,7 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={signalData}>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" vertical={false} />
-                <XAxis dataKey="quality" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
+                <XAxis dataKey="quality" interval={0} tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
                 <YAxis tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
                 <Tooltip contentStyle={tooltipStyle} />
                 <Bar dataKey="count" name={t('AnalyticsPage.common.clients')} radius={[4, 4, 0, 0]}>
@@ -1061,7 +1069,8 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
         >
           <div className="h-52">
             <ResponsiveContainer width="100%" height="100%">
-              <RadarChart data={wifiRadar}>
+              {/* Room for the words at the corners: on a phone "Diversidad de bandas" lost its first letters. */}
+              <RadarChart data={wifiRadar} outerRadius="60%">
                 <PolarGrid stroke="hsl(var(--border))" />
                 <PolarAngleAxis dataKey="subject" tick={{ fontSize: 10 }} />
                 <PolarRadiusAxis angle={90} domain={[0, 100]} tick={false} axisLine={false} />
@@ -1188,7 +1197,7 @@ function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
       >
         <div className="h-56">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={signalData} layout="vertical" margin={{ left: 140 }}>
+            <BarChart data={signalData} layout="vertical">
               <CartesianGrid strokeDasharray="3 3" className="stroke-border" horizontal={false} />
               <XAxis type="number" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
               <YAxis
@@ -1312,7 +1321,7 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
     },
     {
       title: t('AnalyticsPage.traffic.stats.poePower'),
-      value: `${p.total_poe_watts} W`,
+      value: formatMeasure(p.total_poe_watts, 'W'),
       icon: Zap,
       variant: p.total_poe_watts > 0 ? 'warning' : 'default',
       description: t('AnalyticsPage.traffic.stats.poePortsCount', { count: p.poe_ports }),
@@ -1392,12 +1401,12 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={trafficCompare}>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" vertical={false} />
-                <XAxis dataKey="name" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
+                <XAxis dataKey="name" interval={0} tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
                 <YAxis
                   tick={{ fontSize: 10 }}
                   tickLine={false}
                   axisLine={false}
-                  tickFormatter={(v) => formatBytes(v, 0)}
+                  tickFormatter={(v) => formatBytes(v)}
                 />
                 <Tooltip
                   contentStyle={tooltipStyle}
@@ -1514,7 +1523,7 @@ export default function AnalyticsPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const hours = TIME_RANGES.find((r) => r.value === timeRange)?.hours ?? 24;
 
-  const { data, isLoading, isError, error: readFailure, refetch, isFetching } = useQuery({
+  const { data, dataUpdatedAt, isLoading, isError, error: readFailure, refetch, isFetching } = useQuery({
     queryKey: ['enterprise-analytics', hours, { siteId: selectedSiteId }],
     queryFn: async () => {
       // Pass siteId so the global site filter actually scopes the response
@@ -1591,13 +1600,15 @@ export default function AnalyticsPage() {
         actions={<TimeRangeSelector value={timeRange} onChange={setTimeRange} />}
       />
 
-      {isError && (
+      {isError && !data && (
         <ErrorState error={readFailure} message={t('AnalyticsPage.errors.loadFailed')} onRetry={() => refetch()} />
       )}
 
+      <StaleReadBanner show={isError && !!data} updatedAt={dataUpdatedAt} onRetry={() => refetch()} />
+
       {!isError && isLoading && !data && <AnalyticsSkeleton />}
 
-      {!isError && (data || !isLoading) && (
+      {(data || (!isError && !isLoading)) && (
         <PageTabs basePath="/analytics" tabs={tabs} />
       )}
     </div>

@@ -93,10 +93,17 @@ async def test_a_stored_one_raises_no_alert_and_says_why(
         result = await _evaluate(fleet)
         assert await _alerts(fleet) == []
         assert (result["rules_evaluated"], result["alerts_fired"]) == (0, 0)
-        # The reply's code names the author's cases only; the text says it.
-        assert await _paused(rule) == (None, None, TEXT)
+        assert await _paused(rule) == ("conditions_unreadable", None, TEXT)  # E1531
     finally:
         await _drop_events(fleet)
+
+
+async def test_a_comparison_that_is_none_has_its_code(fleet) -> None:  # noqa: F811
+    """E1531: the text alone went out, which no page can translate."""
+    rule = await _rule(fleet, conditions={"metric": "cpu", "operator": "~", "value": 90})
+    code, site, text = await _paused(rule)
+    assert (code, site) == ("comparison_unreadable", None)
+    assert "its comparison cannot be read" in text
 
 
 async def test_its_open_alert_is_not_resolved_by_itself(fleet, events_table) -> None:  # noqa: F811
@@ -148,3 +155,48 @@ async def test_an_edit_has_to_name_one_and_a_rename_does_not(fleet, kind) -> Non
     with pytest.raises(HTTPException) as refused:
         await save(rule_type=kind)
     assert refused.value.detail == REFUSED
+
+
+UNREADABLE = [
+    {"operator": "=", "value": 90},
+    {"operator": "", "value": 90},
+    {"operator": None, "value": 90},
+    {"operator": ["<"], "value": 90},
+    {"operator": ">", "value": "high"},
+    {"operator": ">", "value": None},
+    {"operator": "!=", "value": "nan"},
+]
+
+
+@pytest.mark.parametrize("written", UNREADABLE)
+async def test_a_comparison_nobody_can_make_is_refused(fleet, written) -> None:  # noqa: F811
+    """Such a rule was saved, looked active and never fired."""
+    conditions = {"metric": CPU["metric"], **written}
+    with pytest.raises(ValidationError, match="compares the reading with a number"):
+        AlertRuleCreate(name="r", rule_type="threshold", conditions=conditions)
+
+    # One stored before says so, can be renamed, and needs a comparison to be turned on.
+    rule = await _rule(fleet, conditions=conditions)
+    user = SimpleNamespace(id=None, organization_id=fleet["org"], is_site_limited=False)
+
+    async def save(**fields):
+        async with CelerySessionLocal() as db:
+            return await ep.update_alert_rule(rule.id, AlertRuleUpdate(**fields), db=db, user=user)
+
+    assert "comparison cannot be read" in (await save(name="renamed")).paused_reason
+    assert (await _evaluate(fleet))["rules_evaluated"] == 0
+    await save(status="disabled")
+    for fields in ({"conditions": conditions}, {"status": "active"}):
+        with pytest.raises(HTTPException) as refused:
+            await save(**fields)
+        assert refused.value.status_code == 422
+    assert (await save(conditions=CPU, status="active")).paused_reason is None
+
+
+@pytest.mark.parametrize("operator", [">", ">=", "<", "<=", "==", "!="])
+def test_every_comparison_the_worker_knows_is_taken(operator) -> None:
+    for value in (90, 0.5, "90", -3, 10**400):
+        conditions = {"metric": CPU["metric"], "operator": operator, "value": str(value)}
+        AlertRuleCreate(name="r", rule_type="threshold", conditions=conditions)
+    # Left out, they are "above" and zero.
+    AlertRuleCreate(name="r", rule_type="threshold", conditions={"metric": CPU["metric"]})

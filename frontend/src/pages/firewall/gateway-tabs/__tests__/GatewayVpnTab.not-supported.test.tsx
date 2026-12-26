@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { GatewayVpnTab, type GatewayVpnTabProps } from '../GatewayVpnTab';
 
@@ -106,6 +106,26 @@ describe('gateway VPN cards with no rows', () => {
     expect(screen.getByText('10.250.0.12')).toBeInTheDocument();
     expect(screen.getByText('10.251.2.0/24')).toBeInTheDocument();
     expect(screen.getAllByText('GatewayVpnTab.actions.connect')).toHaveLength(1);
+  });
+
+  it('calls a tunnel disconnected only when the gateway said so', () => {
+    // OPNsense's own tunnel table (ipsec/tunnel/searchPhase1), which FreeSDN passes on, does not say whether one is up:
+    // every one of them read "Disconnected", a working tunnel too.
+    unsupported.reads = new Set();
+    render(
+      <GatewayVpnTab
+        {...props}
+        ipsecPhase1={[
+          { id: 1, enabled: '1', description: 'old tunnel', remote_gateway: '198.51.100.20', iketype: 'ikev2' },
+          { uuid: 'conn-1', kind: 'connection', description: 'down', connected: false },
+          { uuid: 'conn-2', kind: 'connection', description: 'up', connected: true },
+        ]}
+      />,
+    );
+    const status = (name: string) => within(screen.getByText(name).closest('tr') as HTMLElement);
+    expect(status('old tunnel').getByText('GatewayVpnTab.status.unknown')).toBeInTheDocument();
+    expect(status('down').getByText('GatewayVpnTab.status.disconnected')).toBeInTheDocument();
+    expect(status('up').getByText('GatewayVpnTab.status.connected')).toBeInTheDocument();
   });
 
   it('lists IPsec SAs and policies under their names, and says pfSense does not report policies', () => {

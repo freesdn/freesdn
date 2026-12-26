@@ -25,6 +25,7 @@
     "poolsOk": "存储池正常"
   },
   "writes": {
+    "viewOnlyHere": "您的权限只允许查看此设备，不能进行更改。",
     "needWs": "变更需要 WebSocket JSON-RPC API（TrueNAS SCALE 25.04 或更高版本）。此设备通过旧版 REST API 响应。",
     "needPermission": "此处的变更需要 storage.write 权限，站点管理员及以上角色拥有该权限。"
   },
@@ -32,6 +33,8 @@
     "readFailed": "无法读取",
     "pools": "存储池",
     "poolsHealthy": "{{healthy}}/{{total}} 正常",
+    "poolsNone": "尚无",
+    "poolsNoneYet": "此设备上还没有存储池。",
     "disks": "磁盘",
     "disksHottest": "最高 {{temp}}°C · 原始容量 {{raw}}",
     "disksRaw": "原始容量 {{raw}}",

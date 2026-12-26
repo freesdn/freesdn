@@ -10,7 +10,8 @@ anything else, but a resolution failure counted as a pass and the string's
 shape was never checked. A value carrying a port, path, userinfo or fragment
 never resolves, so it passed, and once interpolated it named a different
 authority from the one the check looked at. A bracketed IPv6 literal took the
-same route around the block list. Both now fail validation.
+same route around the block list. Both now fail validation. So does a name longer than
+the database keeps, which was an error of the server (E1528).
 """
 
 from __future__ import annotations
@@ -20,9 +21,15 @@ import uuid
 import pytest
 from pydantic import ValidationError
 
+from app.modules.cameras.models import NVR, Camera
 from app.modules.cameras.schemas import (
     CameraCreateRequest,
+    CameraUpdateRequest,
     NVRConnectionTestRequest,
+    NVRCreateRequest,
+    NVRImportRequest,
+    NVRUpdateRequest,
+    StandaloneCameraImportRequest,
     _validate_host_not_ssrf,
 )
 
@@ -76,3 +83,30 @@ def test_request_schemas_refuse_values_that_are_not_a_host(host: str) -> None:
         NVRConnectionTestRequest(host=host, username="u", password="p")
     with pytest.raises(ValidationError):
         CameraCreateRequest(name="cam", site_id=SITE_ID, ip_address=host)
+
+
+@pytest.mark.parametrize(
+    ("schema", "name", "more"),
+    [
+        (CameraCreateRequest, "ip_address", {"name": "c", "site_id": SITE_ID}),
+        (CameraUpdateRequest, "ip_address", {}),
+        (NVRCreateRequest, "ip_address", {"name": "n", "site_id": SITE_ID}),
+        (NVRUpdateRequest, "ip_address", {}),
+        (NVRImportRequest, "host", {"username": "u", "password": "p", "site_id": SITE_ID}),
+        (
+            StandaloneCameraImportRequest,
+            "host",
+            {"username": "u", "password": "p", "site_id": SITE_ID},
+        ),
+    ],
+    ids=lambda v: getattr(v, "__name__", ""),
+)
+def test_an_address_the_database_cannot_keep_is_refused(schema, name: str, more: dict) -> None:
+    """E1528: PostgreSQL refused the row, and the page got a 500."""
+    limit = Camera.__table__.c.ip_address.type.length
+    assert limit == NVR.__table__.c.ip_address.type.length
+    longest = "c" * (limit - len(".example.invalid")) + ".example.invalid"
+
+    assert getattr(schema(**{name: longest}, **more), name) == longest
+    with pytest.raises(ValidationError, match="at most 45 characters"):
+        schema(**{name: "c" + longest}, **more)

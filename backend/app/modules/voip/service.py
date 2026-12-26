@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import Integer, Text, bindparam, case, cast, func, or_, select, text, update
@@ -23,8 +24,15 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.adapters.exceptions import AdapterConnectionError, AdapterError, AdapterReadOnlyError
+from app.adapters.base import OUTCOME_UNKNOWN, AdapterResult
+from app.adapters.exceptions import (
+    AdapterConnectionError,
+    AdapterError,
+    AdapterOutcomeUnknownError,
+    AdapterReadOnlyError,
+)
 from app.adapters.freepbx.exceptions import FreePBXApiError
+from app.adapters.grandstream.exceptions import GrandstreamLoginRefusedError
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.device_slot import normalize_host, pbx_slot_key, phone_slot_key
 from app.core.owned_async import complete_before_stop
@@ -377,6 +385,7 @@ _GENERIC_SENSITIVE_CACHE_KEYS = frozenset(
         "pjsip_password",
         "pjsip_secret",
         "authpassword",
+        "register",  # a trunk's "user:secret@host" (E1506)
     }
 )
 
@@ -498,6 +507,101 @@ async def merge_settings(
         set_committed_value(row, "settings", merged)
 
 
+#: In a phone's ``settings``: when it last refused its saved login (ISO, UTC).
+LOGIN_REFUSED_AT = "login_refused_at"
+#: How long the polls then leave the phone alone, unless a login is saved before. A phone
+#: locks its admin after five refused logins, and the health check brought one every five
+#: minutes: the operator was locked out as well (E1497).
+LOGIN_REFUSED_PAUSE = timedelta(hours=1)
+#: The saved login in a phone's ``settings``; the last two are of rows from before it was
+#: encrypted.
+_PHONE_LOGIN_KEYS = ("web_username", "web_password", "username", "password")
+
+
+def login_refused_lately(phone: Any) -> bool:
+    """Whether a poll leaves ``phone`` alone, because it refused its saved login."""
+    try:
+        refused = datetime.fromisoformat((phone.settings or {})[LOGIN_REFUSED_AT])
+        age = datetime.now(UTC) - refused
+    except (KeyError, TypeError, ValueError):
+        return False
+    return timedelta(0) <= age < LOGIN_REFUSED_PAUSE
+
+
+async def note_refused_login(db: AsyncSession, phone: Any) -> None:
+    """Record that ``phone`` refused the login in ``phone.settings``, and commit.
+
+    Not when another login was saved while the phone was asked: that one has not been
+    tried yet, and saving it is what ends the pause.
+    """
+    from app.modules.voip.models import Phone
+
+    tried = [(phone.settings or {}).get(key) for key in _PHONE_LOGIN_KEYS]
+    now = await db.scalar(
+        select(Phone.settings)
+        .where(Phone.id == phone.id, Phone.deleted_at.is_(None))
+        .with_for_update()
+    )
+    if [(now or {}).get(key) for key in _PHONE_LOGIN_KEYS] == tried:
+        await merge_settings(db, phone, {LOGIN_REFUSED_AT: datetime.now(UTC).isoformat()})
+    await db.commit()
+
+
+async def _phone_answer(command: Any) -> Any:
+    """What the phone made of a restart or a reset, for ``_phone_action``. A command it may
+    have got without answering is a result too, so that it is recorded (E1505)."""
+    try:
+        return {"success": bool(await command)}
+    except AdapterOutcomeUnknownError as exc:
+        return AdapterResult.fail(reply_text(exc), error_code=OUTCOME_UNKNOWN)
+
+
+def _phone_took(result: Any, what: str) -> bool:
+    """Whether the phone took the command. Raises when that is not known: the API answers
+    it as such, never as done or refused."""
+    if isinstance(result, AdapterResult):
+        text = f"It is not known whether the phone took the {what}; look at it before a retry"
+        raise VoIPError(text) from AdapterOutcomeUnknownError(result.error or text)
+    return bool(result["success"])
+
+
+def _call_count(channels: list[dict[str, Any]]) -> int:
+    """How many calls ``channels`` are: every party of a call has a channel, and they share
+    Asterisk's ``Linkedid`` (E1509: one call between two phones counted as two)."""
+    calls = set()
+    for number, channel in enumerate(channels):
+        named = {str(key).lower(): value for key, value in channel.items()}
+        calls.add(str(named.get("linkedid") or f"channel {number}"))
+    return len(calls)
+
+
+async def pbx_now(db: AsyncSession, pbx_id: UUID) -> datetime:
+    """The time now at a PBX, by its site's time zone: its day begins and ends with that, not
+    with UTC's (E1503). UTC for a site with no time zone, or with one not installed."""
+    from app.models.core import Site
+    from app.modules.voip.models import PBX
+
+    zone = (
+        await db.execute(
+            select(Site.timezone)
+            .join(PBX, PBX.site_id == Site.id)
+            .where(PBX.id == pbx_id, Site.deleted_at.is_(None))
+        )
+    ).scalar_one_or_none()
+    try:
+        return datetime.now(ZoneInfo(str(zone or "UTC")))
+    except (KeyError, ValueError, OSError):
+        return datetime.now(UTC)
+
+
+def _call_unique_id(record: dict[str, Any]) -> str | None:
+    """The PBX's id of a call record, as it is stored."""
+    for key in ("unique_id", "uniqueid", "linkedid"):
+        if record.get(key) not in (None, ""):
+            return str(record[key])[:100]
+    return None
+
+
 def _encrypt_settings_credentials(settings: dict[str, Any]) -> dict[str, Any]:
     """Encrypt credential fields in a settings dict before DB persistence."""
     out = dict(settings)
@@ -568,6 +672,12 @@ async def _refuse_call_control_in_read_only(what: str) -> None:
     from app.adapters.apply_context import refuse_live_action_now
 
     await refuse_live_action_now(f"FreePBX call control ({what})", adapter_id="freepbx")
+
+
+_REBOOT_REFUSED = (
+    "Refusing phone reboot: ADAPTER_READ_ONLY is set; set "
+    "ADAPTER_READ_ONLY=false to allow live phone writes."
+)
 
 
 async def _voip_live_writes_blocked_now() -> bool:
@@ -1210,6 +1320,8 @@ class VoIPService:
         if self.organization_id:
             query = query.where(Phone.site_id.in_(select(self._sites_for_org().c.id)))
 
+        # Two phones may hold one MAC (``mac_review``): the one seen last (E1502).
+        query = query.order_by(Phone.last_seen.desc().nulls_last(), Phone.id).limit(1)
         result = await self.db.execute(query)
         return result.scalar_one_or_none()
 
@@ -1299,6 +1411,7 @@ class VoIPService:
             self.db,
             phone,
             {"web_username": username, "web_password": encrypt_credential(password)},
+            remove=(LOGIN_REFUSED_AT,),
         )
         if commit:
             await self.db.commit()
@@ -1550,7 +1663,13 @@ class VoIPService:
                 "phone detail page and run Test Phone Connection "
                 "with 'Save credentials' enabled first"
             )
-        admin_pw = decrypt_credential(enc_pw) if is_encrypted(enc_pw) else enc_pw
+        try:
+            admin_pw = decrypt_credential(enc_pw) if is_encrypted(enc_pw) else enc_pw
+        except ValueError as exc:
+            raise VoIPError(
+                "The phone's saved admin credentials cannot be read (the encryption key "
+                "may have changed); save them on the phone again"
+            ) from exc
 
         # A page's live read waits briefly for the phone's turn, or is answered
         # with its last response (app/services/device_live_read.py).
@@ -1563,6 +1682,13 @@ class VoIPService:
             acknowledge_plaintext=phone.acknowledge_plaintext,
         )
 
+    @staticmethod
+    async def refuse_reboot_in_read_only() -> None:
+        """Raise :class:`VoIPError` while FreeSDN is read-only: for one phone, and for a
+        list of them before any is queued (E1526)."""
+        if await _voip_live_writes_blocked_now():
+            raise VoIPError(_REBOOT_REFUSED)
+
     async def reboot_phone(self, phone_id: UUID) -> dict[str, Any]:
         """Send a reboot command to the phone via the vendor adapter.
 
@@ -1571,23 +1697,19 @@ class VoIPService:
         record's ``last_reboot`` timestamp is updated on the way out.
         """
         phone = await self.get_phone_for_write(phone_id)
-        refusal = (
-            "Refusing phone reboot: ADAPTER_READ_ONLY is set — set "
-            "ADAPTER_READ_ONLY=false to allow live phone writes."
-        )
-        if await _voip_live_writes_blocked_now():
-            raise VoIPError(refusal)
+        await self.refuse_reboot_in_read_only()
         client = await self._grandstream_client_for_phone(phone)
 
-        async def _reboot() -> dict[str, bool]:
+        async def _reboot() -> Any:
             async with client:
-                return {"success": bool(await client.reboot())}
+                return await _phone_answer(client.reboot())
 
         try:
-            # Audited once the phone accepts it (device_action:reboot).
-            ok = (
-                await self._phone_action(phone, action="reboot", perform=_reboot, refusal=refusal)
-            )["success"]
+            # Audited once the phone accepts it (device_action:reboot), or may have.
+            answer = await self._phone_action(
+                phone, action="reboot", perform=_reboot, refusal=_REBOOT_REFUSED
+            )
+            ok = _phone_took(answer, "reboot")
         except (HTTPException, VoIPError):
             raise
         except Exception as exc:
@@ -1628,6 +1750,9 @@ class VoIPService:
 
         Auto-clears the FreeSDN-side linkage as well — after a factory
         reset the phone has no SIP creds and will need to be re-onboarded.
+        The saved login goes with it: the phone no longer has that password, and
+        the polls would lock its admin with it (E1497). Only once the phone took
+        the reset; it still has the password otherwise.
         """
         phone = await self.get_phone_for_write(phone_id)
         refusal = (
@@ -1638,17 +1763,16 @@ class VoIPService:
             raise VoIPError(refusal)
         client = await self._grandstream_client_for_phone(phone)
 
-        async def _reset() -> dict[str, bool]:
+        async def _reset() -> Any:
             async with client:
-                return {"success": bool(await client.factory_reset())}
+                return await _phone_answer(client.factory_reset())
 
         try:
-            # Audited once the phone accepts it (device_action:factory_reset).
-            ok = (
-                await self._phone_action(
-                    phone, action="factory_reset", perform=_reset, refusal=refusal
-                )
-            )["success"]
+            # Audited once the phone accepts it (device_action:factory_reset), or may have.
+            answer = await self._phone_action(
+                phone, action="factory_reset", perform=_reset, refusal=refusal
+            )
+            ok = _phone_took(answer, "factory reset")
         except (HTTPException, VoIPError):
             raise
         except Exception as exc:
@@ -1663,6 +1787,7 @@ class VoIPService:
             # Clear the linkage — the phone has no SIP config any more.
             phone.last_reboot = datetime.now(UTC)
             phone.sip_registered = False
+            await merge_settings(self.db, phone, {}, remove=(*_PHONE_LOGIN_KEYS, LOGIN_REFUSED_AT))
             await self.db.commit()
         else:
             await self._audit_device_mutation(
@@ -1692,9 +1817,16 @@ class VoIPService:
         per-line activity, and lockout state. ~150-300 ms hot-path.
 
         Designed for FE polling at ~5 s intervals — does NOT update
-        the DB so concurrent polls don't trample each other.
+        the DB so concurrent polls don't trample each other. Except once, when
+        the phone refuses the saved login: asked again every 5 s it locks its
+        admin within half a minute (E1497).
         """
         phone = await self.get_phone(phone_id)
+        if login_refused_lately(phone):
+            raise VoIPError(
+                "The phone refused its saved admin credentials; save the right ones, or "
+                "wait an hour for the next try"
+            )
         client = await self._grandstream_client_for_phone(phone)
         try:
             async with client:
@@ -1718,6 +1850,9 @@ class VoIPService:
                     PHONE_API_GET_LOCKOUT,
                     include_sid=False,
                 )
+        except GrandstreamLoginRefusedError as exc:
+            await note_refused_login(self.db, phone)
+            raise VoIPError("The phone refused its saved admin credentials") from exc
         except Exception as exc:
             logger.debug(
                 "get_phone_live_status failed for %s: %s",
@@ -2295,16 +2430,6 @@ class VoIPService:
             },
         }
 
-    async def mark_phone_managed(self, phone_id: UUID) -> Any:
-        """Mark a phone as fully managed (post-provisioning)."""
-        from app.modules.voip.models import PhoneLifecycleState
-
-        phone = await self.get_phone(phone_id)
-        phone.lifecycle_state = PhoneLifecycleState.MANAGED.value
-        await self.db.commit()
-        await self.db.refresh(phone)
-        return phone
-
     async def decommission_phone(self, phone_id: UUID) -> Any:
         """Decommission a phone — remove from active management."""
         from app.modules.voip.models import PhoneLifecycleState
@@ -2592,6 +2717,14 @@ class VoIPService:
             # Organization isolation
             if self.organization_id:
                 mac_query = mac_query.where(Phone.site_id.in_(select(self._sites_for_org().c.id)))
+            # Two phones may hold one MAC (``mac_review``), and the second ended the whole
+            # scan (E1502): this site's, then the one recorded at this address.
+            mac_query = mac_query.order_by(
+                (Phone.site_id == site_id).desc(),
+                (Phone.ip_address == ip_address).desc().nulls_last(),
+                Phone.last_seen.desc().nulls_last(),
+                Phone.id,
+            ).limit(1)
             result = await self.db.execute(mac_query)
             existing = result.scalar_one_or_none()
             if existing is not None and existing.site_id != site_id:
@@ -2649,6 +2782,8 @@ class VoIPService:
                 phone.mac_address = mac_address
             if sip_registered:
                 phone.sip_registered = True
+            elif "_registered_accounts" in rd:  # read, and none is
+                phone.sip_registered = False
             if sip_registrar:
                 phone.sip_server = sip_registrar
 
@@ -2663,7 +2798,7 @@ class VoIPService:
                 settings["last_authenticated_at"] = now.isoformat()
 
             # Structured data from raw_data
-            if rd.get("_registered_accounts"):
+            if "_registered_accounts" in rd:
                 settings["registered_accounts"] = rd["_registered_accounts"]
             if rd.get("_phone_status"):
                 settings["phone_status"] = rd["_phone_status"]
@@ -3549,8 +3684,10 @@ class VoIPService:
         )
         total_ring_groups = rg_count.scalar_one()
 
-        # Today's calls
-        today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        # Today's calls, by the clock of the PBX's site
+        today_start = (await pbx_now(self.db, pbx_id)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
         calls_today_q = await self.db.execute(
             select(func.count()).select_from(
                 select(CallLog.id)
@@ -3643,7 +3780,7 @@ class VoIPService:
                     try:
                         calls_result = await adapter.get_active_calls()
                         if calls_result.success:
-                            dashboard["active_calls"] = len(calls_result.data or [])
+                            dashboard["active_calls"] = _call_count(calls_result.data or [])
                     except Exception:
                         pass
 
@@ -5253,7 +5390,24 @@ class VoIPService:
         )
         return dict(rows.all())
 
-    async def create_call_log(self, pbx_id: UUID, **record: Any) -> Any:
+    async def stored_call_logs(self, pbx_id: UUID, records: list[dict[str, Any]]) -> dict[str, Any]:
+        """The calls of ``records`` that are stored, by ``unique_id``: one query for a page
+        of them, where each record had its own (E1499)."""
+        from app.modules.voip.models import CallLog
+
+        ids = {uid for record in records if (uid := _call_unique_id(record)) is not None}
+        if not ids:
+            return {}
+        rows = await self.db.scalars(
+            select(CallLog)
+            .where(CallLog.pbx_id == pbx_id, CallLog.unique_id.in_(ids))
+            .order_by(CallLog.start_time.desc(), CallLog.id)
+        )
+        return {call.unique_id: call for call in rows}
+
+    async def create_call_log(
+        self, pbx_id: UUID, *, stored: dict[str, Any] | None = None, **record: Any
+    ) -> Any:
         """Persist one adapter CDR record as a ``CallLog`` row.
 
         Called by the CDR-sync task per record returned from
@@ -5268,7 +5422,8 @@ class VoIPService:
         ``unique_id``: an existing ``(pbx_id, unique_id)`` row is returned
         rather than duplicated, so repeated syncs don't pile up dupes. A row
         stored at the PBX's local clock is restamped from the record's
-        ``timestamp`` (``_restamp``).
+        ``timestamp`` (``_restamp``). ``stored`` is ``stored_call_logs`` of the page the
+        record is from; without it the record is looked up by itself.
         """
         from app.modules.voip.models import CallLog
 
@@ -5326,15 +5481,17 @@ class VoIPService:
             if stored == local.replace(tzinfo=UTC) and stored != instant:
                 call.start_time = instant
 
-        unique_id = _first("unique_id", "uniqueid", "linkedid")
+        unique_id = _call_unique_id(record)
         if unique_id is not None:
-            unique_id = str(unique_id)[:100]
-            existing = await self.db.scalar(
-                select(CallLog).where(
-                    CallLog.pbx_id == pbx_id,
-                    CallLog.unique_id == unique_id,
+            if stored is not None:
+                existing = stored.get(unique_id)
+            else:
+                existing = await self.db.scalar(
+                    select(CallLog).where(
+                        CallLog.pbx_id == pbx_id,
+                        CallLog.unique_id == unique_id,
+                    )
                 )
-            )
             if existing is not None:
                 _restamp(existing)
                 return existing

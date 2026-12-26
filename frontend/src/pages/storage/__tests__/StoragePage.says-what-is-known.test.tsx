@@ -206,3 +206,11 @@ describe('redundancy', () => {
     expect(await screen.findByText(text)).toBeInTheDocument();
   });
 });
+
+it('an appliance without a pool says so, and is not "0/0 healthy"', async () => {
+  inventory.pools = [];
+  inventory.health = { status: 'ok', pool_count: 0, alert_count: 0, critical_alert_count: 0 };
+  await open();
+  expect(screen.queryByText(/0\/0/)).toBeNull();
+  expect(screen.getByText('No pools on this appliance yet.')).toBeInTheDocument();
+});

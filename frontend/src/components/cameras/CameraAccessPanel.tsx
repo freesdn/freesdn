@@ -47,6 +47,7 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { humanizeValue } from '@/lib/statusText';
 import { readAllPages } from '@/lib/api/readAllPages';
 import { FailedRead } from '@/components/ui/empty-state';
+import { useMayWrite } from '@/components/auth/writeAccess';
 
 /** The most people the server sends in one page (cameras/api.py). */
 const PEOPLE_PAGE = 200;
@@ -64,6 +65,8 @@ const ACCESS_LEVELS = {
 
 export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelProps) {
   const { t } = useTranslation('common');
+  // The server's own rule for a grant (modules/cameras/api.py): next to the permission a "write" level at the site.
+  const mayGrant = useMayWrite('cameras.access');
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -110,7 +113,7 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
             {t('CameraAccessPanel.description', { camera: cameraName || t('CameraAccessPanel.thisCamera') })}
           </p>
         </div>
-        <Button size="sm" className="gap-1.5" onClick={() => setShowAddForm(!showAddForm)}>
+        <Button size="sm" className="gap-1.5" disabled={!mayGrant} onClick={() => setShowAddForm(!showAddForm)}>
           {showAddForm ? <X className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
           {showAddForm ? t('CameraAccessPanel.actions.cancel') : t('CameraAccessPanel.actions.grantAccess')}
         </Button>
@@ -176,6 +179,7 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
                     deleteMut.mutate(grant.id);
                   }
                 }}
+                mayGrant={mayGrant}
                 isPending={updateMut.isPending || deleteMut.isPending}
               />
             ))}
@@ -206,11 +210,13 @@ function GrantRow({
   grant,
   onUpdate,
   onDelete,
+  mayGrant,
   isPending,
 }: {
   grant: CameraAccessGrant;
   onUpdate: (data: Parameters<typeof cameraAccessApi.updateGrant>[1]) => void;
   onDelete: () => void;
+  mayGrant: boolean;
   isPending: boolean;
 }) {
   const { t } = useTranslation('common');
@@ -254,6 +260,7 @@ function GrantRow({
       {/* Access level selector */}
       <Select
         value={grant.access_level}
+        disabled={!mayGrant}
         onValueChange={(v) => {
           const presets = {
             viewer: { can_live: true, can_playback: false, can_ptz: false, can_export: false, can_configure: false },
@@ -279,7 +286,7 @@ function GrantRow({
         variant="ghost"
         className="h-8 w-8 text-muted-foreground hover:text-destructive"
         onClick={onDelete}
-        disabled={isPending}
+        disabled={!mayGrant || isPending}
         aria-label={t('CameraAccessPanel.actions.revokeAccess')} title={t('CameraAccessPanel.actions.revokeAccess')}
       >
         <Trash2 className="h-4 w-4" />

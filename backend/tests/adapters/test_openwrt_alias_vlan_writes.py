@@ -536,3 +536,53 @@ async def test_deleting_a_vlan_already_gone_still_removes_its_leftover_zone() ->
     assert "fsdn_vlan40" not in box.config["firewall"]
     gone = await adapter.delete_vlan_interface(vlan_id=40)
     assert gone.success and gone.data["already_absent"] is True
+
+
+_SERVES = {".type": "dhcp", "interface": "vlan40", "start": "20", "limit": "9"}
+
+
+async def test_removing_a_scope_takes_freesdns_section_and_says_what_still_serves() -> None:
+    """Two sections for one interface: the first was deleted, whoever's it was, and the
+    step said the scope was gone while the other kept serving."""
+    box = _Uci()
+    box.config["dhcp"] = {"by_hand": dict(_SERVES), "dhcp_vlan40": dict(_SERVES)}
+    result = await _adapter(box).delete_dhcp_scope("vlan40")
+    assert result.success and list(box.config["dhcp"]) == ["by_hand"]
+    assert "by_hand" in result.data["left_in_place"]
+
+    box.config["dhcp"] = {"off": {**_SERVES, "ignore": "1"}, "dhcp_vlan40": dict(_SERVES)}
+    result = await _adapter(box).delete_dhcp_scope("vlan40")
+    assert result.success and list(box.config["dhcp"]) == ["off"]
+    assert "left_in_place" not in result.data
+
+
+async def test_of_two_sections_that_are_not_freesdns_none_is_removed() -> None:
+    box = _Uci()
+    box.config["dhcp"] = {"by_hand": dict(_SERVES), "other": dict(_SERVES)}
+    for result in (
+        await _adapter(box).delete_dhcp_scope("vlan40"),
+        await _adapter(box).suppress_dhcp(40),
+    ):
+        assert not result.success and "othing was changed" in str(result.error).replace(
+            "nothing", "Nothing"
+        )
+        assert set(box.config["dhcp"]) == {"by_hand", "other"}
+
+
+async def test_dhcp_is_off_only_when_no_section_serves() -> None:
+    """FreeSDN's own section was off and one made by hand served: the idle one went, and
+    the step was a success. Two that were both off stopped the step."""
+    off = {**_SERVES, "ignore": "1"}
+    box = _Uci()
+    box.config["dhcp"] = {"by_hand": dict(_SERVES), "dhcp_vlan40": dict(off)}
+    result = await _adapter(box).suppress_dhcp(40)
+    assert not result.success and "by_hand" in str(result.error)
+    assert set(box.config["dhcp"]) == {"by_hand", "dhcp_vlan40"}
+
+    box.config["dhcp"] = {"by_hand": dict(off), "other": dict(off)}
+    assert (await _adapter(box).suppress_dhcp(40)).success
+    assert set(box.config["dhcp"]) == {"by_hand", "other"}
+
+    box.config["dhcp"] = {"by_hand": dict(off), "dhcp_vlan40": dict(_SERVES)}
+    assert (await _adapter(box).suppress_dhcp(40)).success
+    assert set(box.config["dhcp"]) == {"by_hand"}

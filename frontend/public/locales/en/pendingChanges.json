@@ -53,7 +53,7 @@
     },
     "confirmApply": {
       "title": "Apply to live controller?",
-      "description": "This will push the change to the Omada controller. While read-only mode is on (in Settings, or by ADAPTER_READ_ONLY=true in the server environment) the apply is refused. There is no undo: check the payload first.",
+      "description": "This sends the change to the controller or firewall it was made for. While read-only mode is on (in Settings, or by ADAPTER_READ_ONLY=true in the server environment) the apply is refused. There is no undo: check the payload first.",
       "cancel": "Cancel",
       "apply": "Apply"
     },

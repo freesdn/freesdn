@@ -96,3 +96,24 @@ it('offers an account only what the server takes from it', async () => {
     act(() => useAuthStore.setState({ user: before }));
   }
 }, 15_000);
+
+it('leaves the restart of a firewall to an administrator, and says so', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  const firewall = { external_id: 'gateway:c1', controller_id: 'c1', manufacturer: 'OPNsense', status: 'online' };
+  items = [makeDevice({ name: 'fw-01', ...firewall } as never)];
+  try {
+    useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['device:read', 'device:reboot'] }) });
+    openList();
+    await user.click(await screen.findByRole('button', { name: 'Actions for fw-01' }));
+    expect(await screen.findByRole('menuitem', { name: 'Reboot' })).toHaveAttribute('data-disabled');
+    expect(screen.getByText('Needs an administrator')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('checkbox', { name: /select all/i }));
+    expect(await screen.findByRole('button', { name: 'Reboot' })).toBeDisabled();
+    act(() => useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['device:*'] }) }));
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeEnabled();
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+}, 15_000);

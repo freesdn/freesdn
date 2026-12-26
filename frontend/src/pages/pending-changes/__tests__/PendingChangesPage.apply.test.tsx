@@ -291,6 +291,47 @@ describe('a change the server asks about', () => {
   });
 });
 
+describe('a waiting change of a removed switch setting', () => {
+  // The settings left the product with the Advanced Switching page: the server lists what still waits, refuses to
+  // apply it and takes the discard.
+  const REFUSAL = 'FreeSDN no longer writes this switch setting: no supported Omada controller offers it. Nothing was sent. Discard this change.';
+  const refusal = (data: unknown) => new AxiosError('Request failed', 'ERR_BAD_REQUEST', { headers: new AxiosHeaders() }, undefined, {
+    status: 409, statusText: 'Conflict', headers: {}, config: { headers: new AxiosHeaders() }, data,
+  });
+
+  it.each([
+    ['switch.sflow', 'update', { detail: REFUSAL }],
+    ['switch.mstp', 'update', { error: { code: 409, type: 'conflict', message: REFUSAL } }],
+    ['switch.mirror_session', 'delete', { detail: REFUSAL }],
+  ])('%s (%s): the refusal is shown and no question, the row stays, and Discard takes it away', async (feature, operation, data) => {
+    const user = userEvent.setup();
+    const discard = vi.mocked(gatewayVpnApi.discardChange);
+    let waiting = [row('w1', feature, { operation, target_id: 'AA-BB-CC-00-11-22' })];
+    switches.mockImplementation((() => Promise.resolve({ data: waiting })) as never);
+    discard.mockImplementation((() => { waiting = []; return Promise.resolve({ data: {} }); }) as never);
+    apply.mockRejectedValue(refusal(data));
+    open();
+
+    await user.click(await screen.findByRole('button', { name: 'Apply' }));
+    let dialog = await screen.findByRole('alertdialog');
+    if (operation === 'delete') await user.type(within(dialog).getByRole('textbox'), 'APPLY');
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.getByText('Apply refused')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    const kept = screen.getByText(feature).closest('tr')!;
+    expect(within(kept).getByText('Pending')).toBeInTheDocument();
+    expect(within(kept).getByText('AA-BB-CC-00-11-22')).toBeInTheDocument();
+    await user.click(within(kept).getByRole('button', { name: 'Discard this change' }));
+    dialog = await screen.findByRole('alertdialog', { name: 'Discard change?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(discard).toHaveBeenCalledWith('w1'));
+    expect(await screen.findByText('Inbox zero')).toBeInTheDocument();
+  });
+});
+
 describe('discarding a change', () => {
   it('asks first: the trash button threw the staged work away with one press', async () => {
     const discard = vi.mocked(gatewayVpnApi.discardChange);

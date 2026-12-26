@@ -217,4 +217,9 @@ async def cancel_import(
     org_id = _org_id(current_user)
     session = await _load_session(svc, session_id, org_id)
     assert_can_access_site(current_user, session.site_id, detail="Import session not found")
-    await svc.cancel_session(session_id, org_id=org_id)
+    try:
+        await svc.cancel_session(session_id, org_id=org_id)
+    except ImportSessionNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Import session not found") from None
+    except ImportWizardError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc)) from None

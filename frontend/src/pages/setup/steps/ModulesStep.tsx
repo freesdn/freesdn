@@ -31,7 +31,8 @@ import {
 
 interface ModulesStepProps {
   onNext: () => void;
-  onPrevious: () => void;
+  /** Left out when there is no step to go back to. */
+  onPrevious?: () => void;
 }
 
 const MODULE_ICONS: Record<string, React.ElementType> = {
@@ -59,29 +60,31 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
   );
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const loadModules = async () => {
-      try {
-        const data = await setupApi.getModules();
-        setModules(data);
-        setAvailableModules(data);
+  const loadModules = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await setupApi.getModules();
+      setModules(data);
+      setAvailableModules(data);
 
-        // Pre-select recommended modules only if user hasn't already chosen
-        if (enabledModules.length === 0) {
-          const recommended = data.filter(m => m.recommended).map(m => m.id);
-          setSelected(new Set(recommended));
-        } else {
-          // A setup begun before an update can hold a module that is no longer offered: the server refuses it (422),
-          // and there is no box on the page to clear it with.
-          setSelected((prev) => new Set([...prev].filter((id) => data.some((m) => m.id === id))));
-        }
-      } catch (_err) {
-        setError(t('ModulesStep.errors.loadFailed'));
-      } finally {
-        setLoading(false);
+      // Pre-select recommended modules only if user hasn't already chosen
+      if (enabledModules.length === 0) {
+        const recommended = data.filter(m => m.recommended).map(m => m.id);
+        setSelected(new Set(recommended));
+      } else {
+        // A setup begun before an update can hold a module that is no longer offered: the server refuses it (422),
+        // and there is no box on the page to clear it with.
+        setSelected((prev) => new Set([...prev].filter((id) => data.some((m) => m.id === id))));
       }
-    };
+    } catch (_err) {
+      setError(t('ModulesStep.errors.loadFailed'));
+    } finally {
+      setLoading(false);
+    }
+  };
 
+  useEffect(() => {
     if (availableModules.length > 0) {
       setModules(availableModules);
       setLoading(false);
@@ -234,29 +237,37 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
       {error && (
         <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
           <p className="text-destructive text-sm">{error}</p>
+          {modules.length === 0 && (
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => void loadModules()}>
+              {t('SetupPage.actions.retry')}
+            </Button>
+          )}
         </div>
       )}
 
-      <div className="p-4 bg-accent/50 rounded-lg">
+      {/* Without the list there is nothing to choose, and what would be sent is not on the page. */}
+      {modules.length > 0 && <div className="p-4 bg-accent/50 rounded-lg">
         <p className="text-sm text-muted-foreground">
           <strong>{t('ModulesStep.selected.label')}</strong> {t('ModulesStep.selected.count', { count: selected.size })}
         </p>
         <p className="text-xs text-muted-foreground mt-1">
           {t('ModulesStep.selected.hint')}
         </p>
-      </div>
+      </div>}
 
       </div>
 
       <div className="sticky bottom-0 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 border-t border-border/50 pt-4 pb-4 -mx-1 px-1 mt-6">
-        <div className="flex justify-between">
-          <Button variant="outline" onClick={onPrevious}>
-            <ChevronLeft className="mr-2 h-4 w-4" />
-            {t('ModulesStep.actions.previous')}
-          </Button>
+        <div className={onPrevious ? 'flex justify-between' : 'flex justify-end'}>
+          {onPrevious && (
+            <Button variant="outline" onClick={onPrevious}>
+              <ChevronLeft className="mr-2 h-4 w-4" />
+              {t('ModulesStep.actions.previous')}
+            </Button>
+          )}
           <Button
             onClick={handleSubmit}
-            disabled={submitting || selected.size === 0}
+            disabled={submitting || modules.length === 0 || selected.size === 0}
           >
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {t('ModulesStep.actions.continue')}

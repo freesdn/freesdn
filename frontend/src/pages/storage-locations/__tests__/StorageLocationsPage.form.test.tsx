@@ -29,6 +29,7 @@ const requests: InternalAxiosRequestConfig[] = [];
 let locations: Record<string, unknown>[] = [];
 let schedules: Record<string, unknown>[] | 'fail' = [];
 let deleteRefused = '';
+let listDown = false;
 const NAS = '5a5a5a5a-1111-4111-8111-111111111111';
 const LOC = '33333333-3333-4333-8333-333333333333';
 const types = [
@@ -41,6 +42,10 @@ const types = [
     { name: 'host', type: 'text', label: 'Host', required: true }, { name: 'port', type: 'number', label: 'Port', required: false },
     { name: 'password', type: 'password', label: 'Password', required: false },
   ] },
+  { id: 'ftp', name: 'FTP', description: '', icon: '', fields: [
+    { name: 'host', type: 'text', label: 'Host', required: true },
+    { name: 'use_tls', type: 'boolean', label: 'TLS required', required: true, default: 'true' },
+  ] },
 ];
 const user = (over: Partial<User> = {}) => ({ id: 'u', organization_id: 'o', role: 'org_admin', is_active: true, is_superuser: false,
   is_org_admin: true, mfa_enabled: false, permissions: [], roles: ['org_admin'], username: 'owned', ...over }) as unknown as User;
@@ -48,13 +53,18 @@ const location = (over: Record<string, unknown> = {}) => ({ id: LOC, name: 'Offi
   is_default: false, last_test_at: null, last_test_status: null, last_test_message: null, created_at: '2026-09-01T00:00:00Z', updated_at: null, ...over });
 
 beforeEach(() => {
-  requests.length = 0; locations = [location()]; schedules = []; deleteRefused = '';
+  requests.length = 0; locations = [location()]; schedules = []; deleteRefused = ''; listDown = false;
+  localStorage.clear();
+  sessionStorage.clear();
   useAuthStore.setState({ user: user(), isAuthenticated: true, _isHydrated: true, _isAuthInitialized: true, isLoading: false, mfaPending: false, mfaToken: null, error: null });
   api.defaults.adapter = async (config) => {
     requests.push(config);
     const reply = (status: number, data: unknown) => ({ config, data, status, statusText: String(status), headers: {} } as AxiosResponse);
     const path = (config.url ?? '').split('?')[0];
-    if (config.method === 'get' && path === '/backups/storage-locations') return reply(200, locations);
+    if (config.method === 'get' && path === '/backups/storage-locations') {
+      if (listDown) throw new AxiosError('fail', 'ERR_BAD_RESPONSE', config, null, reply(503, { error: { code: 503, message: 'The database is busy' } }));
+      return reply(200, locations);
+    }
     if (path === '/backups/storage-locations/types/supported') return reply(200, { types });
     if (path === '/backups/schedules') {
       if (schedules === 'fail') throw new AxiosError('fail', 'ERR_BAD_RESPONSE', config, null, reply(502, {}));
@@ -214,4 +224,34 @@ it('says why the last test of a location failed, and nothing of it after one tha
   mount();
   expect(await screen.findByText('The last test failed: Permission denied: /mnt/tank')).toBeInTheDocument();
   expect(screen.queryByText(/Written and read back/)).toBeNull();
+});
+
+it('a type filter that matches nothing does not say that no location is set up', async () => {
+  const u = userEvent.setup();
+  mount();
+  await screen.findByRole('heading', { name: 'Office NAS' });
+  await u.click(screen.getByRole('combobox', { name: 'Type' }));
+  await u.click(await screen.findByRole('option', { name: 'SFTP' }));
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Office NAS' })).not.toBeInTheDocument());
+  expect(screen.queryByText('No storage locations configured')).not.toBeInTheDocument();
+  await u.click(screen.getByRole('button', { name: 'Clear filters' }));
+  expect(await screen.findByRole('heading', { name: 'Office NAS' })).toBeInTheDocument();
+});
+
+it('a list that could not be read says why, and is not an empty one', async () => {
+  listDown = true;
+  mount();
+  expect(await screen.findByText(/The database is busy/)).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Supported storage backends' })).not.toBeInTheDocument();
+});
+
+it('an edit does not show a stored yes/no setting as switched off: it says that it is kept', async () => {
+  locations = [location({ storage_type: 'ftp' })];
+  mount();
+  fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Edit' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText('Keeps its stored setting until you change it here.')).toBeInTheDocument();
+  fireEvent.click(within(dialog).getAllByRole('switch')[0]!);
+  expect(within(dialog).queryByText('Keeps its stored setting until you change it here.')).not.toBeInTheDocument();
+  expect(within(dialog).getByText('Enabled')).toBeInTheDocument();
 });

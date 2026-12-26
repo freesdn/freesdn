@@ -19,7 +19,9 @@
     "stats": {
       "totalPower": {
         "title": "Total power",
-        "description": "of {{budget}}W ({{percent}}%)"
+        "description": "of {{budget}}W ({{percent}}%)",
+        "answered_one": "{{answered}} of {{total}} PoE switch read",
+        "answered_other": "{{answered}} of {{total}} PoE switches read"
       },
       "activePorts": {
         "title": "Active ports",

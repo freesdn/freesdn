@@ -210,6 +210,7 @@
         "uploadLimit": "Límite de subida (Mbps)"
       },
       "controllerFieldsReadOnly": "Este SSID está en un controlador. FreeSDN aún no puede configurar allí el aislamiento de clientes, la dirección de banda, el roaming rápido ni los límites de velocidad; cámbialos en el propio controlador.",
+      "controllerFieldsNotSent": "Un controlador aún no recibe de FreeSDN el aislamiento de clientes, la dirección de banda, el roaming rápido ni los límites de velocidad. Configúralos en el propio controlador.",
       "enabledOnController": "Este SSID está en un controlador, que activa o desactiva cada SSID por punto de acceso. Actívalo o desactívalo allí.",
       "problems": {
         "ssid": "Escribe un nombre de red.",
@@ -320,7 +321,6 @@
       "uploaded": "Subido"
     },
     "timeAgo": {
-      "never": "Nunca",
       "justNow": "Ahora mismo",
       "minutes": "hace {{value}} min",
       "hours": "hace {{value}} h",
@@ -533,7 +533,11 @@
       "copy": "Copiar",
       "noSiteTitle": "Elige un sitio",
       "noSiteDescription": "La alineación compara las VLAN de los controladores de un sitio. Selecciona un sitio en la barra superior.",
-      "nothingToCopy": "No hay nada que copiar. «Sincronizar todo» solo agrega las VLAN que le faltan a un controlador; las VLAN con ajustes distintos se dejan como están."
+      "nothingToCopy": "No hay nada que copiar. «Sincronizar todo» solo agrega las VLAN que le faltan a un controlador; las VLAN con ajustes distintos se dejan como están.",
+      "noVlansTitle": "No hay VLAN en este sitio",
+      "noVlansDescription": "Todavía no hay nada que comparar.",
+      "aligned": "Igual en todos los controladores",
+      "notAligned": "Falta o es diferente en algún controlador"
     },
     "deleteDialog": {
       "title": "¿Eliminar VLAN?",

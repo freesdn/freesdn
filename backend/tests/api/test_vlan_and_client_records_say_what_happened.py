@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""What the network pages keep and claim after a write (SORT E245, E248)."""
+"""What the network pages keep and claim after a write (SORT E245, E248, E1520), and that a
+count nobody read is none (E1521)."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.adapters.base import AdapterResult
@@ -170,6 +172,58 @@ async def test_a_blocked_client_is_stored_as_blocked(
     await site.net.unblock_client(str(client_row.id), session=db_session, _user=site.user)
     assert await _stored() == {"vendor": "acme", "blocked": False}
     assert [c[0] for c in omada.calls] == ["block_client", "unblock_client"]
+
+
+@pytest.mark.parametrize("blocked", [None, True])
+@pytest.mark.parametrize("route", ["block_client", "unblock_client"])
+async def test_a_client_no_controller_was_told_of_is_not_called_blocked(
+    db_session,
+    site,  # noqa: F811
+    mode,  # noqa: F811
+    omada,
+    client_row,
+    route: str,
+    blocked: bool | None,
+) -> None:
+    """E1520: nothing was sent, and the answer was success with the client stored as blocked:
+    a client the operator took for shut out went on using the network."""
+    (await db_session.get(Device, client_row.device_id)).controller_id = None
+    before = {"vendor": "acme"} | ({} if blocked is None else {"blocked": blocked})
+    client_row.client_metadata = before
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as refused:
+        await getattr(site.net, route)(str(client_row.id), session=db_session, _user=site.user)
+
+    assert refused.value.status_code == 409
+    assert "nothing was sent" in refused.value.detail
+    stored = await db_session.scalar(
+        select(DeviceClient.client_metadata).where(DeviceClient.id == client_row.id)
+    )
+    assert stored == before and omada.calls == []
+
+
+async def test_bytes_nobody_counted_are_none(
+    db_session,
+    site,  # noqa: F811
+    client_row,
+) -> None:
+    """E1521: they were shown as 0 bytes, as those of a client that moved none."""
+
+    async def _shown() -> set[tuple[int | None, int | None]]:
+        client_row.is_online, client_row.last_seen = True, datetime.now(UTC)
+        await db_session.commit()
+        await db_session.refresh(client_row)
+        args: dict[str, Any] = {"session": db_session, "_user": site.user}
+        one = await site.net.get_client(str(client_row.id), **args)
+        page: dict[str, Any] = {"skip": 0, "limit": 50}
+        asked = ("site_id", "connection_type", "status", "blocked", "search")
+        listed = await site.net.list_clients(**dict.fromkeys(asked), **page, **args)
+        return {(row.rx_bytes, row.tx_bytes) for row in (one, *listed.items)}
+
+    assert await _shown() == {(None, None)}
+    client_row.rx_bytes, client_row.tx_bytes = 0, 7
+    assert await _shown() == {(0, 7)}
 
 
 async def test_the_pages_of_the_client_list_give_every_client_once(

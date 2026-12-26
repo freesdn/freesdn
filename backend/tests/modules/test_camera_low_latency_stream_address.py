@@ -10,15 +10,18 @@ stream now, as HLS does, with the stored login only on the stored host.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
-from app.modules.cameras import api
+from app.adapters.hikvision.adapter import HikvisionAdapter
+from app.modules.cameras import api, service
 
 HOST = "192.168.50.20"
 
@@ -134,6 +137,79 @@ async def test_a_hikvision_channel_without_a_usable_address_is_asked_by_its_numb
     url = await _opened(monkeypatch, camera, quality)
 
     assert url == f"{LOGIN}{HOST}:554/Streaming/Channels/{stream}"
+
+
+@pytest.mark.parametrize(
+    ("fields", "port"),
+    [
+        # Alone: its own port is its RTSP port, and its web port is known apart from it.
+        ({"port": 10554, "web_port": 80}, 10554),
+        ({"port": 10554}, 10554),
+        ({"port": 554, "web_port": 8000}, 554),
+        # Imported before 27.01: this is the port it was imported on, of its web page.
+        ({"port": 80}, 554),
+        ({"port": 8000, "web_port": None}, 554),
+        # The other stream's address names it.
+        ({"port": 554, "rtsp_sub_stream": f"rtsp://{HOST}:10554/Streaming/Channels/102"}, 10554),
+        # That one is of another device, and of a stream that is no RTSP.
+        ({"port": 554, "rtsp_sub_stream": "rtsp://192.168.50.99:10554/x"}, 554),
+        ({"port": 554, "rtsp_sub_stream": f"http://{HOST}:8081/x"}, 554),
+    ],
+)
+async def test_an_address_freesdn_makes_up_has_the_known_port(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], port: int
+) -> None:
+    """E1528: port 554 for every camera, so one with another RTSP port did not play."""
+    camera = _camera(vendor="Hikvision", device_type="hikvision", **fields)
+
+    url = await _opened(monkeypatch, camera, "main")
+
+    assert url == f"{LOGIN}{HOST}:{port}/Streaming/Channels/101"
+
+
+@pytest.mark.parametrize(("known", "port"), [(None, 554), (10554, 10554)])
+async def test_recorded_footage_is_asked_of_the_known_port(
+    monkeypatch: pytest.MonkeyPatch, known: int | None, port: int
+) -> None:
+    """E1528: the same for the recorder's tracks. ``port`` of a recorder's camera says
+    nothing, and is 554 for each of them."""
+    opened: list[str] = []
+
+    class _Recorder(HikvisionAdapter):
+        async def connect(self) -> bool:
+            return True
+
+        async def disconnect(self) -> None:
+            return None
+
+        async def get_playback_rtsp_url(self, *_a: Any, **_k: Any) -> str:
+            opened.append(self.get_playback_url_internal(channel=1))
+            raise RuntimeError("far enough")
+
+    adapter = _Recorder(host=HOST, username="viewer", password="pw", port=8000)
+    recorder = SimpleNamespace(id=uuid4(), ip_address=HOST, device_type="hikvision", port=8000)
+    stored = known and f"rtsp://{HOST}:{known}/Streaming/Channels/101"
+    camera = _camera(vendor="Hikvision", nvr_id=recorder.id, port=554, rtsp_main_stream=stored)
+    monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
+    monkeypatch.setattr(api, "_camera_nvr", AsyncMock(return_value=recorder))
+    monkeypatch.setattr(
+        api, "_resolve_credentials", AsyncMock(return_value=(HOST, 8000, "viewer", "pw"))
+    )
+    monkeypatch.setattr(service.StreamService, "_create_camera_adapter", lambda **_k: adapter)
+    body = api.PlaybackHLSStartRequest(start_time=datetime.now(UTC), duration_s=600)
+    user = SimpleNamespace(id=uuid4(), organization_id=camera.organization_id, is_superuser=False)
+    monkeypatch.setattr(api, "org_scope_or_platform", lambda _user: camera.organization_id)
+
+    with pytest.raises(HTTPException):
+        await api.start_playback_hls_stream(
+            camera.id,
+            body,
+            user,  # type: ignore[arg-type]
+            SimpleNamespace(get_camera=AsyncMock(return_value=camera)),
+            AsyncMock(),
+        )
+
+    assert [urlsplit(url).port for url in opened] == [port]
 
 
 async def test_the_masked_login_of_an_old_import_is_not_sent(

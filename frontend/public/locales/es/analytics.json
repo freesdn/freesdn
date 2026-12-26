@@ -11,7 +11,7 @@
       "updated": "Actualizado {{timestamp}}",
       "default": "Información en tiempo real de flota, seguridad, clientes y tráfico"
     },
-    "timeRange": "Período de los inicios de sesión y de los eventos de seguridad y auditoría. Lo demás son valores actuales.",
+    "timeRange": "Período de los inicios de sesión, de los eventos de seguridad y auditoría y de los clientes vistos. Lo demás son valores actuales.",
     "allSitesShort": "Todos los sitios, no solo el seleccionado",
     "tabs": {
       "overview": "Resumen",
@@ -39,8 +39,7 @@
         "device": "dispositivo",
         "devices": "dispositivos"
       },
-      "peak": "Pico {{value}}%",
-      "peakTemp": "Pico {{value}}°C",
+      "peak": "Pico {{value}}",
       "noTelemetry": "Sin telemetría",
       "online": "En línea",
       "offline": "Fuera de línea",
@@ -72,7 +71,7 @@
         "critical": "Crítico"
       },
       "siteHealth": {
-        "noData": "Sin datos (sin dispositivos): {{sites}}",
+        "noData": "Sin datos (ningún dispositivo con estado conocido): {{sites}}",
         "title": "Estado del sitio",
         "description": "Puntuación de estado por sitio en la organización",
         "empty": "No hay sitios configurados",
@@ -180,7 +179,7 @@
       },
       "healthProfile": {
         "title": "Perfil de estado de Wi-Fi",
-        "description": "Puntuaciones de señal, calidad, bandas y clientes en línea",
+        "description": "Puntuaciones de intensidad de señal, calidad de señal y bandas",
         "empty": "No hay clientes inalámbricos con lectura de señal",
         "radarName": "Estado"
       }

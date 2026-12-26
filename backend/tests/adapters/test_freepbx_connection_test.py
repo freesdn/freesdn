@@ -17,7 +17,11 @@ import pytest
 
 from app.adapters.freepbx import adapter as adapter_mod
 from app.adapters.freepbx.adapter import FreePBXAdapter
-from app.adapters.freepbx.exceptions import AMIConnectionError, FreePBXConnectionError
+from app.adapters.freepbx.exceptions import (
+    AMIConnectionError,
+    FreePBXAuthError,
+    FreePBXConnectionError,
+)
 from app.adapters.freepbx.rest_client import FreePBXRestClient
 
 REASON = "Cannot reach FreePBX at pbx.example.test: certificate refused"
@@ -114,6 +118,37 @@ async def test_the_client_keeps_the_reason_until_a_login_works(web_login) -> Non
         web_login["error"] = None
         await rest.connect()
         assert rest.api_available and rest.last_connect_error is None
+    finally:
+        await rest.disconnect()
+
+
+@pytest.mark.parametrize("password", ["", "x"])
+async def test_an_api_that_is_down_is_no_wrong_password(web_login, monkeypatch, password) -> None:
+    """E1504: with no web password saved, an empty one was sent, and its refusal hid that
+    the API did not answer. AMI, which was up, was not used either."""
+    web_login["error"] = refused = FreePBXAuthError("FreePBX web login failed: invalid credentials")
+    down = FreePBXConnectionError(REASON)
+
+    async def _no_token(_self: FreePBXRestClient) -> None:
+        raise down
+
+    monkeypatch.setattr(FreePBXRestClient, "_oauth2_login", _no_token)
+    rest = FreePBXRestClient(
+        host="10.0.0.20",
+        username="admin",
+        password=password,
+        api_client_id="client",
+        api_client_secret="secret",
+    )
+    try:
+        if password:  # a saved web password is still tried, and is really wrong
+            with pytest.raises(FreePBXAuthError) as failed:
+                await rest.connect()
+            assert failed.value is refused
+        else:
+            await rest.connect()
+            assert rest.connected and not rest.api_available
+            assert rest.last_connect_error is down
     finally:
         await rest.disconnect()
 

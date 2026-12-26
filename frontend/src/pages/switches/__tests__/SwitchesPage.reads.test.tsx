@@ -7,7 +7,8 @@
  * there the tab never showed. Values the switch did not report were shown as the usual defaults (RSTP, 32768), and a
  * failed list of LAGs or profiles as an empty one. An unknown capability counted as "not supported".
  */
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
@@ -29,7 +30,6 @@ function open(tab: string, routes: Routes = {}) {
 const CONFIG: Routes = {
   [`${SW}/stp`]: { data: { mode: 'rstp', priority: 4096 } },
   [`${SW}/igmp`]: { data: { enabled: true, version: 3 } },
-  [`${SW}/mirror`]: { data: { enabled: false } },
   [`${SW}/qos`]: { data: { enabled: true } },
   [`${SW}/dhcp/snooping`]: { data: { enabled: true } },
   [`${SW}/acl`]: { data: [{ id: 'a1', name: 'Block guests', action: 'deny' }] },
@@ -46,10 +46,20 @@ describe('switch tabs', { timeout: 20_000 }, () => {
   });
 
   it("shows the reason in the card whose read failed", async () => {
-    open('config', { ...CONFIG, [`${SW}/mirror`]: refused(502, 'Controller error') });
+    open('config', { ...CONFIG, [`${SW}/igmp`]: refused(502, 'Controller error') });
     expect(await screen.findByText('Controller error')).toBeInTheDocument();
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByText('4096')).toBeInTheDocument();
+  });
+
+  it('has no port mirroring: no controller offers it, and the server has no route for it', async () => {
+    const asked: string[] = [];
+    open('config', { ...CONFIG, [`${SW}/mirror`]: () => { asked.push('mirror'); return { data: {} }; } });
+    expect(await screen.findByText('Block guests')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'More actions' }));
+    expect(await screen.findByRole('menuitem', { name: 'Configure STP' })).toBeInTheDocument();
+    expect(screen.queryByText(/mirror/i)).toBeNull();
+    expect(asked).toEqual([]);
   });
 
   it('shows no value for what the switch did not report', async () => {
@@ -96,6 +106,20 @@ describe('switch tabs', { timeout: 20_000 }, () => {
     await queryClient.invalidateQueries({ queryKey: ['switches'] });
     expect((await screen.findAllByText('Core renamed')).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.queryByText('Core')).toBeNull());
+  });
+
+  it('writes no "null" under the title when the model or the site is not known', async () => {
+    open('overview', { '/switches': { data: { items: [{ ...SWITCH, model: null, site_name: null }], total: 1 } } });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Core' })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('null');
+  });
+
+  it('gives no count of port profiles when they could not be read', async () => {
+    fakeSwitchApi({ '/switches/profiles': refused(502, 'Controller error') });
+    renderWithProviders(<SwitchesPage />, { initialPath: '/switches', routePath: '/switches' });
+    const card = (await screen.findByText('Port profiles')).closest('[data-slot="card"]') as HTMLElement;
+    await waitFor(() => expect(card).toHaveTextContent('Could not be read'));
+    expect(within(card).queryByText('0')).toBeNull();
   });
 
   it('says that a control is not supported only when the capabilities were read', async () => {

@@ -333,3 +333,23 @@ async def test_an_allowed_target_reaches_the_agent(world) -> None:
     first, second = [c.args[0].payload for c in world.connection.send_command.await_args_list]
     assert first == {"targets": ["10.0.0.0/24", "10.1.0.5/32"], "scan_type": "quick"}
     assert second == {}
+
+
+@pytest.mark.parametrize("task_type", [AgentTaskType.UPDATE_CREDENTIALS, AgentTaskType.PUSH_CONFIG])
+async def test_a_reader_of_tasks_does_not_see_the_login_in_one(world, task_type):
+    """E1343: whoever has agent:read, an operator, read it as the agent gets it."""
+    secret = {"username": "admin", "password": "first-one", "nested": [{"psk": "second-one"}]}
+    task = AgentTask(
+        agent_id=world.agent.id, task_type=task_type, task_data={"site": "a", **secret}
+    )
+    world.db.add(task)
+    await world.db.commit()
+
+    (shown,) = await agents_mod.list_agent_tasks(
+        world.agent.id, world.principal, world.db, task_status=None, limit=50, offset=0
+    )
+
+    assert shown.task_data["site"] == "a"
+    assert shown.task_data["password"] == "***"
+    assert "-one" not in shown.model_dump_json()
+    assert task.task_data["password"] == "first-one"  # what the agent still gets

@@ -68,6 +68,9 @@ class _Adapter:
             ]
         )
 
+    async def answers(self) -> None:
+        return None
+
     async def get_node_status(self, node: str) -> AdapterResult:
         if node == self.lose:
             raise _Lost(node)

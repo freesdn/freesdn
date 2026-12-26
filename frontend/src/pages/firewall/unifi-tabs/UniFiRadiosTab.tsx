@@ -188,7 +188,7 @@ export function UniFiRadiosTab({
         <div>
           <CardTitle className="flex items-center gap-2">
             <RadioTower className="h-4 w-4" /> {t('UniFiRadiosTab.title')}
-            <Badge variant="default">{devices.length}</Badge>
+            {query.data && <Badge variant="default">{devices.length}</Badge>}
           </CardTitle>
           <p className="text-sm text-muted-foreground mt-1">
             {t('UniFiRadiosTab.siteLabel')}{' '}
@@ -366,7 +366,7 @@ export function UniFiRadiosTab({
             <Loader2 className="h-4 w-4 animate-spin mr-2" />{' '}
             {t('UniFiRadiosTab.loading')}
           </div>
-        ) : devices.length === 0 ? (
+        ) : !query.data ? null : devices.length === 0 ? (
           <div className="text-center py-8 text-sm text-muted-foreground">
             {t('UniFiRadiosTab.empty')}
           </div>

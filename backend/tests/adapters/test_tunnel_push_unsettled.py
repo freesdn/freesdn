@@ -2195,6 +2195,8 @@ async def test_a_routeros_alias_removal_that_stopped_partway_may_have_left_entri
     rows = [{".id": f"*{i}", "list": "cams", "address": f"10.0.0.{i}"} for i in (1, 2)]
     adapter, api = _routeros_lists(rows)
     api.delete_firewall_address_list = AsyncMock(side_effect=[[], MikroTikAPIError("busy", 400)])
+    for menu in ("filter", "nat", "mangle", "raw"):  # no rule matches by the list
+        setattr(api, f"get_firewall_{menu}_rules", AsyncMock(return_value=[]))
 
     result = await adapter.delete_alias(name="cams")
 

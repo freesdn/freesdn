@@ -363,7 +363,7 @@ export function APIKeysTab() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <CardTitle>{t('APIKeysTab.header.title')}</CardTitle>
             <CardDescription>
@@ -423,11 +423,11 @@ export function APIKeysTab() {
                       )}
                     </div>
                     {key.description && (
-                      <p title={key.description} className="text-xs text-muted-foreground mt-0.5 truncate">
+                      <p className="text-xs text-muted-foreground mt-0.5 wrap-break-word">
                         {key.description}
                       </p>
                     )}
-                    <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-muted-foreground">
                       {(key.scopes?.length ?? 0) > 0 && (
                         <span>
                           {key.scopes.length === 1
@@ -493,6 +493,7 @@ export function APIKeysTab() {
                 {t('APIKeysTab.revoke.description')}
               </DialogDescription>
             </DialogHeader>
+            <p className="text-sm font-medium wrap-break-word">{keys.find((k) => k.id === revokingId)?.name}</p>
             <DialogFooter>
               <Button variant="outline" onClick={() => setRevokingId(null)}>
                 {t('APIKeysTab.revoke.cancel')}

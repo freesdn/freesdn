@@ -608,11 +608,11 @@ services:
       # rotation on purpose; the wrong key is far more often a wrong env file.
       ALLOW_CREDENTIAL_KEY_MISMATCH: ${ALLOW_CREDENTIAL_KEY_MISMATCH:-false}
       CORS_ORIGINS: ${CORS_ORIGINS:-["https://localhost"]}
-      # SIZING (battle-tested): each gunicorn worker holds ~300-375MB of this app.
-      # API_MEM_LIMIT must scale WITH this - rule of thumb API_MEM_LIMIT >=
-      # WEB_CONCURRENCY*0.375G + 0.25G headroom. Default 2 workers fits the 1G
-      # default; raising WEB_CONCURRENCY without raising API_MEM_LIMIT (below)
-      # causes worker OOM-kill + churn under load.
+      # SIZING (measured): a gunicorn worker holds about 400 MB after start and up to
+      # 550 MB in use. API_MEM_LIMIT must scale WITH this - rule of thumb
+      # API_MEM_LIMIT >= WEB_CONCURRENCY*550M + 150M. The default 2 workers fit the
+      # 1536M default; raising WEB_CONCURRENCY without raising API_MEM_LIMIT (below)
+      # gets a worker killed in the middle of a request. The entrypoint warns.
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       GUNICORN_MAX_REQUESTS: ${GUNICORN_MAX_REQUESTS:-1000}
       GUNICORN_MAX_REQUESTS_JITTER: ${GUNICORN_MAX_REQUESTS_JITTER:-50}
@@ -718,7 +718,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${API_MEM_LIMIT:-1G}
+          memory: ${API_MEM_LIMIT:-1536M}
           cpus: '${API_CPU_LIMIT:-2.0}'
         reservations:
           memory: ${API_MEM_RESERVATION:-256M}

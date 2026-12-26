@@ -10,6 +10,7 @@ import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -24,7 +25,8 @@ from app.db.session import get_session
 from app.main import app as product_app
 from app.models.agents import AgentRelease, RemoteAgent
 from app.models.api_keys import APIKey
-from app.models.core import User
+from app.models.core import Organization, User
+from app.services import agent_release_artifact_store as store
 from app.services import agent_release_delivery as delivery
 from app.services import agent_release_publication as publication_code
 from app.services import agent_release_reservation as reservation_code
@@ -188,7 +190,19 @@ async def test_unmanaged_release_never_adopts_glob_or_fetches_external_bytes(rea
     assert preparation_probes.files(f) == before
 
 
-@pytest.mark.parametrize("kind", ["wrong-scope", "absent", "bad-agent", "disabled-agent", "unapproved-agent", "deleted-agent"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "wrong-scope",
+        "absent",
+        "bad-agent",
+        "disabled-agent",
+        "unapproved-agent",
+        "deleted-agent",
+        "deleted-organization",
+        "switched-off-organization",
+    ],
+)
 async def test_denied_principals_cannot_deliver_or_count(reader, kind):
     f = reader
     await publish(f, organization=None)
@@ -202,6 +216,11 @@ async def test_denied_principals_cannot_deliver_or_count(reader, kind):
                   "deleted-agent": {"deleted_at": datetime.now(UTC)}}[kind]
         async with f.engine.begin() as db:
             await db.execute(update(RemoteAgent).where(RemoteAgent.id == f.agent_id).values(**values))
+    elif kind.endswith("-organization"):
+        deleted = kind == "deleted-organization"
+        values = {"deleted_at": datetime.now(UTC)} if deleted else {"is_active": False}
+        async with f.engine.begin() as db:
+            await db.execute(update(Organization).where(Organization.id == f.org).values(**values))
     response = await f.read_client.get("/owned/read-binary", headers=credential)
     assert response.status_code == (403 if kind == "wrong-scope" else 401)
     assert await counter(f) == 0 and preparation_probes.files(f)
@@ -310,8 +329,10 @@ async def test_actual_authority_change_after_hashing_prevents_headers(reader, mo
 
 
 @pytest.mark.parametrize("change", ["agent-disabled", "release-deleted"])
-async def test_change_after_first_chunk_aborts_without_completion(reader, change):
+async def test_change_after_first_chunk_aborts_without_completion(reader, monkeypatch, change):
+    """At the next look; how often it looks is asked by the tests below."""
     f = reader
+    monkeypatch.setattr(delivery, "_RECHECK_SECONDS", 0, raising=False)
     admin = await publish(f, organization=f.org, data=b"x" * 131091)
     response = await capture(f, await credentials(f, "agent"))
     messages = []
@@ -342,6 +363,86 @@ async def test_change_after_first_chunk_aborts_without_completion(reader, change
         assert (await cleanup_probes.call(f, admin)).status_code == 200
     else:
         assert await counter(f) == 0
+
+
+async def _hold(f, statement, seconds, ready):
+    """Keep what ``statement`` locks for ``seconds``, as another request does for a moment."""
+    async with f.engine.begin() as db:
+        await db.execute(statement)
+        ready.set()
+        await asyncio.sleep(seconds)
+
+
+@pytest.mark.parametrize("busy", ["heartbeat", "counter"])
+async def test_a_lock_of_somebody_else_does_not_break_a_download_off(reader, busy):
+    """The agent's own heartbeat, or another agent's download being counted, ended the file in
+    the middle, and the agent began again from nothing (E1372)."""
+    f = reader
+    await publish(f, organization=f.org, data=b"x" * 262163)
+    response = await capture(f, await credentials(f, "agent"))
+    tables = "agents.agent_release_operations, agents.agent_releases"
+    other = (
+        update(RemoteAgent).where(RemoteAgent.id == f.agent_id).values(last_seen=datetime.now(UTC))
+        if busy == "heartbeat"
+        else text(f"LOCK TABLE {tables} IN SHARE ROW EXCLUSIVE MODE")
+    )
+    messages, holds = [], []
+
+    async def send(message):
+        messages.append(message)
+        if not holds and message["type"] == "http.response.body" and message.get("body"):
+            ready = asyncio.Event()
+            holds.append(asyncio.create_task(_hold(f, other, 0.7, ready)))
+            await ready.wait()
+
+    await response(scope(), receive_forever, send)
+    await holds[0]
+    assert completed(messages) and b"".join(m.get("body", b"") for m in messages) == f.data
+    assert await counter(f) == 1
+
+
+async def test_one_person_downloads_two_files_at_once(reader):
+    f = reader
+    credential = await publish(f, organization=f.org, data=b"x" * 262163)
+    answers = await asyncio.gather(
+        *(f.read_client.get("/owned/read-binary", headers=credential) for _ in range(3))
+    )
+    assert [a.status_code for a in answers] == [200] * 3
+    assert all(a.content == f.data for a in answers)
+    assert await counter(f) == 3
+
+
+async def test_a_file_is_not_looked_up_before_each_piece(reader, monkeypatch):
+    f = reader
+    await publish(f, organization=f.org, data=b"x" * (65536 * 15))
+    credential, looks, original = await credentials(f, "agent"), [], delivery._observe
+
+    async def observe(*args, **changes):
+        looks.append(changes)
+        return await original(*args, **changes)
+
+    monkeypatch.setattr(delivery, "_observe", observe)
+    answer = await f.read_client.get("/owned/read-binary", headers=credential)
+    assert answer.status_code == 200 and answer.content == f.data and len(looks) < 12
+
+
+async def test_a_slow_line_gets_the_time_its_file_needs(reader, monkeypatch):
+    """Two minutes were the end of every download, however large the file."""
+    f = reader
+    await publish(f, organization=f.org, data=b"x" * 131091)
+    response = await capture(f, await credentials(f, "agent"))
+    messages, clock = [], store.time.monotonic
+    later = 0.0
+    monkeypatch.setattr(store, "_SLOWEST_LINE", 100, raising=False)
+    monkeypatch.setattr(store, "time", SimpleNamespace(monotonic=lambda: clock() + later))
+
+    async def send(message):
+        nonlocal later
+        messages.append(message)
+        later = 900.0
+
+    await response(scope(), receive_forever, send)
+    assert completed(messages) and b"".join(m.get("body", b"") for m in messages) == f.data
 
 
 @pytest.mark.parametrize("fault", ["replacement", "native-drift", "invalid-signature"])
