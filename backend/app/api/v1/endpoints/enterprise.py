@@ -2336,7 +2336,8 @@ async def get_module_health(
     }
     all_device_types = list(device_type_to_module.keys())
 
-    # Single query grouped by device_type
+    # Single query grouped by device_type. A deleted device keeps no health row: see
+    # _recompute_all_health (freesdn:include-deleted).
     q = (
         select(
             Device.device_type,

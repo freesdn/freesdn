@@ -47,6 +47,9 @@ def test_go2rtc_starts_without_a_config_file() -> None:
     assert config["api"]["listen"] == ":1984"
     assert config["rtsp"]["listen"] == ":8554"
     assert "streams" not in config
+    # Without it go2rtc asks the public STUN servers built into it as soon as a client wants
+    # WebRTC, which no page does (E1244).
+    assert config["webrtc"]["ice_servers"] == []
     assert not re.search(r"-config\s+/", DOCKERFILE.read_text(encoding="utf-8"))
 
 

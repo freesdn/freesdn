@@ -104,6 +104,11 @@ _PROBE_BUSY_SECONDS = 30.0
 # After a load OPNsense did not confirm: how long FreeSDN waits before it looks
 # whether it still gets in, as the load may still be running.
 _LATE_LOAD_SECONDS = 20.0
+# OPNsense fills its alias tables under a lock, which its own job of every minute takes too:
+# a load that comes while that runs is left out, and answered "ok" (26.7, ``flock -n -E 0``).
+# So often the tables are looked at after a load, with a new load and this pause in between.
+_FILL_LOOKS = 5
+_FILL_PAUSE_SECONDS = 3.0
 # How long a load may run: OPNsense's API waits 120 s for its own backend, then answers.
 # The guard waits as long for that answer, and without one looks again until then: a
 # load that ends after FreeSDN looked cuts it off all the same.
@@ -275,6 +280,8 @@ class ConfigHistoryEntry:
 
 # What an API key needs to read the history and to restore an entry of it (one right).
 HISTORY_RIGHT = 'the OPNsense right "Diagnostics: Configuration History"'
+# What it needs to read which addresses an alias has in pf now.
+TABLES_RIGHT = 'the OPNsense right "Diagnostics: PF Table IP addresses"'
 # What OPNsense's own scripts write into the history by themselves: nobody's change.
 _BOX_BOOKKEEPING = frozenset(
     {
@@ -1039,6 +1046,15 @@ def _applied(what: str, answer: Any) -> Any:
     raise OPNsenseAPIError(f"OPNsense did not confirm applying {what} ({said[:60]})")
 
 
+#: The services with whose start OPNsense loads every saved rule and alias, as what the operator
+#: did (``look_due``).
+_LOADS_WHEN_STARTED = {
+    "openvpn": "a start of OpenVPN",
+    "pf": "a start of the packet filter",
+    "wireguard": "a WireGuard change",
+}
+
+
 class OPNsenseClient:
     """
     Async HTTP client for OPNsense API.
@@ -1093,7 +1109,7 @@ class OPNsenseClient:
         self.left_to_the_timer = False
         # A change of this client's made OPNsense load everything that is saved with nothing
         # to put it back, and nobody looked yet whether FreeSDN still gets in (E1033).
-        self.look_due = False
+        self.look_due: str = ""
         # The web server (its ``Server`` header) and the class of the status (2 for 200)
         # of the last answer, and of the box's own answer before a guarded load, which
         # tells the box from another server a new rule sends FreeSDN to.
@@ -2202,7 +2218,7 @@ class OPNsenseClient:
     async def still_gets_in(self) -> bool:
         """Whether FreeSDN gets in on a new connection after a load with no guard of its own
         (``look_due``): the one open now survives rules that block FreeSDN."""
-        self.look_due = False
+        self.look_due = ""
         self._answered_before = (self._answered[0], None) if self._answered else None
         return await self._answers_on_a_new_connection()
 
@@ -2273,6 +2289,7 @@ class OPNsenseClient:
                 client._answered_before = spare._answered
             known = await reader._history_or_none()
             restore_to = replace(restore_to, saved_since=self._saved_meanwhile(restore_to, known))
+            to_fill = (await self._still_to_fill(known) or []) if load.aliases else []
             way_back = guard
             asked_at = time.monotonic()
             try:
@@ -2316,6 +2333,19 @@ class OPNsenseClient:
                         ended = time.monotonic() - asked_at >= _LOAD_ENDS_SECONDS
                         if not reachable or not unanswered or ended:
                             break
+                    if reachable and tables and to_fill and not_confirmed is None:
+                        filled = await self._fill_what_was_left_out(
+                            spare, to_fill, known, force=force, deadline=deadline
+                        )
+                        reachable = filled is not False
+                        if filled is None:
+                            not_confirmed = FirewallLoadUnclear(
+                                "OPNsense was busy with its alias tables and left FreeSDN's load "
+                                "of them out. The change is saved, and OPNsense loads it by itself "
+                                "within minutes. FreeSDN puts nothing back if it cuts FreeSDN off "
+                                "then. Check it under Firewall > Aliases in OPNsense.",
+                                adapter_id="opnsense",
+                            )
                 if not reachable:
                     saved_since = await reader._saved_by_others_now(restore_to, known)
                     restore_to = replace(restore_to, saved_since=saved_since)
@@ -2329,6 +2359,48 @@ class OPNsenseClient:
         if not_confirmed is not None:
             raise not_confirmed
         return applied
+
+    async def _still_to_fill(self, entries: list[ConfigHistoryEntry]) -> list[str] | None:
+        """The aliases whose tables are not what is saved (``saved_and_not_loaded``); None
+        when that could not be read."""
+        from app.adapters.opnsense.saved_aliases import saved_and_not_loaded
+
+        try:
+            return await saved_and_not_loaded(self, entries, set())
+        except (AdapterError, httpx.HTTPError) as exc:
+            logger.info("OPNsense %s: alias tables not read (%s)", self.host, type(exc).__name__)
+            return None
+
+    async def _fill_what_was_left_out(
+        self,
+        loader: "OPNsenseClient",
+        names: list[str],
+        entries: list[ConfigHistoryEntry],
+        *,
+        force: bool,
+        deadline: float | None,
+    ) -> bool | None:
+        """Whether the tables of ``names`` are filled and FreeSDN still gets in; None when
+        they are still not filled. FreeSDN looked before they were, and kept the load: when
+        OPNsense's own job filled them up to a minute later, nothing put a lockout back
+        (E1029). ``loader`` loads them again until they are."""
+        for look in range(_FILL_LOOKS):
+            if look:
+                await asyncio.sleep(_FILL_PAUSE_SECONDS)
+                try:
+                    await loader.apply_alias_changes(force=force)
+                except (AdapterError, httpx.HTTPError) as exc:
+                    # It may be loaded all the same: the look tells.
+                    logger.warning(
+                        "OPNsense %s: aliases not loaded again (%s)", self.host, type(exc).__name__
+                    )
+            left = await self._still_to_fill(entries)
+            # After the tables were read: the job may have filled them since the last look.
+            if not await self._answers_on_a_new_connection(deadline=deadline):
+                return False
+            if left is not None and not set(names).intersection(left):
+                return True
+        return None
 
     async def _history_or_none(self) -> list[ConfigHistoryEntry]:
         """The configuration history; [] when it cannot be read (this key may not)."""
@@ -2610,7 +2682,7 @@ class OPNsenseClient:
         9,999 of them, OPNsense's default. The API key needs a right of its own for this,
         "Diagnostics: PF Table IP addresses": refused (403) without it, and an alias
         somebody applied in OPNsense goes on waiting for FreeSDN's load (E760). The
-        connection test does not name it, as that would take a request more each time."""
+        connection test says when it is missing (E1035)."""
         raw = await self.get(f"/api/firewall/alias_util/list/{name}")
         rows = raw.get("rows") if isinstance(raw, dict) else None
         return [str(row["ip"]) for row in rows or [] if isinstance(row, dict) and row.get("ip")]
@@ -2879,7 +2951,7 @@ class OPNsenseClient:
 
     async def restart_service(self, service: str, *, force: bool = False) -> dict[str, Any]:
         await self._service_row(service, force=force)
-        self._starts_wireguard(service)
+        self._starts_a_reload(service)
         return await self.post(f"/api/core/service/restart/{service}", force=force)
 
     async def stop_service(self, service: str, *, force: bool = False) -> dict[str, Any]:
@@ -2890,13 +2962,15 @@ class OPNsenseClient:
 
     async def start_service(self, service: str, *, force: bool = False) -> dict[str, Any]:
         await self._service_row(service, force=force)
-        self._starts_wireguard(service)
+        self._starts_a_reload(service)
         return await self.post(f"/api/core/service/start/{service}", force=force)
 
-    def _starts_wireguard(self, service: str) -> None:
+    def _starts_a_reload(self, service: str) -> None:
         """A start of WireGuard, or of one instance (``wireguard/<id>``), ends like its
-        reconfigure (``wg-service-control.php``)."""
-        self.look_due = self.look_due or service.split("/", 1)[0].lower() == "wireguard"
+        reconfigure (``wg-service-control.php``). That of the packet filter loads every saved
+        rule itself, and that of an older OpenVPN server is followed by such a load."""
+        started = _LOADS_WHEN_STARTED.get(service.split("/", 1)[0].lower(), "")
+        self.look_due = self.look_due or started
 
     # ═══════════════════════════════════════════════════════════════════════
     # Diagnostics / Logs
@@ -3502,7 +3576,7 @@ class OPNsenseClient:
         """OPNsense follows this with a full reload of its rules and aliases when an instance
         came up or the routes of one changed (26.7, ``wg-service-control.php``): with
         everything that is saved, and with no guard (E1033)."""
-        self.look_due = True
+        self.look_due = _LOADS_WHEN_STARTED["wireguard"]
         return _applied(
             "WireGuard", await self.post("/api/wireguard/service/reconfigure", force=force)
         )

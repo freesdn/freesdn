@@ -14,7 +14,7 @@
  * patrol and two-way audio answer 403 adapter_read_only. Stopping a move or a patrol still goes through (owner
  * 2026-12-17/18), so a camera is never left turning. `liveBlocked` is that state; Stop and Stop tour ignore it.
  */
-import { useSiteAllows } from '@/components/auth/writeAccess';
+import { useMayRead, useSiteAllows } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { useUIStore } from '@/stores';
 
@@ -33,4 +33,14 @@ export function useCameraControlPermissions() {
  */
 export function useMayKeepEvidence(): boolean {
   return useAuthStore((s) => !s.user || ((s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin') && s.hasPermission('cameras.manage')));
+}
+
+/**
+ * Whether the account may read the evidence holds: a hold names what was recorded, when, and why it was kept, so the
+ * server gives the list only with the right to play back or to export. A guest may only watch live, and is not asked.
+ */
+export function useMayReadEvidence(): boolean {
+  const mayPlayBack = useMayRead('cameras.playback');
+  const mayExport = useMayRead('cameras.export');
+  return mayPlayBack || mayExport;
 }

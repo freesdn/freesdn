@@ -1479,6 +1479,7 @@ async def purge_old_heartbeats(
     # history. The LogDB DELETE below is bounded by this id set, so this is
     # the only enforcement point. tenant_filter applies org + per-user site
     # grant; no-op for unscoped super, own-org for org-admins / grant-less users.
+    # A deleted agent's go as well (freesdn:include-deleted).
     org_agent_result = await session.execute(
         select(RemoteAgent.id).where(tenant_filter(RemoteAgent, current_user))
     )

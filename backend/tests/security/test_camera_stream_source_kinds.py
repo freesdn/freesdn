@@ -174,3 +174,34 @@ async def test_a_name_that_answers_a_blocked_address_is_refused(
     with pytest.raises(HTTPException) as caught:
         await _opened(monkeypatch, "rtsp://cam.example:554/live")
     assert caught.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("brand", "opens"),
+    [
+        ({"vendor": "Axis", "device_type": "onvif"}, False),
+        ({"vendor": None, "device_type": "onvif"}, False),
+        ({"vendor": "Hikvision", "device_type": "onvif"}, True),
+        ({"vendor": None, "device_type": "hikvision"}, True),
+        # The recorder answers for its channels, whatever is connected to them.
+        ({"vendor": "Axis", "device_type": "onvif", "nvr_id": "a-recorder"}, True),
+        ({}, True),  # nothing known: tried, as before
+    ],
+)
+async def test_only_a_hikvision_path_is_guessed(brand: dict[str, Any], opens: bool) -> None:
+    """E1231: a camera without a stored address got Hikvision's path, whatever its brand:
+    the live picture failed as if the camera were offline, and nothing named the address."""
+    camera = SimpleNamespace(rtsp_main_stream=None, rtsp_sub_stream=None, channel_id=1, **brand)
+    login = ("192.0.2.10", "viewer", "pw")
+    if opens:
+        address = await cameras_api._main_stream_with_login(camera, None, *login)  # type: ignore[arg-type]
+        assert address.endswith("@192.0.2.10:554/Streaming/Channels/101")
+        return
+    for asked in (
+        cameras_api._main_stream_with_login(camera, None, *login),  # type: ignore[arg-type]
+        cameras_api._live_stream_with_login(camera, None, *login, "sub"),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(HTTPException) as caught:
+            await asked
+        assert caught.value.status_code == 409
+        assert "main stream address" in caught.value.detail

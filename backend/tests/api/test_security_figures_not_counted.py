@@ -224,3 +224,24 @@ async def test_the_compliance_report_leaves_them_empty_too(db_session, is_super_
     else:
         assert numbers == [None] * 4
         assert report["compliance_score"] == 100
+
+
+@PAGES
+async def test_a_block_that_ran_out_is_not_counted(
+    db_session, monkeypatch: pytest.MonkeyPatch, path: str, failed: str, blocked: str
+) -> None:
+    """E1236: it stays marked active until the next clean-up, refuses nobody, and was counted
+    and listed as active."""
+    org = await organization(db_session)
+    before = await _page(db_session, org, monkeypatch, "super_admin", path)
+    address = fresh_address()
+    row = await Svc.block_ip(db_session, ip_address=address, reason="manual")
+    row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db_session.flush()
+
+    now = await _page(db_session, org, monkeypatch, "super_admin", path)
+
+    assert now[blocked] == before[blocked]
+    for active_only in (True, False):
+        listed, _ = await Svc.get_blocked_ips(db_session, active_only=active_only)
+        assert (address in {block.ip_address for block in listed}) is not active_only

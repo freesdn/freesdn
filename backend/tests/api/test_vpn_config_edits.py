@@ -638,3 +638,5 @@ async def test_the_events_of_a_tunnel_are_for_who_may_see_both_its_sites(
         assert summary["total"] == len(expected)
         board = await vpn_ep.vpn_dashboard(session=db_session, current_user=limited)
         assert board["vpn_alerts"] == len(expected)
+        # The number of tunnels as well: it counted one that ends at either site (E1271).
+        assert board["active_tunnels"] == len(expected)

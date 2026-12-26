@@ -854,7 +854,7 @@
     },
     "row": {
       "reinstall": "Install v{{version}} again",
-      "enableToUpdate": "Enable the plugin first, then update it.",
+      "staysOff": "The plugin stays off after the update.",
       "selectAria": "Select {{name}}",
       "by": "By",
       "homepage": "Homepage",

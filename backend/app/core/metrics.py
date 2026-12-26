@@ -26,6 +26,10 @@ Custom business metrics (module-level, always registered once):
     - ``freesdn_plugin_operations_total{operation, status}``
     - ``freesdn_info`` (build/version info)
 
+Every series that is not the same in all API workers also carries ``worker``
+(app/core/metrics_workers.py): sum over it after ``rate()``, and take ``max`` of a gauge
+such as ``freesdn_adapter_circuit_state``.
+
 Cardinality is kept bounded by always using templated path handlers,
 low-cardinality outcome labels (success/failure), and grouping status codes.
 
@@ -56,17 +60,16 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
-    REGISTRY,
     Counter,
     Gauge,
     Histogram,
     Info,
-    generate_latest,
 )
 from prometheus_fastapi_instrumentator import metrics
 
 from app.core.config import settings
 from app.core.metrics_routing import MetadataInstrumentator as Instrumentator
+from app.core.metrics_workers import exposition
 
 logger = logging.getLogger(__name__)
 
@@ -354,7 +357,8 @@ def refresh_celery_queue_heartbeats() -> None:
 async def _render_metrics() -> Response:
     await asyncio.to_thread(refresh_celery_queue_depth)
     await asyncio.to_thread(refresh_celery_queue_heartbeats)
-    return Response(content=generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
+    content = await asyncio.to_thread(exposition)
+    return Response(content=content, media_type=CONTENT_TYPE_LATEST)
 
 
 def setup_metrics(app: FastAPI) -> None:

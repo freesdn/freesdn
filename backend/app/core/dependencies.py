@@ -416,7 +416,6 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         # No firmware:upgrade: a bad flash can brick a device, so an upgrade is for
         # an organization administrator (E660).
         "user:read",
-        "audit:read",
         "settings:read",
         # Agents & discovery
         "agent:read",
@@ -490,7 +489,6 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "device:read",
         "device:update",
         "device:reboot",
-        "audit:read",
         # Agents & discovery
         "agent:read",
         "discovery:run",
@@ -552,7 +550,6 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "hypervisor:read",
         "firmware:read",
         "device:read",
-        "audit:read",
         # Alerts & events
         "alert:read",
         "event:read",

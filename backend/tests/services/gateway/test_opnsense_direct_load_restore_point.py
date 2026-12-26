@@ -1492,6 +1492,7 @@ async def test_a_service_change_does_not_start_a_rule_whose_alert_was_resolved(
         with pytest.raises(AdapterConfirmationRequiredError) as asked:
             await _reload(gw, what)
         said = str(asked.value)
+        assert asked.value.confirm_with == "confirm_cut_off"  # as the yes below
 
     assert "Nothing was sent" in said and HELD_RULE in said
     assert gw.box.reloads == [] and gw.box.running == []
@@ -1753,9 +1754,10 @@ def test_every_request_that_reloads_the_rules_is_asked_about() -> None:
     assert sent == set(LOADING_REQUESTS)
     asked = set().union(*(on for on in LOADING_REQUESTS.values() if isinstance(on, set)))
     assert asked == named_in._RELOADS_THE_RULES | named_in._RELOADS_THE_RULES_WITH_DNSMASQ
-    # Those with the alias tables (E1033): a change to WireGuard, and the start of pf.
+    # Those with the alias tables (E1033): a change to WireGuard, the start of pf, and that of
+    # OpenVPN, which can be one of its older servers.
     wireguard = {feature for feature in asked if "wireguard" in feature}
-    assert {*wireguard, "pf.start"} == named_in._FILLS_THE_TABLES
+    assert {*wireguard, "pf.start", "openvpn.start"} == named_in._FILLS_THE_TABLES
 
 
 def test_the_page_features_named_here_are_the_ones_recorded() -> None:

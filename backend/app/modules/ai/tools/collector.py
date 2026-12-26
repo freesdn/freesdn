@@ -50,6 +50,7 @@ async def _search_logs(
     # per-user site grant — the assistant must not be a cross-site
     # oracle. Restrict to logs whose device is in a granted site (org-level
     # logs with no device_id stay visible). No-op for org-admins.
+    # What a device sent before it was deleted is still found (freesdn:include-deleted).
     device_subq = (
         select(Device.id)
         .join(Site, Device.site_id == Site.id)
@@ -141,6 +142,7 @@ async def _get_top_talkers(
     # per-user site grant — restrict the aggregation to flows from
     # devices in granted sites (org-level flows with no device_id stay
     # visible). No-op for org-admins.
+    # What a device sent before it was deleted is still found (freesdn:include-deleted).
     device_subq = (
         select(Device.id)
         .join(Site, Device.site_id == Site.id)

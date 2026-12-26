@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Select, and_, func, or_, select, union, update
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select, union, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.security_utils import escape_like
@@ -47,6 +47,18 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+
+def block_in_force() -> ColumnElement[bool]:
+    """A block that refuses its address now. One that ran out stays marked active until the
+    next clean-up, and was counted and listed until then (E1236)."""
+    from app.models.security_audit import IPBlockRecord
+
+    return and_(
+        IPBlockRecord.is_active.is_(True),
+        or_(IPBlockRecord.expires_at.is_(None), IPBlockRecord.expires_at > datetime.now(UTC)),
+    )
+
 
 # =============================================================================
 # Configuration
@@ -670,7 +682,7 @@ class PersistentSecurityAuditService:
         if is_super_admin:
             blocked_ips = await counted(
                 session,
-                select(func.count(IPBlockRecord.id)).where(IPBlockRecord.is_active.is_(True)),
+                select(func.count(IPBlockRecord.id)).where(block_in_force()),
             )
 
         # Active anomalies — org-scoped (SecurityAnomalyRecord carries an
@@ -1202,8 +1214,8 @@ class PersistentSecurityAuditService:
         count_base = select(func.count(IPBlockRecord.id))
 
         if active_only:
-            base = base.where(IPBlockRecord.is_active == True)  # noqa: E712
-            count_base = count_base.where(IPBlockRecord.is_active == True)  # noqa: E712
+            base = base.where(block_in_force())
+            count_base = count_base.where(block_in_force())
 
         total = (await session.execute(count_base)).scalar_one()
 

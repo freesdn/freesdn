@@ -346,6 +346,64 @@ def _denied(detail: str):
     )
 
 
+def _a_log(cluster, lines: int):
+    """The node's log as PVE 9 gives it: counted from the oldest line, with the number of all."""
+
+    def answer() -> httpx.Response:
+        asked = cluster.seen[-1].url.params
+        start, limit = int(asked["start"]), int(asked["limit"])
+        of = [f"{asked.get('service', 'any')} {n}" for n in range(1, lines + 1)]
+        rows = [{"n": start + k + 1, "t": t} for k, t in enumerate(of[start : start + limit])]
+        return httpx.Response(200, json={"data": rows, "total": lines})
+
+    cluster.routes["/nodes/pve1/syslog"] = answer
+
+
+@pytest.mark.parametrize(
+    ("lines", "asked", "given"),
+    [
+        (42583, {"limit": 50}, range(42534, 42584)),
+        (42583, {"limit": 50, "start": 50}, range(42484, 42534)),
+        (42583, {"limit": 9000}, range(42084, 42584)),
+        (30, {"limit": 50}, range(1, 31)),
+        (30, {"limit": 20, "start": 20}, range(1, 11)),
+        (30, {"limit": 20, "start": 30}, range(0)),
+        (0, {"limit": 50}, range(0)),
+    ],
+    ids=["newest", "the-page-before", "at-most-500", "short", "its-first-page", "past", "empty"],
+)
+async def test_the_node_log_gives_the_newest_lines(cluster, lines, asked, given):
+    """E946, lab 9.x: Proxmox counts from the oldest line, and the log of a node ended weeks
+    ago."""
+    _a_log(cluster, lines)
+    adapter = await _adapter()
+
+    result = await adapter.get_node_syslog("pve1", **asked)
+
+    assert result.success is True
+    assert [row["n"] for row in result.data] == list(given)
+
+
+async def test_the_node_log_of_one_service_is_counted_for_itself(cluster):
+    _a_log(cluster, 7)
+    adapter = await _adapter()
+
+    result = await adapter.get_node_syslog("pve1", limit=2, service="pveproxy")
+
+    assert [row["t"] for row in result.data] == ["pveproxy 6", "pveproxy 7"]
+
+
+async def test_a_node_log_without_its_length_is_no_old_log(cluster):
+    cluster.routes["/nodes/pve1/syslog"] = lambda: httpx.Response(
+        200, json={"data": [{"n": 1, "t": "weeks ago"}]}
+    )
+    adapter = await _adapter()
+
+    result = await adapter.get_node_syslog("pve1")
+
+    assert result.success is False and "how many lines" in result.error
+
+
 async def test_a_missing_privilege_is_named(cluster):
     cluster.routes["/nodes/pve1/syslog"] = _denied("/nodes/pve1, Sys.Syslog")
     adapter = await _adapter()
@@ -491,3 +549,24 @@ async def test_service_ha_rules_on_an_older_proxmox_says_why():
     svc = _service_with({"get_ha_rules": AdapterResult.fail(HA_RULES_ABSENT)})
     with pytest.raises(ConnectionError, match="has HA groups, not HA rules"):
         await svc.get_ha_rules(SimpleNamespace())
+
+
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        ({"type": "nvme", "rpm": 0}, "nvme"),
+        ({"type": "ssd", "rpm": 0}, "ssd"),
+        ({"type": "hdd", "rpm": 7200}, "hdd"),
+        ({"type": "usb", "rpm": -1}, "usb"),
+        ({"type": "unknown", "rpm": -1}, ""),
+        ({"rpm": "0"}, "ssd"),
+        ({"rpm": -1}, ""),
+        ({}, ""),
+    ],
+)
+async def test_a_disk_is_what_proxmox_says_it_is(cluster, said, shown):
+    """E944: taken from the speed, NVMe read as ssd, USB and unknown disks as hdd."""
+    disk = {"devpath": "/dev/x", "size": 1, **said}
+    cluster.routes["/nodes/pve1/disks/list"] = lambda: httpx.Response(200, json={"data": [disk]})
+    result = await (await _adapter()).get_node_disks("pve1")
+    assert [d.disk_type for d in result.data] == [shown]

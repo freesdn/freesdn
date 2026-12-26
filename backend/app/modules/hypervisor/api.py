@@ -1437,13 +1437,15 @@ async def get_node_disks(
 @router.get(
     "/controllers/{controller_id}/nodes/{node}/syslog",
     response_model=list[SyslogEntry],
-    summary="Get node syslog entries",
+    summary="Get the newest lines of a node's log",
 )
 async def get_node_syslog(
     controller_id: UUID,
     node: str = Path(..., min_length=1, max_length=63, pattern=r"^[a-zA-Z0-9._-]+$"),
     limit: int = Query(50, ge=1, le=500),
-    start: int = Query(0, ge=0),
+    start: int = Query(
+        0, ge=0, description="How many of the newest lines to leave out, to page back."
+    ),
     session: AsyncSession = Depends(get_db),
     current_user=Depends(require_permissions("hypervisor:read")),
 ):

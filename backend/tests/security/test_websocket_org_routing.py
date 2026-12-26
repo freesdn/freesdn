@@ -37,6 +37,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.api.v1.endpoints import websocket as ws
 from app.api.v1.endpoints.websocket import ConnectionInfo, ConnectionManager
 from app.core.events import Event, EventCategory
 
@@ -254,3 +255,30 @@ class TestEventBusDispatchConcurrent:
         # means publish returns in ~0.2s (slow's duration), NOT
         # fast_duration + 0.2s. Generous bound to avoid flake:
         assert elapsed < 0.4, f"dispatch was sequential, took {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize(
+    ("asked", "received"),
+    [(["not-a-site"], False), ([str(uuid4())], False), ([], True)],
+    ids=["malformed", "unknown", "none asked"],
+)
+async def test_a_filter_no_site_is_left_in_is_not_every_site(monkeypatch, asked, received) -> None:
+    """E1242: the sites a client may not name are dropped, and the empty filter that was
+    left meant all of them. Without an organization none can be checked, so all are dropped."""
+    manager = ConnectionManager()
+    info = _info(org_id=None)
+    manager._connections["c"] = info
+    told: list[dict] = []
+
+    async def _send(_connection_id: str, message: dict) -> None:
+        told.append(message)
+
+    monkeypatch.setattr(manager, "send_personal", _send)
+    monkeypatch.setattr(ws, "manager", manager)
+
+    await ws.handle_message("c", {"type": "set_filters", "site_ids": asked})
+
+    assert told == [{"type": "filters_set", "site_ids": []}]
+    info.organization_id = org = str(uuid4())
+    assert manager._should_receive(info, _event(org_id=org, site_id=str(uuid4()))) is received
+    assert manager._should_receive(info, _event(org_id=org)) is True  # of no site

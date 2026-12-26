@@ -43,5 +43,5 @@ ENTRYPOINT ["/sbin/tini", "--"]
 # compose network. Now a registered stream lives in memory only (the API answers
 # 400, "could not save", and FreeSDN checks the stream instead), /api/config
 # answers 410, and every start removes the file an older FreeSDN left behind.
-ENV FREESDN_GO2RTC_CONFIG='{"api":{"listen":":1984"},"rtsp":{"listen":":8554"},"webrtc":{"listen":":8555"},"log":{"level":"info","format":"text"}}'
+ENV FREESDN_GO2RTC_CONFIG='{"api":{"listen":":1984"},"rtsp":{"listen":":8554"},"webrtc":{"listen":":8555","ice_servers":[]},"log":{"level":"info","format":"text"}}'
 CMD ["sh", "-c", "rm -f /config/go2rtc.yaml; exec go2rtc -config \"$FREESDN_GO2RTC_CONFIG\""]

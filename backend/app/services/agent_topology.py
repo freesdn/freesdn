@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from ipaddress import IPv6Address, ip_address
 from typing import Any
@@ -287,6 +288,26 @@ def _capabilities(neighbor: dict[str, Any]) -> list[str] | None:
 
 def _short(value: Any, longest: int) -> str | None:
     return str(value)[:longest] if value else None
+
+
+def _host(name: str | None) -> str:
+    """The host in a neighbour's name: CDP may add the domain or, in brackets, a serial."""
+    return (name or "").split("(")[0].split(".")[0].strip().lower()
+
+
+def without_the_second_protocol(edges: Iterable[TopologyEdge]) -> list[TopologyEdge]:
+    """``edges`` without a CDP link that LLDP told as well: a switch that speaks both was on
+    the map twice, by its hardware address and by its host name (E1200). The same one is what
+    the same agent hears on the same interface under the same name or address."""
+
+    def _heard(edge: TopologyEdge) -> set[tuple[Any, ...]]:
+        at = (edge.site_id, edge.discovered_by_agent_id, edge.local_interface)
+        who = {_host(edge.neighbor_system_name), edge.neighbor_mgmt_address or ""} - {""}
+        return {(*at, one) for one in who}
+
+    edges = list(edges)
+    by_lldp = {one for e in edges if e.protocol != "cdp" for one in _heard(e)}
+    return [e for e in edges if e.protocol != "cdp" or not _heard(e) & by_lldp]
 
 
 def normalize_lldp_payload(payload: dict[str, Any]) -> dict[str, Any] | None:

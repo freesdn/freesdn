@@ -311,6 +311,33 @@ class TestSnapshots:
 # ---------------------------------------------------------------------------
 
 
+class TestNamedDatasets:
+    """E1019: asked for a pool's own dataset, TrueNAS answered with all that is under it."""
+
+    @pytest.mark.parametrize(
+        ("names", "sent"),
+        [
+            (None, []),
+            (
+                ["tank", "fast"],
+                [[["id", "in", ["tank", "fast"]]], {"extra": {"retrieve_children": False}}],
+            ),
+        ],
+    )
+    async def test_only_what_is_named_is_asked_for(self, names: Any, sent: list[Any]) -> None:
+        client = TrueNASWSClient(host="192.0.2.10", api_key="k")
+        asked: list[Any] = []
+
+        async def _call(method: str, params: list[Any]) -> list[dict[str, Any]]:
+            asked.append((method, params))
+            return [{"id": "tank", "name": "tank"}]
+
+        client._call = _call  # type: ignore[method-assign, assignment]
+
+        assert await client.list_datasets(names) == [{"id": "tank", "name": "tank"}]
+        assert asked == [("pool.dataset.query", sent)]
+
+
 class TestFlattenDatasets:
     def test_pure_tree_flattens(self) -> None:
         tree = [

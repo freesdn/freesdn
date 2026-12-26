@@ -107,6 +107,9 @@ _WIREGUARD_LOADS = (
     "/api/wireguard/service/reconfigure",
     "/api/core/service/start/wireguard",
 )
+# The start of an older OpenVPN server does so too, and that of the packet filter.
+_OPENVPN_START = "/api/core/service/start/openvpn"
+_PF_START = "/api/core/service/start/pf"
 BLOCKS = {"action": "block", "source_net": "any", "description": "blocks all"}
 HARMLESS = {"action": "pass", "source_net": "192.0.2.7", "description": "harmless"}
 
@@ -272,9 +275,11 @@ class _Firewall:
             "/api/firewall/filter/apply",
             "/api/firewall/alias/reconfigure",
             "/api/ipsec/service/reconfigure",
+            _OPENVPN_START,
+            _PF_START,
             *_WIREGUARD_LOADS,
         ):
-            fills = path in ("/api/firewall/alias/reconfigure", *_WIREGUARD_LOADS)
+            fills = path not in ("/api/firewall/filter/apply", "/api/ipsec/service/reconfigure")
             self.load_rules(tables=fills or self.before_26_1)
             if path == "/api/firewall/alias/reconfigure":
                 self.tables = list(self.aliases)
@@ -299,7 +304,7 @@ class _Firewall:
             self.keep(said=f"{path} made changes")
             body = {"status": "reverted"}
         elif path == "/api/core/service/search":
-            names = ("ipfw", "unbound", "wireguard")
+            names = ("ipfw", "openvpn", "pf", "unbound", "wireguard")
             body = {"rows": [{"id": name, "name": name} for name in names]}
         elif path == "/api/diagnostics/system/system_time":
             body = self.clock
@@ -517,6 +522,33 @@ async def test_an_applied_rule_puts_its_load_under_pending_changes(box) -> None:
     assert done.status == "applied"
     assert len(box.firewall.running) == 2
     assert await _rows(box, LOAD, status="pending") == []
+
+
+async def test_that_freesdn_discarded_its_own_load_is_in_the_audit_log(
+    box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The discard commits first and writes its audit entry then. Nothing committed after the
+    last one, so the load was gone from Pending changes with no word of who discarded it."""
+    await _staged_rule(box, HARMLESS)
+    session, record_id, load_id = box.db, box.id, (await _the_load(box)).id
+
+    @contextlib.asynccontextmanager
+    async def _its_own(_db: Any) -> AsyncIterator[AsyncSession]:
+        yield session
+        await session.rollback()  # as a session of its own ends: only what it committed stays
+
+    monkeypatch.setattr(device_writes, "ledger_session_factory", _its_own)
+
+    await opnsense_waiting_loads.settle(session, record_id, FILTER_HISTORY, left=[])
+
+    load = select(AdapterPendingChange.status).where(AdapterPendingChange.id == load_id)
+    assert await session.scalar(load) == "discarded"
+    said = await session.execute(
+        select(AuditLogRecord.action).where(
+            AuditLogRecord.resource_id == str(record_id), AuditLogRecord.action.like("discard:%")
+        )
+    )
+    assert [action.split(":")[1] for action in said.scalars()] == [LOAD]
 
 
 async def test_an_operators_own_load_is_left_as_it_is(box) -> None:
@@ -1277,6 +1309,35 @@ async def test_the_connection_test_says_when_the_key_may_not_read_the_history(
         assert said["message"].startswith("Connection successful, but this API key lacks")
     else:
         assert said["message"] == "Connection successful"
+
+
+@pytest.mark.parametrize("history", [200, 403])
+@pytest.mark.parametrize("tables", [200, 403, 404, 500])
+async def test_the_connection_test_says_when_the_key_may_not_read_the_tables(
+    box, monkeypatch, tables: int, history: int
+) -> None:
+    """E1035: with such a key FreeSDN asks about no alias that was saved in OPNsense and never
+    applied, and nothing said so. Both rights are named when both are missing."""
+    real = box.firewall.answer
+    refused = {
+        "/api/firewall/alias_util/list/virusprot": tables,
+        "/api/core/backup/backups/this": history,
+    }
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        status = refused.get(request.url.path, 200)
+        if status != 200:
+            return httpx.Response(status, json={"status": status, "message": "no"})
+        return real(request)
+
+    monkeypatch.setattr(box.firewall, "answer", _answer)
+
+    said = await box.pages.test_existing_gateway(box.id, box.org.id)
+
+    assert said["success"] is True and said["message"].startswith("Connection successful")
+    assert ("Diagnostics: PF Table IP addresses" in said["message"]) is (tables == 403)
+    assert ("Diagnostics: Configuration History" in said["message"]) is (history == 403)
+    assert (said["message"] == "Connection successful") is (403 not in (tables, history))
 
 
 async def _without_a_controller(f: Any) -> None:
@@ -4701,6 +4762,35 @@ async def test_a_wireguard_change_asks_before_it_fills_an_alias(
     assert await _alerts(box) == []
 
 
+@pytest.mark.parametrize("door", ["on-the-page", "staged"])
+async def test_a_start_of_openvpn_asks_before_it_fills_an_alias(box, door: str) -> None:
+    """OPNsense follows the start of an older OpenVPN server with a full reload, aliases and
+    all. The alias an admin had saved and not applied was loaded, and nobody was asked."""
+    box.firewall.has_timer = False
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
+    if door == "staged":
+        change = await _stage(box, "opnsense.services.start", {}, target_id="openvpn")
+
+    async def start(confirmed: bool = False) -> Any:
+        if door == "staged":
+            return await _press_apply(box, change, confirmed=confirmed)
+        return await box.pages.control_live_service(
+            box.id, box.org.id, "openvpn", "start", confirm_cut_off=confirmed
+        )
+
+    with pytest.raises(AdapterConfirmationRequiredError) as asked:
+        await start()
+
+    assert "not loaded yet: alias office." in str(asked.value)
+    assert _OPENVPN_START not in box.firewall.calls and box.firewall.lets_freesdn_in()
+    box.firewall.saved[_THEIRS]["action"] = "pass"
+
+    await start(confirmed=True)
+
+    assert box.firewall.calls.count(_OPENVPN_START) == 1
+    assert box.firewall.running[_THEIRS]["content"] == _NOT_LOADED["added-to-a-block-list"][1]
+
+
 async def test_a_change_with_two_reasons_to_ask_names_both(box) -> None:
     """E1033: one yes goes for the rule that cut FreeSDN off and for the alias."""
     await _page_cut_off(box)
@@ -4745,6 +4835,38 @@ async def test_a_wireguard_change_that_cuts_freesdn_off_is_said(box, door: str) 
     assert "a saved change FreeSDN does not know" in await _why_not(
         await _wireguard(box, "a-peer")
     )
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["on-the-page", "staged"])
+@pytest.mark.parametrize(
+    ("service", "said"), [("pf", "the packet filter"), ("openvpn", "OpenVPN")]
+)
+async def test_a_start_that_cuts_freesdn_off_is_said(
+    box, service: str, said: str, staged: bool
+) -> None:
+    """The start of the packet filter, or of OpenVPN, loads what an admin saved as well. It was
+    reported as done, with no alert, and FreeSDN could not reach the firewall any more."""
+    _admin_blocks(box)()
+
+    with pytest.raises((AdapterError, HTTPException)) as failed:
+        if staged:
+            change = await _stage(box, "opnsense.services.start", {}, target_id=service)
+            await _press_apply(box, change)
+        else:
+            await box.pages.control_live_service(box.id, box.org.id, service, "start")
+
+    text = str(getattr(failed.value, "detail", failed.value))
+    assert f"over a new connection since a start of {said}. OPNsense loads" in text
+    assert "Nothing was put back" in text and "WireGuard" not in text
+    (alert,) = await _firing(box)
+    assert alert.severity == "critical" and f"since a start of {said}" in alert.message
+
+
+@pytest.mark.parametrize("service", ["pf", "openvpn"])
+async def test_a_start_that_leaves_freesdn_in_is_done(box, service: str) -> None:
+    await box.pages.control_live_service(box.id, box.org.id, service, "start")
+
+    assert await _alerts(box) == []
 
 
 async def test_a_lost_answer_of_a_wireguard_change_is_looked_after_too(box, monkeypatch) -> None:

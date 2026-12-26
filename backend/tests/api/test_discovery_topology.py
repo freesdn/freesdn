@@ -84,6 +84,8 @@ async def _add_edge(
     chassis: str,
     port: str,
     system_name: str | None = None,
+    protocol: str = "lldp",
+    address: str | None = None,
 ) -> UUID:
     from app.models.devices import TopologyEdge
 
@@ -91,7 +93,8 @@ async def _add_edge(
     row = TopologyEdge(
         site_id=site_id,
         organization_id=organization_id,
-        protocol="lldp",
+        protocol=protocol,
+        neighbor_mgmt_address=address,
         local_interface=local_interface,
         neighbor_chassis_id=chassis,
         neighbor_port_id=port,
@@ -440,3 +443,41 @@ async def test_a_link_nobody_hears_any_more_leaves_the_map(
     assert set(on_the_map) == {"heard now", "agent restarted", "scanned last night"}
     for name, edge in on_the_map.items():
         assert edge["last_seen"] == seen[name].isoformat()
+
+
+async def test_a_switch_that_speaks_both_protocols_is_one_link(
+    db_session: AsyncSession, org_and_site
+) -> None:
+    """E1200: LLDP names it by its hardware address and CDP by its host name, so the map had
+    it twice."""
+    org_id, site_id = org_and_site
+
+    async def _heard(protocol: str, chassis: str, port: str, interface: str = "eth0", **who):
+        await _add_edge(
+            db_session,
+            site_id=site_id,
+            organization_id=org_id,
+            local_interface=interface,
+            chassis=chassis,
+            port=port,
+            protocol=protocol,
+            **who,
+        )
+
+    await _heard("lldp", "aa:bb:cc:dd:ee:01", "Gi0/1", system_name="Core-1.example.net")
+    await _heard("cdp", "core-1", "GigabitEthernet0/1", system_name="core-1")
+    await _heard("lldp", "aa:bb:cc:dd:ee:02", "7", interface="eth1", address="192.0.2.7")
+    await _heard("cdp", "rack(FOC1)", "Port 7", interface="eth1", address="192.0.2.7")
+    # Others: behind another interface, and one that LLDP does not tell.
+    await _heard("cdp", "core-1", "GigabitEthernet0/2", interface="eth2", system_name="core-1")
+    await _heard("cdp", "phone-9", "Port 1", system_name="phone-9")
+
+    graph = await build_discovery_topology(db_session, organization_id=org_id, site_id=site_id)
+
+    links = [(e["source"].removeprefix("agent-iface:"), e["target"]) for e in graph["edges"]]
+    assert sorted(links) == [
+        ("eth0", "aa:bb:cc:dd:ee:01"),
+        ("eth0", "phone-9"),
+        ("eth1", "aa:bb:cc:dd:ee:02"),
+        ("eth2", "core-1"),
+    ]

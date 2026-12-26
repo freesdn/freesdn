@@ -211,6 +211,7 @@ def test_the_allowed_shortfall_scales_with_the_window():
         ("onvif", "ONVIF", True),  # what the import stores when no maker is known
         ("onvif", "Dahua", False),
         ("onvif", "Hikvision", True),
+        ("onvif", "ANNKE", True),  # Hikvision's under another name (E1270)
         ("hikvision", None, True),
         ("hikvision", "Acme", True),
     ],

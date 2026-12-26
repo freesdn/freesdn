@@ -139,6 +139,11 @@ api.interceptors.response.use(
     if (url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/register') || url.includes('/auth/password/reset')) {
       return Promise.reject(error);
     }
+    // The last step of a single sign-on: there is no session yet to refresh, and the server's 401 says why it refused
+    // the person. A failed refresh would put its own words in place of that.
+    if (/\/auth\/sso\/(?:oidc\/callback|saml\/callback|ldap\/authenticate)/.test(url)) {
+      return Promise.reject(error);
+    }
 
     // If already refreshing, queue this request.
     // NOTE: mark this request as already-retried

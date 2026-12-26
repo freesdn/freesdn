@@ -118,3 +118,21 @@ async def test_a_logout_that_fails_changes_nothing(
     assert time.monotonic() - started < 4
     assert len(router.logouts()) == 7
     assert all(one.is_closed for one in router.clients)
+
+
+@pytest.mark.parametrize(
+    ("port", "verify", "address"),
+    [
+        (443, False, "https://192.0.2.55:443"),
+        (8443, False, "https://192.0.2.55:8443"),
+        (80, False, "http://192.0.2.55:80"),
+        (8080, False, "http://192.0.2.55:8080"),
+        (8080, True, "https://192.0.2.55:8080"),
+    ],
+)
+def test_the_login_does_not_go_in_clear_to_a_tls_port(
+    port: int, verify: bool, address: str
+) -> None:
+    """E1246: 8443 was asked over plain HTTP, with the login in it."""
+    client = OpenWRTClient("192.0.2.55", "freesdn", "synthetic", port=port, verify_ssl=verify)
+    assert client.base_url == address

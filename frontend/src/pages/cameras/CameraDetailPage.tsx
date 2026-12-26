@@ -80,7 +80,7 @@ import DetectionConfigPanel from '@/components/cameras/DetectionConfigPanel';
 import RecordingSchedulePanel from '@/components/cameras/RecordingSchedulePanel';
 import HolidaySchedulePanel from '@/components/cameras/HolidaySchedulePanel';
 import PTZToursPanel from '@/components/cameras/PTZToursPanel';
-import { useCameraControlPermissions, useMayKeepEvidence } from '@/components/cameras/cameraPermissions';
+import { useCameraControlPermissions, useMayKeepEvidence, useMayReadEvidence } from '@/components/cameras/cameraPermissions';
 import { PtzPresetNotice } from '@/components/cameras/PtzPresetNotice';
 import { usePtzPad } from '@/components/cameras/usePtzPad';
 import CameraHealthPanel from '@/components/cameras/CameraHealthPanel';
@@ -1498,6 +1498,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
   // The server also asks the role for a clip or an evidence hold: site admin or above (modules/cameras/api.py).
   const mayExport = useMayKeepEvidence();
+  const mayReadHolds = useMayReadEvidence();
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
@@ -1518,6 +1519,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
     queryKey: ['evidence', camera.id],
     queryFn: () => evidenceApi.list(camera.id).then((r): EvidenceArchive[] => r.data.items),
     refetchInterval: pollUntilFinal(10_000),
+    enabled: mayReadHolds,
   });
   const holdMut = useMutation({
     mutationFn: () =>

@@ -208,7 +208,8 @@ groups:
         # scrape can already be 1: rate()/increase() would miss that loss.
         # A quiet counter does not mean the missing audit record was repaired.
         # This remains process-lifetime telemetry, not a durable incident ledger.
-        expr: freesdn_audit_write_failures_total > 0
+        # Each API worker counts for itself (label worker): one alert for all of them.
+        expr: sum without (worker) (freesdn_audit_write_failures_total) > 0
         for: 1m
         labels:
           severity: critical

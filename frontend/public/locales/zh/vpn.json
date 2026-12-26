@@ -218,6 +218,7 @@
       "ping": "Ping",
       "connected": "已连接",
       "offline": "离线",
+      "notSignedIn": "未登录",
       "online": "在线",
       "na": "不适用",
       "enabled": "已启用",

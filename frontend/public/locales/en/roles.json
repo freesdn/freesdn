@@ -264,11 +264,11 @@
       },
       "operator": {
         "name": "Operator",
-        "description": "Day-to-day device monitoring, limited device actions and read access to security events."
+        "description": "Day-to-day device monitoring and limited device actions."
       },
       "viewer": {
         "name": "Viewer",
-        "description": "Read-only access to sites, controllers, devices and security events."
+        "description": "Read-only access to sites, controllers and devices."
       },
       "guest": {
         "name": "Guest",

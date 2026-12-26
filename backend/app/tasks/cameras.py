@@ -1312,6 +1312,7 @@ async def _export_evidence(archive_id: UUID, claim: _EvidenceClaim) -> dict[str,
     from app.core.crypto import decrypt_credential
     from app.modules.cameras.models import NVR as NVRModel
     from app.modules.cameras.models import Camera, EvidenceArchive
+    from app.modules.cameras.service import may_export_footage
 
     async with AsyncSessionLocal() as session:
         path = _evidence_path(archive_id, ".mp4")
@@ -1347,13 +1348,7 @@ async def _export_evidence(archive_id: UUID, claim: _EvidenceClaim) -> dict[str,
             await session.commit()
             claim.finished = True
             return {"archive_id": str(archive_id), "status": "failed"}
-        # Only Hikvision's adapter exports. Its requests and the login went to any other
-        # recorder as well, and the hold failed with what that made of them (E1198). One
-        # without a vendor, or whose vendor and type disagree, is still tried: a hold given
-        # up loses footage. "ONVIF" is no maker: the import stores it for any recorder it
-        # reached that way, also for a Hikvision that missed its own sign-in.
-        named = (nvr.vendor or "").strip().lower()
-        if named not in ("", "onvif") and "hikvision" not in f"{named} {nvr.device_type}".lower():
+        if not may_export_footage(nvr):
             drop_partial()
             arch.status = "failed"
             arch.error = "This recorder does not offer footage exports"

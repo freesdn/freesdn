@@ -127,7 +127,10 @@ async def test_custom_port_credentials_follow_verification_policy(
     vendor, port, verify_ssl, entry, transport_capture
 ):
     requests = await exercise(vendor, port, verify_ssl, entry, transport_capture)
-    expected_scheme = "https" if verify_ssl or vendor in {"opnsense", "pfsense"} else "http"
+    # OpenWrt has no switch for TLS: a port that ends in 443 is asked over it, or the login
+    # went to a TLS port in clear (E1246).
+    tls = vendor in {"opnsense", "pfsense"} or (vendor == "openwrt" and port == 8443)
+    expected_scheme = "https" if verify_ssl or tls else "http"
     assert all(request.url.scheme == expected_scheme for request in requests)
     assert all(
         (request.url.port or (443 if request.url.scheme == "https" else 80)) == port

@@ -219,6 +219,7 @@
       "ping": "Ping",
       "connected": "Connected",
       "offline": "Offline",
+      "notSignedIn": "Not signed in",
       "online": "Online",
       "na": "N/A",
       "enabled": "Enabled",

@@ -12,6 +12,7 @@ and a rename onto another schedule's name answered 500. Real PostgreSQL.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -25,7 +26,7 @@ from app.api.v1.endpoints.agent_schedules import (
     update_schedule_endpoint,
 )
 from app.core.dependencies import CurrentUser
-from app.models.agents import AgentSchedule
+from app.models.agents import AgentSchedule, RemoteAgent
 from app.models.core import Organization, Site, User
 
 
@@ -132,3 +133,29 @@ async def test_renaming_onto_another_schedules_name_is_a_409(db_session, schedul
         )
 
     assert refused.value.status_code == 409
+
+
+async def test_a_schedule_of_a_deleted_agent_can_be_switched_off(db_session, schedule) -> None:
+    """E1236: every edit was refused with 400, so it stayed on for an agent that is gone."""
+    row, user, _push = schedule
+    agent = RemoteAgent(
+        organization_id=row.organization_id,
+        site_id=row.site_id,
+        name="gone",
+        agent_key=uuid4().hex,
+        deleted_at=datetime.now(UTC),
+    )
+    db_session.add(agent)
+    await db_session.flush()
+    row.agent_id = agent.id
+    await db_session.commit()
+
+    def _toggle(on: bool) -> AgentScheduleIn:
+        return AgentScheduleIn(name=row.name, cron=row.cron, enabled=on, agent_id=row.agent_id)
+
+    answer = await update_schedule_endpoint(row.id, _toggle(False), db_session, user)
+    assert answer.enabled is False
+    with pytest.raises(HTTPException) as refused:
+        await update_schedule_endpoint(row.id, _toggle(True), db_session, user)
+    assert refused.value.status_code == 400
+    assert "was deleted" in refused.value.detail

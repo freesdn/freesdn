@@ -30,3 +30,10 @@ class UvicornWorker(_UvicornWorker):
         **_UvicornWorker.CONFIG_KWARGS,
         "timeout_graceful_shutdown": REQUEST_DRAIN_SECONDS,
     }
+
+    def init_process(self) -> None:
+        # In the worker's own process; the parent's call loads the application and serves.
+        from app.core.metrics_workers import join_workers
+
+        join_workers()
+        super().init_process()

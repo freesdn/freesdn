@@ -13,5 +13,5 @@ FreeSDN - Unified Network Management Platform
 # else derives from these: ``settings.APP_VERSION`` / ``settings.APP_LICENSE``
 # read them, and a config test asserts ``pyproject.toml`` matches ``__version__``
 # so the packaging version and the runtime version can never silently drift.
-__version__ = "27.01.0-beta.6"
+__version__ = "27.01.0-beta.7"
 __license__ = "AGPL-3.0-only"

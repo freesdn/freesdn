@@ -583,6 +583,7 @@ async def list_jobs(
     if getattr(user, "is_site_limited", False):
         from app.models.devices import Device
 
+        # The job of a device deleted since is still shown (freesdn:include-deleted).
         granted_device_ids = (
             select(Device.id).where(site_scope_filter(user, Device.site_id)).scalar_subquery()
         )

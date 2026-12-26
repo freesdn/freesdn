@@ -1527,9 +1527,11 @@ class DistributionService:
                 planned: str | None = planned,
                 planned_site: Any = planned_site,
                 params: dict[str, Any] = params,
-                loaded_first: bool = any(
-                    earlier.get("device_id") == device_id and earlier.get("action") in _ALIAS_STEPS
+                alias_steps: tuple[dict[str, Any], ...] = tuple(
+                    earlier
                     for earlier in ordered[:index]
+                    if earlier.get("device_id") == device_id
+                    and earlier.get("action") in _ALIAS_STEPS
                 ),
             ) -> str | None:
                 if gw is None:
@@ -1561,7 +1563,7 @@ class DistributionService:
                 if action == "create_vlan":
                     return await limb_refusal(build_adapter(gw), gw.name, params["vlan_id"])
                 if action in _DHCP_STEPS | _ALIAS_STEPS:
-                    return await self._rules_wait(gw, action, params, loaded_first)
+                    return await self._rules_wait(gw, action, params, alias_steps)
                 return None
 
             async def _perform(
@@ -1742,13 +1744,27 @@ class DistributionService:
         interface = params.get("interface") or f"vlan{params.get('vlan_id')}"
         return not await adapter.has_dnsmasq_scope(interface)
 
+    @staticmethod
+    async def _one_loads(adapter: Any, alias_steps: tuple[dict[str, Any], ...]) -> bool:
+        """Whether one of these steps loads what waits on an OPNsense: not one that finds the
+        alias it makes, or none to delete, as it sends nothing (E766)."""
+        for step in alias_steps:
+            there = await adapter.has_alias(str(dict(step.get("params") or {}).get("name") or ""))
+            if there is None or there is (step.get("action") == "delete_alias"):
+                return True
+        return False
+
     async def _rules_wait(
-        self, gw: GatewayConnection, action: str, params: dict[str, Any], loaded_first: bool
+        self,
+        gw: GatewayConnection,
+        action: str,
+        params: dict[str, Any],
+        alias_steps: tuple[dict[str, Any], ...],
     ) -> str | None:
         """Why this DHCP or alias step may not make an OPNsense reload its firewall rules
         (E503, E714, E764), asked before the first step runs: refused at its own turn, it left
-        the run half done. ``loaded_first``: an alias step before it loads the changes that
-        wait, with a way back; not so those that cut FreeSDN off."""
+        the run half done. ``alias_steps``: those before it. One that changes something loads
+        the changes that wait, with a way back; not so those that cut FreeSDN off."""
         from fastapi import HTTPException
 
         from app.services.adapter_opnsense_firewall import (
@@ -1775,8 +1791,8 @@ class DistributionService:
                         return str(refused.detail)
             else:
                 waits = await why_rules_wait(self.db, gw.id, f"distribution.{action}", client)
-        if waits is None or (loaded_first and not waits.cut_off):
-            return None
+            if waits is None or (not waits.cut_off and await self._one_loads(adapter, alias_steps)):
+                return None
         return f"{waits.reason}; {waits.way_on}; nothing was sent"
 
     @staticmethod

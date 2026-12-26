@@ -115,6 +115,7 @@ async def test_a_type_typed_with_capitals_and_spaces_is_polled(db_session, monke
         ("Annke", True),
         ("House brand", True),
         ("Axison", True),
+        ("Hikvision / Dahua", True),  # E1270: the recorder's page asks it as Hikvision's
         (None, True),
     ],
 )

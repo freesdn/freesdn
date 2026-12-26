@@ -851,7 +851,7 @@
     },
     "row": {
       "reinstall": "重新安装 v{{version}}",
-      "enableToUpdate": "请先启用该插件，然后再更新。",
+      "staysOff": "更新后该插件仍保持停用。",
       "selectAria": "选择 {{name}}",
       "by": "作者",
       "homepage": "主页",

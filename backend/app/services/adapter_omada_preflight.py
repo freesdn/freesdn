@@ -176,7 +176,8 @@ def gate(result: PreflightResult, payload: dict[str, Any] | None) -> None:
             f"{result.feature} ({result.operation}) is catastrophic ("
             + "; ".join(result.warnings)
             + "); re-apply with confirmed=true "
-            "(the Pending-Changes drawer's typed-APPLY step)"
+            "(the Pending-Changes drawer's typed-APPLY step)",
+            confirm_with="confirmed",
         )
 
 
@@ -201,7 +202,8 @@ def enforce_omada_preflight(
         raise confirmation_required(
             f"{feature} ({operation}) is a catastrophic / irreversible Omada "
             "operation; re-apply with confirmed=true "
-            "(the Pending-Changes drawer's typed-APPLY step)"
+            "(the Pending-Changes drawer's typed-APPLY step)",
+            confirm_with="confirmed",
         )
 
 

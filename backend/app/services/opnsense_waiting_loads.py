@@ -1600,5 +1600,7 @@ async def settle(
             )
             for change_id, org_id in own.all():
                 await AdapterStagingService(ledger).discard(change_id, organization_id=org_id)
+                # It commits before it writes the audit entry, and this session ends here.
+                await ledger.commit()
     except Exception:  # noqa: BLE001 - see the module's docstring
         logger.warning("OPNsense: what a load left behind was not settled", exc_info=True)

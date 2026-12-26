@@ -2643,7 +2643,7 @@ async def vpn_dashboard(
     current_user: CurrentUser = Depends(require_permissions("vpn:read")),
 ) -> Any:
     """Pre-aggregated dashboard data (connection health, S2S status, alerts, bandwidth)."""
-    from sqlalchemy import func, or_
+    from sqlalchemy import func
 
     from app.core.site_access import site_ids_for_request, site_scope_filter
     from app.models.vpn import SiteToSiteTunnel, SiteVPNConfiguration, VPNEvent
@@ -2676,8 +2676,9 @@ async def vpn_dashboard(
     )
     conn_row = (await session.execute(conn_q)).one()
 
-    # S2S tunnel stats. A tunnel spans two sites (site_a_id / site_b_id); a
-    # site-limited operator only counts tunnels touching a site they're granted.
+    # S2S tunnel stats. A tunnel spans two sites (site_a_id / site_b_id); a site-limited
+    # account counts those it may see both sites of, as the list of tunnels shows. It counted
+    # those that touch one, and the list beside the number was shorter (E1271).
     tunnel_q = (
         select(
             func.count().label("total"),
@@ -2692,12 +2693,7 @@ async def vpn_dashboard(
     if granted_site_ids is not None:
         ids = list(granted_site_ids)
         tunnel_q = tunnel_q.where(
-            or_(
-                SiteToSiteTunnel.site_a_id.in_(ids),
-                SiteToSiteTunnel.site_b_id.in_(ids),
-            )
-            if ids
-            else SiteToSiteTunnel.id.in_([])
+            SiteToSiteTunnel.site_a_id.in_(ids), SiteToSiteTunnel.site_b_id.in_(ids)
         )
     try:
         tunnel_row = (await session.execute(tunnel_q)).one()

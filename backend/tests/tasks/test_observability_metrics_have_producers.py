@@ -262,6 +262,22 @@ def test_every_dashboard_expression_reads_a_metric_something_writes() -> None:
     _assert_all_produced(panels, "the Grafana dashboards")
 
 
+def test_every_shipped_query_adds_up_the_api_workers() -> None:
+    """E1116: every API worker has series of its own (label ``worker``), so a query that
+    does not add them up answers once for each of them."""
+    from app.core.metrics_workers import SAME_IN_EVERY_WORKER
+
+    _require(ALERTS)
+    _require(GRAFANA)
+    counted = _produced() - SAME_IN_EVERY_WORKER
+    assert not [
+        (owner, expr)
+        for owner, expr in [*alert_expressions(), *dashboard_expressions()]
+        if any(_base_name(name, counted) in counted for name in _metrics_in(expr))
+        and not re.search(r"\bsum\b", expr)
+    ]
+
+
 def test_non_backend_metrics_are_emitted_by_the_scraped_backup_exporter() -> None:
     _require(ALERTS)
     _require(GRAFANA)

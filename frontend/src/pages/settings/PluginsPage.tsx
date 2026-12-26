@@ -885,8 +885,8 @@ function PluginRow({
             </Alert>
           )}
 
-          {update && canUninstall && plugin.status === 'disabled' && (
-            <p className="text-sm text-muted-foreground">{t('PluginsPage.row.enableToUpdate')}</p>
+          {update && canUninstall && offer && plugin.status === 'disabled' && (
+            <p className="text-sm text-muted-foreground">{t('PluginsPage.row.staysOff')}</p>
           )}
           {update && canUninstall && offer && (
             <Button

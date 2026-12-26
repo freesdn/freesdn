@@ -252,7 +252,19 @@ def test_the_vpn_is_named_with_its_profile(folder: Path, profile: bool) -> None:
     # The way to do without it stops the VPN's container as well, and forgets it.
     stop = "docker compose --env-file .env.pro -f docker-compose.yml -f docker-compose.vpn.yml "
     stop += "" if profile else "--profile io-worker --profile metrics --profile vpn "
-    assert f"    {stop}down && rm -f .env.pro.overlays\n" in said
+    # Tailscale's own container cannot read what that one, root, left: the next start waited
+    # six minutes for it and ended with an error (E1279). The words of its own log.
+    log = (ROOT / "backend/tailscale-runtime/entrypoint.sh").read_text(encoding="utf-8")
+    [hand_back] = re.findall(r"docker compose (run --rm .* /var/run/tailscale)\"", log)
+    base = "docker compose --env-file .env.pro -f docker-compose.yml "
+    assert f"    {stop}down && {base}{hand_back} && rm -f .env.pro.overlays\n" in said
+
+
+def test_another_file_left_out_needs_nothing_handed_back(folder: Path) -> None:
+    assert config(folder, "--tier", "max").returncode == 0
+    (folder / "labels").write_text(HA.format(folder) + "\n")
+    said = config(folder, "--tier", "max", "--check-running").stderr
+    assert "down && rm -f .env.max.overlays\n" in said
 
 
 def test_an_overlay_is_remembered_when_the_containers_are_gone(folder: Path) -> None:

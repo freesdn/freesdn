@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * A disabled plugin is enabled before its update: it read "Installed" beside an update the server refused. One left in
+ * A disabled plugin can be updated and stays off (E1247); the page asked to enable it first. One left in
  * "error" by a failed update is repaired by updating it again, also to the same version (E904); the page hid the button.
  */
 import { beforeEach, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -35,11 +35,22 @@ beforeEach(() => {
   useAuthStore.setState({ user: { ...makeUser({ role: 'super_admin' }), is_superuser: true } as never });
 });
 
-it('a disabled one is shown as such, and names the way to its update', async () => {
+it('a disabled one can be updated, and the question does not speak of a restart', async () => {
+  vi.mocked(api.post).mockResolvedValue({ data: {} } as never);
   show('disabled');
-  expect(await screen.findByRole('button', { name: 'Installed (1.0.0), disabled' })).toBeDisabled();
-  expect(screen.getByText(/Version 1\.0\.1 is available\. Enable the plugin first/)).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /update to/i })).not.toBeInTheDocument();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: /update to/i }));
+  expect(screen.getByText('Installed, disabled. It stays off after an update.')).toBeInTheDocument();
+  const question = await screen.findByRole('alertdialog');
+  expect(question).toHaveTextContent(/stays off/);
+  expect(question).not.toHaveTextContent(/restarted/);
+  await user.click(within(question).getByRole('button', { name: /^Update/ }));
+  await waitFor(() => expect(String(vi.mocked(api.post).mock.calls[0]?.[0])).toMatch(/\/marketplace\/plugins\/p\/(update|upgrade)$/));
+});
+
+it('a disabled one that has the version of the catalogue is shown as such', async () => {
+  show('disabled', '1.0.1');
+  expect(await screen.findByRole('button', { name: 'Installed (1.0.1), disabled' })).toBeDisabled();
 });
 
 it.each(['1.0.0', '1.0.1'])('one in error (%s) can be installed again', async (version) => {

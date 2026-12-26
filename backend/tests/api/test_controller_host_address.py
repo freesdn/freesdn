@@ -749,6 +749,21 @@ async def test_a_name_of_the_overlay_is_tried_without_a_question(
     assert answer.status_code == 200 and probed == [name], answer.text
 
 
+async def test_a_controller_is_saved_by_a_name_of_the_overlay(
+    page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1129: it could be tried and not saved. Any other name without an address stays
+    refused."""
+    _names(monkeypatch, [])
+    monkeypatch.setattr("app.core.http_client.overlay_socks_proxy", lambda: "socks5://p:1055")
+    name = "pve.tailnet-example.ts.net"
+    async with signed_in(page.admin) as client:
+        saved = await client.post(BASE, json=_form(page, "proxmox", name, 8006))
+        other = await client.post(BASE, json=_form(page, "proxmox", "pve.box.test", 8006))
+    assert saved.status_code == 201 and saved.json()["host"] == name, saved.text
+    assert other.status_code in (400, 422), other.text
+
+
 async def test_the_live_pages_reach_a_name_of_the_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
     """E829: they refused it as a forbidden destination, and the UniFi client as one that
     points somewhere else. A name with a forbidden address stays refused, by the UniFi

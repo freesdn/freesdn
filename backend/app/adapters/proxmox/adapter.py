@@ -1039,14 +1039,26 @@ class ProxmoxAdapter(BaseAdapter):
     async def get_node_syslog(
         self, node: str, limit: int = 50, start: int = 0, service: str | None = None
     ) -> AdapterResult:
-        """Get node syslog entries."""
+        """The newest ``limit`` lines of a node's log, the newest last, without the ``start``
+        newest ones.
+
+        Proxmox counts from the oldest line it keeps, so asked for the first 50 it gave those
+        of weeks ago (E946). It says with each answer how many there are."""
         self._ensure_connected()
         try:
-            params: dict[str, Any] = {"limit": min(limit, 500), "start": start}
-            if service:
-                params["service"] = service
+            path, limit = C.NODE_SYSLOG.format(node=node), min(limit, 500)
+            only = {"service": service} if service else {}
+            _first, total = await self._client.get_with_total(  # type: ignore[union-attr]
+                path, {"limit": 1, "start": 0, **only}
+            )
+            if type(total) is not int:
+                return AdapterResult.fail("Proxmox did not say how many lines the log has")
+            end = total - start
+            if end <= 0:
+                return AdapterResult.ok([])
+            first = max(end - limit, 0)
             data = await self._client.get(  # type: ignore[union-attr]
-                C.NODE_SYSLOG.format(node=node), params=params
+                path, params={"limit": end - first, "start": first, **only}
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
@@ -1068,7 +1080,7 @@ class ProxmoxAdapter(BaseAdapter):
                     vendor=d.get("vendor", ""),
                     wearout=_float_or_none(d.get("wearout")),
                     rpm=d.get("rpm"),
-                    disk_type="ssd" if d.get("rpm") == 0 else "hdd",
+                    disk_type=_disk_type(d),
                     gpt=bool(d.get("gpt", 0)),
                     health=d.get("health", "UNKNOWN"),
                 )
@@ -4225,6 +4237,16 @@ def split_guest_command(command: str) -> list[str]:
     words.commenters = ""
     words.escape = ""
     return list(words)
+
+
+def _disk_type(disk: dict[str, Any]) -> str:
+    """What Proxmox says the disk is; "" when it does not know. It was taken from the speed:
+    an NVMe disk read as "ssd", and a USB stick or an unknown one as "hdd" (E944)."""
+    said = str(disk.get("type") or "").lower()
+    if said:
+        return "" if said == "unknown" else said
+    speed = _float_or_none(disk.get("rpm"))
+    return "" if speed is None or speed < 0 else "hdd" if speed else "ssd"
 
 
 def _float_or_none(val: Any) -> float | None:

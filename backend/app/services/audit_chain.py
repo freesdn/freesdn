@@ -9,9 +9,12 @@ An external immutable checkpoint is still needed to detect whole-DB rollback.
 from __future__ import annotations
 
 import hmac
+import itertools
 import json
 import logging
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast, overload
 from uuid import UUID, uuid4
@@ -109,11 +112,78 @@ def _earlier_keys() -> list[bytes]:
     return _earlier_hmac_keys()
 
 
+_JSON_COLUMNS = ("changes", "previous_state", "new_state", "extra_metadata")
+#: Up to this many numbers of two forms, a row is tried with every mix of them. One with more
+#: is tried with all of them in the older one, with the zeros only, and without the zeros.
+_NUMBERS_TRIED = 8
+
+
+class _OlderBody:
+    """A row with its JSON columns in the form they were signed in."""
+
+    def __init__(self, row: AuditLogRecord, columns: dict[str, Any]) -> None:
+        self.__dict__.update(columns)
+        self._row = row
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._row, name)
+
+
+def _other_form(value: Any) -> float | None:
+    """The number a JSONB column gives back as ``value`` in another form, if there is one:
+    ``-0.0`` for ``0.0``, and ``1e+16`` for that whole number."""
+    if type(value) is float and value == 0.0:
+        return -0.0
+    if type(value) is int and 10**16 <= abs(value) < 10**308:
+        number = float(value)
+        return number if int(Decimal(repr(number))) == value else None
+    return None
+
+
+def _with_forms(value: Any, other: Iterator[bool]) -> Any:
+    """``value`` with the numbers of two forms in the other one where ``other`` says so."""
+    if isinstance(value, dict):
+        return {key: _with_forms(item, other) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_with_forms(item, other) for item in value]
+    form = _other_form(value)
+    return form if form is not None and next(other) else value
+
+
+def _older_bodies(row: AuditLogRecord) -> Iterator[AuditLogRecord]:
+    """``row`` as it may have been signed up to 27.01.0-beta.4, with its numbers as they were
+    passed and not as they are stored. Its check failed, and as the newest row it stopped
+    every audit write from then on, also after the upgrade that signs them as stored
+    (E1267). They are the same numbers, so no altered row passes for it."""
+
+    def zeros_in(value: Any) -> Iterator[bool]:
+        """For each number of two forms, whether it is a zero."""
+        if isinstance(value, (dict, list)):
+            for item in value.values() if isinstance(value, dict) else value:
+                yield from zeros_in(item)
+        elif _other_form(value) is not None:
+            yield value == 0
+
+    columns = {name: getattr(row, name) for name in _JSON_COLUMNS}
+    zeros = tuple(zeros_in(columns))
+    mixes: Iterable[tuple[bool, ...]]
+    if len(zeros) <= _NUMBERS_TRIED:
+        mixes = itertools.product((True, False), repeat=len(zeros))
+    else:
+        mixes = dict.fromkeys(((True,) * len(zeros), zeros, tuple(not zero for zero in zeros)))
+    for other in mixes:
+        if any(other):
+            body = _OlderBody(row, _with_forms(columns, iter(other)))
+            yield cast(AuditLogRecord, body)
+
+
 def _signed_with(row: AuditLogRecord, key: bytes) -> bool:
     from app.services.audit import _compute_row_hmac
 
-    return row.row_hmac is not None and hmac.compare_digest(
-        _compute_row_hmac(row.prev_hash, row, key), row.row_hmac
+    signature = row.row_hmac
+    return signature is not None and any(
+        hmac.compare_digest(_compute_row_hmac(row.prev_hash, body, key), signature)
+        for body in itertools.chain((row,), _older_bodies(row))
     )
 
 

@@ -22,7 +22,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +54,7 @@ from app.schemas.sso import (
     SSOUserInfo,
 )
 from app.services.organization import OrganizationService
+from app.services.waiting_account import announce_waiting_account
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +136,12 @@ def _dummy_verify(plain_password: str) -> None:
 # ---------------------------------------------------------------------------
 # Exceptions
 # ---------------------------------------------------------------------------
+
+
+def _in_organization_of(provider: SSOProvider) -> ColumnElement[bool]:
+    """The users of the provider's own organization. ``tenant_filter`` goes by the person who
+    asks, and at a sign-in there is none yet: the provider says whose users these are."""
+    return User.organization_id == provider.organization_id
 
 
 class SSOError(Exception):
@@ -1629,7 +1636,7 @@ class SSOService:
         stmt = (
             select(User)
             .where(
-                User.organization_id == provider.organization_id,
+                _in_organization_of(provider),
                 User.auth_provider == provider.protocol.value,
                 User.sso_provider_id == provider.id,
                 User.external_id == subject,
@@ -1763,6 +1770,29 @@ class SSOService:
                 why="account_over_quota",
             )
 
+        # A deleted account is no way to a new one with the default role: the person proves who
+        # they are, and an administrator decides (owner decision 2026-12-25). An account of
+        # another provider counts too, one with a password here does not: deleting that is how
+        # its person moves to SSO.
+        returned = (
+            await self.db.scalar(
+                select(User.id)
+                .where(
+                    _in_organization_of(provider),
+                    User.deleted_at.is_not(None),
+                    User.sso_provider_id.is_not(None),
+                    or_(
+                        and_(User.sso_provider_id == provider.id, User.external_id == subject),
+                        func.lower(User.email) == email,
+                    ),
+                )
+                .limit(1)
+                # ENABLE_SOFT_DELETE_GLOBAL_FILTER would hide the very account looked for.
+                .execution_options(include_deleted=True)
+            )
+            is not None
+        )
+
         user = User(
             id=uuid4(),
             email=email,
@@ -1774,9 +1804,9 @@ class SSOService:
             auth_provider=provider.protocol.value,
             external_id=subject,
             sso_provider_id=provider.id,
-            is_active=True,
+            is_active=not returned,
             is_verified=True,  # IdP-authenticated users are pre-verified
-            last_login=datetime.now(UTC),
+            last_login=None if returned else datetime.now(UTC),
             language="en",
             preferences={},
         )
@@ -1803,8 +1833,18 @@ class SSOService:
             extra={
                 "user_id": str(user.id),
                 "sso_provider": provider.protocol.value,
+                "waits_for_activation": returned,
             },
         )
+        if returned:
+            await announce_waiting_account(self.db, user, returned=True)
+            # The refusal below ends the caller's transaction, and the account stays.
+            await self.db.commit()
+            raise SSOAuthError(
+                "Your account was deleted. An administrator has to activate the new one "
+                "before you can sign in.",
+                why="account_waits",
+            )
         return user
 
     # =====================================================================

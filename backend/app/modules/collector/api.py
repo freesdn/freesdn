@@ -221,6 +221,7 @@ def _accessible_device_subquery(current_user: CurrentUser) -> Any:
     ``<Model>.device_id.is_(None)`` allowance for org-level rows with no device)
     into their WHERE clause.
     """
+    # What a device sent before it was deleted is still found (freesdn:include-deleted).
     return (
         select(Device.id)
         .join(Site, Device.site_id == Site.id)

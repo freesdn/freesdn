@@ -1125,6 +1125,31 @@ async def test_a_statement_the_database_refuses_does_not_end_the_chat(
     assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
 
 
+async def test_a_tool_that_committed_before_the_refusal_does_not_end_the_chat(
+    world, monkeypatch
+) -> None:
+    """E1266: staging a change commits, which closes the savepoint; a statement refused after
+    that left the session in a failed transaction, and the page got a 503."""
+    w = world
+
+    async def _handler(user: Any, db: Any, **_kwargs: Any) -> dict[str, Any]:
+        await db.commit()
+        await db.execute(text("SELECT 1 LIMIT -1"))
+        return {}
+
+    tool = AITool(name="probe", description="d", parameters={"type": "object"}, handler=_handler)
+    monkeypatch.setitem(TOOL_REGISTRY, "probe", tool)
+    await _set_up(w, "openai")
+    w.server.answers = [_openai(call="probe"), _openai("that did not work")]
+
+    answer = await AIChatService().chat(w.user, w.db, "how many?")
+
+    assert answer["message"] == "that did not work"
+    await w.db.rollback()
+    stored = (await w.db.scalars(select(AIMessage).order_by(AIMessage.created_at))).all()
+    assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
+
+
 @pytest.mark.parametrize(
     ("name", "rows"),
     [

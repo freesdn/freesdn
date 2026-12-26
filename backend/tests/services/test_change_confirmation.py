@@ -17,7 +17,6 @@ and sends the same request again.
 import ast
 import importlib
 import pkgutil
-from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
@@ -345,18 +344,9 @@ NO_PARAMETER = {
     ("adapters/proxmox/adapter.py", "delete_storage_volume"),
     ("adapters/proxmox/adapter.py", "delete_custom_certificate"),
 }
-#: Questions still to name theirs, per file. A count only goes down; no file is added.
-UNNAMED = {
-    "api/v1/endpoints/network.py": 1,
-    "modules/firewall/gateway_service.py": 1,
-    "services/adapter_omada_preflight.py": 2,
-    "services/adapter_opnsense_firewall.py": 6,
-    "services/adapter_opnsense_preflight.py": 2,
-    "services/adapter_opnsense_system.py": 1,
-    "services/adapter_pfsense_preflight.py": 1,
-    "services/adapter_staging.py": 1,
-    "services/adapter_unifi_preflight.py": 1,
-}
+#: Questions of two routes, each of which says which parameter answers it: the gateway's
+#: page takes ``confirm_cut_off``, a staged change ``confirmed``. (file, function)
+NAMED_BY_THE_CALLER = {("services/adapter_opnsense_firewall.py", "refuse_while_rules_wait")}
 
 
 def _asking():
@@ -396,12 +386,12 @@ def test_every_question_names_the_parameter_that_answers_it():
     asking = list(_asking())
     assert len(asking) > 50
     known = {repr(name) for name in get_args(ConfirmWith)}
-    assert not [q for q in asking if q[3] is not None and q[3] not in known]
+    passed_on = {q[:2] for q in asking if q[3] == "confirm_with"}
+    assert passed_on == NAMED_BY_THE_CALLER
+    assert not [q for q in asking if q[3] not in {None, "confirm_with"} | known]
 
     unnamed = [q for q in asking if q[3] is None and q[:2] not in NO_PARAMETER]
-    new = [q for q in unnamed if q[0] not in UNNAMED]
-    assert not new, f"name the parameter that answers with confirm_with=: {new}"
-    assert Counter(q[0] for q in unnamed) == UNNAMED, "lower the count of what is named now"
+    assert not unnamed, f"name the parameter that answers with confirm_with=: {unnamed}"
     assert {q[:2] for q in asking if q[3] is None} >= NO_PARAMETER
 
 

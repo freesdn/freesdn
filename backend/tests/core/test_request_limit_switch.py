@@ -58,3 +58,30 @@ async def test_the_switch(monkeypatch: pytest.MonkeyPatch, enabled, path, status
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         assert (await client.get(path)).status_code == status
+
+
+async def test_a_slowed_down_caller_is_in_the_log_once_a_minute(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """E1221: the refusals were neither logged nor counted by path."""
+    clock = [1_000_000.0]
+    monkeypatch.setattr("app.core.middleware.time.time", lambda: clock[0])
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(RateLimitMiddleware, "_get_redis", lambda _self: _Valkey())
+    app = FastAPI()
+    setup_middleware(app, auth_path_prefix="/api/v1/auth/")
+
+    def _lines() -> list[str]:
+        return [r.getMessage() for r in caplog.records if "Request limit" in r.getMessage()]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for _ in range(3):
+            assert (await client.get("/api/v1/devices?q=private")).status_code == 429
+        assert _lines() == [
+            "Request limit (burst) reached by rl:ip:127.0.0.1 on /api/v1/devices",
+        ]
+        clock[0] += 61
+        await client.get("/api/v1/devices")
+        assert len(_lines()) == 2

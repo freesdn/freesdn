@@ -9,13 +9,17 @@ error, with the endpoint fallback that follows one.
 
 from __future__ import annotations
 
-import inspect
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 
-from app.adapters.omada import client as omada_client
-from app.adapters.omada.client import _login_redirect_kept
+from app.adapters.omada.client import (
+    OmadaApiClient,
+    OmadaClientConfig,
+    _login_redirect_kept,
+)
+from app.adapters.omada.exceptions import OmadaConnectionError, OmadaSessionExpiredError
 from app.core.http_client import RedirectNotFollowed
 
 
@@ -42,10 +46,40 @@ async def test_a_cloud_request_does_not_keep_a_login_redirect() -> None:
     assert raised.value is refused
 
 
-def test_every_request_path_that_runs_in_cloud_mode_says_which() -> None:
-    """The request paths that serve both modes pass ``local``; the session checks that
-    return early for a cloud client keep the default."""
-    source = inspect.getsource(omada_client.OmadaApiClient)
-    calls = source.count("await _login_redirect_kept(")
-    assert calls >= 4
-    assert source.count("local=not self.config.is_cloud") == 2
+def _client(mode: str) -> tuple[OmadaApiClient, AsyncMock]:
+    client = OmadaApiClient(
+        OmadaClientConfig(
+            mode=mode,
+            host="omada.invalid",
+            username="operator",
+            password="synthetic",
+            client_id="cid",
+            client_secret="synthetic",
+            omada_id="cid-1",
+            cloud_region="us",
+            retry_backoff=0.0,
+        )
+    )
+    http = MagicMock(is_closed=False)
+    http.request = AsyncMock(side_effect=_refused_login_redirect())
+    client._http, client._logged_in, client._controller_id = http, True, "cid-1"
+    client._access_token, client._token_expires_at = "access", float("inf")
+    client._ensure_session = AsyncMock()
+    client._rate_limiter.acquire = AsyncMock(return_value=True)
+    client._reauthenticate = AsyncMock()
+    return client, client._reauthenticate
+
+
+@pytest.mark.parametrize("path", ["_request", "_download_file"])
+@pytest.mark.parametrize("mode", ["cloud", "local"])
+async def test_the_paths_of_both_modes_tell_them_apart(mode: str, path: str) -> None:
+    """Asked through the client, both ways it sends in cloud mode: there the refused
+    redirect is a failed connection, for a local session it is an ended one and FreeSDN
+    logs in again. (This counted lines of the source before.)"""
+    client, logged_in_again = _client(mode)
+    args = ("GET", "/sites") if path == "_request" else ("/files/backup",)
+
+    with pytest.raises(OmadaConnectionError if mode == "cloud" else OmadaSessionExpiredError):
+        await getattr(client, path)(*args)
+
+    assert logged_in_again.await_count == (0 if mode == "cloud" else 1)

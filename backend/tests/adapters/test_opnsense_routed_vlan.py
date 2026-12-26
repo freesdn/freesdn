@@ -304,6 +304,20 @@ async def test_suppressing_dhcp_leaves_the_operators_range_and_says_so() -> None
     assert "198.18.98.10-198.18.98.20 on opt1" in (result.error or "") and api.writes == []
 
 
+async def test_whether_an_alias_of_this_name_is_there() -> None:
+    """E766: OPNsense searches the text in several fields, so the name is compared; an answer
+    without every alias says nothing."""
+    api = _Api()
+    rows = [{"uuid": RANGE_UUID, "name": "office_net"}]
+    page = {"rows": rows, "total": 1, "rowCount": 1, "current": 1}
+    api.get_aliases = AsyncMock(return_value=page)  # type: ignore[attr-defined]
+    assert await _adapter(api).has_alias("office_net") is True
+    assert await _adapter(api).has_alias("office") is False
+    for odd in ({}, [], {**page, "total": 2}):
+        api.get_aliases = AsyncMock(return_value=odd)  # type: ignore[attr-defined]
+        assert await _adapter(api).has_alias("office_net") is None, odd
+
+
 async def test_whether_freesdn_has_a_scope_to_remove() -> None:
     """E716: only its own range counts, and one that cannot be read counts as there. So does
     an answer that does not hold every range (E765): an empty one was read as none."""

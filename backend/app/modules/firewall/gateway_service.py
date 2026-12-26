@@ -38,7 +38,7 @@ from app.adapters.exceptions import (
     AdapterTimeoutError,
     CapabilityNotSupportedError,
 )
-from app.adapters.opnsense.client import HISTORY_RIGHT
+from app.adapters.opnsense.client import HISTORY_RIGHT, TABLES_RIGHT
 from app.adapters.opnsense.rule_refs import UUID_RE
 from app.adapters.pfsense.refs import row_ref
 from app.adapters.registry import adapter_registry
@@ -331,14 +331,23 @@ _NO_HISTORY_RIGHT = (
     "cannot put the firewall back when a rule, alias or NAT change cuts FreeSDN off, and "
     "OPNsense 26.7 saves a rule or NAT change without loading it."
 )
+_NO_TABLES_RIGHT = (
+    f"this API key lacks {TABLES_RIGHT}. Without it FreeSDN does not notice an alias that was "
+    "saved in OPNsense and never applied, and loads it with its next change without asking."
+)
 
 
 def _gateway_test_result_message(result: AdapterResult) -> str:
     """Expose fixed test outcomes, never arbitrary vendor diagnostics."""
     if result.success:
-        if isinstance(result.data, dict) and result.data.get("history_refused") is True:
+        rights = result.data if isinstance(result.data, dict) else {}
+        no_tables = rights.get("tables_refused") is True
+        if rights.get("history_refused") is True:
             # OPNsense (E759): nothing said so, and no change had a way back.
-            return _NO_HISTORY_RIGHT
+            also = f" Also, {_NO_TABLES_RIGHT}" if no_tables else ""
+            return f"{_NO_HISTORY_RIGHT}{also}"
+        if no_tables:
+            return f"Connection successful, but {_NO_TABLES_RIGHT}"
         return "Connection successful"
     certificate = tls_words_in(result.error) or tls_words_in(result.message)
     if certificate:
@@ -514,7 +523,8 @@ async def _ask_before_cutting_off(
                 f"This could cut FreeSDN off from the router {reply_text(gw.name)}: "
                 f"{in_one_text(doubts)}. Nothing was changed; send it again with "
                 "confirmed=true to proceed"
-            )
+            ),
+            confirm_with="confirmed",
         )
 
 

@@ -43,7 +43,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.adapters.base import OUTCOME_UNKNOWN, same_addresses
-from app.adapters.exceptions import AdapterConfirmationRequiredError, AdapterError
+from app.adapters.exceptions import AdapterConfirmationRequiredError, AdapterError, ConfirmWith
 from app.adapters.opnsense.client import (
     HISTORY_RIGHT,
     LOAD_MAY_ROLL_BACK,
@@ -69,11 +69,11 @@ from app.adapters.opnsense.client import (
     saves_by_people,
 )
 from app.adapters.opnsense.rule_refs import builtin_alias_reason, unchangeable_reason
+from app.adapters.opnsense.saved_aliases import saved_and_not_loaded
 from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
 from app.services.box_row import RestartHeldError
-from app.services.opnsense_saved_aliases import saved_and_not_loaded
 from app.services.opnsense_waiting_loads import (
     CUT_OFF_KEY,
     NOT_RUNNING_KEY,
@@ -282,9 +282,12 @@ _RELOADS_THE_RULES = frozenset(
 )
 # Those of them after which OPNsense fills the alias tables too, on every version: a full
 # ``filter reload`` after a change to WireGuard (``wg-service-control.php``), and the start of
-# the packet filter (``pf.inc``). The others run ``filter reload skip_alias`` from 26.1.
+# the packet filter (``pf.inc``). So does a start of one of OpenVPN's older servers or clients
+# (``openvpn_configure_single``); whether there is one is not read, so each start counts. The
+# others run ``filter reload skip_alias`` from 26.1.
 _FILLS_THE_TABLES = frozenset(
     {
+        "openvpn.start",
         "wireguard.peer",
         "wireguard.server",
         "wireguard.start",
@@ -511,11 +514,10 @@ _CHECK_THE_ALIAS = (
     "check it under Firewall > Aliases in OPNsense first, then press Apply there or undo it"
 )
 # After such a load, when FreeSDN is out. The change itself can be it too: WireGuard sets routes.
-_OUT_AFTER_WIREGUARD = (
-    "FreeSDN cannot reach the firewall over a new connection since a WireGuard change. OPNsense "
-    "loads every saved rule and alias with one, so a change saved there before can be what cuts "
-    "FreeSDN off, or the routes of the WireGuard change itself. Nothing was put back: undo it on "
-    "the OPNsense console or GUI."
+_OUT_AFTER_A_RELOAD = (
+    "FreeSDN cannot reach the firewall over a new connection since {change}. OPNsense loads every "
+    "saved rule and alias with that, so a change saved there before can be what cuts FreeSDN "
+    "off{or_else}. Nothing was put back: undo it on the OPNsense console or GUI."
 )
 _GRANT_IT = "With that right FreeSDN has a way back and does not ask this."
 _ONLY_WITH_ANOTHER_WAY = (
@@ -1271,7 +1273,9 @@ async def hand_down_restore_point(
             asked = _WOULD_CUT_OFF.format(**would_cut_off, way_on=_LOADS_THEM_WITH_A_YES)
             fills = await _fills_too(recorded, history, waiting, entries, client)
             raise AdapterConfirmationRequiredError(
-                f"{asked} {fills}".rstrip(), adapter_id="opnsense"
+                f"{asked} {fills}".rstrip(),
+                adapter_id="opnsense",
+                confirm_with="confirm_cut_off",
             )
         adapter.staged_restore_to = ConfigRestorePoint(
             backup_id="", revision=None, own_guard=_needs_own_guard(waiting), by_hand=True
@@ -1347,7 +1351,9 @@ def _ask_about_aliases(fills: str, confirmed: bool | None) -> None:
     if confirmed is None:
         raise HTTPException(409, detail=f"{fills} {_NOBODY_TO_ASK}")
     raise AdapterConfirmationRequiredError(
-        f"{fills} {_ONLY_WITH_ANOTHER_WAY}", adapter_id="opnsense"
+        f"{fills} {_ONLY_WITH_ANOTHER_WAY}",
+        adapter_id="opnsense",
+        confirm_with="confirm_cut_off",
     )
 
 
@@ -1384,7 +1390,9 @@ async def _ask_without_a_way_back(recorded: str, adapter: Any, confirmed: bool |
         said += f" {_NOBODY_TO_ASK}" + (f" {_GRANT_IT_FIRST}" if grant else "")
         raise HTTPException(409, detail=said)
     said += (f" {_GRANT_IT}" if grant else "") + f" {_ONLY_WITH_ANOTHER_WAY}"
-    raise AdapterConfirmationRequiredError(said, adapter_id="opnsense")
+    raise AdapterConfirmationRequiredError(
+        said, adapter_id="opnsense", confirm_with="confirm_cut_off"
+    )
 
 
 def started_service_feature(service: Any) -> str:
@@ -1572,7 +1580,9 @@ async def refuse_a_restart(
     if not confirmed and (held := await held_back(db, record_id, client)):
         how = "or confirm that it may start them"
         raise AdapterConfirmationRequiredError(
-            await why_no_restart(db, record_id, client, held, how, action), adapter_id="opnsense"
+            await why_no_restart(db, record_id, client, held, how, action),
+            adapter_id="opnsense",
+            confirm_with="confirm_cut_off",
         )
 
 
@@ -1592,12 +1602,19 @@ async def refuse_a_held_restart(db: Any, record_id: Any, adapter: Any) -> None:
 
 
 async def refuse_while_rules_wait(
-    db: Any, record_id: UUID, feature: str, client: Any, confirmed: bool | None = None
+    db: Any,
+    record_id: UUID,
+    feature: str,
+    client: Any,
+    confirmed: bool | None = None,
+    *,
+    confirm_with: ConfirmWith = "confirm_cut_off",
 ) -> None:
     """Refuse (409, nothing sent) such a change (``why_rules_wait``). ``confirmed``: on the
     gateway's page, whether the operator accepts that it starts saved changes that cut
     FreeSDN off (asked there with 409 confirmation_required, as before a restart); None
-    where nobody can be asked."""
+    where nobody can be asked. ``confirm_with``: the parameter that says so, ``confirmed``
+    for a staged change."""
     waits = await why_rules_wait(db, record_id, feature, client)
     if waits is None or (waits.held and confirmed):
         return
@@ -1606,6 +1623,7 @@ async def refuse_while_rules_wait(
             f"Nothing was sent: {waits.reason}. {_sentence(waits.first)}, or confirm that this "
             "change may start them.",
             adapter_id="opnsense",
+            confirm_with=confirm_with,
         )
     again = "" if waits.held else ", then make this change again"
     raise HTTPException(
@@ -1615,13 +1633,16 @@ async def refuse_while_rules_wait(
 
 async def look_after_a_load(db: Any, record_id: UUID, client: Any) -> str:
     """After a change with which OPNsense loaded what is saved and nothing would put it back
-    (``look_due``: one to WireGuard, E1033): whether FreeSDN still gets in. Empty when it does,
-    and without such a change. Else what happened, which an alert says as well."""
-    if getattr(client, "look_due", False) is not True or await client.still_gets_in():
+    (``look_due``: one to WireGuard, E1033, or a start of the packet filter or of OpenVPN):
+    whether FreeSDN still gets in. Empty when it does, and without such a change. Else what
+    happened, which an alert says as well."""
+    change = getattr(client, "look_due", None)
+    if not isinstance(change, str) or not change or await client.still_gets_in():
         return ""
-    about = (db, record_id, FILTER_HISTORY, LOAD_NOT_PUT_BACK, _OUT_AFTER_WIREGUARD)
-    await load_cut_off(*about, [])
-    return _OUT_AFTER_WIREGUARD
+    or_else = ", or the routes of the WireGuard change itself" if "WireGuard" in change else ""
+    out = _OUT_AFTER_A_RELOAD.format(change=change, or_else=or_else)
+    await load_cut_off(db, record_id, FILTER_HISTORY, LOAD_NOT_PUT_BACK, out, [])
+    return out
 
 
 async def after_a_look(db: Any, record_id: UUID, adapter: Any, result: Any) -> Any:
@@ -2036,7 +2057,14 @@ class ReloadsTheRules(GatewayServiceBase):
             change.controller_id, change.organization_id
         )
         client = await self._get_client(ctrl)
-        await refuse_while_rules_wait(self.db, change.controller_id, feature, client, confirmed)
+        await refuse_while_rules_wait(
+            self.db,
+            change.controller_id,
+            feature,
+            client,
+            confirmed,
+            confirm_with="confirmed",
+        )
 
     @asynccontextmanager
     async def _reload(self, change: Any, client: Any) -> AsyncIterator[None]:
@@ -2044,7 +2072,12 @@ class ReloadsTheRules(GatewayServiceBase):
         when FreeSDN is out after it."""
         if (feature := self._reload_of(change)) is not None:
             await refuse_while_rules_wait(
-                self.db, change.controller_id, feature, client, self._confirmed
+                self.db,
+                change.controller_id,
+                feature,
+                client,
+                self._confirmed,
+                confirm_with="confirmed",
             )
         failed: Exception | None = None
         try:
@@ -2227,7 +2260,9 @@ class OpnsenseLoadHistory(GatewayServiceBase):
         waiting = list(self._waiting)
         fills = await _fills_too(self.LOAD, self.HISTORY, waiting, self._entries or None, client)
         if why := " ".join(filter(None, (newer, no_way_back, fills))):
-            raise AdapterConfirmationRequiredError(why, adapter_id="opnsense")
+            raise AdapterConfirmationRequiredError(
+                why, adapter_id="opnsense", confirm_with="confirmed"
+            )
 
     async def _save(self, change: Any, client: Any, write: Callable[[], Awaitable[Any]]) -> Any:
         """Make a staged write of ``HISTORY`` (``write_with_restore_point``). It is saved and

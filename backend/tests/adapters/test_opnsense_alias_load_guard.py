@@ -79,6 +79,13 @@ class _Firewall:
         self.timer_ends: float | None = None
         self.timer_looks = 0.0  # how long after a cancel it sees that, and ends
         self.cancel: httpx.Response | None = None  # an answer that cancels nothing
+        # So many loads find the lock of OPNsense's own job taken: "ok", and no table filled.
+        self.busy = 0
+        self.job_runs_after: int | None = None  # that job fills the tables after so many looks
+
+    def job_of_every_minute(self) -> None:
+        """OPNsense fills the tables of what is saved by itself (``update_tables.py``)."""
+        self.tables = copy.deepcopy(self.config["aliases"])
 
     def timer_runs_out(self) -> None:
         """OPNsense puts the rules (not the aliases) of the savepoint back by itself."""
@@ -161,7 +168,10 @@ class _Firewall:
                 raise stalled
         elif path == RECONFIGURE:
             self._load_rules()
-            self.tables = copy.deepcopy(self.config["aliases"])
+            if self.busy:
+                self.busy -= 1
+            else:
+                self.job_of_every_minute()
             if isinstance(self.reconfigure, Exception):
                 raise self.reconfigure
             if self.reconfigure is not None:
@@ -178,6 +188,27 @@ class _Firewall:
             self.config = copy.deepcopy(self.history[entry - 1])
             self._keep(path)
             body = {"status": "reverted"}
+        elif path == "/api/firewall/alias/searchItem":
+            body = {
+                "rows": [
+                    {
+                        "uuid": f"id-of-{name}",
+                        "enabled": "1",
+                        "name": name,
+                        "type": "host",
+                        "content": "\n".join(content),
+                        "current_items": str(len(self.tables.get(name, []))),
+                    }
+                    for name, content in self.config["aliases"].items()
+                ]
+            }
+        elif path.startswith("/api/firewall/alias_util/list/"):
+            name = path.rsplit("/", 1)[1]
+            body = {"rows": [{"ip": address} for address in self.tables.get(name, [])]}
+            if self.job_runs_after is not None:
+                self.job_runs_after -= 1
+                if self.job_runs_after == 0:
+                    self.job_of_every_minute()
         elif path == "/api/firewall/alias/addItem":
             alias = json.loads(request.content)["alias"]
             self.save(said=path, **{alias["name"]: alias["content"].split("\n")})
@@ -221,6 +252,7 @@ def _writable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module, "_TIMER_ENDS_SECONDS", 0, raising=False)
     monkeypatch.setattr(client_module, "_LATE_LOAD_SECONDS", 0, raising=False)
     monkeypatch.setattr(client_module, "_LOAD_ENDS_SECONDS", 0, raising=False)
+    monkeypatch.setattr(client_module, "_FILL_PAUSE_SECONDS", 0, raising=False)
 
 
 def _client(box: _Firewall, monkeypatch: pytest.MonkeyPatch) -> OPNsenseClient:
@@ -284,6 +316,85 @@ async def test_a_staged_load_that_cuts_freesdn_off_is_put_back(
     assert box.config == box.history[0]
     assert caught.value.status_code == 502
     assert "FreeSDN put the configuration from before the change back" in caught.value.detail
+
+
+@pytest.mark.parametrize("busy", [1, 3])
+async def test_tables_opnsense_left_out_are_loaded_again_before_freesdn_is_sure(
+    busy: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1029: OPNsense's job of every minute holds the lock of the tables. A load that comes
+    then answers "ok" and fills none; FreeSDN still got in, kept the load, and was out as
+    soon as the job ran, with nothing left to put it back."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    before = box.save(BLOCK_ALIAS, bad_hosts=[FREESDN])
+    box.busy = busy
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, before, monkeypatch)
+
+    box.job_of_every_minute()
+    assert box.lets_freesdn_in()
+    assert box.config == box.history[0]
+    assert "put the configuration from before the change back" in caught.value.detail
+
+
+async def test_the_job_that_fills_them_while_freesdn_looks_is_seen_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1029: the job itself fills the tables, right after FreeSDN read them as empty (the
+    second look; the first is from before the load)."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    before = box.save(BLOCK_ALIAS, bad_hosts=[FREESDN])
+    box.busy, box.job_runs_after = 1, 2
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, before, monkeypatch)
+
+    assert box.lets_freesdn_in()
+    assert box.config == box.history[0]
+    assert "put the configuration from before the change back" in caught.value.detail
+
+
+async def test_tables_left_out_once_that_let_freesdn_in_are_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1029: the same with a harmless alias ends as a load that worked."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    before = box.save(BLOCK_ALIAS, bad_hosts=["192.0.2.7"])
+    box.busy = 1
+
+    await _staged_load(box, before, monkeypatch)
+
+    assert box.tables == {"bad_hosts": ["192.0.2.7"]}
+    assert box.calls.count(RECONFIGURE) == 2
+
+
+async def test_tables_that_stay_left_out_are_not_reported_as_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1029: nothing is put back while FreeSDN gets in, but it does not say "loaded"."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    before = box.save(BLOCK_ALIAS, bad_hosts=["192.0.2.7"])
+    box.busy = 99
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, before, monkeypatch)
+
+    assert "was busy with its alias tables" in caught.value.detail
+    assert box.config != box.history[0] and box.rules == box.config["rules"]
+    assert box.calls.count(RECONFIGURE) == client_module._FILL_LOOKS
+
+
+async def test_a_load_that_filled_the_tables_is_asked_for_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1029: without the lock in the way nothing is loaded a second time."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    before = box.save(BLOCK_ALIAS, bad_hosts=["192.0.2.7"])
+
+    await _staged_load(box, before, monkeypatch)
+
+    assert box.calls.count(RECONFIGURE) == 1
 
 
 @pytest.mark.parametrize("entry", ["config-1796400000.0001.xml", ""])

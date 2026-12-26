@@ -107,3 +107,16 @@ def test_no_job_posts_to_the_retired_release_endpoint() -> None:
     text = _workflow_path().read_text(encoding="utf-8")
     assert "downloads/releases" not in text
     assert "publish-metadata" not in yaml.safe_load(text)["jobs"]
+
+
+def test_the_release_text_names_the_sbom_as_it_is_published() -> None:
+    """1.0.6 published "sbom-1.0.6" and spoke of a file "freesdn-agent-1.0.6.spdx.json": the
+    action names the file it uploads after the artifact, not after ``output-file``."""
+    jobs = _workflow()["jobs"]
+    [sbom] = [s for s in _steps(jobs["sbom"]) if "sbom-action" in str(s.get("uses", ""))]
+    [release] = [
+        s for s in _steps(jobs["release"]) if "action-gh-release" in str(s.get("uses", ""))
+    ]
+    name = sbom["with"]["artifact-name"]
+    assert name.endswith(".spdx.json")
+    assert f"`{name}`" in release["with"]["body"]

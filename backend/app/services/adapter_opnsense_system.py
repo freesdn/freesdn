@@ -173,7 +173,7 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
                 if why not in (row.notes or ""):
                     row.notes = f"{row.notes or ''} {why}".strip()
                 await ledger.commit()
-        raise AdapterConfirmationRequiredError(why, adapter_id="opnsense")
+        raise AdapterConfirmationRequiredError(why, adapter_id="opnsense", confirm_with="confirmed")
 
     def build_applier(self, change: Any) -> Any:
         async def _apply(c: Any) -> Any:

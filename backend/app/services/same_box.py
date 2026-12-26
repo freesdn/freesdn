@@ -36,6 +36,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.device_slot import normalize_host
+from app.core.http_client import overlay_resolves
 
 #: How long a save waits for one name to resolve (names resolve side by side).
 RESOLVE_SECONDS = 3.0
@@ -169,7 +170,10 @@ async def refuse_another_spelling(
         waited = f" (FreeSDN waited {RESOLVE_SECONDS:g} seconds)"
     else:
         mine = frozenset(address for address in map(normalize_host, addresses) if address)
-    if not mine:
+    # Only the overlay knows a name of its own (*.ts.net); its proxy looks it up (E1129).
+    # Whether another record is the same box cannot be told by it: the turn is taken, and
+    # the same spelling still counts as one box.
+    if not mine and not overlay_resolves(spelling):
         raise HTTPException(
             status_code=422,
             detail=(

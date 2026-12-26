@@ -896,19 +896,36 @@ async def _discover_devices_for_controller_impl(
             # deleted or disabled site was not found, its MAC address refused the new row,
             # and with that one the whole discovery failed.
             own_sites = select(Site.id).where(in_organization)
+            # The organization's own that are switched off or deleted: their devices are left
+            # out. One such mapping ended the discovery of all the others (E1234).
+            closed_sites = set(await session.scalars(own_sites)) - permitted_sites
             # Validate every requested mapping before any inventory changes.
+            at_closed_sites = 0
             for discovered in discovered_devices:
                 if getattr(discovered, "device_type", None) == "hypervisor":
                     continue
-                if (
-                    _resolve_device_site_id(discovered, controller, site_mappings)
-                    not in permitted_sites
-                ):
+                mapped = _resolve_device_site_id(discovered, controller, site_mappings)
+                if mapped in closed_sites:
+                    at_closed_sites += 1
+                elif mapped not in permitted_sites:
                     raise _DiscoveryDeviceScopeConflict
+            if at_closed_sites:
+                logger.warning(
+                    "Discovery of controller %s left out %d device(s) at a mapped site that is "
+                    "switched off or deleted",
+                    controller_id,
+                    at_closed_sites,
+                )
 
             storable = []
             for discovered in discovered_devices:
                 is_node = getattr(discovered, "device_type", None) == "hypervisor"
+                if (
+                    not is_node
+                    and _resolve_device_site_id(discovered, controller, site_mappings)
+                    in closed_sites
+                ):
+                    continue
                 if not is_node and (field := _field_that_does_not_fit(discovered)) is not None:
                     # Looked for or stored, it failed the statement and with it every other.
                     logger.warning(
@@ -974,21 +991,32 @@ async def _discover_devices_for_controller_impl(
             # empty MAC; the MAC dedup above can't match an empty key, so without
             # this each sync INSERTed another copy (e.g. OPNsense → N× "192.168.x.1").
             macless_map: dict[str, Device] = {}
+            macless = (
+                Device.controller_id == controller.id,
+                Device.site_id.in_(own_sites),
+                Device.deleted_at.is_(None),
+                or_(
+                    Device.mac_address.is_(None),
+                    Device.mac_address == "",
+                    Device.mac_address.in_(_PLACEHOLDER_MACS),
+                ),
+            )
             macless_existing = await session.execute(
-                select(Device)
-                .where(
-                    Device.controller_id == controller.id,
-                    Device.site_id.in_(own_sites),
-                    Device.deleted_at.is_(None),
-                    or_(
-                        Device.mac_address.is_(None),
-                        Device.mac_address == "",
-                        Device.mac_address.in_(_PLACEHOLDER_MACS),
-                    ),
-                )
-                .with_for_update(skip_locked=True)
+                select(Device).where(*macless).with_for_update(skip_locked=True)
             )
             macless_rows = macless_existing.scalars().all()
+            # Those somebody else is changing, which that query passes over.
+            macless_busy = (
+                await session.execute(
+                    select(
+                        Device.serial_number,
+                        Device.ip_address,
+                        Device.name,
+                        Device.discovery_data.has_key("source_name").label("found"),
+                    ).where(*macless, Device.id.not_in([dev.id for dev in macless_rows]))
+                )
+            ).all()
+            busy_keys = {_macless_key(row[0], row[1], row[2]) for row in macless_busy} - {""}
             for dev in macless_rows:
                 fkey = _macless_key(dev.serial_number, dev.ip_address, dev.name)
                 if fkey and fkey not in macless_map:
@@ -1007,6 +1035,10 @@ async def _discover_devices_for_controller_impl(
                     key=lambda dev: dev.last_seen or dev.created_at,
                     default=None,
                 )
+                if its_own_device is None and any(row.found for row in macless_busy):
+                    # Under a new address, too: it is the box itself.
+                    [box] = discovered_devices
+                    busy_keys.add(_macless_key(box.serial_number, box.ip_address, box.name))
 
             # What is announced of the devices, after the batch's commit (G05-1): a status
             # change announced before a commit that failed was stored, and a pattern rule
@@ -1066,7 +1098,10 @@ async def _discover_devices_for_controller_impl(
                     # The gateway's own device stands for this box. A copy made
                     # before (a tunnel may name it) is still kept up to date above.
                     continue
-                if existing_device is None and mac_upper in known_macs:
+                # One without a MAC has no index that refuses the second row (E1234).
+                if existing_device is None and (
+                    mac_upper in known_macs or (not mac_upper and macless_key in busy_keys)
+                ):
                     # Somebody else is changing it. Taken for a new device, it was waited for,
                     # with all the others of this run locked: who changed it could wait for one
                     # of those. The next run stores what this one leaves out.

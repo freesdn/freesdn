@@ -1444,6 +1444,7 @@ def _profile_org_scope(org_id: UUID) -> Any:
     """
     from app.models.core import User
 
+    # Whoever made it may be deleted since; the profile stays (freesdn:include-deleted).
     org_user_ids = select(User.id).where(User.organization_id == org_id).scalar_subquery()
     return or_(
         PortProfile.site_id.in_(_org_site_filter(org_id)),

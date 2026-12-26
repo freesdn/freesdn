@@ -846,6 +846,11 @@ def compose_files(
 
 
 VPN = "docker-compose.vpn.yml"
+#: As backend/tailscale-runtime/entrypoint.sh says it.
+TAILSCALE_STATE_BACK = (
+    "--no-deps --user 0 --cap-add CHOWN --cap-add DAC_READ_SEARCH --entrypoint chown "
+    "tailscale -R 1001:1001 /var/lib/tailscale /var/run/tailscale"
+)
 
 
 def _note(root: Path, used: str) -> Path:
@@ -933,8 +938,14 @@ def left_out(root: Path, used: str, files: Sequence[str], project: str = "") -> 
     if not gone:
         return ""
     more = down_arguments(root, used, gone)
-    command = ["docker", "compose", *(["-p", project] if project else []), "--env-file", used]
-    command += [arg for name in files for arg in ("-f", name)] + more + ["down"]
+    compose = ["docker", "compose", *(["-p", project] if project else []), "--env-file", used]
+    compose += [arg for name in files for arg in ("-f", name)]
+    commands = [[*compose, *more, "down"]]
+    if any(name.endswith(VPN) for name in gone):
+        # The VPN's container ran as root. Tailscale's own cannot read what it left, and the
+        # next start waited six minutes for it and ended with an error (E1279).
+        commands.append([*compose, "run", "--rm", *TAILSCALE_STATE_BACK.split()])
+    commands.append(["rm", "-f", f"{used}.overlays"])
     profile = (
         f"  ({VPN} needs its profile as well: add vpn to COMPOSE_PROFILES in {used})\n"
         if "--profile" in more
@@ -944,7 +955,7 @@ def left_out(root: Path, used: str, files: Sequence[str], project: str = "") -> 
         f"FreeSDN was last started with {', '.join(gone)}, which this run would leave out. "
         f"Nothing was changed.\n  To keep it, run this again with: {flags_for(gone)}\n{profile}"
         f"  To do without it from now on, stop FreeSDN with this (your data stays), then run "
-        f"this again:\n    {' '.join(command)} && rm -f {used}.overlays"
+        f"this again:\n    {' && '.join(' '.join(command) for command in commands)}"
     )
 
 

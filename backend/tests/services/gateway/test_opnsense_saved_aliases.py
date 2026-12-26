@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 
 from app.adapters.opnsense.client import ConfigHistoryEntry, OPNsenseAPIError
-from app.services.opnsense_saved_aliases import saved_and_not_loaded
+from app.adapters.opnsense.saved_aliases import saved_and_not_loaded
 
 ADMIN = "admin@198.51.100.20"
 

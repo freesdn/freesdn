@@ -853,6 +853,11 @@ class ProxmoxClient:
         data, fingerprint = await self._request("GET", path, include_peer=True)
         return data, fingerprint
 
+    async def get_with_total(self, path: str, params: dict[str, Any]) -> tuple[Any, Any]:
+        """A part of a list, and how many entries the whole one has (``total``)."""
+        data, total = await self._request("GET", path, params=params, include_total=True)
+        return data, total
+
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """GET request. Returns the 'data' field from response."""
         return await self._request("GET", path, params=params)
@@ -895,6 +900,7 @@ class ProxmoxClient:
         *,
         force: bool = False,
         include_peer: bool = False,
+        include_total: bool = False,
     ) -> Any:
         """``_request_uncounted``, each write counted for the staged apply that sends
         it (``count_device_write``), and a read that fails before the apply sent any
@@ -902,7 +908,13 @@ class ProxmoxClient:
         so an apply that failed after the node took one of its writes was recorded
         failed (row 142)."""
         send = self._request_uncounted(
-            method, path, params, data, force=force, include_peer=include_peer
+            method,
+            path,
+            params,
+            data,
+            force=force,
+            include_peer=include_peer,
+            include_total=include_total,
         )
         if method.upper() in _WRITE_METHODS:
             return await count_device_write(send)
@@ -921,6 +933,7 @@ class ProxmoxClient:
         *,
         force: bool = False,
         include_peer: bool = False,
+        include_total: bool = False,
     ) -> Any:
         """Execute an API request with concurrency limiting + safety gates."""
         method_upper = method.upper()
@@ -1179,6 +1192,8 @@ class ProxmoxClient:
             except (AttributeError, ValueError, OSError):
                 pass
             return body["data"], fingerprint
+        if include_total:
+            return body["data"], body.get("total")
         return body["data"]
 
     async def _retry_backoff(self, attempt: int) -> None:

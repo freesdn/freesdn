@@ -1166,7 +1166,12 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
                     data={
                         "vendor": "OPNsense",
                         "status": status,
-                        "history_refused": await self._history_refused(),
+                        # Without it nothing is put back when a change cuts FreeSDN off
+                        # (E759).
+                        "history_refused": await self._refused(self._api.config_history()),
+                        # Without it nobody is asked about an alias saved in OPNsense and
+                        # not loaded (E1035). A table OPNsense always has, mostly empty.
+                        "tables_refused": await self._refused(self._api.alias_entries("virusprot")),
                     },
                     message="Connection successful",
                 )
@@ -1194,12 +1199,12 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
             except Exception:
                 logger.exception("OPNsense test_connection close failed")
 
-    async def _history_refused(self) -> bool:
-        """Whether this API key may not read the configuration history, so FreeSDN has
-        nothing to put back when a change cuts it off (E759). Only OPNsense's 403 says
-        so; any other failure says nothing about the key's rights."""
+    @staticmethod
+    async def _refused(read: Awaitable[Any]) -> bool:
+        """Whether this API key may not do ``read``. Only OPNsense's 403 says so; any other
+        failure says nothing about the key's rights."""
         try:
-            await self._api.config_history()
+            await read
         except OPNsenseAPIError as exc:
             return exc.status_code == 403
         except Exception:  # noqa: BLE001 - the connection works, which is what was asked
@@ -7559,6 +7564,15 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
             )
         except Exception:  # noqa: BLE001 - not known: the removal is looked at as before
             return True
+
+    async def has_alias(self, name: str) -> bool | None:
+        """Whether OPNsense lists an alias of this name; None where that cannot be read. To
+        make one that is there, or to delete one that is gone, sends nothing (E766)."""
+        try:
+            rows = self._all_rows(await self._api.get_aliases(name), "alias", "name")
+            return any(row["name"] == name for row in rows)
+        except Exception:  # noqa: BLE001 - not known
+            return None
 
     async def _delete_dhcp_scope_dnsmasq(self, interface: str) -> AdapterResult:
         """Delete the Dnsmasq range FreeSDN made for ``interface`` (its marker), and

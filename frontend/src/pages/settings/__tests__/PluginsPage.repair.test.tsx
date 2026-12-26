@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * What the row of a plugin offers beside a newer version in the catalogue. A disabled one had an Update button that the
- * server refuses; one a failed update left in "error" had none, and updating it again is the way out (E904). The list
+ * What the row of a plugin offers beside a newer version in the catalogue. A disabled one can be updated and stays off
+ * (E1247); one a failed update left in "error" had none, and updating it again is the way out (E904). The list
  * is read again after a failure too: the update may be in place and only the start have failed (E901).
  */
 import { AxiosError, type AxiosResponse } from 'axios';
@@ -45,10 +45,11 @@ async function open(state: typeof row) {
   return user;
 }
 
-it('a disabled plugin is told to be enabled first', async () => {
-  await open({ status: 'disabled', version: '1.0.0', is_active: false });
-  expect(await screen.findByText('Enable the plugin first, then update it.')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /^Update/ })).not.toBeInTheDocument();
+it('a disabled plugin can be updated, and the row says that it stays off', async () => {
+  const user = await open({ status: 'disabled', version: '1.0.0', is_active: false });
+  expect(await screen.findByText('The plugin stays off after the update.')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /^Update/ }));
+  await waitFor(() => expect(upgrades).toEqual(['/marketplace/plugins/port-hygiene/upgrade']));
 });
 
 it('one in error is installed again, also from the version it has, and the list is read again after a failure', async () => {

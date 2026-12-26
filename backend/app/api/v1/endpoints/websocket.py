@@ -95,6 +95,8 @@ def access_changed_since(user_id: str, moment: float) -> bool:
 #: Upper bound on the site filter a client may request in one frame.
 #: Bounds both the IN (...) clause and the work done per message.
 _MAX_FILTER_SITE_IDS = 200
+# In a filter no site is left in: the id of none.
+_NO_SITE = "none"
 
 
 # ===========================================
@@ -1093,7 +1095,10 @@ async def handle_message(
             else:
                 # No organization_id means we cannot validate — deny all site filters
                 site_ids = []
-        manager.set_site_filter(connection_id, site_ids)
+        # None of those asked for is left: nothing of any site, where an empty filter
+        # means every site (E1242).
+        nothing = bool(raw_site_ids) and not site_ids
+        manager.set_site_filter(connection_id, [_NO_SITE] if nothing else site_ids)
         await manager.send_personal(
             connection_id,
             {

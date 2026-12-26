@@ -27,6 +27,7 @@ import io
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from tempfile import SpooledTemporaryFile
@@ -52,7 +53,7 @@ from app.models.security_audit import (
     SecurityAnomalyRecord,
     SecurityEventRecord,
 )
-from app.services.security_audit import counted
+from app.services.security_audit import block_in_force, counted
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +253,10 @@ _SEC_LEVEL: dict[str, str] = {
 }
 #: The level of a security event type that has none above.
 _SEC_LEVEL_OTHER = "warning"
+#: The types the list shows as an error or as critical: what every count of errors takes,
+#: so the overview and the charts say what the list does (E1303).
+_SEC_ERRORS = [kind for kind, level in _SEC_LEVEL.items() if level in ("error", "critical")]
+_SEC_NO_WARNINGS = [kind for kind, level in _SEC_LEVEL.items() if level != "warning"]
 
 
 def _level_for_audit(row: AuditLogRecord) -> str:
@@ -734,17 +739,7 @@ async def get_log_stats(
             select(
                 func.date_trunc("hour", AuditLogRecord.timestamp).label("h"),
                 func.count(AuditLogRecord.id).label("cnt"),
-                func.count(
-                    case(
-                        (
-                            or_(
-                                AuditLogRecord.status == "error",
-                                AuditLogRecord.error_message.isnot(None),
-                            ),
-                            1,
-                        ),
-                    )
-                ).label("errs"),
+                func.count(case((_audit_level_column() == "error", 1))).label("errs"),
             )
             .where(audit_where)
             .group_by("h")
@@ -782,11 +777,9 @@ async def get_log_stats(
             select(
                 func.date_trunc("hour", SecurityEventRecord.timestamp).label("h"),
                 func.count(SecurityEventRecord.id).label("cnt"),
-                func.count(
-                    case(
-                        (SecurityEventRecord.success == False, 1),  # noqa: E712
-                    )
-                ).label("errs"),
+                func.count(case((SecurityEventRecord.event_type.in_(_SEC_ERRORS), 1))).label(
+                    "errs"
+                ),
             )
             .where(sec_where)
             .group_by("h")
@@ -1043,12 +1036,8 @@ async def get_system_health(
 
     audit_24h_q = select(
         func.count(AuditLogRecord.id).label("total"),
-        func.count(
-            case(
-                (or_(AuditLogRecord.status == "error", AuditLogRecord.error_message.isnot(None)), 1)
-            )
-        ).label("errors"),
-        func.count(case((AuditLogRecord.status == "failure", 1))).label("warnings"),
+        func.count(case((_audit_level_column() == "error", 1))).label("errors"),
+        func.count(case((_audit_level_column() == "warning", 1))).label("warnings"),
         func.avg(AuditLogRecord.response_time_ms).label("avg_ms"),
         func.percentile_cont(0.95).within_group(AuditLogRecord.response_time_ms).label("p95_ms"),
     ).where(and_(*audit_24h_conds))
@@ -1078,7 +1067,7 @@ async def get_system_health(
             select(func.count(AuditLogRecord.id)).where(
                 and_(
                     *audit_prior_conds,
-                    or_(AuditLogRecord.status == "error", AuditLogRecord.error_message.isnot(None)),
+                    _audit_level_column() == "error",
                 )
             )
         )
@@ -1092,45 +1081,40 @@ async def get_system_health(
         sec_24h_conds.append(SecurityEventRecord.organization_id == org_filter)
     # The same periods as for the audit logs. The seven days had the security events of
     # one, and the trend compared a day with them to a day without.
-    sec_totals = (
+    in_day = SecurityEventRecord.timestamp >= cutoff_24h
+    in_day_before = and_(
+        SecurityEventRecord.timestamp >= cutoff_prior_24h,
+        SecurityEventRecord.timestamp < cutoff_24h,
+    )
+    sec_types = (
         await session.execute(
             select(
-                func.count(case((SecurityEventRecord.timestamp >= cutoff_24h, 1))).label("day"),
-                func.count(
-                    case(
-                        (
-                            and_(
-                                SecurityEventRecord.timestamp >= cutoff_prior_24h,
-                                SecurityEventRecord.timestamp < cutoff_24h,
-                            ),
-                            1,
-                        )
-                    )
-                ).label("day_before"),
-                func.count(SecurityEventRecord.id).label("week"),
-            ).where(SecurityEventRecord.timestamp >= cutoff_7d, *sec_24h_conds[1:])
-        )
-    ).one()
-    sec_24h_critical = (
-        await session.scalar(
-            select(func.count(SecurityEventRecord.id)).where(
-                and_(
-                    *sec_24h_conds,
-                    SecurityEventRecord.event_type.in_(
-                        [k for k, v in _SEC_LEVEL.items() if v == "critical"]
-                    ),
-                )
+                SecurityEventRecord.event_type,
+                func.count(case((in_day, 1))),
+                func.count(case((in_day_before, 1))),
+                func.count(SecurityEventRecord.id),
             )
+            .where(SecurityEventRecord.timestamp >= cutoff_7d, *sec_24h_conds[1:])
+            .group_by(SecurityEventRecord.event_type)
         )
-    ) or 0
+    ).all()
+    # By the level the list shows for them. A failed sign-in is an error there, and was
+    # none here (E1303).
+    sec_day: Counter[str] = Counter()
+    sec_day_before: Counter[str] = Counter()
+    for kind, day, day_before, _week in sec_types:
+        level = _SEC_LEVEL.get(kind, _SEC_LEVEL_OTHER)
+        sec_day[level] += day
+        sec_day_before[level] += day_before
 
-    total_24h = (a24.total or 0) + sec_totals.day
-    error_24h = a24.errors or 0
-    warning_24h = a24.warnings or 0
-    critical_24h = sec_24h_critical
+    total_24h = (a24.total or 0) + sec_day.total()
+    error_24h = (a24.errors or 0) + sec_day["error"]
+    warning_24h = (a24.warnings or 0) + sec_day["warning"]
+    critical_24h = sec_day["critical"]
+    prior_24h_errors += sec_day_before["error"]
 
     # Trends
-    prior_total = prior_24h_total + sec_totals.day_before
+    prior_total = prior_24h_total + sec_day_before.total()
     event_trend = round(((total_24h - prior_total) / max(prior_total, 1)) * 100, 1)
     error_trend = round(((error_24h - prior_24h_errors) / max(prior_24h_errors, 1)) * 100, 1)
 
@@ -1152,7 +1136,7 @@ async def get_system_health(
         )
         active_blocks = await counted(
             session,
-            select(func.count(IPBlockRecord.id)).where(IPBlockRecord.is_active.is_(True)),
+            select(func.count(IPBlockRecord.id)).where(block_in_force()),
         )
 
     anomaly_conds = [SecurityAnomalyRecord.resolved == False]  # noqa: E712
@@ -1217,10 +1201,7 @@ async def get_system_health(
                 .where(
                     and_(
                         AuditLogRecord.timestamp >= cutoff_24h,
-                        or_(
-                            AuditLogRecord.status == "error",
-                            AuditLogRecord.error_message.isnot(None),
-                        ),
+                        _audit_level_column() == "error",
                         *(audit_24h_conds[1:]),
                     )
                 )
@@ -1313,18 +1294,8 @@ async def get_system_health(
             select(
                 func.date_trunc("day", AuditLogRecord.timestamp).label("d"),
                 func.count(AuditLogRecord.id).label("total"),
-                func.count(
-                    case(
-                        (
-                            or_(
-                                AuditLogRecord.status == "error",
-                                AuditLogRecord.error_message.isnot(None),
-                            ),
-                            1,
-                        )
-                    )
-                ).label("errors"),
-                func.count(case((AuditLogRecord.status == "failure", 1))).label("warnings"),
+                func.count(case((_audit_level_column() == "error", 1))).label("errors"),
+                func.count(case((_audit_level_column() == "warning", 1))).label("warnings"),
             )
             .where(and_(AuditLogRecord.timestamp >= cutoff_7d, *(audit_24h_conds[1:])))
             .group_by("d")
@@ -1337,7 +1308,12 @@ async def get_system_health(
             select(
                 func.date_trunc("day", SecurityEventRecord.timestamp).label("d"),
                 func.count(SecurityEventRecord.id).label("total"),
-                func.count(case((SecurityEventRecord.success == False, 1))).label("errors"),  # noqa: E712
+                func.count(case((SecurityEventRecord.event_type.in_(_SEC_ERRORS), 1))).label(
+                    "errors"
+                ),
+                func.count(
+                    case((SecurityEventRecord.event_type.not_in(_SEC_NO_WARNINGS), 1))
+                ).label("warnings"),
             )
             .where(
                 SecurityEventRecord.timestamp >= cutoff_7d,
@@ -1356,18 +1332,19 @@ async def get_system_health(
         daily_map[key]["total"] += total
         daily_map[key]["errors"] += errors
         daily_map[key]["warnings"] += warnings
-    for d, total, errors in daily_sec:
+    for d, total, errors, warnings in daily_sec:
         key = d.strftime("%Y-%m-%d") if d else "unknown"
         daily_map.setdefault(key, {"date": key, "total": 0, "errors": 0, "warnings": 0})
         daily_map[key]["total"] += total
         daily_map[key]["errors"] += errors
+        daily_map[key]["warnings"] += warnings
 
     daily_histogram = list(daily_map.values())
     daily_histogram.sort(key=lambda x: x["date"])
 
     return SystemHealthResponse(
         total_events_24h=total_24h,
-        total_events_7d=audit_7d_total + sec_totals.week,
+        total_events_7d=audit_7d_total + sum(week for *_, week in sec_types),
         error_count_24h=error_24h,
         warning_count_24h=warning_24h,
         critical_count_24h=critical_24h,

@@ -219,6 +219,7 @@
       "ping": "Ping",
       "connected": "Conectado",
       "offline": "Desconectado",
+      "notSignedIn": "Sin iniciar sesión",
       "online": "En línea",
       "na": "N/D",
       "enabled": "Habilitado",

@@ -40,7 +40,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { ErrorState, FailedRead, StaleReadBanner, ReadProblem } from '@/components/ui/empty-state';
 import { isNotFoundError } from '@/lib/api/errors';
-import { isUpdateAvailable, pluginUpdateOffer } from '@/lib/plugin-version';
+import { pluginUpdateOffer } from '@/lib/plugin-version';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -174,11 +174,8 @@ export default function PluginDetailPage() {
   // An installed plugin the catalogue has moved past. Without this the page
   // showed "Installed v1.1.0" next to a catalogue entry reading v1.2.0 and
   // offered no way to close the gap.
-  // A disabled plugin is enabled before its update; one a failed update or start left in "error" is repaired by it.
+  // A disabled plugin stays off after an update; one a failed update or start left in "error" is repaired by it.
   const runs = !installedPlugin || installedPlugin.status === 'installed';
-  const newer =
-    installedPlugin !== undefined &&
-    isUpdateAvailable(installedPlugin?.version, plugin?.latest_version);
   const offer = pluginUpdateOffer(installedPlugin?.status, installedPlugin?.version, plugin?.latest_version);
 
   const submitReviewMutation = useMutation({
@@ -272,7 +269,7 @@ export default function PluginDetailPage() {
                     })}
                     <br />
                     <br />
-                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairWarning' : 'MarketplacePage.updateDialog.warning')}
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairWarning' : installedPlugin.status === 'disabled' ? 'MarketplacePage.updateDialog.disabledWarning' : 'MarketplacePage.updateDialog.warning')}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -343,9 +340,9 @@ export default function PluginDetailPage() {
         {installedPlugin?.status === 'error' && offer && (
           <p className="text-sm text-destructive">{t('PluginDetailPage.notRunningWithVersion', { version: installedPlugin.version })}</p>
         )}
-        {newer && installedPlugin?.status === 'disabled' && (
+        {installedPlugin?.status === 'disabled' && offer && (
           <p className="text-sm text-muted-foreground">
-            {t('MarketplacePage.card.enableToUpdate', { version: plugin.latest_version })}
+            {t('MarketplacePage.card.staysOff')}
           </p>
         )}
         <div className="flex items-center gap-2 flex-wrap">

@@ -524,28 +524,16 @@ async def test_two_syncs_at_once_keep_the_quota_together(inventory, two_devices_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mapping", ["foreign", "deleted", "disabled", "missing"])
+@pytest.mark.parametrize("mapping", ["foreign", "missing"])
 async def test_invalid_target_site_mapping_never_materializes_device(inventory, mapping):
     f = inventory
-    target = f.foreign if mapping == "foreign" else uuid4() if mapping == "missing" else f.sibling
+    target = f.foreign if mapping == "foreign" else uuid4()
     async with CelerySessionLocal() as writer:
         await writer.execute(
             update(Controller)
             .where(Controller.id == f.controller)
             .values(config={"site_mappings": {"external-site": str(target)}})
         )
-        if mapping in ["deleted", "disabled"]:
-            await writer.execute(
-                update(Site)
-                .where(Site.id == target)
-                .values(
-                    **(
-                        {"deleted_at": datetime.now(UTC)}
-                        if mapping == "deleted"
-                        else {"is_active": False}
-                    )
-                )
-            )
         await writer.commit()
     f.devices[0].raw_data = {"_omada_site_id": "external-site"}
     result = await discovery._discover_devices_for_controller_impl(str(f.controller))
@@ -555,6 +543,50 @@ async def test_invalid_target_site_mapping_never_materializes_device(inventory, 
             await observer.execute(select(Device.id).where(Device.mac_address == f.mac))
         ).scalars().all() == []
     f.events.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state", ["deleted", "disabled"])
+async def test_a_mapped_site_that_is_closed_leaves_out_its_devices_only(inventory, state):
+    """E1234: one switched-off site ended the discovery of all the controller's others."""
+    f = inventory
+    closed = {"deleted_at": datetime.now(UTC)} if state == "deleted" else {"is_active": False}
+    async with CelerySessionLocal() as writer:
+        await writer.execute(
+            update(Controller)
+            .where(Controller.id == f.controller)
+            .values(config={"site_mappings": {"external-site": str(f.sibling)}})
+        )
+        await writer.execute(update(Site).where(Site.id == f.sibling).values(**closed))
+        await writer.commit()
+    f.devices[0].raw_data = {"_omada_site_id": "external-site"}
+    f.devices.append(replace(another(f), raw_data={}))
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert result["success"] is True
+    [row] = await devices_of(f.controller)
+    assert (row.name, row.site_id) == ("Second device", f.site)
+
+
+@pytest.mark.parametrize("address", ["192.0.2.10", "192.0.2.99"], ids=["same", "moved"])
+async def test_a_box_somebody_is_changing_gets_no_second_device(inventory, address):
+    """E1234: a row without a MAC that was locked was passed over and made again; no index
+    refuses the second one."""
+    f = inventory
+    await _is_a(f, "opnsense")
+    f.devices[0] = replace(f.devices[0], mac_address="", name="edge")
+    await discovery._discover_devices_for_controller_impl(str(f.controller))
+    [known] = await devices_of(f.controller)
+    f.devices[0] = replace(f.devices[0], ip_address=address, model="new model")
+
+    async with CelerySessionLocal() as somebody:
+        await somebody.execute(select(Device.id).where(Device.id == known.id).with_for_update())
+        result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+        await somebody.rollback()
+    assert (result["success"], result["devices_created"]) == (True, 0)
+    assert [row.id for row in await devices_of(f.controller)] == [known.id]
+
+    await discovery._discover_devices_for_controller_impl(str(f.controller))
+    [row] = await devices_of(f.controller)
+    assert (row.id, row.model, row.ip_address) == (known.id, "new model", address)
 
 
 @pytest.mark.asyncio

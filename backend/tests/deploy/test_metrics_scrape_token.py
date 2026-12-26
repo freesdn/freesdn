@@ -92,3 +92,14 @@ def test_every_tier_example_has_the_installer_generate_it(tier):
         f".env.{tier}.example must carry an uncommented METRICS_AUTH_TOKEN=__CHANGE_ME__ "
         "so install.sh generates it"
     )
+
+
+def test_the_api_is_found_under_that_name_with_the_vpn_overlay_too():
+    """The overlay puts the api into the vpn container's network, where it has no name. The
+    lab's Prometheus never reached it, and "API unreachable" fired for five days."""
+    (target,) = (t for config in _api_job()["static_configs"] for t in config["targets"])
+    name = target.split(":")[0]
+    overlay = yaml.safe_load((ROOT / "docker-compose.vpn.yml").read_text(encoding="utf-8"))
+    kind, _, host = overlay["services"][name]["network_mode"].partition(":")
+    assert kind == "service"
+    assert name in overlay["services"][host]["networks"]["default"]["aliases"]

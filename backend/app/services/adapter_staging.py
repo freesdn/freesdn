@@ -2374,7 +2374,8 @@ class AdapterStagingService:
         ) and not payload_confirmed(preflight_payload):
             raise confirmation_required(
                 f"{change.feature} ({change.operation}) is a destructive operation; re-apply "
-                "with confirmed=true (the Pending-Changes drawer's typed-APPLY step)."
+                "with confirmed=true (the Pending-Changes drawer's typed-APPLY step).",
+                confirm_with="confirmed",
             )
         from app.services.hypervisor_cluster_operations import guard_cluster_conflicts
         from app.services.hypervisor_guest_changes import guard_guest_conflicts

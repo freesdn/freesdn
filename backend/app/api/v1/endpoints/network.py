@@ -1675,7 +1675,8 @@ async def _ask_before_a_vlan_goes(
                 f"This could cut FreeSDN off from the router {reply_text(ctrl.name)}: "
                 f"{in_one_text(doubts)}. Nothing was changed; send it again with "
                 "confirmed=true to proceed"
-            )
+            ),
+            confirm_with="confirmed",
         )
 
 
@@ -2293,6 +2294,10 @@ async def update_wifi(
         # form does not ask for it: a rename put the SSID on 2.4 and 5 GHz (E1273).
         del update_data["band"]
         changed.discard("band")
+    if "band" in changed and update_data["band"] == "unknown":
+        # What a read answers, taken back unchanged only. A network without a controller
+        # was saved with it (E1273).
+        raise HTTPException(422, detail=f"band must be one of: {sorted(_WIFI_BAND)}")
     about = changed if is_the_form else set(update_data)
     new_ssid = update_data.get("ssid")
     if "ssid" in changed and new_ssid and wifi.site_id is not None:
@@ -3270,6 +3275,7 @@ async def list_device_ports(
     dev_check = await session.execute(
         select(Device.id).where(
             Device.id == device_id,
+            Device.deleted_at.is_(None),
             tenant_filter(Device, _user),
         )
     )
@@ -3315,12 +3321,14 @@ async def update_device_port(
     port_number: int,
     data: SwitchPortUpdate,
     session: AsyncSession = Depends(get_session),
-    _user: CurrentUser = Depends(require_permissions("device:update")),
+    # The port's PoE is among its settings (E658).
+    _user: CurrentUser = Depends(require_permissions("network:write")),
 ) -> dict[str, Any]:
     # Verify the device belongs to the user's organization
     dev_check = await session.execute(
         select(Device.id).where(
             Device.id == device_id,
+            Device.deleted_at.is_(None),
             tenant_filter(Device, _user),
         )
     )
@@ -3345,11 +3353,13 @@ async def set_device_port_poe(
     port_number: int,
     data: WifiToggleIn,  # reuse enabled field
     session: AsyncSession = Depends(get_session),
-    _user: CurrentUser = Depends(require_permissions("device:update")),
+    # As the same switch under /switches: an operator changes no PoE (E658).
+    _user: CurrentUser = Depends(require_permissions("network:write")),
 ) -> dict[str, Any]:
     dev_check = await session.execute(
         select(Device.id).where(
             Device.id == device_id,
+            Device.deleted_at.is_(None),
             tenant_filter(Device, _user),
         )
     )
@@ -3379,6 +3389,7 @@ async def set_device_port_vlan(
     dev_check = await session.execute(
         select(Device.id).where(
             Device.id == device_id,
+            Device.deleted_at.is_(None),
             tenant_filter(Device, _user),
         )
     )

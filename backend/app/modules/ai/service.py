@@ -842,8 +842,15 @@ async def _execute_tool(tc: ToolCall, user: CurrentUser, db: AsyncSession) -> di
         await db.execute(text("SELECT 1"))
     except Exception as e:
         logger.warning("Tool %s failed: %s", tc.name, e, exc_info=True)
-        with suppress(ResourceClosedError):  # the tool ended it itself
+        try:
             await savepoint.rollback()
+        except ResourceClosedError:
+            # The tool committed, the chat's rows with its own. What it did since is all
+            # there is to take back, and a refused statement in it ended the chat (E1266).
+            await db.rollback()
+            # That empties the rows the chat goes on with, and none reads itself again.
+            for row in list(db):
+                await db.refresh(row)
         return answer or {"error": reply_text(e)}
     finally:
         request_need_var.reset(level)

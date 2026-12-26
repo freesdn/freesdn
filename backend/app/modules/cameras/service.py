@@ -18,7 +18,7 @@ import os
 import random
 import re
 import shutil
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
@@ -781,9 +781,30 @@ def polled_over_isapi(nvr: Any) -> bool:
     if str(getattr(nvr, "device_type", None) or "hikvision").strip().lower() != "hikvision":
         return False
     others = ({maker.lower() for maker in _KNOWN_VENDORS} - _ALSO_HIKVISION) | {"unifi"}
+    # "Honeywell (Dahua)" is another maker's; one that names Hikvision too is Hikvision's, as
+    # on the recorder's page (E1270).
+    return recorder_adapter_vendor(nvr) == "hikvision" or not _names_one_of(nvr, others)
+
+
+def _names_one_of(nvr: Any, makers: Iterable[str]) -> bool:
     vendor = str(getattr(nvr, "vendor", None) or "").lower()
-    return not any(
-        re.search(rf"(?<![a-z0-9]){re.escape(maker)}(?![a-z0-9])", vendor) for maker in others
+    return any(
+        re.search(rf"(?<![a-z0-9]){re.escape(maker)}(?![a-z0-9])", vendor) for maker in makers
+    )
+
+
+def may_export_footage(nvr: Any) -> bool:
+    """Whether a hold tries this recorder. Only Hikvision's adapter exports, and any other
+    recorder got its requests and the login (E1198). One without a vendor, or whose vendor
+    and type disagree, is still tried: a hold given up loses footage. "ONVIF" is no maker:
+    the import stores it for any recorder it reached that way, also for a Hikvision that
+    missed its own sign-in. The same goes for the names Hikvision's are sold under (E1270).
+    """
+    named = str(getattr(nvr, "vendor", None) or "").strip().lower()
+    return (
+        named in ("", "onvif")
+        or "hikvision" in f"{named} {nvr.device_type}".lower()
+        or _names_one_of(nvr, _ALSO_HIKVISION)
     )
 
 
@@ -2688,8 +2709,11 @@ class NVRDiscoveryService:
             # browser. Same contract as every other reference adapter.
             from app.core.redaction import redact_secrets
 
+            maker, _type = self._detect_vendor(adapter, getattr(adapter, "device_info", None))
             return redact_secrets(
                 {
+                    # For the sync, as below: who made it, if it said so.
+                    "vendor": None if maker.upper() == "ONVIF" else maker,
                     "device_type": detected_type,
                     "nvr": device_info,
                     "channels": channels,
@@ -3114,9 +3138,7 @@ class NVRDiscoveryService:
         # A recorder stored as Hikvision is read as one. The autodetection went on to
         # ONVIF when it missed one ISAPI sign-in, and what that reported replaced its
         # cameras' addresses (E525).
-        hikvision = (nvr.vendor or "").lower().strip() == "hikvision" and (
-            nvr.device_type != "onvif"
-        )
+        hikvision = recorder_adapter_vendor(nvr) == "hikvision" and nvr.device_type != "onvif"
         stored = (
             []
             if hikvision
@@ -3252,6 +3274,10 @@ class NVRDiscoveryService:
             nvr.storage_total_gb = storage["total_gb"]
             nvr.storage_used_gb = storage.get("used_gb")
         nvr.channel_count = len(live_channels)
+        # Saved without a vendor, a recorder's own pages asked it over ONVIF, also a
+        # Hikvision one, whose recordings and settings failed. What it says is kept (E1257).
+        if not (nvr.vendor or "").strip() and discovery.get("vendor"):
+            nvr.vendor = str(discovery["vendor"])[:100]
         # The recorder answered: it was seen now. Its device's status is dated by
         # last_seen (R3), so a sync that left it old was undone by the stale sweep.
         nvr.last_synced_at = nvr.last_seen = datetime.now(UTC)

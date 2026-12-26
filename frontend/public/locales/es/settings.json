@@ -854,7 +854,7 @@
     },
     "row": {
       "reinstall": "Volver a instalar v{{version}}",
-      "enableToUpdate": "Activa antes el complemento y después actualízalo.",
+      "staysOff": "El complemento sigue desactivado después de la actualización.",
       "selectAria": "Seleccionar {{name}}",
       "by": "Por",
       "homepage": "Página principal",

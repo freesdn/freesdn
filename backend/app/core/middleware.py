@@ -431,6 +431,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     _FAIL_CLOSED_PREFIX = "/api/v1/auth/"
     # Beside ``auth/``: OAuth2 clients and codes, an agent's key, the setup code.
     _CREDENTIAL_ROUTES = ("oauth2/", "agents/auth/", "setup/")
+    # Callers remembered as logged; one more and all are forgotten.
+    _MOST_TOLD = 10_000
 
     def __init__(
         self,
@@ -460,6 +462,18 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._always_limited = (prefix, *(root + route for route in self._CREDENTIAL_ROUTES))
         self._redis: Any = None
         self._redis_loop: Any = None
+        self._told: dict[str, float] = {}
+
+    def _tell(self, client_key: str, path: str, limit: str, now: float) -> None:
+        """Log that this caller is being slowed down, once a minute for each: the request
+        log is behind this middleware, so nothing said it (E1221), and a line for every
+        refused request would fill the log."""
+        if now - self._told.get(client_key, float("-inf")) < 60:
+            return
+        if len(self._told) >= self._MOST_TOLD:
+            self._told.clear()
+        self._told[client_key] = now
+        logger.warning("Request limit (%s) reached by %s on %s", limit, client_key, path)
 
     def _get_redis(self) -> Any:
         """Lazy-init async Redis client, re-created if the running event loop
@@ -621,6 +635,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         # Check burst limit
         if burst_count >= self.burst_limit:
+            self._tell(client_key, path, "burst", now)
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={
@@ -632,6 +647,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         # Check per-minute limit
         if minute_count >= self.requests_per_minute:
+            self._tell(client_key, path, "minute", now)
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={

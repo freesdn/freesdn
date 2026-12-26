@@ -49,7 +49,7 @@
       "reinstall": "Install v{{version}} again",
       "disabled": "Installed, disabled",
       "notRunning": "Installed, not running",
-      "enableToUpdate": "Version {{version}} is available. Enable the plugin first, on the Plugins page of the settings.",
+      "staysOff": "Installed, disabled. It stays off after an update.",
       "installCount": "Installed {{count}} times on this FreeSDN",
       "installCount_one": "Installed once on this FreeSDN",
       "verifiedTooltip": "Verified plugin",
@@ -63,6 +63,7 @@
       "body": "This version changed its HTTP endpoints. Everything else is already on the new version, but those endpoints keep serving the previous one until the API restarts."
     },
     "updateDialog": {
+      "disabledWarning": "The new version is third-party code and runs with full backend privileges once you enable the plugin. It stays off after the update; its settings and schedules are kept.",
       "repairWarning": "It is third-party code and runs with full backend privileges. Its settings and schedules are kept.",
       "repairTitle": "Install this plugin again?",
       "repairBody": "{{name}} does not run, because its last update or start failed. FreeSDN downloads v{{to}} and installs it over the version you have (v{{from}}).",

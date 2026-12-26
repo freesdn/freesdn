@@ -449,6 +449,35 @@ async def test_only_a_person_takes_a_device_over_from_another_controller(
     assert w.omada.written == [("adopt_device", "site-1", w.mac)]
 
 
+@pytest.mark.parametrize("then", ["adopted by hand", "adopted on the controller"])
+async def test_the_page_says_that_no_rule_adopts_a_device_of_another_controller(
+    w: Any,  # noqa: F811
+    then: str,
+) -> None:
+    """E814: it waited for good once the other controller had forgotten it, and nothing said
+    why. The text goes with the adoption, as that of a forgotten device does."""
+    await _rule(w, match_site_id=w.a.id)
+    await _managed_elsewhere(w)
+    said = (await _stored(w)).lifecycle_error or ""
+    assert said.startswith("No auto-adoption rule adopts this device")
+    assert "another controller" in said and "by hand" in said
+
+    await _waits(w)  # the other one forgot it
+    device = await _stored(w)
+    assert device.lifecycle_error == said and ztp.adoption_is_due(device)
+    assert (await w.db.scalars(select(AdoptionJob))).all() == []
+
+    await (_adopted_here(w) if then == "adopted by hand" else _in_use(w))
+    assert (await _stored(w)).lifecycle_error is None
+
+
+async def test_without_a_rule_a_device_of_another_controller_has_no_such_text(
+    w: Any,  # noqa: F811
+) -> None:
+    await _managed_elsewhere(w)
+    assert (await _stored(w)).lifecycle_error is None
+
+
 @pytest.mark.parametrize(
     ("since", "why"),
     [

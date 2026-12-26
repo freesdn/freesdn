@@ -19,9 +19,8 @@
 # service unstarted while api/worker/worker-io ask to join its namespace, and
 # the profile without this file starts a sidecar nothing routes through.
 #
-# NOTE: the nginx escape-hatch edge (profile: nginx) hardcodes api:8000 and does
-# NOT read API_UPSTREAM, so the nginx edge + VPN sidecar combo needs the api on
-# the bridge or a manual nginx.conf change — use the default Caddy edge with VPN.
+# The api has no name of its own on the compose network then, so the `vpn` container answers
+# to `api` too (below): the nginx edge (profile: nginx) and Prometheus ask for api:8000.
 #
 # ── Why the Celery workers are in here too ───────────────────────────────────
 # This overlay used to move ONLY `api`. That was wrong, and silently so.
@@ -66,11 +65,10 @@
 # would move those ports onto the vpn container).
 #
 # Consequence worth knowing: a container in another container's netns gets no
-# DNS name of its own, so `worker` (like `api` already) stops resolving on the
-# compose network while this overlay is active. Nothing routes to the workers —
-# they are broker consumers — but the setup wizard's cosmetic reachability probe
-# (app/setup/service.py:1158) resolves the names `api` and `worker`, and will
-# report both as unreachable under this overlay.
+# DNS name of its own, so `worker` stops resolving on the compose network while
+# this overlay is active. Nothing routes to the workers, which are broker consumers,
+# but the setup wizard's cosmetic reachability probe (app/setup/service.py) resolves
+# that name, and will report it as unreachable under this overlay.
 #
 # tests/deploy/test_vpn_topology.py renders every tier with `docker compose
 # config` and fails if ANY service consuming a VPN-carrying queue is left outside
@@ -99,6 +97,13 @@ x-vpn-sidecar-env: &vpn-sidecar-env
   FREESDN_WIREGUARD_SIDECAR: "true"
 
 services:
+  # Prometheus scrapes api:8000. Without the name it never reached the api: the api's
+  # metrics and the alerts on them were missing, and FreeSDNApiDown fired for good.
+  vpn:
+    networks:
+      default:
+        aliases: [api]
+
   api:
     # The base `api` has no `networks:` key (it joins the default network), so
     # adding network_mode here renders legally (networks + network_mode would not).

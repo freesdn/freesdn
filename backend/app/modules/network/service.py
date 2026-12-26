@@ -16,7 +16,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -98,6 +98,15 @@ def _sites_for_org(organization_id: UUID):
     if ids is not None:
         q = q.where(Site.id.in_(ids))
     return q.scalar_subquery()
+
+
+def _devices_of_org(organization_id: UUID) -> Select[tuple[NetworkDevice]]:
+    """An organization's devices. A deleted one keeps its row, and was still listed, counted
+    and shown in the topology (E1186)."""
+    return select(NetworkDevice).where(
+        NetworkDevice.site_id.in_(_sites_for_org(organization_id)),
+        NetworkDevice.deleted_at.is_(None),
+    )
 
 
 # ── Mutable field whitelists (prevent mass-assignment attacks) ──────────────
@@ -943,9 +952,7 @@ class NetworkDeviceService:
         site-limited user is granted — applied at the query level so the
         count stays accurate. None = no site-limit (org scope only).
         """
-        query = select(NetworkDevice).where(
-            NetworkDevice.site_id.in_(_sites_for_org(organization_id))
-        )
+        query = _devices_of_org(organization_id)
         if site_ids is not None:
             query = query.where(NetworkDevice.site_id.in_(site_ids))
         if site_id:
@@ -979,12 +986,9 @@ class NetworkDeviceService:
         granted sites — a device outside them reads as not-found.
         """
         query = (
-            select(NetworkDevice)
+            _devices_of_org(organization_id)
             .options(selectinload(NetworkDevice.ports))
-            .where(
-                NetworkDevice.id == device_id,
-                NetworkDevice.site_id.in_(_sites_for_org(organization_id)),
-            )
+            .where(NetworkDevice.id == device_id)
         )
         if site_ids is not None:
             query = query.where(NetworkDevice.site_id.in_(site_ids))
@@ -1005,9 +1009,7 @@ class NetworkDeviceService:
         ``site_ids`` restricts to a site-limited user's
         granted sites. None = no site-limit (org scope only).
         """
-        base = select(NetworkDevice).where(
-            NetworkDevice.site_id.in_(_sites_for_org(organization_id))
-        )
+        base = _devices_of_org(organization_id)
         if site_ids is not None:
             base = base.where(NetworkDevice.site_id.in_(site_ids))
         if site_id:
@@ -1058,9 +1060,7 @@ class TopologyService:
         site-limit (org scope only).
         """
         # ---- devices (nodes) ----
-        device_query = select(NetworkDevice).where(
-            NetworkDevice.site_id.in_(_sites_for_org(organization_id))
-        )
+        device_query = _devices_of_org(organization_id)
         if site_ids is not None:
             device_query = device_query.where(NetworkDevice.site_id.in_(site_ids))
         if site_id:
@@ -1070,10 +1070,11 @@ class TopologyService:
         devices = result.scalars().all()
         device_ids = {d.id for d in devices}
 
-        # ---- links (edges) – scoped to discovered devices ----
+        # A link needs both its ends: one to a deleted device, or to one of a site the caller
+        # may not see, named a node that is not there.
         link_query = select(TopologyLink).where(
-            TopologyLink.source_device_id.in_(device_ids)
-            | TopologyLink.target_device_id.in_(device_ids)
+            TopologyLink.source_device_id.in_(device_ids),
+            TopologyLink.target_device_id.in_(device_ids),
         )
         result = await self.db.execute(link_query)
         links = result.scalars().all()

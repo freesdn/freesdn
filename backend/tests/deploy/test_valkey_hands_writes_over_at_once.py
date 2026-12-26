@@ -33,6 +33,11 @@ pytestmark = [
 ]
 
 
+def _note_last_argument(root: pathlib.Path) -> str:
+    """A program that notes its last argument."""
+    return f'for last in "$@"; do :; done; printf "%s" "$last" > {root}/loop\n'
+
+
 class Box:
     """The files and programs an entrypoint uses, all below one folder."""
 
@@ -44,11 +49,13 @@ class Box:
         self.bin.mkdir()
         self.data.mkdir()
         self.custom.write_text("maxmemory 256mb\n", encoding="utf-8")
-        self.program("server", f'printf "%s\\n" "$@" > {root}/started\n')
+        self.program(
+            "server",
+            f'printf "%s\\n" "$@" > {root}/started\necho "${{REDIS_PASSWORD-none}}" > {root}/env\n',
+        )
         self.program("chown", "exit 0\n")
         # The loop starts through setpriv: note what it would run, and end.
-        keep_last = 'for last in "$@"; do :; done; printf "%s" "$last"'
-        self.program("setpriv", f"{keep_last} > {root}/loop\n")
+        self.program("setpriv", _note_last_argument(root))
 
     def program(self, name: str, body: str) -> None:
         path = self.bin / name
@@ -198,6 +205,63 @@ def test_the_loop_syncs_the_log_and_survives_what_goes_wrong(box: Box) -> None:
     )
     synced = (box.root / "synced").read_text(encoding="utf-8").splitlines()
     assert synced == [f"-d {box.data}/appendonlydir/a.1.incr.aof"] * 2
+
+
+@pytest.mark.parametrize(
+    ("script", "arguments"),
+    [("standalone-entrypoint.sh", ["custom"]), ("ha-entrypoint.sh", ["primary"])],
+)
+def test_after_a_failed_sync_valkey_syncs_by_itself_for_a_while(
+    box: Box, script: str, arguments: list[str]
+) -> None:
+    """E1256: Valkey does not see the error of a sync from outside and went on confirming
+    writes the disk did not keep; only the container's log said so. With its own "everysec"
+    it refuses them, and goes on with that until its log is written anew (Valkey 9.1)."""
+    note_auth = f'printf %s "$REDISCLI_AUTH" > {box.root}/auth\n'
+    box.program("setpriv", note_auth + _note_last_argument(box.root))
+    box.start(script, *[str(box.custom) if a == "custom" else a for a in arguments])
+    loop = box.loop()
+    assert loop is not None
+    assert (box.root / "auth").read_text(encoding="utf-8") == "not-a-real-one"
+    assert (box.root / "env").read_text(encoding="utf-8") == "none\n"
+    (box.data / "appendonlydir").mkdir()
+    (box.data / "appendonlydir" / "a.1.incr.aof").touch()
+    box.program(
+        "sleep", f"echo x >> {box.root}/rounds; [ $(wc -l < {box.root}/rounds) -le 30 ]\n"
+    )
+    # The second and the fourth sync fail; Valkey does not answer the first call.
+    box.program(
+        "sync",
+        f"echo x >> {box.root}/synced; n=$(wc -l < {box.root}/synced)\n"
+        "[ $n -ne 2 ] && [ $n -ne 4 ]\n",
+    )
+    box.program(
+        "valkey-cli",
+        f'echo "$(wc -l < {box.root}/synced) $*" >> {box.root}/told\n'
+        f"if [ $(wc -l < {box.root}/told) -eq 1 ]; then echo refused; exit 1; fi\n"
+        f'if [ "$1" != info ]; then echo OK; exit; fi\n'
+        f"grep -q bgrewriteaof {box.root}/told && echo aof_last_write_status:ok"
+        " || echo aof_last_write_status:err\n",
+    )
+    subprocess.run(
+        ["sh", "-c", loop],
+        env={"PATH": f"{box.bin}{os.pathsep}{os.environ['PATH']}"},
+        timeout=20,
+        check=False,
+    )
+    told = [
+        line.split(maxsplit=1)
+        for line in (box.root / "told").read_text(encoding="utf-8").splitlines()
+    ]
+    everysec, no = "config set appendfsync everysec", "config set appendfsync no"
+    assert told == [
+        ["2", everysec],
+        ["3", everysec],
+        ["14", "info persistence"],
+        ["14", "bgrewriteaof"],
+        ["24", "info persistence"],
+        ["24", no],
+    ]
 
 
 def test_no_compose_file_sets_it_beside_the_entrypoints() -> None:

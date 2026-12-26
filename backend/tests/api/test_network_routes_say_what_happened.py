@@ -177,6 +177,34 @@ async def test_the_summary_counts_the_clients_of_the_selected_site(
 
 # ── E392 ─────────────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda db, w: network.list_device_ports(str(w.device.id), session=db, _user=w.user),
+        lambda db, w: network.update_device_port(
+            str(w.device.id), 1, network.SwitchPortUpdate(enabled=False), session=db, _user=w.user
+        ),
+        lambda db, w: network.set_device_port_poe(
+            str(w.device.id), 1, network.WifiToggleIn(enabled=False), session=db, _user=w.user
+        ),
+        lambda db, w: network.set_device_port_vlan(
+            str(w.device.id), 1, network.PortVlanIn(native_vlan=20), session=db, _user=w.user
+        ),
+    ],
+    ids=["list", "edit", "poe", "vlan"],
+)
+async def test_a_deleted_device_has_no_ports(
+    db_session: Any, world: Any, ask: Callable[[Any, Any], Awaitable[Any]]
+) -> None:
+    """E1188: they were still listed and changed."""
+    world.device.deleted_at = datetime.now(UTC)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as refused:
+        await ask(db_session, world)
+    assert (refused.value.status_code, refused.value.detail) == (404, "Device not found")
+
+
 _PORT_BODY = network.SwitchPortUpdate(enabled=False, native_vlan=20)
 _RECORD_ONLY: dict[str, tuple[Callable[[Any, Any], Awaitable[Any]], str]] = {
     "PATCH port": (

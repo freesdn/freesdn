@@ -142,3 +142,42 @@ async def test_an_unknown_level_is_refused(client):
     assert response.status_code == 422
     assert "level must be one of" in response.text
     assert (await client.get("/logs/?level=error")).status_code == 200
+
+
+async def test_the_overview_counts_the_errors_the_list_shows(client, db_session) -> None:
+    """E1303: failed sign-ins are errors in the list and in the chart; the overview said 0
+    errors and an error rate of 0 % for the same 24 hours."""
+    org_id = await db_session.scalar(
+        select(AuditLogRecord.organization_id).order_by(AuditLogRecord.timestamp.desc()).limit(1)
+    )
+    now = datetime.now(UTC)
+    kinds = [("login_failed", False)] * 3 + [("account_locked", True), ("mfa_disabled", True)]
+    # An action the list shows as an error, whatever became of it.
+    row = AuditLogRecord(
+        timestamp=now,
+        action="login_failed",
+        resource_type="user",
+        organization_id=org_id,
+        status="success",
+    )
+    await AuditService(db_session).persist_record(row)
+    for kind, success in kinds:
+        db_session.add(
+            SecurityEventRecord(
+                timestamp=now, event_type=kind, success=success, organization_id=org_id
+            )
+        )
+    await db_session.flush()
+
+    health = (await client.get("/logs/health")).json()
+    stats = (await client.get("/logs/stats")).json()
+
+    listed = {level: stats["by_level"][level] for level in ("error", "critical", "warning")}
+    assert listed == {"error": 4, "critical": 1, "warning": 2}, "a reboot is one too"
+    counted = ("error_count_24h", "critical_count_24h", "warning_count_24h")
+    assert [health[key] for key in counted] == list(listed.values())
+    assert health["total_events_24h"] == stats["total"]
+    assert sum(day["errors"] for day in health["daily_histogram"]) == 5
+    assert sum(day["warnings"] for day in health["daily_histogram"]) == 2
+    assert sum(hour["errors"] for hour in stats["by_hour"]) == 5
+    assert health["success_rate"] == round((1 - 5 / stats["total"]) * 100, 1)

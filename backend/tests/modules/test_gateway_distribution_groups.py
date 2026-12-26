@@ -27,6 +27,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -131,6 +132,9 @@ class _Device:
 
     async def has_dnsmasq_scope(self, interface: str) -> bool:
         return getattr(self.box, "scopes", {"vlan40"}) >= {interface}
+
+    async def has_alias(self, name: str) -> bool | None:
+        return getattr(self.box, "alias_there", None)
 
 
 @pytest.fixture
@@ -1221,6 +1225,38 @@ async def test_a_distribution_asks_its_alias_steps_question_before_the_first_ste
     assert "Load the staged changes first (opnsense.firewall.apply" in run.error_message
 
 
+@pytest.mark.parametrize(
+    ("alias_there", "sent"), [(True, _BRAIN_UNDO), (None, _BRAIN_UNDO), (False, [])]
+)
+async def test_an_alias_step_that_deletes_nothing_does_not_load_what_waits(
+    db_session, world, mode, monkeypatch, alias_there: bool | None, sent: list[Any]
+) -> None:
+    """E766: somebody removed the distribution's alias on the firewall. The rollback counted
+    on that step to load the changes that wait there; it sent nothing, and the run stopped
+    half done at the DHCP scope."""
+    from app.services import adapter_opnsense_firewall as firewall
+
+    svc, first = await _first(db_session, world)
+    world.box.alias_there = alias_there
+
+    async def waits(*_args: Any) -> Any:
+        if ("gw0", "delete_alias") in world.box.calls and alias_there is not False:
+            return None  # loaded with the alias
+        return SimpleNamespace(cut_off=False, reason="Rules wait there", way_on="load them")
+
+    monkeypatch.setattr(firewall, "why_rules_wait", waits)
+    monkeypatch.setattr(firewall, "why_no_alias_step", AsyncMock(return_value=None))
+    monkeypatch.setattr(firewall, "hand_down_restore_point", AsyncMock(return_value=None))
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+
+    assert [call for call in world.box.calls if call[0] == "gw0"] == [
+        call for call in sent if call[0] == "gw0"
+    ]
+    if not sent:
+        assert "Rules wait there; load them; nothing was sent" in str(undo.error_message)
+
+
 async def test_a_rollback_leaves_what_the_devices_already_had(db_session, world, mode) -> None:
     world.box.existed = {("gw0", "create_vlan_interface"), ("gw1", "create_vlan")}
     svc, first = await _first(db_session, world)
@@ -1580,6 +1616,27 @@ async def test_a_routeros_limb_interface_is_rolled_back_by_its_id_and_parent(
         for name, method, kwargs in world.box.params
         if (name, method) == ("gw1", "delete_vlan_interface")
     ] == [{"vlan_id": 40, "iface_id": "*B", "parent": "ether1"}]
+
+
+async def test_a_routeros_limb_bridge_entry_is_rolled_back_by_its_id_and_bridge(
+    db_session, world, mode
+) -> None:
+    """The same for a bridge VLAN entry, from the router's answer to the removal: the
+    tests of its undo wrote the id into the step themselves (E46)."""
+    world.gws[1].vendor = "mikrotik"
+    await db_session.flush()
+    world.box.made = {("gw1", "create_vlan"): "bridge_vlan"}
+    world.box.answers = {("gw1", "create_vlan"): {"bridge": "bridge1", "entry_id": "*9"}}
+    svc, first = await _first(db_session, world)
+    world.box.params = []
+
+    await svc.rollback_distribution(first, triggered_by=None)
+
+    assert [
+        kwargs
+        for name, method, kwargs in world.box.params
+        if (name, method) == ("gw1", "delete_vlan")
+    ] == [{"vlan_id": 40, "bridge_only": True, "bridge": "bridge1", "entry_id": "*9"}]
 
 
 # ── gate 10, ──────────────────────────────────────

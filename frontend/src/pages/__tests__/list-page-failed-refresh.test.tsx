@@ -79,6 +79,8 @@ it('what is typed in an open dialog survives a failed refresh of the list behind
   const dialog = await screen.findByRole('dialog');
   const field = dialog.querySelector('input') as HTMLInputElement;
   await user.type(field, 'Core switches');
+  // The list is there first: a refresh joins a first load that still runs, and that one does not fail.
+  await act(async () => { await queryClient.refetchQueries(); });
 
   down = true;
   await act(async () => { await queryClient.refetchQueries(); });

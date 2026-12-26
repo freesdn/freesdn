@@ -89,5 +89,6 @@ def enforce_pfsense_preflight(
         raise confirmation_required(
             f"{feature} ({operation}) is a catastrophic / irreversible pfSense "
             "operation; re-apply with confirmed=true "
-            "(the Pending-Changes drawer's typed-APPLY step)"
+            "(the Pending-Changes drawer's typed-APPLY step)",
+            confirm_with="confirmed",
         )

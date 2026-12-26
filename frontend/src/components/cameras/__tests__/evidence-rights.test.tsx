@@ -4,8 +4,8 @@
  * Evidence is held, downloaded and released by site admins and above. In multi-playback every button was usable for
  * everybody, and the download link of an operator opened the server's refusal as a page of raw text.
  */
-import type { AxiosResponse } from 'axios';
-import { screen } from '@testing-library/react';
+import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
@@ -62,4 +62,29 @@ it.each([['operator', ['cameras.view', 'cameras.playback'], 0], ['site_admin', [
     renderWithProviders(<CameraDetailPage />, { initialPath: `/cameras/${CAMERA}/recordings`, routePath: '/cameras/:id/:tab' });
     expect(await screen.findAllByRole('button', { name: /^Release hold/ }, { timeout: 15_000 })).toHaveLength(2);
     expect(screen.queryAllByRole('link', { name: /download/i })).toHaveLength(links);
+  });
+
+it.each([['guest', ['cameras.view'], 0], ['operator', ['cameras.view', 'cameras.playback'], 1], ['reviewer', ['cameras.view', 'cameras.export'], 1]])(
+  'a %s with %j: the server gives the holds only with playback or export, and nobody else is asked for them', async (role, permissions, reads) => {
+    const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+    let asked = 0;
+    api.defaults.adapter = async (config) => {
+      if (config.url === '/cameras/evidence') {
+        asked += 1;
+        if (!reads) throw new AxiosError('403', 'ERR_BAD_REQUEST', config, null, { config, data: { detail: 'Permission denied' }, status: 403, statusText: '403', headers: {} } as AxiosResponse);
+      }
+      return answer(config);
+    };
+    signInAs(role, permissions);
+    const page = renderWithProviders(<CameraDetailPage />, { initialPath: `/cameras/${CAMERA}/recordings`, routePath: '/cameras/:id/:tab' });
+    expect(await screen.findByRole('tab', { name: 'Recordings', selected: true }, { timeout: 15_000 })).toBeInTheDocument();
+    await waitFor(() => expect(asked).toBe(reads));
+    expect(screen.queryByText(/Permission denied/)).toBeNull();
+    page.unmount();
+
+    asked = 0;
+    renderWithProviders(<EvidenceExportPanel cameraIds={[CAMERA]} playheadMs={Date.UTC(2026, 10, 13, 10)} />);
+    await userEvent.setup().click(screen.getByRole('button', { name: /Evidence/ }));
+    await waitFor(() => expect(asked).toBe(reads));
+    expect(screen.queryByRole('alert')).toBeNull();
   });

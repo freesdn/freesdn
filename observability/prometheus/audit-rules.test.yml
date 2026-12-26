@@ -115,6 +115,19 @@ tests:
     exp_samples:
     - labels: ALERTS{alertname="FreeSDNAuditWriteFailing",alertstate="firing",component="audit",compliance="true",instance="api:8000",job="freesdn-api",resource_type="controller",severity="critical"}
       value: 1
+- name: api-workers-are-one-alert
+  interval: 1m
+  input_series:
+  - series: freesdn_audit_write_failures_total{job="freesdn-api",instance="api:8000",resource_type="controller",worker="0"}
+    values: 1+0x30
+  - series: freesdn_audit_write_failures_total{job="freesdn-api",instance="api:8000",resource_type="controller",worker="1"}
+    values: 2+0x30
+  promql_expr_test:
+  - expr: ALERTS{alertname="FreeSDNAuditWriteFailing",alertstate="firing"}
+    eval_time: 1m
+    exp_samples:
+    - labels: ALERTS{alertname="FreeSDNAuditWriteFailing",alertstate="firing",component="audit",compliance="true",instance="api:8000",job="freesdn-api",resource_type="controller",severity="critical"}
+      value: 1
 - name: targets-stay-distinct
   interval: 1m
   input_series:

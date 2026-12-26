@@ -337,7 +337,10 @@ async def _validate_schedule_agent(
     )
     ag = ag_q.scalar_one_or_none()
     if not ag or ag.site_id != site_id:
-        raise HTTPException(status_code=400, detail="agent_id not in site")
+        raise HTTPException(
+            status_code=400,
+            detail="This agent was deleted or belongs to another site. Choose another one.",
+        )
 
     # Chapter B: if the agent has reported capabilities, validate
     # the requested scan_type is one it actually supports. Empty
@@ -495,10 +498,12 @@ async def update_schedule_endpoint(
     sent = payload.model_fields_set
     agent_id = payload.agent_id if "agent_id" in sent else row.agent_id
     scan_type = payload.scan_type if "scan_type" in sent else row.scan_type
-    await _validate_schedule_agent(session, agent_id, row.site_id, scan_type)
-    if (payload.enabled if "enabled" in sent else row.enabled) and (
-        not row.enabled or agent_id != row.agent_id
-    ):
+    enabled = payload.enabled if "enabled" in sent else row.enabled
+    if enabled or agent_id != row.agent_id:
+        # Not of one that is or stays off: with its agent deleted it could not be switched
+        # off (E1236). Switched on again, it is asked.
+        await _validate_schedule_agent(session, agent_id, row.site_id, scan_type)
+    if enabled and (not row.enabled or agent_id != row.agent_id):
         await _check_agent_capacity(session, row.site_id, agent_id, row.id)
 
     for name in (

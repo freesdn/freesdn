@@ -16,11 +16,41 @@ own_appendfsync() {
 }
 sync_log_every_second() {
   # As the owner of the files, and not as a child of Valkey, which waits for its own.
-  ( setpriv --reuid=valkey --regid=valkey --clear-groups -- sh -c '
+  # Valkey does not see an error of a sync from outside, and went on confirming writes the
+  # disk did not keep. So after one Valkey syncs by itself ("everysec") and refuses writes
+  # when that fails. It then has nothing new to sync and goes on refusing: once ten syncs
+  # in a row worked, a rewrite of the log ends that, and closes a gap the error left in it.
+  ( REDISCLI_AUTH=$REDIS_PASSWORD
+    export REDISCLI_AUTH
+    unset REDIS_PASSWORD
+    setpriv --reuid=valkey --regid=valkey --clear-groups -- sh -c '
+    is=no should=no worked=0
     while sleep 1; do
+      failed=
       for log in /data/*/*.incr.aof; do
-        if [ -f "$log" ]; then sync -d "$log" || :; fi
+        # A log that is gone by now was replaced by a new one.
+        if [ -f "$log" ] && ! sync -d "$log" && [ -f "$log" ]; then failed=yes; fi
       done
+      if [ -n "$failed" ]; then
+        should=everysec worked=0
+      elif [ "$is" = everysec ]; then
+        worked=$((worked + 1))
+        if [ $((worked % 10)) -eq 0 ]; then
+          if valkey-cli info persistence 2>&1 | grep -q "^aof_last_write_status:ok"; then
+            should=no
+          else
+            valkey-cli bgrewriteaof >/dev/null 2>&1 || :
+          fi
+        fi
+      fi
+      if [ "$is" != "$should" ] \
+        && [ "$(valkey-cli config set appendfsync "$should" 2>&1)" = OK ]; then
+        is=$should
+        case "$is" in
+          no) echo "The log is written to the disk again." >&2 ;;
+          *) echo "The log could not be written to the disk: Valkey refuses writes until it can." >&2 ;;
+        esac
+      fi
     done' & )
 }
 : "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
@@ -85,13 +115,14 @@ fi
 # Only this private configuration directory is owned here. The upstream image
 # handles ownership of the data directory before dropping privileges.
 chown -R valkey:valkey "$state"
-unset REDIS_PASSWORD
 if [ "$1" = sentinel ]; then
+  unset REDIS_PASSWORD
   exec /usr/local/bin/docker-entrypoint.sh valkey-server "$conf" --sentinel
 fi
 # "always" set by hand in the saved file stays, too. Its "everysec" is what we wrote there.
 if [ "$(own_appendfsync "$conf")" = always ]; then appendfsync=always; fi
 if [ "$appendfsync" = no ]; then sync_log_every_second; fi
+unset REDIS_PASSWORD
 # The configuration above is written once, and an older node still says everysec there:
 # the setting is passed at every start, where it wins over the file.
 exec /usr/local/bin/docker-entrypoint.sh valkey-server "$conf" --appendfsync "$appendfsync"

@@ -32,6 +32,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
+    DateTime,
     Float,
     Integer,
     Numeric,
@@ -41,6 +42,7 @@ from sqlalchemy import (
     any_,
     case,
     cast,
+    extract,
     false,
     func,
     literal,
@@ -72,6 +74,13 @@ from app.models.alert_rules import (
     FIRED_ATTEMPTS_KEY,
     FIRED_CLAIM_KEY,
     FIRED_SENT_KEY,
+    JOINED_ANNOUNCE_KEY,
+    JOINED_ANNOUNCED_KEY,
+    JOINED_AT_KEY,
+    JOINED_ATTEMPTS_KEY,
+    JOINED_CLAIM_KEY,
+    JOINED_DEVICES_KEY,
+    JOINED_SENT_KEY,
     JUDGED_AT_KEY,
     PATTERN_RUN_ALERTS_KEY,
     RESOLUTION_ANNOUNCE_KEY,
@@ -143,8 +152,9 @@ FIRED_EVENT_NAMESPACE = uuid.UUID("3b9e2c74-1f0d-4a8e-b6c2-7d5e9a1f4c28")
 class _Announcement(NamedTuple):
     """What an alert announces once the change that owes it is committed, and the keys
     its marks use: a resolution (``alert.resolved``, the resolve notification) or a new
-    alert (``alert.fired``, its notification; G05-8). Both are made as
-    :meth:`AlertRuleService._deliver` describes."""
+    alert (``alert.fired``, its notification; G05-8), or the devices an open alert took in
+    since (a notification only; E1028). All are made as :meth:`AlertRuleService._deliver`
+    describes."""
 
     name: str
     announce: str
@@ -152,11 +162,13 @@ class _Announcement(NamedTuple):
     attempts: str
     claim: str
     sent: str
+    #: What it says, kept with its marks.
+    about: tuple[str, ...] = ()
 
     @property
-    def marks(self) -> tuple[str, str, str, str, str]:
+    def marks(self) -> tuple[str, ...]:
         """The marks it leaves on its alert; all removed once it is made or given up."""
-        return (self.announce, self.announced, self.attempts, self.claim, self.sent)
+        return (self.announce, self.announced, self.attempts, self.claim, self.sent, *self.about)
 
 
 RESOLVED = _Announcement(
@@ -175,6 +187,22 @@ FIRED = _Announcement(
     FIRED_CLAIM_KEY,
     FIRED_SENT_KEY,
 )
+JOINED = _Announcement(
+    "further devices",
+    JOINED_ANNOUNCE_KEY,
+    JOINED_ANNOUNCED_KEY,
+    JOINED_ATTEMPTS_KEY,
+    JOINED_CLAIM_KEY,
+    JOINED_SENT_KEY,
+    (JOINED_DEVICES_KEY, JOINED_AT_KEY),
+)
+
+
+def _announced_from(kind: _Announcement) -> Any:
+    """SQL: when what ``kind`` announces happened."""
+    if kind is JOINED:
+        return func.to_timestamp(cast(Alert.extra_metadata[JOINED_AT_KEY].astext, Float))
+    return Alert.resolved_at if kind is RESOLVED else Alert.fired_at
 
 
 def effective_auto_resolve_seconds(rule: Any) -> int | None:
@@ -270,14 +298,16 @@ def _announce_claimable(kind: _Announcement = RESOLVED) -> Any:
     order is that of the sends and of their hand-over to the retry queue: a firing
     notification handed to a retry can still reach its recipient after the resolve
     notification (M4; tracked)."""
-    if kind is FIRED:
+    if kind is not RESOLVED:
         return and_(
-            Alert.extra_metadata.has_key(FIRED.announce),
-            cast(Alert.extra_metadata[FIRED.announce].astext, Float)
+            Alert.extra_metadata.has_key(kind.announce),
+            cast(Alert.extra_metadata[kind.announce].astext, Float)
             <= func.extract("epoch", func.now()),
-            _announce_day_from(Alert.fired_at)
+            _announce_day_from(_announced_from(kind))
             > func.now() - timedelta(seconds=ANNOUNCE_GIVE_UP_SECONDS),
             ~suppressed_now(),
+            # Over by now: the resolve notification says all there is to say.
+            (Alert.status != AlertStatus.RESOLVED) if kind is JOINED else true(),
         )
     return and_(
         Alert.extra_metadata.has_key(RESOLUTION_ANNOUNCE_KEY),
@@ -426,6 +456,16 @@ ANOMALY_DEVICES_NAMED = 20
 #: (``_FRESH_FOR`` in tasks/analytics.py). An older one belongs to a series that stopped
 #: reporting, still in the baseline window (days, for a wide one): no news.
 ANOMALY_READING_MAX_AGE_SECONDS = 900
+
+#: A reading is no anomaly when the device read as far off at this time of day (give or
+#: take ``ANOMALY_SAME_TIME_SECONDS``) on so many of the last ``ANOMALY_DAYS_BACK`` days:
+#: after a flat night the first clients of each morning raised an alert (E1027). Three of
+#: seven, so a Monday is measured by the working days before the weekend.
+ANOMALY_USUAL_DAYS = 3
+ANOMALY_DAYS_BACK = 7
+ANOMALY_SAME_TIME_SECONDS = 3600
+#: Never usual: a device that goes offline or restarts every night still is news.
+ANOMALY_NEVER_USUAL = frozenset({"device.status", "device.uptime"})
 
 #: The most series a threshold check reads whatever their value; past it, the breaching
 #: ones are read on their own.
@@ -1216,6 +1256,8 @@ class AlertRuleService:
         # Alerts fired in this session whose event and notification wait for the
         # caller's commit (deliver_fired; G05-8).
         self._fired: list[UUID] = []
+        # Open alerts that took in further devices, told likewise (E1028).
+        self._joined: list[UUID] = []
         # The open alerts the running check saw clear (_mark_clear): the path that
         # judged them (_BY_EVENTS, _BY_SERIES, _BY_WINDOW) and their fingerprint.
         self._clear_seen: set[tuple[str, str]] = set()
@@ -2179,6 +2221,9 @@ class AlertRuleService:
         pending, self._fired = self._fired, []
         for alert_id in pending:
             await self._deliver(alert_id, FIRED)
+        joined, self._joined = self._joined, []
+        for alert_id in joined:
+            await self._deliver(alert_id, JOINED)
 
     async def deliver_pending_announcements(self, limit: int = 200) -> int:
         """The sweep: announce every new alert and every resolution whose announcement
@@ -2187,7 +2232,7 @@ class AlertRuleService:
         What is left of an announcement :data:`ANNOUNCE_GIVE_UP_SECONDS` after the alert
         fired (or resolved) is given up: logged, and its marks removed."""
         made = 0
-        for kind in (FIRED, RESOLVED):
+        for kind in (FIRED, JOINED, RESOLVED):
             made += await self._sweep(kind, limit)
         return made
 
@@ -2196,8 +2241,19 @@ class AlertRuleService:
         remaining: Any = Alert.extra_metadata
         for key in kind.marks:
             remaining = remaining.op("-", return_type=PG_JSONB)(literal(key, Text))
-        at = Alert.resolved_at if kind is RESOLVED else Alert.fired_at
+        at = _announced_from(kind)
         held = [Alert.status == AlertStatus.RESOLVED] if kind is RESOLVED else []
+        if kind is JOINED:
+            # Nothing is owed about the devices of an alert that is over.
+            await self.db.execute(
+                update(Alert)
+                .where(
+                    Alert.status == AlertStatus.RESOLVED,
+                    Alert.extra_metadata.has_key(kind.announce),
+                )
+                .values(extra_metadata=remaining)
+                .execution_options(synchronize_session=False)
+            )
         # At most ``limit`` a sweep: a backlog after an outage is given up over the
         # next sweeps, never in one statement and one burst of log lines.
         expired = (
@@ -2462,6 +2518,30 @@ class AlertRuleService:
             await self._deliver(alert_id)
         return True
 
+    async def _owe_joined(self, alert: Alert, devices: list[str]) -> None:
+        """The open ``alert`` took in ``devices``: whoever it notified is told, once for
+        all of them (E1028). Its event stays the one it fired with. Devices still to be
+        told of go into the same notification: whichever delivery has those lost its
+        claim with this, so it neither sends nor removes what it did not say."""
+        waiting = [str(name) for name in (alert.extra_metadata or {}).get(JOINED_DEVICES_KEY) or []]
+        names = [*waiting, *(name for name in devices if name not in waiting)]
+        owed = {
+            JOINED.announce: 0,
+            JOINED.announced: ["event"],
+            JOINED.attempts: 0,
+            JOINED.claim: "",
+            JOINED.sent: [],
+            JOINED_DEVICES_KEY: names,
+            JOINED_AT_KEY: datetime.now(UTC).timestamp(),
+        }
+        await self.db.execute(
+            update(Alert)
+            .where(Alert.id == alert.id, Alert.status != AlertStatus.RESOLVED)
+            .values(extra_metadata=_with_metadata(literal(owed, PG_JSONB)))
+            .execution_options(synchronize_session=False)
+        )
+        self._joined.append(alert.id)
+
     async def _let_claim_go(
         self, alert_id: UUID, claim: str, kind: _Announcement, *, waited: bool
     ) -> None:
@@ -2615,7 +2695,7 @@ class AlertRuleService:
         # alert committed is honoured whichever worker delivers it (the pass holds the
         # rule it checked).
         rule = await self.get_rule(alert.rule_id, fresh=True)
-        what = "resolve" if kind is RESOLVED else "fire"
+        what = "resolve" if kind is RESOLVED else "fire" if kind is FIRED else "further-devices"
         wants = _notifies_on_resolve if kind is RESOLVED else _notifies_on_fire
         if rule is None or not wants(rule):
             # Owed when it resolved (or fired), and its rule was deleted or set to send
@@ -2632,6 +2712,9 @@ class AlertRuleService:
         title = alert.title
         shown = f"[RESOLVED] {title}" if kind is RESOLVED else title
         body = f"Alert has been resolved: {title}" if kind is RESOLVED else alert.message
+        if kind is JOINED:
+            names = (alert.extra_metadata or {}).get(JOINED_DEVICES_KEY) or []
+            body = f"Now also: {', '.join(map(str, names))}. The alert was: {alert.message}"
         # An alert of no site is on the Alerts page of those who see every site.
         unlimited = SeveralSites(frozenset(), shown, body)
         outcomes: dict[str, str] = {}
@@ -5124,6 +5207,31 @@ class AlertRuleService:
         fresh = await self._new_anomalies(rule, metric, off_at, newest_of, oldest)
         if not fresh:
             return []
+        above = {
+            series: newest_of[series][0]
+            > baselines.judge(series, recent[series], std_dev_threshold).mean
+            for site in (fresh if metric not in ANOMALY_NEVER_USUAL else ())
+            for series in off_at[site]
+        }
+        usual = await self._usual_at_this_time(
+            logdb_factory,
+            self._metric_filters(
+                rule, metric, scope_sites, now - timedelta(days=ANOMALY_DAYS_BACK + 1), now
+            ),
+            now,
+            {series: (newest_of[series][0], over) for series, over in above.items()},
+        )
+        fresh = {
+            site_id: left
+            for site_id, series in fresh.items()
+            if (left := [name for name in series if name not in usual])
+        }
+        if not fresh:
+            return []
+        # Nor does the alert of another device name them, or wait for them to end.
+        off_at = {
+            site_id: [name for name in off_at[site_id] if name not in usual] for site_id in fresh
+        }
         names = await self._series_devices(rule, [s for site in fresh for s in off_at[site]])
         # The newest sample of each series of a site this check read: what firing judged
         # (G11-7).
@@ -5205,9 +5313,58 @@ class AlertRuleService:
                 if more and len(told) < ANOMALY_DEVICES_NAMED:
                     listed = [*told, *more][:ANOMALY_DEVICES_NAMED]
                     alert.details = {**(alert.details or {}), "devices": listed}
+                    if _notifies_on_fire(rule):
+                        await self._owe_joined(alert, listed[len(told) :])
                 fired.append(alert)
 
         return fired
+
+    async def _usual_at_this_time(
+        self,
+        logdb_factory: Any,
+        of_the_metric: list[Any],
+        now: datetime,
+        off: dict[str, tuple[Fraction, bool]],
+    ) -> set[str]:
+        """Of the series in ``off`` (the newest reading, and whether it is above the
+        baseline's mean), those that read as far off at this time of day on
+        :data:`ANOMALY_USUAL_DAYS` of the last days."""
+        from app.models.analytics import MetricDataPoint
+
+        if not off:
+            return set()
+        day, near = timedelta(days=1), timedelta(seconds=ANOMALY_SAME_TIME_SECONDS)
+        ago = extract("epoch", literal(now, DateTime(timezone=True)) - MetricDataPoint.time)
+        points = (
+            select(
+                self._series_key(MetricDataPoint).label("series"),
+                func.round(ago / 86_400).label("days"),
+                MetricDataPoint.value.label("value"),
+            )
+            .where(
+                *of_the_metric,
+                or_(
+                    *(
+                        MetricDataPoint.time.between(then - near, then + near)
+                        for then in (now - back * day for back in range(1, ANOMALY_DAYS_BACK + 1))
+                    )
+                ),
+                self._any_of(self._series_key(MetricDataPoint), off, Text),
+            )
+            .subquery()
+        )
+        async with logdb_factory() as logdb:
+            rows = await logdb.execute(
+                select(
+                    points.c.series, func.min(points.c.value), func.max(points.c.value)
+                ).group_by(points.c.series, points.c.days)
+            )
+            as_far: dict[str, int] = {}
+            for series, lowest, highest in rows:
+                value, above = off[series]
+                if (highest >= value) if above else (lowest <= value):
+                    as_far[series] = as_far.get(series, 0) + 1
+        return {series for series, days in as_far.items() if days >= ANOMALY_USUAL_DAYS}
 
     async def _series_devices(self, rule: AlertRule, series: list[str]) -> dict[str, str]:
         """The names of the devices of ``series`` (:meth:`_series_key`), by series; none
@@ -6450,8 +6607,7 @@ class AlertRuleService:
         day to be announced is counted from there (:func:`_announce_day_from`)."""
         now = datetime.now(UTC)
         owes = or_(
-            Alert.extra_metadata.has_key(FIRED.announce),
-            Alert.extra_metadata.has_key(RESOLVED.announce),
+            *(Alert.extra_metadata.has_key(kind.announce) for kind in (FIRED, JOINED, RESOLVED)),
         )
         result = await self.db.execute(
             update(Alert)

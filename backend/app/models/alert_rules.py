@@ -267,6 +267,15 @@ FIRED_ANNOUNCED_KEY = "_fired_announced"
 FIRED_ATTEMPTS_KEY = "_fired_attempts"
 FIRED_CLAIM_KEY = "_fired_claim"
 FIRED_SENT_KEY = "_fired_sent"
+#: The same marks of the notification about devices an open anomaly alert took in after it
+#: fired (E1028), with their names and when the last of them came.
+JOINED_ANNOUNCE_KEY = "_joined_announce_after"
+JOINED_ANNOUNCED_KEY = "_joined_announced"
+JOINED_ATTEMPTS_KEY = "_joined_attempts"
+JOINED_CLAIM_KEY = "_joined_claim"
+JOINED_SENT_KEY = "_joined_sent"
+JOINED_DEVICES_KEY = "_joined_devices"
+JOINED_AT_KEY = "_joined_at"
 # An OPNsense load cut FreeSDN off, and what did it was, or can have been, a saved change
 # that is not FreeSDN's own: this on its alert is all that says so, also once a plugin or an
 # automation resolved that (``opnsense_waiting_loads.what_is_held``). Its value: the
@@ -285,6 +294,13 @@ INTERNAL_ALERT_KEYS = frozenset(
         FIRED_ATTEMPTS_KEY,
         FIRED_CLAIM_KEY,
         FIRED_SENT_KEY,
+        JOINED_ANNOUNCE_KEY,
+        JOINED_ANNOUNCED_KEY,
+        JOINED_ATTEMPTS_KEY,
+        JOINED_CLAIM_KEY,
+        JOINED_SENT_KEY,
+        JOINED_DEVICES_KEY,
+        JOINED_AT_KEY,
         UNRECORDED_CHANGE_KEY,
         CLEAR_SEEN_KEY,
         CLEAR_BASIS_KEY,

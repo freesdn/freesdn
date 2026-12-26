@@ -24549,7 +24549,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get node syslog entries */
+        /** Get the newest lines of a node's log */
         get: operations["get_node_syslog_api_v1_hypervisor_controllers__controller_id__nodes__node__syslog_get"];
         put?: never;
         post?: never;
@@ -115079,6 +115079,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                /** @description How many of the newest lines to leave out, to page back. */
                 start?: number;
             };
             header?: never;

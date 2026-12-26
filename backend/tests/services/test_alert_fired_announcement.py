@@ -13,6 +13,7 @@ part, swept again when a delivery failed): undone with its check, it announces n
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -20,7 +21,13 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import update
 
-from app.models.alert_rules import FIRED_ANNOUNCE_KEY, Alert, AlertRule
+from app.models.alert_rules import (
+    FIRED_ANNOUNCE_KEY,
+    JOINED_ANNOUNCE_KEY,
+    JOINED_AT_KEY,
+    Alert,
+    AlertRule,
+)
 from app.models.core import Organization
 from app.services.alert_rules import FIRED_EVENT_NAMESPACE, AlertRuleService
 from app.services.notification import DeliveryResult, DeliveryStatus, NotificationChannel
@@ -511,3 +518,135 @@ async def test_a_channel_turned_off_after_the_check_committed_is_honoured(
     sent, _ = deliveries
     assert sent == []
     assert [e.event_type for e in events] == ["alert.fired"]
+
+
+@pytest.fixture
+def bodies(monkeypatch):
+    """What the notifications say; ``fail`` makes the next dispatch raise."""
+    said: list[str] = []
+    state = {"fail": 0}
+
+    async def _dispatch(*, body: str, **_kw: Any) -> list[Any]:
+        if state["fail"]:
+            state["fail"] -= 1
+            raise RuntimeError("provider down")
+        said.append(body)
+        return []
+
+    monkeypatch.setattr("app.services.notification_helpers.dispatch_notifications", _dispatch)
+    return said, state
+
+
+async def _open(service: AlertRuleService, rule: Any) -> Any:
+    alert = await service._fire_alert(rule, {**_subject(), "message": "a is off"})
+    assert alert is not None
+    alert_id = alert.id
+    await service.deliver_fired()
+    return alert_id
+
+
+async def _joins(service: AlertRuleService, alert_id: Any, *devices: str) -> None:
+    alert = await service.get_alert(alert_id, fresh=True)
+    assert alert is not None
+    await service._owe_joined(alert, list(devices))
+    await service.db.commit()
+
+
+async def _marks(service: AlertRuleService, alert_id: Any) -> list[str]:
+    alert = await service.get_alert(alert_id, fresh=True)
+    assert alert is not None
+    return [key for key in alert.extra_metadata or {} if key.startswith("_joined")]
+
+
+async def test_devices_that_join_while_one_is_owed_are_told_together(
+    db_session, rule, bodies, events
+):
+    """E1028: one notification names them all, and the alert's event is not sent again."""
+    said, state = bodies
+    service = AlertRuleService(db_session)
+    alert_id = await _open(service, rule)
+    state["fail"] = 1
+    await _joins(service, alert_id, "b", "c")
+    await service.deliver_fired()
+    assert said == ["a is off"], "the provider was down"
+
+    await _joins(service, alert_id, "d")
+    await service.deliver_fired()
+    await service.deliver_pending_announcements()
+
+    assert said == ["a is off", "Now also: b, c, d. The alert was: a is off"]
+    assert [event.event_type for event in events] == ["alert.fired"]
+    assert await _marks(service, alert_id) == []
+
+
+async def test_a_failed_one_is_sent_by_the_sweep(db_session, rule, bodies, events):
+    said, state = bodies
+    service = AlertRuleService(db_session)
+    alert_id = await _open(service, rule)
+    state["fail"] = 1
+    await _joins(service, alert_id, "b")
+    await service.deliver_fired()
+    alert = await service.get_alert(alert_id, fresh=True)
+    lapsed = {**(alert.extra_metadata or {}), JOINED_ANNOUNCE_KEY: 0}
+    await db_session.execute(
+        update(Alert).where(Alert.id == alert_id).values(extra_metadata=lapsed)
+    )
+    await db_session.commit()
+
+    assert await service.deliver_pending_announcements() == 1
+    assert said[1:] == ["Now also: b. The alert was: a is off"]
+
+
+@pytest.mark.parametrize("state_of_alert", ["resolved", "suppressed"])
+async def test_nobody_hears_of_a_device_of_an_alert_that_is_over_or_silent(
+    db_session, rule, bodies, events, state_of_alert: str
+):
+    said, _ = bodies
+    service = AlertRuleService(db_session)
+    alert_id = await _open(service, rule)
+    await _joins(service, alert_id, "b")
+    now = datetime.now(UTC)
+    values: dict[str, Any] = {"status": "resolved", "resolved_at": now}
+    if state_of_alert == "suppressed":
+        values = {"suppressed": True, "suppressed_until": now + timedelta(hours=1)}
+    await db_session.execute(update(Alert).where(Alert.id == alert_id).values(**values))
+    await db_session.commit()
+
+    await service.deliver_fired()
+    await service.deliver_pending_announcements()
+
+    assert not [body for body in said if "Now also" in body]
+    # Over: nothing is owed any more. Silent: told once the suppression ends.
+    assert bool(await _marks(service, alert_id)) == (state_of_alert == "suppressed")
+
+
+@pytest.mark.parametrize("lifted", [False, True], ids=["before-the-pass", "after-the-pass"])
+async def test_a_long_suppression_does_not_use_up_the_time_to_tell_of_a_device(
+    db_session, rule, bodies, events, lifted: bool
+):
+    """It joined three days ago. The pass that lifts expired suppressions left no trace of
+    when this one ended, so the day to tell of the device had long run out."""
+    said, _ = bodies
+    service = AlertRuleService(db_session)
+    alert_id = await _open(service, rule)
+    await _joins(service, alert_id, "b")
+    alert = await service.get_alert(alert_id, fresh=True)
+    now = datetime.now(UTC)
+    values: dict[str, Any] = {
+        "extra_metadata": {
+            **(alert.extra_metadata or {}),
+            JOINED_AT_KEY: (now - timedelta(days=3)).timestamp(),
+        },
+        "suppressed": True,
+        "suppressed_until": now - timedelta(minutes=1),
+    }
+    await db_session.execute(update(Alert).where(Alert.id == alert_id).values(**values))
+    await db_session.commit()
+    if lifted:
+        assert await service.unsuppress_expired() >= 1
+        await db_session.commit()
+
+    await service.deliver_pending_announcements()
+
+    assert said[1:] == ["Now also: b. The alert was: a is off"]
+    assert await _marks(service, alert_id) == []

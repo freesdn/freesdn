@@ -264,11 +264,11 @@
       },
       "operator": {
         "name": "Operador",
-        "description": "Supervisión diaria de los dispositivos, acciones limitadas sobre ellos y lectura de los eventos de seguridad."
+        "description": "Supervisión diaria de los dispositivos y acciones limitadas sobre ellos."
       },
       "viewer": {
         "name": "Visualizador",
-        "description": "Acceso de solo lectura a sitios, controladores, dispositivos y eventos de seguridad."
+        "description": "Acceso de solo lectura a sitios, controladores y dispositivos."
       },
       "guest": {
         "name": "Invitado",

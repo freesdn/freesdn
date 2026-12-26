@@ -89,7 +89,8 @@ describe('pluginUpdateOffer', () => {
   it.each([
     ['installed', '1.0.0', '1.0.1', 'update'],
     ['installed', '1.0.1', '1.0.1', null],
-    ['disabled', '1.0.0', '1.0.1', null],
+    ['disabled', '1.0.0', '1.0.1', 'update'],
+    ['disabled', '1.0.1', '1.0.1', null],
     ['error', '1.0.0', '1.0.1', 'repair'],
     ['error', '1.0.1', '1.0.1', 'repair'],
     ['error', '1.0.2', '1.0.1', null],

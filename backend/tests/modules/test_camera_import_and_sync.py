@@ -181,14 +181,20 @@ LIST_PATH = "/ISAPI/ContentMgmt/InputProxy/channels"
 
 
 async def _sync_with(
-    monkeypatch: pytest.MonkeyPatch, routes: dict[str, Any], cameras: list[Any]
+    monkeypatch: pytest.MonkeyPatch,
+    routes: dict[str, Any],
+    cameras: list[Any],
+    vendor: str | None = "Hikvision",
+    adapter: Any = None,
 ) -> _Db:
     import app.modules.cameras.host_guard as host_guard
 
     monkeypatch.setattr(host_guard, "check_stored_camera_host", lambda host: host)
-    adapter = _hikvision(routes)
-    adapter.device_info["deviceType"] = "NVR"
+    if adapter is None:
+        adapter = _hikvision(routes)
+        adapter.device_info["deviceType"] = "NVR"
     db = _Db(_nvr("online"), cameras)
+    db.nvr.vendor = vendor
     service = NVRDiscoveryService(db)  # type: ignore[arg-type]
     _finds(service, adapter, monkeypatch)
     await service.sync_nvr(db.nvr.id)
@@ -312,3 +318,37 @@ def test_the_record_is_not_shown_as_a_setting() -> None:
     )
 
     assert CameraResponse.model_validate(camera).settings == {"codec": "h265"}
+
+
+# ── E1257: a recorder saved without a vendor ────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("stored", "after"),
+    [(None, "Hikvision"), (" ", "Hikvision"), ("Annke", "Annke"), ("HIKVISION", "HIKVISION")],
+)
+async def test_a_sync_stores_the_vendor_a_recorder_was_saved_without(
+    monkeypatch: pytest.MonkeyPatch, stored: str | None, after: str
+) -> None:
+    """Fails on the old sync: the recorder answered over Hikvision's API at every sync, and
+    its own pages went on asking it over ONVIF. What somebody typed stays."""
+    from app.modules.cameras.service import recorder_adapter_vendor
+
+    db = await _sync_with(monkeypatch, {LIST_PATH: CHANNELS}, [_known(1)], vendor=stored)
+
+    assert db.nvr.vendor == after
+    if stored != "Annke":
+        assert recorder_adapter_vendor(db.nvr) == "hikvision"
+
+
+@pytest.mark.parametrize(("says", "stored"), [("Acme", "Acme"), ("", None), ("Onvif", None)])
+async def test_an_onvif_recorder_is_stored_under_the_maker_it_names(
+    monkeypatch: pytest.MonkeyPatch, says: str, stored: str | None
+) -> None:
+    """One that names nobody stays without a vendor: the next sync asks again."""
+    adapter = _onvif()
+    adapter._device_info["manufacturer"] = says
+
+    db = await _sync_with(monkeypatch, {}, [], vendor=None, adapter=adapter)
+
+    assert db.nvr.vendor == stored

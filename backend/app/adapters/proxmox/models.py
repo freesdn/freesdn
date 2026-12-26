@@ -258,7 +258,7 @@ class ProxmoxDiskInfo:
     vendor: str = ""
     wearout: float | None = None  # SSD wear percentage
     rpm: int | None = None  # 0 = SSD
-    disk_type: str = ""  # ssd, hdd
+    disk_type: str = ""  # nvme, ssd, hdd, usb; "" when Proxmox does not know it
     gpt: bool = False
     health: str = ""  # PASSED, FAILED, UNKNOWN
 

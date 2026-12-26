@@ -49,7 +49,7 @@
       "reinstall": "重新安装 v{{version}}",
       "disabled": "已安装，已停用",
       "notRunning": "已安装，未运行",
-      "enableToUpdate": "版本 {{version}} 可用。请先在设置的插件页面中启用该插件。",
+      "staysOff": "已安装，已停用。更新后仍保持停用。",
       "installCount": "已在此 FreeSDN 上安装 {{count}} 次",
       "verifiedTooltip": "已验证插件",
       "byAuthor": "作者：{{author}}",
@@ -62,6 +62,7 @@
       "body": "此版本更改了它的 HTTP 端点。其余部分已切换到新版本，但在 API 重启之前，这些端点仍会提供旧版本。"
     },
     "updateDialog": {
+      "disabledWarning": "新版本是第三方代码，启用该插件后会以完整的后端权限运行。更新后它仍保持停用；其设置和计划任务会保留。",
       "repairWarning": "这是第三方代码，以完整的后端权限运行。其设置和计划任务会保留。",
       "repairTitle": "要重新安装此插件吗？",
       "repairBody": "{{name}} 未运行，因为其上次更新或启动失败。FreeSDN 会下载 v{{to}}，并覆盖安装您现有的版本（v{{from}}）。",

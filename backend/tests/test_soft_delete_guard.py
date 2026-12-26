@@ -17,8 +17,9 @@ A small AST scan walks ``app/{api,services,tasks,modules,core}`` and finds
 query entry points -- ``select(Model)`` / ``update(Model)`` / ``delete(Model)``
 and ``*.get(Model, ...)`` -- whose enclosing function contains NO satisfying
 token (an inline ``deleted_at`` filter, the ``Model.alive()`` helper, an
-``include_deleted`` opt-out, a known tenancy helper that injects the filter,
-or the explicit ``# freesdn:include-deleted`` marker).
+``include_deleted`` opt-out, or the explicit ``# freesdn:include-deleted`` marker).
+The tenancy helpers counted as one until E1188. They filter by organization and site,
+not deleted rows: the ports of a deleted device were still listed and changed.
 
 The set of such sites that exist TODAY is frozen in
 ``soft_delete_guard_baseline.txt`` (grandfathered debt -- these are tracked
@@ -59,11 +60,6 @@ SATISFYING_TOKENS = (
     ".alive(",                   # the blessed SoftDeleteMixin.alive() helper
     "include_deleted",           # global-filter opt-out execution_option
     "freesdn:include-deleted",   # explicit allowlist marker comment
-    "tenant_filter(",            # central tenancy predicate (injects deleted_at)
-    "_org_site_filter(",         # org/site subquery helper (injects deleted_at)
-    "site_scope_filter(",        # per-user site-grant predicate
-    "apply_tenant_scope(",
-    "scope_to_org(",
 )
 
 # ``plugins`` was missing until 2026-08-22, so the SDK that third-party plugin
@@ -184,8 +180,8 @@ def test_no_new_soft_delete_leaks() -> None:
     assert not new, (
         "New soft-delete leak(s) detected -- a query against a soft-deletable "
         "model is missing a `deleted_at` filter.\n\nAdd one of: "
-        "`.where(Model.alive())`, `Model.deleted_at.is_(None)`, a tenancy "
-        "helper, or -- if you GENUINELY need deleted rows -- "
+        "`.where(Model.alive())`, `Model.deleted_at.is_(None)`, "
+        "or -- if you GENUINELY need deleted rows -- "
         "`.execution_options(include_deleted=True)` or a `# freesdn:include-deleted` "
         "marker comment in the function.\n\nNew sites:\n  "
         + "\n  ".join(new)

@@ -560,6 +560,27 @@ async def test_both_bands_can_be_chosen_for_a_band_freesdn_cannot_read(monkeypat
     assert len(adapter.updates) == 1 and out.band == "both"
 
 
+async def test_unknown_is_not_stored_as_a_band(monkeypatch):
+    """E1273: "unknown" is an answer. A network without a controller was saved with it;
+    sent back unchanged it is no edit."""
+    monkeypatch.setattr(net, "_wifi_goes_to_a_controller", AsyncMock(return_value=False))
+    answer = {"controller_synced": True, "controller_warning": None}
+    monkeypatch.setattr(net, "_push_wifi_to_controller", AsyncMock(return_value=answer))
+    wifi = _stored_wifi(controller_id=None, external_id=None, band="5ghz")
+
+    with pytest.raises(HTTPException) as refused:
+        await _patch_wifi(monkeypatch, wifi, _RecordingAdapter(), band="unknown", ssid="new")
+
+    assert refused.value.status_code == 422 and "2.4ghz" in refused.value.detail
+    assert (wifi.band, wifi.ssid) == ("5ghz", "net")
+
+    wifi.band = "unknown"
+    out, _session = await _patch_wifi(
+        monkeypatch, wifi, _RecordingAdapter(), band="unknown", ssid="new"
+    )
+    assert (out.band, out.ssid) == ("unknown", "new")
+
+
 async def test_a_band_without_a_known_number_is_refused_before_saving(monkeypatch):
     """E1101: 6 GHz alone was sent as 7, all three bands, and answered as synced."""
     wifi = _stored_wifi(security="wpa2_personal")

@@ -71,6 +71,7 @@ from app.schemas.discovery import (
     ScanResultsSchema,
     ScanStartedResponse,
 )
+from app.services.agent_topology import without_the_second_protocol
 from app.services.discovery import DiscoveryError, DiscoveryService
 from app.services.public_host import CONFIRM_PUBLIC_HOST, judged_host, look_up, tested_address
 
@@ -3508,7 +3509,7 @@ async def build_discovery_topology(
         eq = eq.where(TopologyEdge.site_id == site_id)
     eq = eq.order_by(TopologyEdge.last_seen.desc()).limit(limit)
     edge_rows = (await session.execute(eq)).scalars().all()
-    for e in edge_rows:
+    for e in without_the_second_protocol(edge_rows):
         local_node_id = f"agent-iface:{e.local_interface}"
         edges.append(
             {

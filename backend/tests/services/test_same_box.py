@@ -165,6 +165,29 @@ async def test_a_name_that_does_not_resolve_is_refused(db_session, org, site, dn
     )
 
 
+async def test_a_name_of_the_overlay_is_saved_when_its_proxy_looks_it_up(
+    db_session, org, site, dns, monkeypatch: pytest.MonkeyPatch
+):
+    """E1129 (owner decision 2026-12-25): with VPN_MODE=userspace only the overlay knows its
+    names, so none resolves here. They are taken, no other name is."""
+    await _controller(db_session, site, _address())
+    names = ["nas.tailnet-example.ts.net", "NAS.tailnet-example.ts.net."]
+    others = [_name(), "nas.ts.net.box.test", "nasts.net"]
+
+    async def refused(name: str) -> bool:
+        try:
+            await refuse_another_spelling(db_session, name, org_id=org.id)
+        except HTTPException as answer:
+            assert answer.status_code == 422
+            return True
+        return False
+
+    assert [await refused(name) for name in names] == [True, True], "no proxy knows them"
+    monkeypatch.setattr("app.core.http_client.overlay_socks_proxy", lambda: "socks5://p:1055")
+    assert [await refused(name) for name in names] == [False, False]
+    assert [await refused(name) for name in others] == [True] * len(others)
+
+
 @pytest.mark.parametrize("host", ["admin:pw@{}", "https://admin:pw@{}:8443"])
 async def test_a_host_with_a_login_is_refused_without_repeating_it(db_session, org, dns, host):
     """The refusal of a name that does not resolve quoted it (review of 7f1e26290)."""

@@ -536,6 +536,9 @@ DeviceAdminUser = Annotated[CurrentUser, Depends(require_permissions("device:adm
 # A VLAN or a Wi-Fi network is configuration, as the core network routes have it: an
 # operator, who holds ``device:update``, changes neither (E659).
 NetworkConfigUser = Annotated[CurrentUser, Depends(require_permissions("config:write"))]
+# PoE on a port, and the settings it is one of: as the same port under /switches. An operator
+# holds device:update and could cut the power of a camera or phone here (E658).
+PortWriteUser = Annotated[CurrentUser, Depends(require_permissions("network:write"))]
 
 
 def _action_error_status(error: str | None) -> int:
@@ -994,7 +997,7 @@ async def update_switch_port(
     port_id: UUID,
     port: SwitchPortUpdate,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: PortWriteUser,
 ) -> SwitchPortResponse:
     """Update a switch port configuration."""
     service = SwitchPortService(db)
@@ -1019,7 +1022,7 @@ async def enable_poe(
     device_id: UUID,
     port_id: UUID,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: PortWriteUser,
 ) -> SwitchPortResponse:
     """Enable PoE on a switch port."""
     service = SwitchPortService(db)
@@ -1044,7 +1047,7 @@ async def disable_poe(
     device_id: UUID,
     port_id: UUID,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: PortWriteUser,
 ) -> SwitchPortResponse:
     """Disable PoE on a switch port."""
     service = SwitchPortService(db)
@@ -1616,7 +1619,7 @@ async def cycle_poe_port(
     device_id: UUID,
     port_id: UUID,
     db: DBSession,
-    current_user: DeviceWriteUser,
+    current_user: PortWriteUser,
     duration: int = Query(5, ge=1, le=60, description="Off duration in seconds"),
 ) -> dict[str, Any]:
     """

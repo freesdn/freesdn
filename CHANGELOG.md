@@ -9,6 +9,137 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.7] - 2026-12-26 - Clearer rights, and OPNsense changes that load for sure
+
+The seventh public beta of FreeSDN 27.01. Rights are clearer, OPNsense aliases and rules are
+looked after until they are loaded, and many figures now say what the lists say. It is a
+beta: **back up your data before upgrading**, and report what you find.
+
+### Upgrade notes
+
+- **No database migrations since 27.01.0-beta.1,** and no new settings. Coming from an older
+  version, the upgrade notes of the betas below apply as well.
+- **Security events are for administrators of the organization.** That is the list, the
+  summary, the anomalies and the live events. Site administrators, operators and viewers no
+  longer read them.
+- **Operators no longer cut the power of a PoE port through the API.** The port routes under
+  `/network/devices/{id}/ports/` that switch PoE or change a port ask for `network:write`
+  now, as the switch pages already did.
+- **API keys:** evidence holds need `cameras.playback` or `cameras.export`. Every role a user
+  can have holds one of them, a key with `cameras.view` alone does not. A key with
+  `audit:read` reads security events only when its owner is an administrator of the
+  organization.
+- **OpenWrt at a port that ends in 443 is asked over HTTPS now,** also when its certificate
+  is not to be checked. Before, only port 443 itself was, so a LuCI on 8443 got the login
+  unencrypted, or gave no answer. Ports 80, 8080 and the like stay as they were. A router
+  that speaks plain HTTP on such a port needs another port.
+- **Most Prometheus series of the API carry a label `worker`.** On Pro and Max a scrape
+  reached one of several API processes and showed its counters alone; now one scrape shows
+  all of them. Your own queries should add the workers up: the sum after `rate`, the highest
+  value of a gauge. The figures of the job queues and the build info have no such label. The
+  alerts that FreeSDN ships need no change.
+
+### Security updates
+
+- **Single sign-on:** a person whose account was deleted no longer gets a new, active one by
+  signing in again. The new account waits until an administrator activates it, and the
+  administrators are told.
+- **OpenWrt:** the login is no longer sent in clear to a port that ends in 443 (see above).
+- **Live updates:** a filter that names only sites the client may not see meant every site
+  it may see. It now means none.
+- **go2rtc:** no public STUN servers are built in any more.
+- **Deleted devices and users:** the ports of a deleted device could still be listed and
+  changed, and a deleted user was counted under its role.
+
+### Changed
+
+- **Alerts:** when further devices join an anomaly alert that is still open, one more
+  notification names all of them. Before, only the first devices were told.
+- **A confirmation question names the parameter that answers it** (`confirm_with` in a 409
+  `confirmation_required`), so a client no longer has to read it from the text. The one of
+  an agent task has none: its answer is in the task's own data.
+- **The API logs who is slowed down by the request limit,** one line a minute for each
+  caller.
+- **Auto-adoption:** when a rule would have adopted a device that another controller
+  manages, the Lifecycle page says why it did not, and what to do.
+
+### Fixed
+
+- **OPNsense:** a start of the packet filter or of OpenVPN loads every saved rule and alias.
+  FreeSDN now asks first when somebody saved an alias and never applied it, and looks
+  afterwards whether it still gets in. The audit log also names a load that FreeSDN
+  discarded itself.
+- **Proxmox (API):** the log of a node gives its newest lines. It gave the oldest ones
+  Proxmox keeps. `start` now leaves out that many of the newest lines.
+- **OPNsense:** an alias change is loaded for sure. When OPNsense was just refreshing its
+  alias tables, it skipped FreeSDN's load and still answered "ok", so rules with that alias
+  matched nothing for a while. FreeSDN now looks again until the table is filled, and says
+  so when it stays empty.
+- **OPNsense:** the connection test says when the API key lacks the right "Diagnostics: PF
+  Table IP addresses". Without it FreeSDN does not notice an alias that was saved and never
+  applied.
+- **Valkey:** when the job queue's log cannot be written to the disk, Valkey now refuses new
+  jobs until the disk works again. Before, it went on confirming jobs that a power cut would
+  have lost.
+- **Network distribution:** a rollback no longer stops half done when somebody had removed
+  its alias on an OPNsense where other changes wait to be loaded. It is refused before its
+  first step.
+- **TrueNAS:** FreeSDN asks only for the pools' own datasets when it reads their space. On
+  an appliance with very many datasets the answer could be too large, and the raw size was
+  shown.
+- **Alerts:** an anomaly rule raises no alert for what a device does at the same time of day
+  on three of the last seven days, such as the first clients of the morning after a quiet
+  night. A device that goes offline or restarts every night still raises one.
+- **Plugins:** the pages offer the update of a plugin that is turned off, which stays off.
+  Until now only the API did it, and the pages asked to turn it on first.
+- **Audit log:** a log that was stopped by a number in an older entry (`-0.0` or `1e+16`,
+  written up to 27.01.0-beta.4) goes on again. An altered entry is still found.
+- **Monitoring with the VPN overlay:** Prometheus reaches the API. Its metrics and the
+  alerts on them were missing, and "API unreachable" fired for good. The nginx edge works
+  with the overlay now too.
+- **Evidence packages behind the nginx edge** may take longer than a minute. Caddy, the
+  default edge, never had that limit.
+- **Recorders:** a sync stores the vendor of a recorder that was saved without one; a
+  Hikvision recorder under a longer name keeps its cameras' addresses after one missed
+  sign-in; one whose vendor names two makers is polled; evidence is also tried on recorders
+  that sell under another name.
+- **Cameras:** a camera of another brand without a stored stream address says what to enter,
+  instead of reading as offline.
+- **Discovery:** one closed site, or one row that somebody is changing, no longer ends the
+  discovery of the controller's other devices.
+- **Network map:** a switch that speaks LLDP and CDP is one link. Deleted devices are gone
+  from the lists, the figures and the topology of the network module.
+- **WiFi:** `unknown` cannot be stored as the band of a network.
+- **Proxmox:** an NVMe or USB disk is shown as what it is.
+- **Security and Logs pages:** an address block that ran out is no longer counted as active.
+- **Agent schedules:** the schedule of a deleted agent can be switched off.
+- **VPN:** the overview counts the tunnels an account limited to sites can see in the list.
+- **VPN:** Tailscale without a login reads "Not signed in" on the overview. It read as
+  connected. On a narrow card an address no longer runs into the label next to it.
+- **Single sign-on:** when FreeSDN refuses a person, the page shows the reason. It showed an
+  error about the session.
+- **Assistant:** a change that is refused late no longer ends the chat with an error.
+- **Installer:** the command it prints for going without the VPN gives Tailscale's files
+  back, so the next start no longer waits six minutes.
+- **README:** PTZ and call control are refused in monitor-only mode, as they have been since
+  27.01.0-beta.1.
+- **Overlay names:** a controller or gateway can be saved under its `.ts.net` name when the
+  overlay's own proxy looks names up (`VPN_MODE=userspace`). Any other name without an
+  address is still refused.
+- **Logs overview:** the counts of errors, warnings and critical events, the trend and the
+  charts go by the level the list shows. A day with three failed sign-ins read as 0 errors.
+
+### API
+
+- 409 `confirmation_required` carries `confirm_with` wherever a parameter answers it.
+- 409 for the live picture of a camera of another brand that has no stream address.
+- 422 for the WiFi band `unknown` on a new network.
+- Proxmox `disk_type` can be `nvme`, `usb` or empty.
+- `/metrics`: label `worker` on most series.
+- 403 for `/security/events`, `/security/summary` and `/security/anomalies` without
+  `audit:read`, which only administrators of the organization hold by default, and for
+  `/cameras/evidence` without `cameras.playback` or `cameras.export`.
+
 ## [27.01.0-beta.6] - 2026-12-25 - The device list works again with an OPNsense in it
 
 The sixth public beta of FreeSDN 27.01 is beta.5 with one repair. **Update if you run

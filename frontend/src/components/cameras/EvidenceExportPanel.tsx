@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { ViewOnlyNote } from '@/components/auth/writeAccess';
-import { useMayKeepEvidence } from './cameraPermissions';
+import { useMayKeepEvidence, useMayReadEvidence } from './cameraPermissions';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
 import { toLocalInput } from '@/lib/localInput';
@@ -53,6 +53,7 @@ export function EvidenceExportPanel({
   const { toast } = useToast();
   const confirm = useConfirm();
   const mayHold = useMayKeepEvidence();
+  const mayRead = useMayReadEvidence();
 
   const [open, setOpen] = useState(false);
   const [startInput, setStartInput] = useState('');
@@ -72,7 +73,7 @@ export function EvidenceExportPanel({
     queryKey: ['evidence', 'all'],
     queryFn: () => evidenceApi.list().then((r) => r.data.items),
     refetchInterval: pollUntilFinal(10_000),
-    enabled: open,
+    enabled: open && mayRead,
   });
   const gridHolds = (holds ?? []).filter((h) => cameraIds.includes(h.camera_id));
   const readyIds = gridHolds.filter((h) => h.status === 'ready').map((h) => h.id);

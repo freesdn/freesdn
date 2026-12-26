@@ -545,33 +545,33 @@ function VPNConnectionCard({
           )}
 
           {/* Connection details */}
-          <div className="grid grid-cols-2 gap-2 text-sm">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2 text-sm">
             {connection.endpoint && (
-              <div>
+              <div className="min-w-0 break-words">
                 <span className="text-muted-foreground">{t('VPNPage.connectionCard.endpoint')}</span>
                 <span className="ml-1 font-mono text-xs">{connection.endpoint}{connection.port ? `:${connection.port}` : ''}</span>
               </div>
             )}
             {connection.local_ip && (
-              <div>
+              <div className="min-w-0 break-words">
                 <span className="text-muted-foreground">{t('VPNPage.connectionCard.localIp')}</span>
                 <span className="ml-1 font-mono text-xs">{connection.local_ip}</span>
               </div>
             )}
             {!isNotChecked && connection.latency_ms != null && connection.latency_ms > 0 && (
-              <div>
+              <div className="min-w-0 break-words">
                 <span className="text-muted-foreground">{t('VPNPage.connectionCard.latency')}</span>
                 <span className="ml-1">{connection.latency_ms}ms</span>
               </div>
             )}
             {(connection.rx_bytes != null && connection.rx_bytes > 0) && (
-              <div>
+              <div className="min-w-0 break-words">
                 <span className="text-muted-foreground">{t('VPNPage.connectionCard.traffic')}</span>
                 <span className="ml-1">{formatBytes(connection.rx_bytes!)} / {formatBytes(connection.tx_bytes || 0)}</span>
               </div>
             )}
             {(connection.connected_since || connection.connected_at) && isConnected && (
-              <div className="col-span-2">
+              <div className="col-span-full">
                 <span className="text-muted-foreground">{t('VPNPage.connectionCard.uptime')}</span>
                 <span className="ml-1">{formatDuration(Date.now() / 1000 - new Date(connection.connected_since || connection.connected_at!).getTime() / 1000)}</span>
               </div>
@@ -1826,7 +1826,9 @@ export default function VPNPage() {
 
   const activeConnections = connections?.filter(c => c.status === 'connected').length || 0;
   const totalConnections = connections?.length || 0;
-  const tailscaleOnline = tailscaleStatus?.connected || tailscaleStatus?.self?.online || tailscaleStatus?.self_node?.online || false;
+  // Only the state of tailscaled counts: it calls its own node online while nobody has signed it in to a tailnet.
+  const tailscaleOnline = tailscaleStatus?.connected ?? false;
+  const tailscaleOff = tailscaleStatus?.backend_state === 'NeedsLogin' ? t('VPNPage.common.notSignedIn') : t('VPNPage.common.offline');
   const tailscalePeers = tailscaleStatus?.peers?.filter((p: TailscaleNode) => p.online).length || 0;
   const netbirdConnected = netbirdStatus?.connected || false;
   const netbirdPeerCount = netbirdStatus?.connected_peers || 0;
@@ -1973,7 +1975,7 @@ export default function VPNPage() {
             value: tailscalePending ? '-' : tailscalePeers,
             icon: tailscaleOnline ? Wifi : WifiOff,
             variant: tailscaleOnline ? 'success' : tailscalePending ? 'primary' : 'destructive',
-            description: tailscalePending ? t('VPNPage.common.checking') : tailscaleOnline ? t('VPNPage.common.connected') : t('VPNPage.common.offline'),
+            description: tailscalePending ? t('VPNPage.common.checking') : tailscaleOnline ? t('VPNPage.common.connected') : tailscaleOff,
             unavailable: tailscaleUnknown,
           },
           {
@@ -2026,7 +2028,7 @@ export default function VPNPage() {
                     <div className="text-xs text-muted-foreground">{t('VPNPage.providers.meshVpn')}</div>
                   </div>
                   <Badge variant="outline" className={`ml-auto shrink-0 ${tailscaleOnline ? statusColors.connected : tailscaleUnknown || tailscalePending ? statusColors.idle : statusColors.disconnected}`}>
-                    {tailscaleUnknown ? t('VPNPage.common.unknown') : tailscalePending ? t('VPNPage.common.checking') : tailscaleOnline ? t('VPNPage.common.connected') : t('VPNPage.common.offline')}
+                    {tailscaleUnknown ? t('VPNPage.common.unknown') : tailscalePending ? t('VPNPage.common.checking') : tailscaleOnline ? t('VPNPage.common.connected') : tailscaleOff}
                   </Badge>
                 </div>
                 <div className="text-sm text-muted-foreground">
@@ -2110,7 +2112,7 @@ export default function VPNPage() {
                     {t('VPNPage.overview.tailscaleNetwork')}
                   </CardTitle>
                   <Badge variant="outline" className={tailscaleOnline ? statusColors.online : statusColors.offline}>
-                    {tailscaleOnline ? t('VPNPage.common.connected') : t('VPNPage.common.offline')}
+                    {tailscaleOnline ? t('VPNPage.common.connected') : tailscaleOff}
                   </Badge>
                 </div>
               </CardHeader>
@@ -2122,7 +2124,7 @@ export default function VPNPage() {
                   </div>
                   <div>
                     <span className="text-muted-foreground">{t('VPNPage.overview.tailscaleIp')}</span>
-                    <span className="ml-1 font-mono">{(tailscaleStatus.self || tailscaleStatus.self_node)?.tailscale_ip || (tailscaleStatus.self || tailscaleStatus.self_node)?.tailscale_ips?.[0]}</span>
+                    <span className="ml-1 font-mono">{(tailscaleStatus.self || tailscaleStatus.self_node)?.tailscale_ip || (tailscaleStatus.self || tailscaleStatus.self_node)?.tailscale_ips?.[0] || t('VPNPage.common.na')}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground">{t('VPNPage.overview.tailnet')}</span>

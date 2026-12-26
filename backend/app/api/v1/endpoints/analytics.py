@@ -151,6 +151,7 @@ async def _verify_device_site(
     result = await session.execute(
         select(Device.site_id).where(
             Device.id == device_id,
+            Device.deleted_at.is_(None),
             Device.site_id.in_(_org_site_filter(organization_id)),
         )
     )

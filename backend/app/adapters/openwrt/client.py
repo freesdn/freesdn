@@ -408,7 +408,8 @@ class OpenWRTClient:
     password : str
         Login password.
     port : int
-        HTTPS port (default 443, some use 80 for HTTP).
+        HTTPS port (default 443). One that ends in 443 is asked over TLS, any other one
+        over plain HTTP unless the certificate is to be checked.
     verify_ssl : bool
         Whether to verify the TLS certificate.
     timeout : int
@@ -435,7 +436,9 @@ class OpenWRTClient:
         self.verify_ssl = verify_ssl
         self.timeout = timeout
 
-        scheme = "https" if verify_ssl or port == 443 else "http"
+        # 8443 and its like too: only 443 was asked over TLS, so the login went to every
+        # other port in clear (E1246).
+        scheme = "https" if verify_ssl or str(port).endswith("443") else "http"
         self.base_url = f"{scheme}://{url_host(host)}:{port}"
 
         self._session_id: str = "00000000000000000000000000000000"

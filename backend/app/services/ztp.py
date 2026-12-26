@@ -263,11 +263,19 @@ class ZTPEngine:
 
         if await self.is_being_adopted(device, session):
             return None
-        if managed_elsewhere(device.device_metadata or {}):
-            return None  # only a person takes it over
-
         org_id = await self._get_org_id(device, session)
         if not org_id:
+            return None
+
+        if managed_elsewhere(device.device_metadata or {}):
+            # Only a person takes it over, and no rule looks at it later. As for one that was
+            # forgotten, the Lifecycle page says so, until it is adopted (E814).
+            if awaits_adoption(device) and await self._matching_rule(device, org_id, session):
+                device.lifecycle_error = (
+                    "No auto-adoption rule adopts this device, because another controller "
+                    "managed it when it was found. Have that one forget it, then adopt it by "
+                    "hand"
+                )
             return None
 
         # 1. Check MAC pre-registration

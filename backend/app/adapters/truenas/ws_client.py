@@ -441,14 +441,17 @@ class TrueNASWSClient:
         return data
 
     async def list_datasets(self, names: list[str] | None = None) -> list[dict[str, Any]]:
-        """List datasets, flattened; with ``names`` those only, and what is under them.
+        """List datasets, flattened; with ``names`` those only, without what is under them:
+        a pool with thousands of datasets answered with all of them, and an answer that is
+        too large closes the connection (E1019).
 
         ``pool.dataset.query`` returns a nested tree (each dataset
         carries a ``children`` list). The REST surface was top-level
         only; flattening here surfaces child datasets too, which the
         normalized :class:`Dataset` parser handles one node at a time.
         """
-        data = await self._call(WS_METHOD_DATASETS, [[["id", "in", names]]] if names else [])
+        only = [[["id", "in", names]], {"extra": {"retrieve_children": False}}] if names else []
+        data = await self._call(WS_METHOD_DATASETS, only)
         if not isinstance(data, list):
             raise TrueNASAPIError("TrueNAS pool.dataset.query returned non-list")
         return _flatten_datasets(data)

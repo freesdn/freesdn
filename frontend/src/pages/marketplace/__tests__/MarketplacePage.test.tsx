@@ -84,11 +84,12 @@ describe('a plugin that is installed but does not run', () => {
     renderWithProviders(<MarketplacePage />);
   };
 
-  it('a disabled one is shown as such, and is enabled before its update', async () => {
+  // The server updates one that is turned off and leaves it off (E1247); the card asked to enable it first.
+  it('a disabled one can be updated, and the card says that it stays off', async () => {
     show('disabled');
-    expect(await screen.findByRole('button', { name: 'Installed, disabled' })).toBeDisabled();
-    expect(screen.getByText(/Version 1\.0\.1 is available\. Enable the plugin first/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /update to/i })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /update to/i })).toBeEnabled();
+    expect(screen.getByText('Installed, disabled. It stays off after an update.')).toBeInTheDocument();
+    expect(screen.queryByText(/Enable the plugin first/)).not.toBeInTheDocument();
   });
 
   // An update that failed leaves it in "error", and updating it again is the way out (E904).

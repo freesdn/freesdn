@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""Who reads the audit log under Security, what the roles promise, one provider's settings.
+"""Who reads the audit log and the events under Security, what the roles promise, one
+provider's settings.
 
-E505: ``audit:read``, which every role down to viewer holds, opened the whole audit log
-and everybody's activity there, while ``/audit/logs`` asks for an administrator.
+E505: ``audit:read``, which every role down to viewer held, opened the whole audit log
+and everybody's activity there, while ``/audit/logs`` asks for an administrator. Since the
+owner's decision of 2026-12-25 only the administrators of an organization hold it.
 """
 
 from __future__ import annotations
@@ -13,7 +15,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.dependencies import CurrentUser, get_current_active_user
+from app.core.dependencies import (
+    DEFAULT_ROLE_PERMISSIONS,
+    CurrentUser,
+    get_current_active_user,
+)
 from app.main import app
 from app.models.core import Site
 from app.services.audit import AuditService
@@ -119,14 +125,35 @@ async def test_a_limited_key_needs_the_permission_for_its_owners_activity(
         assert answer.status_code == status, answer.text
 
 
+@pytest.mark.parametrize("role", ["site_admin", "operator", "viewer", "guest"])
+async def test_the_security_events_are_for_administrators(db_session, people, role: str) -> None:
+    """They hold the e-mail, address and browser of everybody in the organization. Neither
+    the pages nor the live events hand them to anybody else."""
+    from app.core.ws_rbac import user_can_subscribe
+
+    pages = ["events", f"events/{uuid4()}", "summary", "anomalies"]
+    reader = await account(db_session, people["org"], role)
+    async with signed_in(reader) as client:
+        got = [(await client.get(f"/api/v1/security/{page}")).status_code for page in pages]
+    assert got == [403] * len(pages)
+    async with signed_in(people["admin"]) as client:
+        got = [(await client.get(f"/api/v1/security/{page}")).status_code for page in pages]
+    assert got == [200, 404, 200, 200]
+    for pattern in ("security.alert", "audit.log"):
+        for user, may in ((reader, False), (people["admin"], True)):
+            principal = CurrentUser(user, permissions=DEFAULT_ROLE_PERMISSIONS[user.role])
+            assert user_can_subscribe(principal, pattern) == may
+
+
 async def test_the_role_descriptions_promise_what_the_routes_allow(db_session, people) -> None:
     """E498: the viewer's promised the audit logs, which are an administrator's; the
-    security events, which it does read, no role named."""
+    security events, which it did read, no role named."""
     async with signed_in(people["admin"]) as client:
         listed = await client.get("/api/v1/roles/")
     texts = {row["slug"]: row["description"].lower() for row in listed.json()["items"]}
-    for role in ("viewer", "guest"):
-        async with signed_in(people[role]) as client:
+    readers = {r: await account(db_session, people["org"], r) for r in ("site_admin", "operator")}
+    for role in ("site_admin", "operator", "viewer", "guest"):
+        async with signed_in(readers.get(role) or people[role]) as client:
             log = (await client.get(LOGS)).status_code
             events = (await client.get("/api/v1/security/events")).status_code
         assert ("audit log" in texts[role]) == (log == 200), role

@@ -89,8 +89,9 @@ class RoleUpdate(BaseModel):
 # ---------------------------------------------------------------------------
 
 # What the routes allow, not what a permission's name suggests: ``audit:read`` opens the
-# security events and their summary, while the audit log itself is an administrator's
-# (E498). A user without a site grant reaches every site (``is_site_limited``).
+# security events of the whole organization, with the address and e-mail of everybody in
+# them, so only administrators of the organization have it. The audit log itself asks for
+# the administrator (E498). A user without a site grant reaches every site (``is_site_limited``).
 _ROLE_DESCRIPTIONS: dict[str, str] = {
     "super_admin": "Full platform access across all organizations and system settings.",
     "admin": "Organization-wide administration including user and role management.",
@@ -98,10 +99,8 @@ _ROLE_DESCRIPTIONS: dict[str, str] = {
     "site_admin": (
         "Manage controllers and devices within assigned sites, or all sites if none is assigned."
     ),
-    "operator": (
-        "Day-to-day device monitoring, limited device actions and read access to security events."
-    ),
-    "viewer": "Read-only access to sites, controllers, devices and security events.",
+    "operator": "Day-to-day device monitoring and limited device actions.",
+    "viewer": "Read-only access to sites, controllers and devices.",
     "guest": "Minimal read-only access to sites, devices, events and cameras.",
 }
 
@@ -246,7 +245,7 @@ async def list_roles(
 
         stmt = (
             select(User.role, func.count(User.id))
-            .where(User.is_active.is_(True))
+            .where(User.is_active.is_(True), User.deleted_at.is_(None))
             .where(tenant_filter(User, current_user))
             .group_by(User.role)
         )

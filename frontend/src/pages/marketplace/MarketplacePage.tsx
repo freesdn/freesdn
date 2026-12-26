@@ -39,7 +39,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { isUpdateAvailable, pluginUpdateOffer } from '@/lib/plugin-version';
+import { pluginUpdateOffer } from '@/lib/plugin-version';
 import { EmptyState, FailedRead } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 // Gate marketplace installs behind an explicit AlertDialog confirmation,
@@ -150,8 +150,8 @@ function PluginCard({
   // could only say "installed", which is why a plugin with a newer version in
   // the catalogue sat here reading "Installed" for ever with no way to update.
   installedVersion: string | null;
-  // "disabled" or "error": it is installed and does not run. A disabled one is enabled before its update; one in
-  // "error" is repaired by it.
+  // "disabled" or "error": it is installed and does not run. A disabled one stays off after an update; one in "error"
+  // is repaired by it.
   installedStatus: string | null;
   onInstall: () => void;
   onUpgrade: () => void;
@@ -162,7 +162,6 @@ function PluginCard({
 }) {
   const { t } = useTranslation('marketplace');
   const isInstalled = installedVersion !== null;
-  const newer = isUpdateAvailable(installedVersion, plugin.latest_version);
   const runs = installedStatus === null || installedStatus === 'installed';
   const offer = pluginUpdateOffer(installedStatus, installedVersion, plugin.latest_version);
   return (
@@ -212,8 +211,8 @@ function PluginCard({
         {installedStatus === 'error' && offer && (
           <p className="mt-3 text-xs text-destructive">{t('MarketplacePage.card.notRunning')}</p>
         )}
-        {newer && installedStatus === 'disabled' && (
-          <p className="mt-3 text-xs text-muted-foreground">{t('MarketplacePage.card.enableToUpdate', { version: plugin.latest_version })}</p>
+        {installedStatus === 'disabled' && offer && (
+          <p className="mt-3 text-xs text-muted-foreground">{t('MarketplacePage.card.staysOff')}</p>
         )}
         <div className="mt-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -257,7 +256,7 @@ function PluginCard({
                     })}
                     <br />
                     <br />
-                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairWarning' : 'MarketplacePage.updateDialog.warning')}
+                    {t(offer === 'repair' ? 'MarketplacePage.updateDialog.repairWarning' : installedStatus === 'disabled' ? 'MarketplacePage.updateDialog.disabledWarning' : 'MarketplacePage.updateDialog.warning')}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>

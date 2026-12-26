@@ -19,7 +19,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -2188,51 +2188,6 @@ async def revoke_session(
 # ==========================================================================
 
 
-async def _announce_registration(session: AsyncSession, user: User) -> None:
-    """Tell the administrators who can activate the account, best effort.
-
-    Nothing did, so a person waited until an administrator happened to open the user list.
-    An administrator has one unread notice at most: anybody can register, many times over.
-    """
-    from app.core.tenancy import tenant_filter
-    from app.models.notification import InAppNotification
-    from app.services.notification import NotificationCategory, NotificationService
-
-    kind = "account_registered"
-    unread = select(InAppNotification.id).where(
-        InAppNotification.user_id == User.id,
-        InAppNotification.data["kind"].astext == kind,
-        InAppNotification.read.is_(False),
-        InAppNotification.dismissed.is_(False),
-    )
-    administrators = await session.scalars(
-        select(User.id).where(
-            User.is_active.is_(True),
-            User.deleted_at.is_(None),
-            or_(
-                User.role == "super_admin",
-                and_(User.role == "org_admin", tenant_filter(User, user)),
-            ),
-            ~unread.exists(),
-        )
-    )
-    for administrator in administrators.all():
-        try:
-            async with session.begin_nested():
-                await NotificationService(session).create_in_app(
-                    user_id=administrator,
-                    title="A registered account waits for activation",
-                    body="Somebody registered an account. It cannot sign in until an "
-                    "administrator activates it on the Users page.",
-                    category=NotificationCategory.USER,
-                    action_url="/users",
-                    data={"kind": kind},
-                    commit=False,
-                )
-        except Exception as exc:
-            logger.warning("Registration notice not written (%s)", type(exc).__name__)
-
-
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def register(
     request: Request,
@@ -2343,7 +2298,9 @@ async def register(
     session.add(user)
     try:
         await session.flush()
-        await _announce_registration(session, user)
+        from app.services.waiting_account import announce_waiting_account
+
+        await announce_waiting_account(session, user)
         await session.commit()
     except IntegrityError:
         await session.rollback()

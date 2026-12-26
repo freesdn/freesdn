@@ -49,7 +49,7 @@
       "reinstall": "Volver a instalar v{{version}}",
       "disabled": "Instalado, desactivado",
       "notRunning": "Instalado, no se ejecuta",
-      "enableToUpdate": "La versión {{version}} está disponible. Activa antes el complemento en la página Complementos de los ajustes.",
+      "staysOff": "Instalado, desactivado. Sigue desactivado después de actualizarlo.",
       "installCount": "Instalado {{count}} veces en este FreeSDN",
       "installCount_one": "Instalado una vez en este FreeSDN",
       "verifiedTooltip": "Complemento verificado",
@@ -63,6 +63,7 @@
       "body": "Esta versión cambió sus endpoints HTTP. Todo lo demás ya está en la nueva versión, pero esos endpoints seguirán sirviendo la anterior hasta que se reinicie la API."
     },
     "updateDialog": {
+      "disabledWarning": "La nueva versión es código de terceros y se ejecuta con todos los privilegios del backend cuando actives el complemento. Sigue desactivado después de la actualización; se conservan sus ajustes y programaciones.",
       "repairWarning": "Es código de terceros y se ejecuta con todos los privilegios del backend. Se conservan sus ajustes y programaciones.",
       "repairTitle": "¿Volver a instalar este complemento?",
       "repairBody": "{{name}} no se ejecuta porque falló su última actualización o su inicio. FreeSDN descarga v{{to}} y la instala sobre la versión que tienes (v{{from}}).",

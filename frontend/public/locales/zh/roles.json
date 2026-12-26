@@ -264,11 +264,11 @@
       },
       "operator": {
         "name": "操作员",
-        "description": "日常设备监控、有限的设备操作，以及查看安全事件。"
+        "description": "日常设备监控和有限的设备操作。"
       },
       "viewer": {
         "name": "查看者",
-        "description": "对站点、控制器、设备和安全事件的只读访问权限。"
+        "description": "对站点、控制器和设备的只读访问权限。"
       },
       "guest": {
         "name": "访客",

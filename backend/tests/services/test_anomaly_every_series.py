@@ -1047,6 +1047,33 @@ async def test_an_alert_names_its_devices(fleet):  # noqa: F811
     assert (same.details["device"], same.details["devices"]) == ("hot", ["hot", "cool"])
 
 
+async def test_a_device_that_joins_an_open_alert_is_told_once(fleet, monkeypatch):  # noqa: F811
+    """E1028: only the count and the names of the open alert changed, so nobody heard of the
+    second device (owner decision 2026-12-25: notify, bundled)."""
+    told: list[str] = []
+
+    async def _dispatch(*, body: str, **_kw: Any) -> list[Any]:
+        told.append(body)
+        return []
+
+    monkeypatch.setattr("app.services.notification_helpers.dispatch_notifications", _dispatch)
+    await _quiet(fleet)
+    await _went_off(fleet, 500.0, 10)
+    await _anomaly(fleet, notification_channels={"webhook": {"enabled": True}})
+    await _evaluate(fleet)
+    assert len(told) == 1 and told[0].startswith("hot: device.cpu_usage = 500 is anomalous")
+
+    await _points(fleet, ("cool", 400.0, 2), ("cool", 400.0, 1))
+    await _evaluate(fleet)
+    assert len(told) == 2, told
+    assert told[1].startswith("Now also: cool. The alert was: hot: device.cpu_usage = 500")
+
+    await _evaluate(fleet)
+    assert len(told) == 2, "seen again, and told already"
+    (alert,) = await _alerts(fleet)
+    assert not [key for key in alert.extra_metadata or {} if key.startswith("_joined")]
+
+
 async def test_a_deleted_device_is_not_named(fleet):  # noqa: F811
     """Its readings outlive it; its name is no longer the operator's to see."""
     await _quiet(fleet)
@@ -1101,6 +1128,100 @@ def test_the_window_counts_on_the_schedule_there_is(entry):
 
 
 # ── threshold (E978) ────────────────────────────────────────────────────────
+
+
+DAY = 86_400
+
+
+async def _after_a_flat_night(
+    fleet: Any,  # noqa: F811
+    days: tuple[int, ...],
+    *,
+    was: float = 6.0,
+    beside: int = 0,
+    key: str = "hot",
+    now: tuple[float, float] = (6.0, 4.0),
+) -> None:
+    """``hot`` read 0 for eight hours and ``now`` in its newest two readings, and ``key``
+    read ``was`` on each of the ``days`` before, ``beside`` seconds from this time of day."""
+    await _points(
+        fleet,
+        *[("hot", value, 10 + i * 600) for i, value in enumerate((*now, *[0.0] * 46))],
+        *[(key, was, day * DAY + beside) for day in days],
+    )
+
+
+_NIGHT = {**ANOMALY, "baseline_window_seconds": 8 * 3600}
+
+
+@pytest.mark.parametrize("beside", [-3000, 0, 3000])
+@pytest.mark.parametrize("days", [(1, 2, 3), (3, 4, 7)])
+async def test_what_a_device_does_every_morning_is_no_anomaly(fleet, days, beside):  # noqa: F811
+    """E1027: after a flat night an access point's first clients of the morning were more
+    than three deviations off, so it raised an alert every day."""
+    await _after_a_flat_night(fleet, days, beside=beside)
+    await _anomaly(fleet, conditions=_NIGHT)
+
+    assert (await _evaluate(fleet))["alerts_fired"] == 0
+    assert await _alerts(fleet) == []
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param({"days": ()}, id="never-before"),
+        pytest.param({"days": (1, 2)}, id="on-two-days-only"),
+        pytest.param({"days": (2, 8, 9)}, id="longer-ago"),
+        pytest.param({"days": (1, 2, 3, 4), "beside": 10_000}, id="at-another-time-of-day"),
+        pytest.param({"days": (1, 2, 3, 4), "was": 5.0}, id="not-as-far"),
+        pytest.param({"days": (1, 2, 3, 4), "was": -9.0}, id="the-other-way"),
+        pytest.param({"days": (1, 2, 3, 4), "key": "cool"}, id="another-device"),
+    ],
+)
+async def test_what_is_not_usual_at_this_time_is_one(fleet, other):  # noqa: F811
+    await _after_a_flat_night(fleet, **other)
+    await _anomaly(fleet, conditions=_NIGHT)
+
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    (alert,) = await _alerts(fleet)
+    assert alert.details["value"] == 6.0 and alert.details["devices"] == ["hot"]
+
+
+@pytest.mark.parametrize("metric", ["device.status", "device.uptime"])
+async def test_an_outage_every_night_still_is_one(fleet, metric):  # noqa: F811
+    await _after_a_flat_night(fleet, (1, 2, 3))
+    async with get_logdb_celery_factory()() as logdb:
+        await logdb.execute(
+            update(MetricDataPoint)
+            .where(MetricDataPoint.organization_id == fleet["org"])
+            .values(metric_name=metric)
+        )
+        await logdb.commit()
+    await _anomaly(fleet, conditions={**_NIGHT, "metric": metric})
+
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+
+
+async def test_a_usual_fall_is_no_anomaly_either(fleet):  # noqa: F811
+    await _after_a_flat_night(fleet, (1, 2, 5), was=-7.0, now=(-6.0, -5.0))
+    await _anomaly(fleet, conditions=_NIGHT)
+
+    assert (await _evaluate(fleet))["alerts_fired"] == 0
+
+
+async def test_a_usual_device_is_not_named_with_another_that_is_off(fleet):  # noqa: F811
+    """One alert a site names the devices that are off, and ends with the last of them."""
+    await _after_a_flat_night(fleet, (1, 2, 3))
+    jumped = [90.0] * 2 + [0.0] * 46
+    await _points(fleet, *[("cool", value, 10 + i * 600) for i, value in enumerate(jumped)])
+    await _anomaly(fleet, conditions=_NIGHT)
+
+    assert (await _evaluate(fleet))["alerts_fired"] == 1
+    (alert,) = await _alerts(fleet)
+    assert alert.details["devices"] == ["cool"]
+    assert (await _meta(alert))[BREACH_SERIES_KEY] == [
+        _series(fleet, "cool", _own_hash(fleet, "cool"))
+    ]
 
 
 async def test_a_breach_past_the_first_thousand_series_fires(fleet):  # noqa: F811

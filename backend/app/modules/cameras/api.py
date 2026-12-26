@@ -44,6 +44,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     org_scope_or_platform,
     removes_a_record,
+    require_any_permission,
     require_permissions,
     require_unsaved_probe,
 )
@@ -1134,6 +1135,12 @@ async def _live_stream_with_login(
     )
 
 
+_NO_STREAM_ADDRESS = (
+    "No stream address is stored for this camera, and FreeSDN knows the usual one of "
+    "Hikvision cameras only. Enter the main stream address in the camera's settings."
+)
+
+
 async def _stream_with_login(
     stored: str | None,
     camera: Any,
@@ -1154,11 +1161,17 @@ async def _stream_with_login(
     again after the check. A stored URL naming any other host is a different
     source: it is opened as stored, without the login, so a camera record
     cannot send a recorder's password to a host of its choosing. With no
-    stored URL the channel formula is built on the checked address.
+    stored URL the channel formula is built on the checked address, for a recorder's
+    camera and a Hikvision one; 409 for another brand's.
     """
     from urllib.parse import urlsplit, urlunsplit
 
     if not stored:
+        # The recorder's own path, whatever is connected to it; alone, a camera of another
+        # brand has no such path, and failed as if it were offline (E1231).
+        brand = getattr(camera, "vendor", None) or getattr(camera, "device_type", None)
+        if brand and not getattr(camera, "nvr_id", None) and not _is_hikvision_camera(camera):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_NO_STREAM_ADDRESS)
         channel = (camera.channel_id or 1) * 100 + (2 if sub else 1)
         return _rtsp_with_login(
             f"rtsp://{url_host(address)}:554/Streaming/Channels/{channel}", username, password
@@ -6610,7 +6623,11 @@ async def download_evidence_bundle(
 
 @evidence_router.get("", response_model=EvidenceListResponse)
 async def list_evidence(
-    current_user: Annotated[CurrentUser, Depends(require_permissions("cameras.view"))],
+    # Not for whoever may only look at a camera live, as a guest: a hold names what was
+    # recorded, when, and why it was kept.
+    current_user: Annotated[
+        CurrentUser, Depends(require_any_permission("cameras.playback", "cameras.export"))
+    ],
     session: Annotated[AsyncSession, Depends(get_session)],
     camera_id: UUID | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
@@ -6625,6 +6642,7 @@ async def list_evidence(
     # a granted site. No-op for super/org-admin (who also keep evidence whose camera
     # was since deleted; the subquery would otherwise hide those).
     if current_user.is_site_limited:
+        # Evidence outlives its camera (freesdn:include-deleted).
         q = q.where(
             EvidenceArchive.camera_id.in_(
                 select(Camera.id).where(site_scope_filter(current_user, Camera.site_id))
@@ -6685,7 +6703,9 @@ async def _get_evidence_or_404(
 @evidence_router.get("/{archive_id}", response_model=EvidenceArchiveItem)
 async def get_evidence(
     archive_id: UUID,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("cameras.view"))],
+    current_user: Annotated[
+        CurrentUser, Depends(require_any_permission("cameras.playback", "cameras.export"))
+    ],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
     arch = await _get_evidence_or_404(archive_id, current_user, session)

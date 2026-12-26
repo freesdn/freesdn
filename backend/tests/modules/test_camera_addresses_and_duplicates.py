@@ -231,6 +231,34 @@ async def test_a_sync_asks_only_for_the_addresses_that_are_missing(
     assert _addresses(lacks) == ("rtsp://192.0.2.40:8554/live/ch2/main", "b", "c")
 
 
+@pytest.mark.parametrize(
+    ("vendor", "kind", "asked_as"),
+    [
+        ("Hikvision", "hikvision", "hikvision"),
+        ("Hikvision Digital Technology", "hikvision", "hikvision"),
+        ("Hikvision Digital Technology", "onvif", None),
+        ("Acme", "hikvision", None),
+    ],
+)
+async def test_a_sync_asks_a_hikvision_by_its_longer_name_as_one(
+    monkeypatch: pytest.MonkeyPatch, vendor: str, kind: str, asked_as: str | None
+) -> None:
+    """E1270. Fails on the old sync for the longer name: one missed sign-in made it an ONVIF
+    recorder, and its cameras' addresses were replaced."""
+    monkeypatch.setattr(host_guard, "check_stored_camera_host", lambda host: host)
+    nvr = _nvr("online")
+    nvr.vendor, nvr.device_type = vendor, kind
+    service = NVRDiscoveryService(_Db(nvr, []))  # type: ignore[arg-type]
+    asked = AsyncMock(side_effect=CameraError("asked"))
+    monkeypatch.setattr(service, "discover_channels", asked)
+
+    with pytest.raises(CameraError, match="asked"):
+        await service.sync_nvr(nvr.id)
+
+    assert asked.await_args is not None
+    assert asked.await_args.args[4] == asked_as
+
+
 async def _cameras_of(adapter: ONVIFAdapter, monkeypatch: pytest.MonkeyPatch) -> list[Camera]:
     """The cameras an import makes of the recorder."""
     db = _db()

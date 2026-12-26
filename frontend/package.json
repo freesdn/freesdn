@@ -1,7 +1,7 @@
 {
   "name": "freesdn-frontend",
   "private": true,
-  "version": "27.01.0-beta.6",
+  "version": "27.01.0-beta.7",
   "description": "FreeSDN Unified Network Management Platform, React Frontend",
   "license": "AGPL-3.0-only",
   "type": "module",
