@@ -23,6 +23,8 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.exceptions import AdapterError
+from app.adapters.omada.exceptions import OmadaUnsupportedEndpointError
 from app.core.redaction import SETTINGS_MARK
 from app.services.adapter_base import GatewayServiceBase
 
@@ -149,6 +151,47 @@ def _scrub(value: Any, _depth: int = 0) -> Any:
     return value
 
 
+#: What an administrator can be given that says nothing of how it signs in or what it may do.
+_NO_PART_OF_A_LOGIN = frozenset({"email", "alert", "incidentNotification"})
+
+
+async def refuse_own_login_lockout(
+    client: Any, target_id: str | None, *, operation: str, payload: dict[str, Any]
+) -> None:
+    """Refuse to delete, rename, limit or give a new password to the administrator that
+    FreeSDN signs in with: only another one could undo it (E1617).
+
+    A change that resends what the controller has (or the password FreeSDN has) passes. A
+    name in another case is a new name: 6.3.0.111 refused the sign-in with it (-30109, lab,
+    2026-12-29)."""
+    if operation == "create":
+        return
+    rows = await client.get_controller_admins()
+    row: dict[str, Any] = next((r for r in rows if str(r.get("id")) == str(target_id)), {})
+    try:
+        own = (await client.get_own_account()).get("id")
+    except OmadaUnsupportedEndpointError:
+        own = None
+    login = str(client.config.username)
+    if str(target_id) != str(own) and str(row.get("name") or "").lower() != login.lower():
+        return
+    change = "deleting it" if operation == "delete" else None
+    for key, value in payload.items() if change is None else ():
+        now = client.config.password if key == "password" else row.get(key)
+        if key not in _NO_PART_OF_A_LOGIN and value != now:
+            change = f"changing its {key}"
+            break
+    if change:
+        raise HTTPException(
+            409,
+            detail=(
+                f"FreeSDN signs in to this controller as {row.get('name') or login}: {change} "
+                "can cut FreeSDN off from it. Nothing was changed; give FreeSDN another "
+                "administrator first, or make this change on the controller itself"
+            ),
+        )
+
+
 class GatewaySystemService(GatewayServiceBase):
     """Live reads + staged writes for system / site / monitoring config."""
 
@@ -156,6 +199,49 @@ class GatewaySystemService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NEEDS_FIELDS = {
+        "system.backup.restore": ("backup_id",),
+        "system.smtp.test": ("recipient",),
+        "system.ssl_cert": ("cert_pem", "key_pem"),
+    }
+    NO_TARGET = frozenset(
+        {
+            "monitoring.snmp",
+            "monitoring.syslog",
+            "site.led_schedule",
+            "site.notifications",
+            "site.time",
+            "system.cloud_access",
+            "system.global",
+            "system.maintenance",
+            "system.notifications",
+            "system.smtp",
+            "system.ssl_cert",
+        }
+    )
+
+    async def refuse_lockout(
+        self,
+        ctrl: Any,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> None:
+        """A change of FreeSDN's own login is refused here already. The applier looks again,
+        which is what counts for a controller that does not answer now."""
+        if feature != "system.admin" or operation == "create":
+            return
+        try:
+            await refuse_own_login_lockout(
+                await self._get_client(ctrl), target_id, operation=operation, payload=payload
+            )
+        except AdapterError:
+            pass
+        except HTTPException as exc:
+            if exc.status_code < 500:
+                raise
 
     async def get_controller_config(
         self,
@@ -269,6 +355,8 @@ class GatewaySystemService(GatewayServiceBase):
                 )
             method = self._client_method(ctrl, client, method_name)
 
+            self.refuse_missing_fields(c.feature, payload, "nothing was sent")
+
             # Controller-scoped (no site arg)
             controller_features = (
                 "system.backup",
@@ -298,6 +386,9 @@ class GatewaySystemService(GatewayServiceBase):
                         ca_chain_pem=payload.get("ca_chain_pem"),
                     )
                 if c.feature == "system.admin":
+                    await refuse_own_login_lockout(
+                        client, target_id, operation=c.operation, payload=payload
+                    )
                     if c.operation == "create":
                         return await method(payload)
                     if c.operation == "update":

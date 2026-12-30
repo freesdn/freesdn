@@ -54,6 +54,7 @@ from app.services.adapter_factory import (
     adapter_device_id,
     build_adapter_for_controller,
     choose_site_to_adopt,
+    enter_device_site,
 )
 from app.services.adapter_opnsense_firewall import refuse_a_held_restart
 from app.services.device_writes import (
@@ -782,10 +783,6 @@ async def _batch_action(
             "message": message,
         }
 
-    def own_site(device: Device) -> str | None:
-        """The Omada controller's own site of a device; None for another vendor's."""
-        return (device.device_metadata or {}).get("_omada_site_id")
-
     unknown_message = "Command outcome is unknown; verify device state before retrying."
     rejected_codes = {
         "READ_ONLY",
@@ -810,17 +807,15 @@ async def _batch_action(
         cleanup_failed = False
         try:
             adapter = await _get_adapter_for_device(group[0])
-            active_site = own_site(group[0])
             async with adapter:
                 entered = True
                 try:
                     for device in group:
                         invoked = False
                         try:
-                            if own_site(device) != active_site:
+                            if device is not group[0]:
                                 # One login for all of them, and each in its own site.
-                                active_site = own_site(device)
-                                adapter.set_active_site(active_site)
+                                enter_device_site(adapter, device.controller, device)
                             method = getattr(adapter, action)
                             invoked = True
                             result = await _batch_device_write(

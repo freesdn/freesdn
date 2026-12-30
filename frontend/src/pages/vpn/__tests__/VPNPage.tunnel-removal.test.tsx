@@ -91,6 +91,6 @@ it.each([
   };
   const user = userEvent.setup();
   page();
-  await user.click((await screen.findAllByRole('button', { name: 'Enable' }, { timeout: 10_000 }))[0]);
+  await user.click((await screen.findAllByRole('button', { name: /^Enable: / }, { timeout: 10_000 }))[0]);
   expect((await screen.findByText(message)).closest('[role]')).toHaveAttribute('role', role);
 }, 30_000);

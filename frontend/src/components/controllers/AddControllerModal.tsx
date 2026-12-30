@@ -25,6 +25,7 @@
 import { useWritableSites } from '@/components/auth/writeAccess';
 import { distinctLabel } from '@/lib/distinctLabel';
 import { asClause, humanizeValue } from '@/lib/statusText';
+import { connectionReason } from '@/lib/connectionReason';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -44,6 +45,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MaturityBadge } from '@/components/ui/maturity-badge';
 import { useAdapterMaturity } from '@/hooks/useAdapterMaturity';
+import { useControllerLogin } from '@/hooks/useControllerLogin';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
@@ -52,6 +54,8 @@ import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { CONTROLLER_SYNC_FLOOR } from '@/lib/syncFloor';
 import { FailedRead } from '@/components/ui/empty-state';
+import { DisabledReason } from '@/components/ui/disabled-reason';
+import { formatUnit } from '@/lib/duration';
 import { useLoginToHost } from '@/hooks/useLoginToHost';
 
 interface AddControllerModalProps {
@@ -80,10 +84,11 @@ interface TestResult {
 // badged with its honest maturity (Verified vs Experimental) from the backend
 // (app/adapters/maturity.py). Cisco Meraki and Generic SNMP were removed — they
 // had no adapter and would fail on sync, so they aren't offered.
+// ``defaultPort`` is the server's own (adapter_factory.DEFAULT_PORT), as in the setup wizard.
 const CONTROLLER_TYPES = [
   // SDN / Wireless controllers
-  { value: 'omada', label: 'TP-Link Omada', defaultPort: 443, supportsCloud: true },
-  { value: 'unifi', label: 'Ubiquiti UniFi', defaultPort: 443, supportsCloud: false },
+  { value: 'omada', label: 'TP-Link Omada', defaultPort: 8043, supportsCloud: true },
+  { value: 'unifi', label: 'Ubiquiti UniFi', defaultPort: 8443, supportsCloud: false },
   // Gateways / Firewalls (backend supports them via gateway-opnsense-*,
   // gateway-pfsense-*, gateway-mikrotik-*, gateway-openwrt-* surface).
   { value: 'opnsense', label: 'OPNsense', defaultPort: 443, supportsCloud: false },
@@ -103,7 +108,7 @@ const buildCloudRegions = (t: TFunction) => [
 // site-binding step).
 const schema = z
   .object({
-    name: z.string().min(1, 'Controller name is required'),
+    name: z.string().trim().min(1, 'Controller name is required'),
     site_id: z.string(),
     controller_type: z.string().min(1, 'Please select a controller type'),
     host: z.string(),
@@ -142,10 +147,10 @@ const schema = z
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['host'], message: 'Host address is required' });
       }
       if (!data.username.trim()) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['username'], message: 'Username is required' });
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['username'], message: data.controller_type === 'opnsense' ? 'API key is required' : 'Username is required' });
       }
       if (!data.password) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['password'], message: 'Password is required' });
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['password'], message: data.controller_type === 'opnsense' ? 'API secret is required' : 'Password is required' });
       }
     }
 
@@ -195,7 +200,7 @@ const STEP1_FIELDS = [
 ] as const;
 
 export function AddControllerModal({ open, onOpenChange }: AddControllerModalProps) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'controllers']);
   // Start on the site picked in the header (All Sites leaves it to the user).
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const queryClient = useQueryClient();
@@ -325,8 +330,9 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
       id: 'site-binding',
       label: t('AddControllerModal.steps.siteMapping'),
       fields: [],
-      content: () => (
+      content: (form) => (
         <SiteBindingStep
+          form={form}
           remoteSites={remoteSites}
           siteMappings={siteMappings}
           setSiteMappings={setSiteMappings}
@@ -366,7 +372,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
       submitLabel={t('AddControllerModal.submitLabel')}
       contentClassName="sm:max-w-[560px] max-h-[85vh] overflow-y-auto"
       steps={steps}
-      onSubmit={async (values) => {
+      onSubmit={async (values, form) => {
         const activeMappings: Record<string, string> = {};
         for (const [omadaId, freesdnId] of Object.entries(siteMappings)) {
           if (freesdnId && freesdnId !== '__skip__') {
@@ -382,6 +388,12 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
           payload.site_mappings = activeMappings;
           // Use the first mapped FreeSdn site as default site_id if not set.
           payload.site_id = values.site_id || Object.values(activeMappings)[0] || '';
+          // The server takes no controller without a site, and answered an empty one with "should be a valid UUID".
+          if (!payload.site_id) {
+            if (remoteSites.length > 0) throw new Error(t('controllers:AddControllerModal.needsSite'));
+            form.setError('site_id', { type: 'custom', message: 'Please select a site' });
+            return;
+          }
         }
 
         // Asked about a public address, and the answer was no: the dialog keeps what was filled in.
@@ -389,6 +401,38 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
         queryClient.invalidateQueries({ queryKey: ['controllers'] });
         handleOpenChange(false);
       }}
+    />
+  );
+}
+
+/** The FreeSDN site the controller belongs to. */
+function SiteField({ form, sites, sitesNotice }: Pick<ConnectionDetailsStepProps, 'form' | 'sites' | 'sitesNotice'>) {
+  const { t } = useTranslation('common');
+  return (
+    <FormField
+      control={form.control}
+      name="site_id"
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel>{t('AddControllerModal.fields.site.label')}</FormLabel>
+          <Select value={field.value} onValueChange={field.onChange}>
+            <FormControl>
+              <SelectTrigger aria-required="true">
+                <SelectValue placeholder={t('AddControllerModal.fields.site.placeholder')} />
+              </SelectTrigger>
+            </FormControl>
+            <SelectContent>
+              {sites.map((site) => (
+                <SelectItem key={site.id} value={site.id}>
+                  {site.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {sitesNotice}
+          <FormMessage />
+        </FormItem>
+      )}
     />
   );
 }
@@ -428,7 +472,7 @@ function ConnectionDetailsStep({
   setCurrentType,
   login,
 }: ConnectionDetailsStepProps) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'controllers']);
   const cloudRegions = useMemo(() => buildCloudRegions(t), [t]);
   const controllerType = form.watch('controller_type');
   const connectionMode = form.watch('connection_mode');
@@ -464,6 +508,7 @@ function ConnectionDetailsStep({
   }, [form, setTestResult, setTestError]);
 
   const { maturityFor } = useAdapterMaturity();
+  const vendorLogin = useControllerLogin(controllerType);
   const selectedType = CONTROLLER_TYPES.find((t) => t.value === controllerType);
   const isCloudMode = connectionMode === 'cloud';
   const showCloudToggle = selectedType?.supportsCloud ?? false;
@@ -496,24 +541,17 @@ function ConnectionDetailsStep({
       form.setValue('client_secret', '');
       form.setValue('omada_id', '');
       form.setValue('cloud_region', '');
+      form.setValue('port', selectedType?.defaultPort ?? 443);
     }
   };
 
-  const handleTestConnection = async () => {
-    if (!controllerType) {
-      setTestError(t('AddControllerModal.testErrors.selectType'));
-      return;
-    }
-    if (isCloudMode) {
-      if (!clientId || !clientSecret || !omadaId || !cloudRegion) {
-        setTestError(t('AddControllerModal.testErrors.cloudRequired'));
-        return;
-      }
-    } else if (!host || !username || !password) {
-      setTestError(t('AddControllerModal.testErrors.localRequired'));
-      return;
-    }
+  /** What the test still needs; the button is off until then, and says so. */
+  let testNeeds: string | undefined;
+  if (!controllerType) testNeeds = t('AddControllerModal.testErrors.selectType');
+  else if (isCloudMode && (!clientId || !clientSecret || !omadaId || !cloudRegion)) testNeeds = t('AddControllerModal.testErrors.cloudRequired');
+  else if (!isCloudMode && (!host || !username || !password)) testNeeds = t('AddControllerModal.testErrors.localRequired');
 
+  const handleTestConnection = async () => {
     setIsTesting(true);
     setTestResult(null);
     setTestError(null);
@@ -537,7 +575,7 @@ function ConnectionDetailsStep({
       if (!response || tested !== connectionChanges.current) return;
       setTestResult(response.data);
       if (!response.data.success) {
-        setTestError(response.data.error || response.data.message || t('AddControllerModal.testErrors.failed'));
+        setTestError(connectionReason(t, response.data.error || response.data.message || t('AddControllerModal.testErrors.failed'), controllerType));
       }
     } catch (err: unknown) {
       if (tested !== connectionChanges.current) return;
@@ -572,33 +610,7 @@ function ConnectionDetailsStep({
       />
 
       {/* Site Selection (only for non-multi-site types) */}
-      {!supportsMultiSite && (
-        <FormField
-          control={form.control}
-          name="site_id"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('AddControllerModal.fields.site.label')}</FormLabel>
-              <Select value={field.value} onValueChange={field.onChange}>
-                <FormControl>
-                  <SelectTrigger aria-required="true">
-                    <SelectValue placeholder={t('AddControllerModal.fields.site.placeholder')} />
-                  </SelectTrigger>
-                </FormControl>
-                <SelectContent>
-                  {sites.map((site) => (
-                    <SelectItem key={site.id} value={site.id}>
-                      {site.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {sitesNotice}
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-      )}
+      {!supportsMultiSite && <SiteField form={form} sites={sites} sitesNotice={sitesNotice} />}
 
       {/* Controller Type */}
       <FormField
@@ -609,14 +621,15 @@ function ConnectionDetailsStep({
             <FormLabel>{t('AddControllerModal.fields.controllerType.label')}</FormLabel>
             <Select value={field.value} onValueChange={handleTypeChange}>
               <FormControl>
-                <SelectTrigger aria-required="true">
+                {/* On a phone the name and its badges take two lines: the box grows, and the list stays as wide as it. */}
+                <SelectTrigger aria-required="true" className="h-auto min-h-9 [&>span]:line-clamp-none">
                   <SelectValue placeholder={t('AddControllerModal.fields.controllerType.placeholder')} />
                 </SelectTrigger>
               </FormControl>
-              <SelectContent>
+              <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
                 {CONTROLLER_TYPES.map((type) => (
                   <SelectItem key={type.value} value={type.value}>
-                    <span className="flex items-center gap-2">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       {type.label}
                       <MaturityBadge info={maturityFor(type.value)} />
                     </span>
@@ -648,7 +661,7 @@ function ConnectionDetailsStep({
                   }`}
                   onClick={() => handleConnectionModeChange('local')}
                 >
-                  <Monitor className="h-4 w-4" />
+                  <Monitor className="h-4 w-4 shrink-0" />
                   {t('AddControllerModal.connectionMode.local')}
                 </button>
                 <button
@@ -661,7 +674,7 @@ function ConnectionDetailsStep({
                   }`}
                   onClick={() => handleConnectionModeChange('cloud')}
                 >
-                  <Cloud className="h-4 w-4" />
+                  <Cloud className="h-4 w-4 shrink-0" />
                   {t('AddControllerModal.connectionMode.cloud')}
                 </button>
               </FormGroup>
@@ -690,6 +703,7 @@ function ConnectionDetailsStep({
                     <FormControl>
                       <Input aria-required="true" placeholder={t('AddControllerModal.fields.host.placeholder')} {...field} />
                     </FormControl>
+                    {vendorLogin.port && <FormDescription>{vendorLogin.port}</FormDescription>}
                     <FormMessage />
                   </FormItem>
                 )}
@@ -715,10 +729,11 @@ function ConnectionDetailsStep({
             name="username"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('AddControllerModal.fields.username.label')}</FormLabel>
+                <FormLabel>{vendorLogin.user ?? t('AddControllerModal.fields.username.label')}</FormLabel>
                 <FormControl>
-                  <Input aria-required="true" placeholder={t('AddControllerModal.fields.username.placeholder')} {...field} />
+                  <Input aria-required="true" placeholder={vendorLogin.user ? undefined : t('AddControllerModal.fields.username.placeholder')} {...field} />
                 </FormControl>
+                {vendorLogin.hint && <FormDescription>{vendorLogin.hint}</FormDescription>}
                 <FormMessage />
               </FormItem>
             )}
@@ -729,7 +744,7 @@ function ConnectionDetailsStep({
             name="password"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('AddControllerModal.fields.password.label')}</FormLabel>
+                <FormLabel>{vendorLogin.secret ?? t('AddControllerModal.fields.password.label')}</FormLabel>
                 <div className="relative">
                   <FormControl>
                     <Input
@@ -920,28 +935,25 @@ function ConnectionDetailsStep({
             <Label className="text-sm font-medium">{t('AddControllerModal.test.title')}</Label>
             <p className="text-xs text-muted-foreground">{t('AddControllerModal.test.helper')}</p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleTestConnection}
-            disabled={
-              isTesting ||
-              !controllerType ||
-              (isCloudMode && (!clientId || !clientSecret || !omadaId || !cloudRegion)) ||
-              (!isCloudMode && (!host || !username || !password))
-            }
-          >
-            {isTesting ? (
-              <><Loader2 className="mr-2 h-4 w-4 animate-spin" />{t('AddControllerModal.test.testing')}</>
-            ) : (
-              <><TestTube className="mr-2 h-4 w-4" />{t('AddControllerModal.test.button')}</>
-            )}
-          </Button>
+          <DisabledReason reason={testNeeds}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleTestConnection}
+              disabled={isTesting || !!testNeeds}
+            >
+              {isTesting ? (
+                <><Loader2 className="mr-2 h-4 w-4 animate-spin" />{t('AddControllerModal.test.testing')}</>
+              ) : (
+                <><TestTube className="mr-2 h-4 w-4" />{t('AddControllerModal.test.button')}</>
+              )}
+            </Button>
+          </DisabledReason>
         </div>
 
         {testResult && (
-          <div className={`rounded-md p-3 text-sm space-y-2 ${
+          <div role={testResult.success ? 'status' : 'alert'} aria-label={t('AddControllerModal.test.title')} className={`rounded-md p-3 text-sm space-y-2 ${
             testResult.success
               ? 'bg-success/10 border border-success/20'
               : 'bg-destructive/10 border border-destructive/20'
@@ -965,7 +977,7 @@ function ConnectionDetailsStep({
                 {testResult.details.latency_ms != null && (
                   <>
                     <span className="flex items-center gap-1"><Zap className="h-3 w-3" /> {t('AddControllerModal.test.details.latency')}</span>
-                    <span className="font-medium text-foreground">{t('AddControllerModal.test.details.latencyValue', { ms: testResult.details.latency_ms })}</span>
+                    <span className="font-medium text-foreground">{formatUnit(testResult.details.latency_ms, 'millisecond')}</span>
                   </>
                 )}
                 {testResult.details.controller_version && (
@@ -984,13 +996,13 @@ function ConnectionDetailsStep({
             )}
 
             {!testResult.success && testResult.error && (
-              <p className="text-xs text-destructive/80 whitespace-pre-line">{testResult.error}</p>
+              <p className="text-xs text-destructive/80 whitespace-pre-line">{connectionReason(t, testResult.error, controllerType)}</p>
             )}
           </div>
         )}
 
         {testError && !testResult && (
-          <div className="flex gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+          <div role="alert" className="flex gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
             <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
             <div className="whitespace-pre-line">{testError}</div>
           </div>
@@ -1003,6 +1015,7 @@ function ConnectionDetailsStep({
 // ── Step 2: Omada site mapping ────────────────────────────────────────────
 
 interface SiteBindingStepProps {
+  form: ConnectionDetailsStepProps['form'];
   remoteSites: RemoteSite[];
   siteMappings: Record<string, string>;
   setSiteMappings: React.Dispatch<React.SetStateAction<Record<string, string>>>;
@@ -1012,6 +1025,7 @@ interface SiteBindingStepProps {
 }
 
 function SiteBindingStep({
+  form,
   remoteSites,
   siteMappings,
   setSiteMappings,
@@ -1026,11 +1040,13 @@ function SiteBindingStep({
         <span>{t('AddControllerModal.siteBinding.title')}</span>
       </div>
 
-      <p className="text-sm text-muted-foreground">
-        {remoteSites.length === 1
-          ? t('AddControllerModal.siteBinding.summaryOne')
-          : t('AddControllerModal.siteBinding.summaryMany', { count: remoteSites.length })}
-      </p>
+      {remoteSites.length > 0 && (
+        <p className="text-sm text-muted-foreground">
+          {remoteSites.length === 1
+            ? t('AddControllerModal.siteBinding.summaryOne')
+            : t('AddControllerModal.siteBinding.summaryMany', { count: remoteSites.length })}
+        </p>
+      )}
 
       {sitesNotice}
 
@@ -1051,7 +1067,7 @@ function SiteBindingStep({
                 }))
               }
             >
-              <SelectTrigger aria-label={t('common:filterLabels.site')} className="h-9">
+              <SelectTrigger aria-label={rs.name} className="h-9">
                 <SelectValue placeholder={t('AddControllerModal.siteBinding.selectPlaceholder')} />
               </SelectTrigger>
               <SelectContent>
@@ -1070,9 +1086,12 @@ function SiteBindingStep({
       </div>
 
       {remoteSites.length === 0 && (
-        <div className="text-center py-4 text-muted-foreground text-sm">
-          {t('AddControllerModal.siteBinding.empty')}
-        </div>
+        <>
+          <div className="text-center py-4 text-muted-foreground text-sm">
+            {t('AddControllerModal.siteBinding.empty')}
+          </div>
+          <SiteField form={form} sites={sites} sitesNotice={null} />
+        </>
       )}
     </div>
   );

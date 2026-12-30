@@ -28,7 +28,7 @@ from sqlalchemy.orm import selectinload
 from app.adapters.base import OUTCOME_UNKNOWN_ANSWER, UNUSABLE_ID, AdapterResult
 from app.adapters.wireguard_link import TunnelSide, side_name, to_act_on, tunnel_side
 from app.core.tls_errors import failure_name
-from app.core.url_secrets import exception_text, reply_text
+from app.core.url_secrets import JudgedText, exception_text, reply_text
 from app.models.core import Controller, Site
 from app.models.devices import Device
 from app.models.vpn import SiteToSiteTunnel, VPNTunnelTemplate
@@ -645,7 +645,8 @@ class VPNOrchestrationService:
         ]:
             if gw_id:
                 gw_check = await self.db.execute(
-                    select(Device.id)
+                    select(Device)
+                    .options(selectinload(Device.controller))
                     .join(Site)
                     .where(
                         Device.id == gw_id,
@@ -654,10 +655,12 @@ class VPNOrchestrationService:
                         Device.deleted_at.is_(None),
                     )
                 )
-                if not gw_check.scalar_one_or_none():
+                gateway = gw_check.scalar_one_or_none()
+                if gateway is None:
                     raise TunnelRefused(
                         "Gateway device not found or does not belong to the specified site"
                     )
+                await self._refuse_a_gateway_without_tunnels(gateway, org_id)
 
         base_config = copy.deepcopy(template.config_template or {})
         # FreeSDN's own record of where a side was pushed, never a template's.
@@ -734,6 +737,22 @@ class VPNOrchestrationService:
             tunnel.status = "error"
 
         return tunnel
+
+    async def _refuse_a_gateway_without_tunnels(self, device: Device, org_id: UUID) -> None:
+        """Refuse a gateway of a type FreeSDN pushes no tunnel to (OpenWrt), before anything
+        is saved: only the push said so, and a tunnel's gateway cannot be changed (E1704).
+        One whose type is not known now is left to the push."""
+        from types import SimpleNamespace
+
+        from app.services.device_writes import those_that_take
+
+        kind = (await self.side_hardware(device, org_id) or "").partition("|")[0]
+        if kind and not those_that_take([SimpleNamespace(controller_type=kind)], "push_vpn_config"):
+            raise TunnelRefused(
+                f"{device.name}: a {kind} gateway cannot receive a site-to-site tunnel from "
+                "FreeSDN. Create the tunnel to that site on its own, without its gateway, and "
+                "set that side up on the gateway itself"
+            )
 
     async def side_controller(
         self, device: Device | None, org_id: UUID, *, hold: bool = False
@@ -982,6 +1001,24 @@ class VPNOrchestrationService:
                 return doubts
             return await judged(edits or [])
 
+    async def _may_lose(
+        self, adapter: Any, config: dict[str, Any] | None, tunnel_id: str
+    ) -> str | None:
+        """What a push of a side's ``config`` may lose of what was set by hand on its
+        pfSense (E1574); None: nothing, or the push is refused. Every other gateway changes
+        a side without losing any."""
+        from app.adapters.pfsense.adapter import PfSenseAdapter
+        from app.adapters.wireguard_in_place import OwnSideError
+
+        side = _pushed_side(config, tunnel_id)
+        if side is None or not isinstance(adapter, PfSenseAdapter):
+            return None
+        try:
+            async with adapter:
+                return await adapter.lost_when_pushed(side)
+        except OwnSideError:
+            return None
+
     async def _side_changes(
         self, router: tuple[Device, Controller] | None, side: TunnelSide | None, tunnel_id: str
     ) -> bool:
@@ -1018,11 +1055,11 @@ class VPNOrchestrationService:
         pushed: dict[str, Any] | None = None,
     ) -> str | None:
         """:meth:`_may_cut_off` for a side about to be written, with the router's turn held:
-        why it is not, or None. ``pushed``: the side's config, for a push."""
+        why it is not, or None. ``pushed``: the side's config, for a push; what that may
+        lose on a pfSense is looked for as well (:meth:`_may_lose`)."""
         from fastapi import HTTPException
 
         from app.adapters.mikrotik.wireguard import OwnPeerError
-        from app.core.url_secrets import JudgedText
         from app.services.adapter_mikrotik_reach import in_one_text
 
         push = None
@@ -1031,6 +1068,19 @@ class VPNOrchestrationService:
             if side is None:
                 return None  # the push says why it writes nothing
             push = _Push((side.peer_public_key, side.public_key), side)
+            if not confirmed:
+                try:
+                    lost = await self._may_lose(adapter, pushed, tunnel_id)
+                except Exception as exc:  # noqa: BLE001 - unread is not "it does not"
+                    return (
+                        "the firewall's WireGuard tunnels could not be read "
+                        f"({failure_name(exc)}), so FreeSDN cannot tell what a push would lose "
+                        "there; nothing was sent"
+                    )
+                if lost:
+                    return JudgedText(
+                        f"{lost}. FreeSDN did not see that when it looked first; nothing was sent"
+                    )
         try:
             doubts = await self._may_cut_off(
                 adapter, ctrl, tunnel_id, confirmed=confirmed, push=push
@@ -1066,11 +1116,14 @@ class VPNOrchestrationService:
         about as well (E686): left out, FreeSDN could lose it without a word. Once that is
         confirmed, the change's own preflight says what a side it writes needs.
 
+        The same question names what the push may lose on a pfSense (:meth:`_may_lose`): one
+        answer is for all of it. A pfSense that does not answer is not asked about; the push
+        looks again before it writes (:meth:`cut_off_by`).
+
         ``only``: the one side that is pushed. The other one is left as it is there."""
         from fastapi import HTTPException
 
         from app.adapters.mikrotik.wireguard import OwnPeerError
-        from app.core.url_secrets import JudgedText
         from app.services.adapter_mikrotik_reach import NotAnsweredError, in_one_text
         from app.services.adapter_preflight_common import confirmation_required
         from app.services.adapter_staging import AdapterStagingService
@@ -1100,9 +1153,22 @@ class VPNOrchestrationService:
                 )
             ).scalar_one_or_none()
             ctrl = await self.side_controller(device, tunnel.organization_id)
-            if device is None or ctrl is None or str(ctrl.controller_type) != "mikrotik":
+            if device is None or ctrl is None:
                 continue
-            routers[side] = device, ctrl
+            if str(ctrl.controller_type) == "mikrotik":
+                routers[side] = device, ctrl
+            elif str(ctrl.controller_type) == "pfsense" and side in written and not confirmed:
+                try:
+                    firewall = self._gateway_adapter(device, ctrl)
+                    if lost := await self._may_lose(firewall, configs[side], tunnel_id):
+                        asked.append(f"Side {side}: {lost}")
+                except Exception as exc:  # noqa: BLE001 - the push looks again
+                    logger.warning(
+                        "Side %s of tunnel %s not read before a push (%s)",
+                        side,
+                        tunnel.id,
+                        failure_name(exc),
+                    )
         for side, (device, ctrl) in routers.items():
             left_alone = only not in (None, side)
             other = "a" if side == "b" else "b"
@@ -1176,8 +1242,8 @@ class VPNOrchestrationService:
         take it. If a push then fails, the side already pushed is removed again
         where its adapter can do that, and the result says so.
 
-        ``confirmed``: the operator accepts that a push may cut FreeSDN off from a router
-        (:meth:`ask_before_cutting_off`, which asks before this).
+        ``confirmed``: the operator accepts that a push may cut FreeSDN off from a router, or
+        lose a key set by hand (:meth:`ask_before_cutting_off`, which asks before this).
         """
         from app.services.adapter_staging import GroupMember
         from app.services.device_writes import (
@@ -1463,12 +1529,13 @@ class VPNOrchestrationService:
             # A side kept because the other's outcome is unknown says so too, and one put
             # back what somebody has to set on it again (E1065).
             said = (undone if member.status == "compensated" else notes).get(member.key)
-            failures.append(
-                f"{member.key}: {member.reason or member.status}" + (f" ({said})" if said else "")
-            )
+            why = reply_text(member.reason or member.status)
+            failures.append(f"{member.key}: {why}" + (f" ({reply_text(said)})" if said else ""))
         if outcome.preflight_refused:
             failures.append("nothing was pushed to either gateway")
-        tunnel.error_message = "; ".join(failures)[:500]
+        # Not judged again as a whole: "Side b:" after what side a says of a preshared key
+        # hid what both sides have (E1619).
+        tunnel.error_message = JudgedText("; ".join(failures))
         return False
 
     async def create_mesh(
@@ -1525,6 +1592,16 @@ class VPNOrchestrationService:
                 "A mesh takes each site's gateway, and these sites have more than one "
                 f"({names}): create their tunnels one at a time and choose the gateway"
             )
+
+        # Before the first tunnel is made: one with a pushed gateway is kept on its own.
+        chosen = [device_id for rows in gateways.values() for device_id, _name in rows]
+        found = await self.db.execute(
+            select(Device)
+            .options(selectinload(Device.controller))
+            .where(Device.id.in_(chosen), Device.deleted_at.is_(None))
+        )
+        for device in found.scalars().all():
+            await self._refuse_a_gateway_without_tunnels(device, org_id)
 
         # Pre-fetch all existing tunnels for this org to avoid N+1 queries
         existing_q = (

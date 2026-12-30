@@ -142,5 +142,6 @@ async def test_a_record_without_https_never_tries_it(monkeypatch: pytest.MonkeyP
 async def test_a_phone_that_answers_neither_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     phone = _serve(monkeypatch)
     result = await discovery.test_phone_connection(ip=PHONE_IP, username="admin", password="pw")
-    assert result["status"] == "unreachable" and "ClientConnectionError" in result["error"]
+    assert result["status"] == "unreachable"
+    assert result["error"] == "Connection failed (the device could not be reached)"
     assert [url.split("://")[0] for _, url, _ in phone.requests] == ["https", "http"]

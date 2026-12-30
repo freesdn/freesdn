@@ -81,7 +81,7 @@ function TourCard({
   cameraId: string;
   isOnline: boolean;
 }) {
-  const { t } = useTranslation("common");
+  const { t } = useTranslation(["common", "cameras"]);
   const qc = useQueryClient();
   const { canPtz, canManagePtz, liveBlocked } = useCameraControlPermissions();
   const [editing, setEditing] = useState(false);
@@ -210,6 +210,7 @@ function TourCard({
               size="sm"
               className="h-7 text-xs gap-1"
               disabled={!isOnline || !tour.enabled || !canPtz || liveBlocked || commandPending}
+              aria-label={t('cameras:rowAction', { action: t('PTZToursPanel.actions.start'), row: tour.name })}
               onClick={() => startMutation.mutate()}
             >
               {startMutation.isPending ? (
@@ -226,6 +227,7 @@ function TourCard({
               size="sm"
               className="h-7 text-xs gap-1"
               disabled={!isOnline || !canPtz || commandPending}
+              aria-label={t('cameras:rowAction', { action: t('PTZToursPanel.actions.stop'), row: tour.name })}
               onClick={() => stopMutation.mutate()}
             >
               {stopMutation.isPending ? (
@@ -244,7 +246,7 @@ function TourCard({
               size="icon"
               className="h-7 w-7"
               disabled={!canManagePtz}
-              aria-label={t("PTZToursPanel.actions.edit")} title={t("PTZToursPanel.actions.edit")}
+              aria-label={t('cameras:rowAction', { action: t('PTZToursPanel.actions.edit'), row: tour.name })} title={t("PTZToursPanel.actions.edit")}
               onClick={() => setEditing(!editing)}
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -256,7 +258,7 @@ function TourCard({
               size="icon"
               className="h-7 w-7 text-destructive"
               disabled={!canManagePtz}
-              aria-label={t("PTZToursPanel.actions.delete")} title={t("PTZToursPanel.actions.delete")}
+              aria-label={t('cameras:rowAction', { action: t('PTZToursPanel.actions.delete'), row: tour.name })} title={t("PTZToursPanel.actions.delete")}
               onClick={() => setConfirmDelete(true)}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -453,12 +455,12 @@ function TourCard({
           <div className="flex items-center justify-end pt-2">
             <div className="flex items-center gap-2">
               {saveStatus === "success" && (
-                <span className="flex items-center gap-1 text-xs text-success">
+                <span role="status" className="flex items-center gap-1 text-xs text-success">
                   <CheckCircle2 className="h-3.5 w-3.5" /> {t("PTZToursPanel.status.saved")}
                 </span>
               )}
               {saveStatus === "error" && (
-                <span className="flex items-center gap-1 text-xs text-destructive">
+                <span role="alert" className="flex items-center gap-1 text-xs text-destructive">
                   <XCircle className="h-3.5 w-3.5" /> {getApiErrorMessage(saveMutation.error, t("PTZToursPanel.status.failed"))}
                 </span>
               )}
@@ -498,14 +500,14 @@ export default function PTZToursPanel({ cameraId, isOnline }: PTZToursPanelProps
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
         <div className="flex items-center gap-2">
-          <Route className="h-5 w-5 text-muted-foreground" />
+          <Route className="h-5 w-5 shrink-0 text-muted-foreground" />
           <CardTitle className="text-base">{t("PTZToursPanel.title")}</CardTitle>
         </div>
         {/* Counted only once read: a camera that is off is not asked */}
         {isOnline && toursRes && !error && (
-          <Badge variant="outline" className="text-xs">
+          <Badge variant="outline" className="shrink-0 whitespace-nowrap text-xs">
             {tours.length === 1
               ? t("PTZToursPanel.tourCount_one", { count: tours.length })
               : t("PTZToursPanel.tourCount_other", { count: tours.length })}

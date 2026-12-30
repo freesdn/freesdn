@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
+from xml.etree.ElementTree import Element, SubElement, tostring
 
 import httpx
 import pytest
@@ -122,6 +123,12 @@ class _Firewall:
         self.running: dict[str, dict[str, Any]] = {}
         self.history: list[tuple[str, str, str, dict[str, Any]]] = []
         self.saves = 0
+        # Its log of the loads, by its own clock: a second goes by with each save and load.
+        self.seconds = 0
+        self.saved_when: dict[str, str] = {}
+        self.loaded: dict[str, str] = {}
+        self.log_readable = True
+        self.openvpn_on = "ovpns1"  # the device of an OpenVPN instance an interface is on
         self.while_loading: Callable[[], None] | None = None
         self.after_saving: Callable[[], None] | None = None
         self.aliases: list[str] = []  # saved, by name
@@ -148,6 +155,11 @@ class _Firewall:
         self.saves += 1
         entry = f"config-{time.time():.0f}.{self.saves:04d}.xml"
         self.history.append((entry, by, said, copy.deepcopy(self.saved)))
+        self.saved_when[entry] = self._tick()
+
+    def _tick(self) -> str:
+        self.seconds += 1
+        return (datetime(2026, 11, 2, 8) + timedelta(seconds=self.seconds)).isoformat()
 
     @property
     def newest(self) -> str:
@@ -160,6 +172,10 @@ class _Firewall:
         rules = {item: rule for item, rule in self.saved.items() if not rule.get("table")}
         rules |= {item: rule for item, rule in filled.items() if rule.get("table")}
         self.running, self.filter_on = copy.deepcopy(rules), True
+        self.loaded["Reloading filter"] = self._tick()
+        if tables:
+            made = "OPNsense/Filter generated //usr/local/etc/filter_tables.conf"
+            self.loaded[made] = self._tick()
 
     def _in_table(self, name: str) -> list[str]:
         """What the table of the alias ``name`` holds: its entries when it was last filled."""
@@ -173,6 +189,24 @@ class _Firewall:
         row = {"uuid": item, **{key: self.saved[item].get(key) for key in kept}}
         size = {} if self.has_timer else {"current_items": str(len(self._in_table(row["name"])))}
         return {**row, **size}
+
+    def _config_xml(self, entry: str) -> str:
+        """The aliases and the interfaces in the config.xml of a history entry."""
+        root = Element("opnsense")
+        on = SubElement(SubElement(root, "interfaces"), "lan")
+        SubElement(on, "if").text, SubElement(on, "enable").text = "vtnet0", "1"
+        if self.openvpn_on:
+            on = SubElement(root.find("interfaces"), "opt1")
+            SubElement(on, "if").text, SubElement(on, "enable").text = self.openvpn_on, "1"
+        above = SubElement(SubElement(SubElement(root, "OPNsense"), "Firewall"), "Alias")
+        listed = SubElement(above, "aliases")
+        held = next(saved for name, _, _, saved in self.history if name == entry)
+        for item, made in held.items():
+            if "content" in made:
+                alias = SubElement(listed, "alias", {"uuid": item})
+                for key in ("name", "type", "enabled", "content"):
+                    SubElement(alias, key).text = made.get(key, "")
+        return tostring(root, encoding="unicode")
 
     def lets_freesdn_in(self) -> bool:
         return not self.filter_on or not any(
@@ -236,7 +270,7 @@ class _Firewall:
             self.saved[item] = {**self.saved[item], "enabled": enabled}
             self.keep(said=f"{path} made changes")
             body = {"result": "Enabled" if enabled == "1" else "Disabled", "changed": True}
-        elif path.startswith("/api/trafficshaper/settings/add"):
+        elif path.startswith(("/api/trafficshaper/settings/add", "/api/routes/routes/add")):
             self.keep(said=f"{path} made changes")
             body = {"result": "saved", "uuid": str(uuid4())}
         elif path == "/api/firewall/alias/addItem":
@@ -275,11 +309,16 @@ class _Firewall:
             "/api/firewall/filter/apply",
             "/api/firewall/alias/reconfigure",
             "/api/ipsec/service/reconfigure",
+            "/api/routes/routes/reconfigure",
             _OPENVPN_START,
             _PF_START,
             *_WIREGUARD_LOADS,
         ):
-            fills = path not in ("/api/firewall/filter/apply", "/api/ipsec/service/reconfigure")
+            fills = path not in (
+                "/api/firewall/filter/apply",
+                "/api/ipsec/service/reconfigure",
+                "/api/routes/routes/reconfigure",
+            )
             self.load_rules(tables=fills or self.before_26_1)
             if path == "/api/firewall/alias/reconfigure":
                 self.tables = list(self.aliases)
@@ -292,7 +331,12 @@ class _Firewall:
                 return httpx.Response(refused, json={"status": refused, "message": "No"})
             body = {
                 "items": [
-                    {"id": entry, "username": by, "description": said}
+                    {
+                        "id": entry,
+                        "username": by,
+                        "description": said,
+                        "time_iso": f"{self.saved_when[entry]}+01:00",
+                    }
                     for entry, by, said, _ in reversed(self.history)
                 ]
             }
@@ -303,9 +347,18 @@ class _Firewall:
             self.saved = next(copy.deepcopy(e[3]) for e in self.history if e[0] == wanted)
             self.keep(said=f"{path} made changes")
             body = {"status": "reverted"}
+        elif path.startswith("/api/core/backup/download/this/"):
+            entry = path.rsplit("/", 1)[1]
+            return httpx.Response(200, text=self._config_xml(entry))
         elif path == "/api/core/service/search":
             names = ("ipfw", "openvpn", "pf", "unbound", "wireguard")
             body = {"rows": [{"id": name, "name": name} for name in names]}
+        elif path == "/api/diagnostics/log/core/configd":
+            if not self.log_readable:
+                return httpx.Response(403, json={"status": 403, "message": "Forbidden"})
+            words = json.loads(request.content)["searchPhrase"].split()
+            found = [(at, line) for line, at in self.loaded.items() if words[0] in line]
+            body = {"rows": [{"timestamp": at, "line": f" [an-id] {line}"} for at, line in found]}
         elif path == "/api/diagnostics/system/system_time":
             body = self.clock
         elif path == "/api/firewall/filter_util/ruleStats":
@@ -792,8 +845,8 @@ async def test_a_batch_stops_at_the_rule_that_cuts_freesdn_off(box) -> None:
         item: {**rule, "enabled": "0"}
         for item, rule in zip(ids, (HARMLESS, BLOCKS, HARMLESS), strict=True)
     }
-    box.firewall.running = copy.deepcopy(box.firewall.saved)
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
 
     def _with_the_first() -> None:
         box.firewall.while_loading = _admin_saves(box)  # while the second one loads
@@ -910,6 +963,12 @@ async def test_a_page_change_after_the_rule_is_gone_goes_back_to_before_it(box) 
     assert box.firewall.saved["theirs"] == BLOCKS  # theirs to take out
 
 
+async def _with_a_yes(f: Any) -> Any:
+    """A harmless rule from the page, by somebody who was asked and said yes."""
+    rule = _page_rule("pass")
+    return await f.pages.push_firewall_rule(f.id, f.org.id, rule, confirm_cut_off=True)
+
+
 async def _kept_with_an_alias(f: Any) -> str:
     """A staged alias that waits for its table, a rule from the page that was loaded and kept
     since, and an admin's rule that blocks FreeSDN, saved after that and not applied."""
@@ -959,7 +1018,8 @@ async def test_a_kept_alias_a_page_rules_load_left_out_is_where_to_go_back_to(bo
     named the entry to restore, which holds that rule too, and no older one."""
     await _kept_with_an_alias(box)
     with pytest.raises(AdapterError, match="still cannot reach the firewall") as cut_off:
-        await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+        # With a yes: that this rule waits is asked about (E1277).
+        await _with_a_yes(box)
     assert "a change saved earlier cuts it off: restore an older entry" in str(cut_off.value)
     assert not box.firewall.lets_freesdn_in()
     box.firewall.filter_on = False  # by somebody, at the console
@@ -986,9 +1046,9 @@ async def test_a_lockout_on_the_firewalls_own_timer_ends_what_was_kept(box, by: 
     await _kept_with_an_alias(box)
     with pytest.raises((AdapterError, HTTPException), match="within 60 seconds"):
         if by == "a-page-rule":
-            await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+            await _with_a_yes(box)
         else:
-            await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}))
+            await _press_apply(box, await _stage(box, SOURCE_NAT_LOAD, {}), confirmed=True)
     box.firewall.timer_runs_out()
     assert not box.firewall.lets_freesdn_in()
     box.firewall.filter_on = False  # by somebody, at the console
@@ -1212,8 +1272,8 @@ async def test_a_corrected_rule_waits_for_what_the_refusal_names(box) -> None:
     only its removal, so it says what ends this after a correction, and that does."""
     rule = str(uuid4())
     box.firewall.saved[rule] = {**_page_rule("block"), "enabled": "0"}
-    box.firewall.running = copy.deepcopy(box.firewall.saved)
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     box.firewall.while_loading = _admin_saves(box)
     await box.pages.bulk_rule_operation(box.id, box.org.id, "enable", [rule])
     assert box.firewall.saved[rule]["enabled"] == "1" and box.firewall.lets_freesdn_in()
@@ -1311,17 +1371,20 @@ async def test_the_connection_test_says_when_the_key_may_not_read_the_history(
         assert said["message"] == "Connection successful"
 
 
+@pytest.mark.parametrize("log", [200, 403, 404])
 @pytest.mark.parametrize("history", [200, 403])
 @pytest.mark.parametrize("tables", [200, 403, 404, 500])
 async def test_the_connection_test_says_when_the_key_may_not_read_the_tables(
-    box, monkeypatch, tables: int, history: int
+    box, monkeypatch, tables: int, history: int, log: int
 ) -> None:
-    """E1035: with such a key FreeSDN asks about no alias that was saved in OPNsense and never
-    applied, and nothing said so. Both rights are named when both are missing."""
+    """E1035, E1277: with such a key FreeSDN cannot tell an alias, or without the right to the
+    log a rule, that was saved in OPNsense and never applied, and nothing said so. Each right
+    that is missing is named."""
     real = box.firewall.answer
     refused = {
         "/api/firewall/alias_util/list/virusprot": tables,
         "/api/core/backup/backups/this": history,
+        "/api/diagnostics/log/core/configd": log,
     }
 
     def _answer(request: httpx.Request) -> httpx.Response:
@@ -1337,7 +1400,8 @@ async def test_the_connection_test_says_when_the_key_may_not_read_the_tables(
     assert said["success"] is True and said["message"].startswith("Connection successful")
     assert ("Diagnostics: PF Table IP addresses" in said["message"]) is (tables == 403)
     assert ("Diagnostics: Configuration History" in said["message"]) is (history == 403)
-    assert (said["message"] == "Connection successful") is (403 not in (tables, history))
+    assert ("Diagnostics: Logs: System" in said["message"]) is (log == 403)
+    assert (said["message"] == "Connection successful") is (403 not in (tables, history, log))
 
 
 async def _without_a_controller(f: Any) -> None:
@@ -1453,6 +1517,7 @@ async def test_a_restart_is_asked_about_after_its_alert_was_resolved(box) -> Non
     assert "/api/core/system/reboot" not in box.firewall.calls
     del box.firewall.saved[_blocking(box)]
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     await box.pages.reboot_live_gateway(box.id, box.org.id)
     assert "/api/core/system/reboot" in box.firewall.calls
 
@@ -1487,6 +1552,7 @@ async def _page_not_put_back(f: Any) -> str:
     rule = str(uuid4())
     f.firewall.saved[rule] = {**_page_rule("block"), "enabled": "0"}
     f.firewall.keep(ADMIN, ADMINS_SAVE)
+    f.firewall.load_rules()
     f.firewall.refuses_entry = f.firewall.newest
     with pytest.raises(AdapterError, match="did not put the previous configuration back"):
         await f.pages.toggle_live_firewall_rule(f.id, f.org.id, rule, True)
@@ -1576,7 +1642,7 @@ async def test_a_put_back_that_leaves_freesdn_out_stays_a_question(box, kind: st
     box.firewall.keep(ADMIN, ADMINS_SAVE)
     if kind == "page":
         with pytest.raises(AdapterError, match="still cannot reach"):
-            await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+            await _with_a_yes(box)
     else:
         await _staged_rule(box, HARMLESS)
         with pytest.raises(HTTPException, match="still cannot reach"):
@@ -1732,7 +1798,7 @@ async def _asked(f: Any, door: str, monkeypatch: pytest.MonkeyPatch) -> str | No
         elif door == "a-distribution":
             monkeypatch.setattr(OPNsenseClient, "dhcp_servers_26", _dnsmasq)
             gateway = await f.db.get(GatewayConnection, f.id)
-            step = DistributionService(f.db)._rules_wait(gateway, "create_dhcp_scope", {}, False)
+            step = DistributionService(f.db)._rules_wait(gateway, "create_dhcp_scope", {}, ())
             why = await step
         elif door == "staged-restart":
             await _press_apply(f, await _stage(f, REBOOT, {}), confirmed=True)
@@ -1987,7 +2053,7 @@ async def _out_until_the_timer(f: Any, by: str) -> None:
     _admin_blocks(f)()
     if by.startswith("the-page"):
         with pytest.raises(AdapterError, match=said) as refused:
-            await f.pages.push_firewall_rule(f.id, f.org.id, _page_rule("pass"))
+            await _with_a_yes(f)
         assert isinstance(refused.value, AdapterOutcomeUnknownError) == unclear
     else:
         await _staged_rule(f, HARMLESS)
@@ -2086,7 +2152,7 @@ async def test_no_load_goes_out_after_one_that_freesdn_did_not_get_in_again_from
     elif out == "a-page-rule":
         _admin_blocks(box)()
         with pytest.raises(AdapterError, match="still cannot reach"):
-            await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
+            await _with_a_yes(box)
         box.firewall.filter_on = False
     else:
         await _out_until_the_timer(box, out)
@@ -2120,6 +2186,8 @@ async def test_no_load_goes_out_after_one_that_freesdn_did_not_get_in_again_from
             with pytest.raises(HTTPException, match="waiting to be loaded"):
                 await _load_from(box, door)
             await _press_apply(box, (await _the_load(box)).id, confirmed=True)
+        else:
+            box.firewall.load_rules()
         await _load_from(box, door)
     assert box.firewall.filter_on and box.firewall.lets_freesdn_in()
     assert await _firing(box) == []
@@ -2484,6 +2552,7 @@ async def test_the_named_entry_restored_after_a_kept_load_is_asked_about(box, mo
     assert box.firewall.lets_freesdn_in()
     del box.firewall.saved[_blocking(box)]
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     await _resolve(box, not_saved=True)
     for door in ("restart", "ipsec"):
         assert await _asked(box, door, monkeypatch) is None, door
@@ -2664,6 +2733,8 @@ async def _refused_until_a_person_resolves(f: Any, door: str, *, not_saved: bool
         assert said.index("in the OPNsense GUI") < said.index("resolves the alert about it")
     f.firewall.saved[_THEIRS]["action"] = "pass"
     f.firewall.keep(ADMIN, ADMINS_SAVE)
+    if door in (*_WITHOUT_A_SITE, "a-distribution"):  # the others are confirmed
+        f.firewall.load_rules()
     await _resolve(f, not_saved=not_saved)
     await make()
     assert _loads(f, sent) and f.firewall.lets_freesdn_in()
@@ -3106,6 +3177,7 @@ async def test_a_resolved_alert_does_not_make_the_newest_entry_a_way_back(
     box.firewall.history_readable = True
     del box.firewall.saved[_blocking(box)]
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     await box.pages.push_firewall_rule(box.id, box.org.id, _page_rule("pass"))
     assert len(box.firewall.running) == 2
 
@@ -3668,7 +3740,7 @@ async def test_each_save_goes_to_a_write_that_can_have_made_it(monkeypatch, list
     monkeypatch.setattr(firewall_service, "_freesdn_wrote", _wrote)
 
     others = await firewall_service._others_changes_since(
-        None, [], SimpleNamespace(applied_at=began), entries[-1], entries
+        None, [], SimpleNamespace(applied_at=began, sent_to={path: 1}), entries[-1], entries
     )
 
     assert others == []
@@ -3766,6 +3838,7 @@ async def test_a_restored_entry_brings_back_what_cut_freesdn_off(
 
     del box.firewall.saved[blocking]
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     await box.pages.reboot_live_gateway(box.id, box.org.id)
     assert "/api/core/system/reboot" in box.firewall.calls
 
@@ -4048,6 +4121,7 @@ async def test_a_restart_from_elsewhere_does_not_start_what_cuts_off(
     assert "restart it from the gateway's own page" in why
     del box.firewall.saved[_blocking(box)]
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     await _resolve(box)
     assert await _restart_from(box, where) is None
     assert "/api/core/system/reboot" in box.firewall.calls
@@ -4226,6 +4300,7 @@ async def test_a_load_freesdn_did_not_see_the_end_of_is_asked_about(
     assert alert.severity == "critical" and "how its last load ended is not known" in alert.title
     box.firewall.saved.clear()
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     await _resolve(box)
     assert await _asked(box, door, monkeypatch) is None
     assert await _firing(box) == []
@@ -4345,8 +4420,8 @@ async def test_a_batch_stops_where_the_end_of_a_load_was_not_recorded(
     about that load."""
     ids = [str(uuid4()) for _ in range(3)]
     box.firewall.saved = {item: {**HARMLESS, "enabled": "0"} for item in ids}
-    box.firewall.running = copy.deepcopy(box.firewall.saved)
     box.firewall.keep(ADMIN, ADMINS_SAVE)
+    box.firewall.load_rules()
     settle, ended = firewall_service.settle_direct_load, []
 
     async def _settles(*args: Any) -> Any:
@@ -4617,14 +4692,25 @@ async def test_both_reasons_to_ask_come_in_one_question(box, door: str) -> None:
     assert "Diagnostics: Configuration History" in why and "alias office" in why
 
 
-async def test_an_alias_whose_table_cannot_be_read_is_not_asked_about(box) -> None:
-    """E990: that takes a right of its own. A key without it works as it did."""
-    _an_admins_alias(box, "192.0.2.50", "192.0.2.51", action="pass")
+@pytest.mark.parametrize("door", ["an-alias", "a-staged-load"])
+async def test_an_alias_whose_table_cannot_be_read_is_asked_about(box, door: str) -> None:
+    """E1037: that takes a right of its own. Without it the alias counted as one that is loaded,
+    and a load that filled it with what an admin had saved went out unasked. FreeSDN says that
+    it cannot tell, and which right it lacks."""
+    _an_admins_alias(box, *_NOT_LOADED["added-to-a-block-list"])
     box.firewall.tables_readable = False
+    fill = await _filling(box, door)
 
-    await (await _filling(box, "an-alias"))()
+    why = await _why_not(fill)
 
-    assert box.firewall.running[_THEIRS]["content"] == "192.0.2.51"
+    assert "FreeSDN cannot tell whether this was loaded" in why and "alias office" in why
+    assert 'lacks the OPNsense right "Diagnostics: PF Table IP addresses"' in why
+    assert box.firewall.lets_freesdn_in()
+
+    box.firewall.saved[_THEIRS]["action"] = "pass"
+    await fill(confirmed=True)
+
+    assert box.firewall.running[_THEIRS]["content"] == _NOT_LOADED["added-to-a-block-list"][1]
 
 
 async def test_freesdns_own_waiting_alias_is_not_asked_about(box) -> None:
@@ -4818,7 +4904,7 @@ async def test_a_wireguard_change_that_cuts_freesdn_off_is_said(box, door: str) 
     change = await _wireguard(box, door)
 
     with pytest.raises((AdapterError, HTTPException)) as failed:
-        await change()
+        await change(confirmed=True)
 
     said = str(getattr(failed.value, "detail", failed.value))
     assert "cannot reach the firewall over a new connection since a WireGuard change" in said
@@ -4853,9 +4939,11 @@ async def test_a_start_that_cuts_freesdn_off_is_said(
     with pytest.raises((AdapterError, HTTPException)) as failed:
         if staged:
             change = await _stage(box, "opnsense.services.start", {}, target_id=service)
-            await _press_apply(box, change)
+            await _press_apply(box, change, confirmed=True)
         else:
-            await box.pages.control_live_service(box.id, box.org.id, service, "start")
+            await box.pages.control_live_service(
+                box.id, box.org.id, service, "start", confirm_cut_off=True
+            )
 
     text = str(getattr(failed.value, "detail", failed.value))
     assert f"over a new connection since a start of {said}. OPNsense loads" in text
@@ -4871,9 +4959,9 @@ async def test_an_ipsec_apply_that_cuts_freesdn_off_is_said(box, staged: bool) -
 
     with pytest.raises((AdapterError, HTTPException)) as failed:
         if staged:
-            await _press_apply(box, await _stage(box, IPSEC, {}))
+            await _press_apply(box, await _stage(box, IPSEC, {}), confirmed=True)
         else:
-            await box.pages.apply_live_ipsec_changes(box.id, box.org.id)
+            await box.pages.apply_live_ipsec_changes(box.id, box.org.id, confirm_cut_off=True)
 
     text = str(getattr(failed.value, "detail", failed.value))
     assert "over a new connection since an IPsec change. OPNsense loads" in text
@@ -4904,7 +4992,7 @@ async def test_a_lost_answer_of_a_wireguard_change_is_looked_after_too(box, monk
     change = await _wireguard(box, "a-staged-apply")
 
     with pytest.raises(HTTPException, match="since a WireGuard change"):
-        await change()
+        await change(confirmed=True)
 
     assert len(await _firing(box)) == 1
 
@@ -5130,8 +5218,12 @@ async def test_the_way_back_can_be_restored_by_hand(box, monkeypatch, where: str
         await box.pages.revert_live_backup(box.id, box.org.id, before)
         assert f"/revertBackup/{before}" in box.firewall.history[-1][2]
     assert box.firewall.saved == {}
+    # It was not loaded since, whoever restored it (E1277).
+    assert "an earlier configuration, restored" in await _why_not(
+        lambda: _load_from(box, "a-page-rule")
+    )
 
-    await _load_from(box, "a-page-rule")
+    await _with_a_yes(box)
 
     assert box.firewall.lets_freesdn_in()
 

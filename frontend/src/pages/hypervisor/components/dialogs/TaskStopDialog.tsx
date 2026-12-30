@@ -54,7 +54,7 @@ export function TaskStopDialog({ controllerId, target, onClose, onTracked }: Pro
     <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
       <DialogHeader><DialogTitle>{t('TaskStop.title')}</DialogTitle><DialogDescription>{t('TaskStop.warning')}</DialogDescription></DialogHeader>
       <p className="font-medium">{taskText(t, { type: frozen.upid.split(':')[5] ?? '', upid: frozen.upid })}</p>
-      <p className="font-mono text-xs break-all">{frozen.upid}</p>
+      <p className="font-mono text-xs wrap-anywhere">{frozen.upid}</p>
       <p className="text-sm">{t('TaskStop.requirements')}</p>
       {valid && <>
         <p>{t('TaskStop.reviewed', { node: frozen.node, type: taskText(t, { type: reviewed.snapshot.task_type, upid: frozen.upid }) })}</p>

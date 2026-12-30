@@ -115,6 +115,20 @@ def test_a_range_outside_every_network_is_not_served() -> None:
     assert (scope["interface"], scope["enabled"], scope["names"]) == ("", False, [])
 
 
+def test_a_range_in_static_mode_hands_out_no_address() -> None:
+    """E1664: OPNsense takes only a start address for it, and Dnsmasq serves the static hosts
+    alone. It read as a range that could not be read, at every drift check."""
+    from app.adapters.opnsense.dhcp_scope_reads import handed_out
+
+    static = {**_OURS, "mode": "static", "start_addr": "10.0.20.0", "end_addr": ""}
+    [scope] = scopes(_sources(ranges=[static]))
+    assert (scope["enabled"], scope["answers"]) == (False, True)
+    assert (scope["range_start"], scope["range_end"]) == ("", "")
+    assert handed_out(static) == []
+    [off] = scopes(_sources(ranges=[static], dnsmasq=_dnsmasq(enable="0")))
+    assert (off["enabled"], off["answers"]) == (False, False)
+
+
 def test_an_ipv6_range_is_not_a_dhcpv4_scope() -> None:
     assert [s["range_start"] for s in scopes(_sources(ranges=[_V6, _LAN_RANGE]))] == ["192.0.2.100"]
 
@@ -146,6 +160,16 @@ def test_a_kea_subnet_belongs_to_the_interface_whose_network_it_is() -> None:
     assert (scope["range_start"], scope["range_end"]) == ("10.0.30.100", "10.0.30.200")
     assert (scope["backend"], scope["uuid"], scope["managed"]) == ("kea", "k30", True)
     assert scope["names"] == ["opt2", "vlan02", "vlan30"]
+    assert "more_ranges" not in scope
+    # A second pool is one more range that it hands out (review of 12-29, S4).
+    two = {**subnet, "pools": "10.0.30.100-10.0.30.200\n10.0.30.240/28"}
+    [scope] = scopes(_sources(dnsmasq=None, ranges=[], kea=kea, subnets=[two]))
+    assert (scope["range_start"], scope["range_end"]) == ("10.0.30.100", "10.0.30.200")
+    assert scope["more_ranges"] == [("10.0.30.240", "10.0.30.255")]
+    # One that cannot be read is not left out: what it hands out is not known.
+    odd = {**subnet, "pools": "10.0.30.100-10.0.30.200\nsomething"}
+    [scope] = scopes(_sources(dnsmasq=None, ranges=[], kea=kea, subnets=[odd]))
+    assert scope["more_ranges"] == [("", "")]
 
 
 def test_kea_serves_nothing_off_or_where_it_does_not_listen() -> None:
@@ -157,6 +181,23 @@ def test_kea_serves_nothing_off_or_where_it_does_not_listen() -> None:
     [kea] = [s for s in deaf if s["backend"] == "kea"]
     assert kea["enabled"] is False
     assert (kea["range_start"], kea["range_end"]) == ("10.0.30.0", "10.0.30.63")
+
+
+def test_a_kea_subnet_without_a_pool_serves_its_reservations_only() -> None:
+    """Review of 12-29: it hands out no range, which was called a range that could not be
+    read. A row that names no pools at all is not known."""
+    kea = {"enabled": "1", "interfaces": {"opt1": {"value": "opt1", "selected": 1}}}
+    subnet = {"uuid": "k1", "subnet": "10.0.20.0/24", "description": ""}
+
+    def row(**extra: Any) -> dict[str, Any]:
+        subnets = [{**subnet, **extra}]
+        [one] = scopes(_sources(dnsmasq=None, ranges=[], kea=kea, subnets=subnets))
+        return one
+
+    none = row(pools="")
+    assert (none["enabled"], none["answers"], none["range_start"]) == (False, True, "")
+    assert row()["enabled"] is True and row()["range_start"] == ""
+    assert row(pools="10.0.20.100-10.0.20.199")["enabled"] is True
 
 
 def test_the_marker_names_what_freesdn_made_it_for() -> None:

@@ -11,6 +11,8 @@ ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY tailscale-build/go.mod tailscale-build/go.sum ./
 RUN go mod download all && go mod verify
+# The installer sets -p=1 here on a machine with little free memory: one compiler at a time.
+ARG GOFLAGS
 RUN go build -mod=readonly -trimpath \
     -ldflags="-s -w -X tailscale.com/version.longStamp=1.104.5-freesdn -X tailscale.com/version.shortStamp=1.104.5" \
     -o /out/ tailscale.com/cmd/tailscale tailscale.com/cmd/tailscaled tailscale.com/cmd/containerboot
@@ -63,6 +65,7 @@ WORKDIR /build
 COPY netbird-build/go.mod netbird-build/go.sum ./
 RUN go mod download all && go mod verify
 COPY netbird-build/ ./
+ARG GOFLAGS
 # Preserve NetBird routing hooks while using fixed STUN/DTLS dependencies and
 # removing the legacy TURN/DTLS v2 path. Patches reject unreviewed source hashes.
 # The compiler is only for race detection in this builder; runtime stays static.

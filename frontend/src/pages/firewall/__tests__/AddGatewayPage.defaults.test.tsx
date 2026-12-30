@@ -90,3 +90,29 @@ it.each([
   await user.tab();
   expect(screen.getByText(summary)).toBeInTheDocument();
 });
+
+it('ties a wrong address to its field and says which step this is', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<AddGatewayPage />, { initialPath: '/firewall/gateways/add' });
+  const current = () => document.querySelectorAll('[aria-current="step"]');
+  expect(current()).toHaveLength(1);
+  expect(current()[0]).toHaveTextContent('Platform');
+  await user.click(await screen.findByText('OPNsense'));
+  expect(current()[0]).toHaveTextContent('Credentials');
+  const host = screen.getByLabelText('Host / IP address');
+  expect(host).toBeValid();
+  await user.type(host, 'gateway_:x');
+  expect(host).toBeInvalid();
+  expect(host).toHaveAccessibleDescription(/Invalid host/);
+});
+
+it('announces the answer of the connection test', async () => {
+  const user = userEvent.setup();
+  testConnection.mockResolvedValue({ data: { success: false, message: 'No answer from the box' } } as never);
+  await fillCredentials(user);
+  await user.click(screen.getByRole('button', { name: /Next/ }));
+  const said = screen.getByRole('status');
+  expect(said).toBeEmptyDOMElement();
+  await user.click(await screen.findByRole('button', { name: /Test connection/ }));
+  await waitFor(() => expect(said).toHaveTextContent('No answer from the box'));
+});

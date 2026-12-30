@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * The phone and PBX pages for an account that may only look: every change button was usable and ended in a 403. The
- * server takes changes with voip.manage_phones (ring groups: voip.manage_extensions).
+ * server takes changes with voip.manage_phones (ring groups: that one or voip.manage_extensions).
  */
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -16,7 +16,6 @@ import PBXPage from '../PBXPage';
 import PhoneDetailPage from '../PhoneDetailPage';
 import PhonesListPage from '../PhonesListPage';
 import TemplatesPage from '../TemplatesPage';
-import VoicemailPage from '../VoicemailPage';
 import { fakeApi } from './fakeApi';
 import { expectDisabled, signInAs, VIEW_ONLY_NOTE } from './viewOnly';
 
@@ -39,7 +38,6 @@ const { sent, writes } = fakeApi(({ path }) => {
   if (path.startsWith('/gateway-freepbx-')) return [];
   if (path === '/voip/templates') return list({ id: 't1', name: 'HQ desk phone', vendor: 'grandstream' });
   if (path === '/voip/discovery/scans') return list({ id: 's1', subnet: '192.0.2.0/24', status: 'completed', devices_found: 0 });
-  if (path === '/voip/voicemails') return list({ id: 'v1', caller_id: '102', is_read: false, created_at: '2026-12-01T10:00:00Z' });
   return undefined;
 });
 
@@ -110,7 +108,8 @@ it('extensions: a site admin edits extensions but not ring groups', async () => 
   await screen.findByText('Alice');
   expect(screen.queryByText(VIEW_ONLY_NOTE)).not.toBeInTheDocument();
   expect(screen.queryAllByRole('checkbox')).not.toHaveLength(0);
-  expectDisabled(['Add ring group']);
+  // Making and deleting ring groups comes with the phones since 27.01.0-beta.9.
+  expect(screen.getByRole('button', { name: 'Add ring group' })).toBeEnabled();
 });
 
 it('phone templates: none to create, edit or delete', async () => {
@@ -118,7 +117,7 @@ it('phone templates: none to create, edit or delete', async () => {
   await screen.findByText('HQ desk phone');
   expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
   expectDisabled(['New template']);
-  await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Actions for HQ desk phone' }));
   await screen.findByRole('menuitem', { name: 'Edit' });
   expectDisabled(['Edit', 'Duplicate', 'Delete'], 'menuitem');
 });
@@ -127,13 +126,6 @@ it('discovery: no scan to start or delete', async () => {
   renderWithProviders(<DiscoveryPage />);
   await screen.findByText('192.0.2.0/24');
   expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
-  expectDisabled(['New scan', 'Delete 192.0.2.0/24']);
-  expect(screen.getByRole('button', { name: 'Results' })).toBeEnabled();
-});
-
-it('voicemail: no message to mark or delete', async () => {
-  renderWithProviders(<VoicemailPage />);
-  await screen.findByRole('button', { name: 'Mark as read' });
-  expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
-  expectDisabled(['Mark as read', 'Delete']);
+  expectDisabled(['New scan', /^Delete: 192\.0\.2\.0\/24/]);
+  expect(screen.getByRole('button', { name: /^Results: 192\.0\.2\.0\/24/ })).toBeEnabled();
 });

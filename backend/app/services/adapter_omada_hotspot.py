@@ -34,6 +34,11 @@ class GatewayHotspotService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"hotspot.form_auth_fields", "hotspot.sms_gateway"})
+    NEEDS_FIELDS = {
+        "hotspot.sms_gateway.test": ("recipient", "message"),
+        "hotspot.form_auth_fields": ("portal_id", "fields"),
+    }
 
     async def list_operators(
         self, controller_id: UUID, organization_id: UUID, site_id: UUID
@@ -109,6 +114,8 @@ class GatewayHotspotService(GatewayServiceBase):
             if method_name is None:
                 raise HTTPException(400, detail=f"no applier for {c.feature!r}/{c.operation!r}")
             method = self._client_method(ctrl, client, method_name)
+
+            self.refuse_missing_fields(c.feature, payload, "nothing was sent")
 
             if c.feature == "hotspot.operator":
                 if c.operation == "create":

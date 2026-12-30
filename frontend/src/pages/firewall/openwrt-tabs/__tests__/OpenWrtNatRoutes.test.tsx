@@ -88,7 +88,7 @@ describe('OpenWrt source NAT and routes', () => {
       />,
     );
     expect(cells('Partner range').slice(0, 4)).toEqual(['198.51.100.128/26', '198.51.100.33', 'wan', '10']);
-    screen.getByRole('button', { name: 'Edit' }).click();
+    screen.getByRole('button', { name: 'Edit: Partner range' }).click();
     expect(onEdit).toHaveBeenCalledTimes(1);
     screen.getByRole('button', { name: 'New route' }).click();
     expect(onAdd).toHaveBeenCalledTimes(1);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { IntegerInput } from "@/components/ui/integer-input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ReadProblem } from "@/components/ui/empty-state";
 import { Label } from "@/components/ui/label";
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useStepBack } from '@/hooks/useStepBack';
@@ -77,6 +78,40 @@ function frequencyLabel(t: TFunction, frequency: string): string {
   return FREQUENCIES.has(frequency)
     ? t(`SLAReportsPanel.frequencies.${frequency}`)
     : frequency;
+}
+
+/** Policies to tick. It was a plain multiple select, where one click without Ctrl drops everything else that was chosen. */
+function PolicyPicker({ legend, name, hint, options, value, onChange }: {
+  legend: string;
+  name?: string;
+  hint?: string;
+  options: { id: string; label: string }[];
+  value: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const id = useId();
+  if (options.length === 0) return null;
+  return (
+    <fieldset className="min-w-0 text-sm" aria-label={name} aria-describedby={hint ? `${id}-hint` : undefined}>
+      <legend>{legend}</legend>
+      <div className="max-h-32 min-w-48 overflow-y-auto rounded-md border border-input px-2 py-1">
+        {options.map((option) => (
+          <div key={option.id} className="flex items-center gap-2 py-1">
+            <Checkbox
+              id={`${id}-${option.id}`}
+              checked={value.includes(option.id)}
+              onCheckedChange={(checked) =>
+                // In the order of the list, whatever the order of the clicks.
+                onChange(options.map((o) => o.id).filter((o) => (o === option.id ? checked === true : value.includes(o))))
+              }
+            />
+            <Label htmlFor={`${id}-${option.id}`} className="min-w-0 wrap-anywhere font-normal">{option.label}</Label>
+          </div>
+        ))}
+      </div>
+      {hint && <span id={`${id}-hint`} className="block text-xs text-muted-foreground">{hint}</span>}
+    </fieldset>
+  );
 }
 
 // Native controls get the theme's surface and text colours explicitly; a bare
@@ -142,6 +177,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
   const [end, setEnd] = useState("");
   const [format, setFormat] = useState("pdf");
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
   const key = ["sla-report-workspace", user?.id, user?.organization_id];
   const reports = useQuery({
     queryKey: [...key, "reports", reportOffset],
@@ -201,6 +237,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
       slaReportsApi.update(s.id, { enabled: !s.enabled }),
     onSuccess: refresh,
   });
+  const endTooEarly = !!start && !!end && end <= start;
   const generate = useMutation({
     mutationFn: () =>
       slaReportsApi.generate({
@@ -239,6 +276,8 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
     });
     setRecipients((schedule.recipients ?? []).join(", "));
     save.reset();
+    // The form is below the list, off the screen: the focus takes the reader there.
+    nameRef.current?.focus();
   }
   async function download(report: Pick<Report, "id" | "format">) {
     setDownloadError(null);
@@ -266,32 +305,21 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
         .filter(Boolean),
     });
   }
-  const errors = [
-    reports.error,
-    schedules.error,
-    providers.error,
-    deliveries.error,
-    save.error,
-    toggle.error,
-    generate.error,
-    cancel.error,
-  ].filter(Boolean);
+  // Each problem stands where it belongs: above the first card, one of the form far below was off the screen.
+  const refused = (error: unknown) =>
+    error ? (
+      <p role="alert" className="text-sm text-destructive">
+        {errorMessage(error, t("SLAReportsPanel.errors.fallback"))}
+      </p>
+    ) : null;
+  const named = (action: string, name: string) =>
+    t("SLAReportsPanel.actionNamed", { action, name });
 
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
         {t("SLAReportsPanel.intro")}
       </p>
-      {errors.map((error, i) => (
-        <p role="alert" className="text-destructive" key={i}>
-          {errorMessage(error, t("SLAReportsPanel.errors.fallback"))}
-        </p>
-      ))}
-      {downloadError && (
-        <p role="alert" className="text-destructive">
-          {downloadError}
-        </p>
-      )}
       {canWrite && (
         <Card>
           <CardHeader>
@@ -322,33 +350,19 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                   type="date"
                   required
                   min={start}
+                  aria-describedby={endTooEarly ? "sla-report-end-problem" : undefined}
                   value={end}
                   onChange={(e) => setEnd(e.target.value)}
                 />
               </label>
-              <label className="text-sm">
-                {t("SLAReportsPanel.generate.policies")}
-                <select
-                  aria-label={t("SLAReportsPanel.generate.policiesAria")}
-                  className={selectClass}
-                  multiple
-                  value={policyIds}
-                  onChange={(e) =>
-                    setPolicyIds(
-                      Array.from(e.target.selectedOptions, (o) => o.value),
-                    )
-                  }
-                >
-                  {policies.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                <span className="block text-xs text-muted-foreground">
-                  {t("SLAReportsPanel.generate.policiesHint")}
-                </span>
-              </label>
+              <PolicyPicker
+                legend={t("SLAReportsPanel.generate.policies")}
+                name={t("SLAReportsPanel.generate.policiesAria")}
+                hint={t("SLAReportsPanel.generate.policiesHint")}
+                options={policies.map((p) => ({ id: p.id, label: p.name }))}
+                value={policyIds}
+                onChange={setPolicyIds}
+              />
               <label className="text-sm">
                 {t("SLAReportsPanel.generate.format")}
                 <select
@@ -363,11 +377,17 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
               </label>
               <Button
                 type="submit"
-                disabled={generate.isPending || !start || !end || end <= start}
+                disabled={generate.isPending || !start || !end || endTooEarly}
               >
                 {t("SLAReportsPanel.generate.submit")}
               </Button>
             </form>
+            {endTooEarly && (
+              <p id="sla-report-end-problem" role="alert" className="mt-3 text-sm text-destructive">
+                {t("SLAReportsPanel.generate.endTooEarly")}
+              </p>
+            )}
+            {generate.error && <div className="mt-3">{refused(generate.error)}</div>}
           </CardContent>
         </Card>
       )}
@@ -383,6 +403,12 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                 : t("SLAReportsPanel.archive.waiting"),
             })}
           </p>
+          <ReadProblem read={reports} message={t("SLAReportsPanel.errors.reports")} />
+          {downloadError && (
+            <p role="alert" className="text-sm text-destructive">
+              {downloadError}
+            </p>
+          )}
           {reports.isPending ? (
             <p className="text-sm text-muted-foreground">
               {t("SLAReportsPanel.archive.loading")}
@@ -434,6 +460,12 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                       <div className="flex flex-wrap gap-2">
                         <Button
                           variant="outline"
+                          aria-label={named(
+                            t("SLAReportsPanel.archive.download", {
+                              format: report.format.toUpperCase(),
+                            }),
+                            report.title,
+                          )}
                           onClick={() => void download(report)}
                         >
                           {t("SLAReportsPanel.archive.download", {
@@ -443,6 +475,10 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                         {canWrite && (
                           <Button
                             variant="ghost"
+                            aria-label={named(
+                              t("SLAReportsPanel.archive.deliveryStatus"),
+                              report.title,
+                            )}
                             onClick={() => setParams({ report: report.id })}
                           >
                             {t("SLAReportsPanel.archive.deliveryStatus")}
@@ -455,11 +491,14 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
               </tbody>
             </table>
           </div>
-          <Pagination
-            offset={reportOffset}
-            total={reports.data?.total ?? 0}
-            change={setReportOffset}
-          />
+          {/* Only of what was read: a list that is still loading or failed has no "0 results". */}
+          {reports.data && (
+            <Pagination
+              offset={reportOffset}
+              total={reports.data.total ?? 0}
+              change={setReportOffset}
+            />
+          )}
         </CardContent>
       </Card>
       {selectedReport && canWrite && (
@@ -469,6 +508,8 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-sm">{t("SLAReportsPanel.delivery.explain")}</p>
+            <ReadProblem read={deliveries} message={t("SLAReportsPanel.errors.deliveries")} />
+            {refused(cancel.error)}
             {deliveries.isPending && (
               <p className="text-sm text-muted-foreground">
                 {t("SLAReportsPanel.delivery.loading")}
@@ -486,7 +527,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                   <strong>{deliveryStateLabel(t, d.state)}</strong> ·{" "}
                   {t("SLAReportsPanel.delivery.attempts", { count: d.attempts })}
                 </p>
-                <p className="break-all text-xs text-muted-foreground">
+                <p className="wrap-anywhere text-xs text-muted-foreground">
                   {t("SLAReportsPanel.delivery.id", { id: d.id })}
                 </p>
                 {d.error_code && (
@@ -520,6 +561,8 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
           <CardTitle>{t("SLAReportsPanel.schedules.title")}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          <ReadProblem read={schedules} message={t("SLAReportsPanel.errors.schedules")} />
+          {refused(toggle.error)}
           {schedules.isPending && (
             <p className="text-sm text-muted-foreground">
               {t("SLAReportsPanel.schedules.loading")}
@@ -562,12 +605,22 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
               )}
               {canWrite && (
                 <>
-                  <Button variant="ghost" onClick={() => edit(s)}>
+                  <Button
+                    variant="ghost"
+                    aria-label={named(t("SLAReportsPanel.schedules.edit"), s.name)}
+                    onClick={() => edit(s)}
+                  >
                     {t("SLAReportsPanel.schedules.edit")}
                   </Button>
                   <Button
                     variant="outline"
                     disabled={toggle.isPending}
+                    aria-label={named(
+                      s.enabled
+                        ? t("SLAReportsPanel.schedules.pause")
+                        : t("SLAReportsPanel.schedules.reapprove"),
+                      s.name,
+                    )}
                     onClick={() => toggle.mutate(s)}
                   >
                     {s.enabled
@@ -578,11 +631,13 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
               )}
             </div>
           ))}
-          <Pagination
-            offset={scheduleOffset}
-            total={schedules.data?.total ?? 0}
-            change={setScheduleOffset}
-          />
+          {schedules.data && (
+            <Pagination
+              offset={scheduleOffset}
+              total={schedules.data.total ?? 0}
+              change={setScheduleOffset}
+            />
+          )}
         </CardContent>
       </Card>
       {canWrite && (
@@ -599,6 +654,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
               <label className="block text-sm">
                 {t("SLAReportsPanel.form.name")}
                 <Input
+                  ref={nameRef}
                   required
                   maxLength={255}
                   value={form.name}
@@ -686,37 +742,19 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                   />
                 </label>
               </div>
-              <label className="block text-sm">
-                {t("SLAReportsPanel.form.policies")}
-                <select
-                  className={selectClass}
-                  multiple
-                  value={form.sla_policy_ids ?? []}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      sla_policy_ids: Array.from(
-                        e.target.selectedOptions,
-                        (o) => o.value,
-                      ),
-                    })
-                  }
-                >
-                  {policies.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                  {/* A stored policy the list does not carry stays an option, so an edit does not drop it. */}
-                  {storedPolicies.map((id) => (
-                    <option key={id} value={id}>
-                      {t("SLAReportsPanel.form.policyNotListed", {
-                        id: id.slice(0, 8),
-                      })}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <PolicyPicker
+                legend={t("SLAReportsPanel.form.policies")}
+                options={[
+                  ...policies.map((p) => ({ id: p.id, label: p.name })),
+                  // A stored policy the list does not carry stays an option, so an edit does not drop it.
+                  ...storedPolicies.map((id) => ({
+                    id,
+                    label: t("SLAReportsPanel.form.policyNotListed", { id: id.slice(0, 8) }),
+                  })),
+                ]}
+                value={form.sla_policy_ids ?? []}
+                onChange={(ids) => setForm({ ...form, sla_policy_ids: ids })}
+              />
               <p className="text-xs text-muted-foreground">
                 {t("SLAReportsPanel.form.policyHint")}
               </p>
@@ -777,6 +815,9 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                   ))}
                 </select>
               </label>
+              {/* The providers are only needed for email: said where they are chosen from. */}
+              <ReadProblem read={providers} message={t("SLAReportsPanel.errors.providers")} />
+              {refused(save.error)}
               <div className="flex gap-3">
                 <Button type="submit" disabled={save.isPending}>
                   {editing
@@ -791,6 +832,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                       setEditing(null);
                       setForm(emptySchedule());
                       setRecipients("");
+                      save.reset();
                     }}
                   >
                     {t("SLAReportsPanel.form.cancelEdit")}

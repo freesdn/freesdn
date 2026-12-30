@@ -36,9 +36,16 @@ it('the delete dialog names the backup', async () => {
 it('the delete schedule dialog names the schedule', async () => {
   mount('/backups/schedules');
   const card = (await screen.findByRole('heading', { name: 'Nightly core' })).closest('.bg-card') as HTMLElement;
-  fireEvent.pointerDown(within(card).getByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false });
+  fireEvent.pointerDown(within(card).getByRole('button', { name: 'Actions for Nightly core' }), { button: 0, ctrlKey: false });
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete schedule' }));
   expect(await screen.findByRole('dialog', { name: 'Delete schedule' })).toHaveTextContent('Nightly core');
+});
+
+it('the icon buttons of the history name their backup, and say on the pointer what they do', async () => {
+  mount('/backups/history');
+  for (const action of ['Download', 'Restore']) {
+    expect(await screen.findByRole('button', { name: `${action}: Owned archive ${A}` })).toHaveAttribute('title', action);
+  }
 });
 
 it('the bulk bar offers Restore for one completed backup only', async () => {

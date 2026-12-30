@@ -276,7 +276,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                 <div className="space-y-2">
                   {watchedHolidays.map((holiday, index) => (
                     // Wraps on a phone: the start and end dates moved off-screen.
-                    <div key={holiday.id} data-holiday={holiday.id} className="flex flex-wrap items-center gap-3 py-2 px-3 rounded-md border bg-muted/20">
+                    <div key={holiday.id} role="group" aria-label={holiday.name || t("HolidaySchedulePanel.definitions.namePlaceholder")} data-holiday={holiday.id} className="flex flex-wrap items-center gap-3 py-2 px-3 rounded-md border bg-muted/20">
                       <Controller
                         control={holidaysForm.control}
                         name={`holidays.${index}.enabled` as const}
@@ -394,12 +394,12 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                 {watchedHolidays.length > 0 && <div className="flex items-center justify-end pt-2">
                   <div className="flex items-center gap-2">
                     {holidaySaveStatus === "success" && (
-                      <span className="flex items-center gap-1 text-xs text-success">
+                      <span role="status" className="flex items-center gap-1 text-xs text-success">
                         <CheckCircle2 className="h-3.5 w-3.5" /> {t("HolidaySchedulePanel.definitions.saved")}
                       </span>
                     )}
                     {holidaySaveStatus === "error" && (
-                      <span className="flex items-center gap-1 text-xs text-destructive">
+                      <span role="alert" className="flex items-center gap-1 text-xs text-destructive">
                         <XCircle className="h-3.5 w-3.5" /> {getApiErrorMessage(holidayMutation.error, t("HolidaySchedulePanel.definitions.failed"))}
                       </span>
                     )}
@@ -495,7 +495,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
               </div>
 
               {scheduleMutation.isSuccess && !schedDirty && (
-                <p className="text-xs text-success">{t("HolidaySchedulePanel.schedule.saveSuccess")}</p>
+                <p role="status" className="text-xs text-success">{t("HolidaySchedulePanel.schedule.saveSuccess")}</p>
               )}
               {scheduleMutation.isError && (
                 <p role="alert" className="text-xs text-destructive">{getApiErrorMessage(scheduleMutation.error, t("HolidaySchedulePanel.schedule.saveError"))}</p>

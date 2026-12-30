@@ -160,6 +160,10 @@ class CameraError(Exception):
     pass
 
 
+class CameraAlreadyImported(CameraError):
+    """A camera that FreeSDN already has."""
+
+
 class CameraLoginWouldMove(CameraError):
     """A camera's address changed without its password: the stored one is not sent there."""
 
@@ -867,6 +871,16 @@ def polled_over_isapi(nvr: Any) -> bool:
     return recorder_adapter_vendor(nvr) == "hikvision" or not _names_one_of(nvr, others)
 
 
+def footage_adapter_vendor(nvr: Any | None) -> str | None:
+    """As ``recorder_adapter_vendor``, for what a recorder has recorded.
+
+    Only Hikvision's API finds that by time. A recorder under another name that the polls
+    read over it is asked there too: over ONVIF its cameras had no timeline (E1270).
+    """
+    vendor = recorder_adapter_vendor(nvr)
+    return "hikvision" if vendor and polled_over_isapi(nvr) else vendor
+
+
 def _names_one_of(nvr: Any, makers: Iterable[str]) -> bool:
     vendor = str(getattr(nvr, "vendor", None) or "").lower()
     return any(
@@ -1432,7 +1446,7 @@ class RecordingService:
 
         password = decrypt_credential(password_enc)
         channel = camera.channel_id or 1
-        vendor = recorder_adapter_vendor(nvr) or getattr(camera, "vendor", None) or "onvif"
+        vendor = footage_adapter_vendor(nvr) or getattr(camera, "vendor", None) or "onvif"
 
         adapter = StreamService._create_camera_adapter(
             host=host,
@@ -2342,42 +2356,42 @@ class CameraEventService:
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
         without_camera_ids: set[UUID] | None = None,
-    ) -> int:
-        """Bulk acknowledge events scoped to organization.
+    ) -> tuple[int, int]:
+        """Bulk acknowledge events scoped to organization: how many it acknowledged, and how
+        many it left out, as the caller may not change them or they are gone. One that was
+        acknowledged already counts as neither.
 
         ``accessible_site_ids``: when non-None (site-limited caller), only events
         whose parent Camera lives in a granted site are acknowledged; an empty
         set is fail-closed (acknowledges nothing) so a site-limited user cannot
         bulk-ack sibling-site events (R5 cameras site-grant).
         """
-        from sqlalchemy import update
+        from sqlalchemy import select, update
 
         from app.modules.cameras.models import Camera, CameraEvent
 
         if not event_ids:
-            return 0
+            return 0, 0
+        asked = len(set(event_ids))
 
-        # If org-scoped or site-limited, narrow event_ids to the ones the caller
-        # may actually touch (own org AND, for a site-limited caller, granted
-        # sites) before the bulk UPDATE.
-        if organization_id or accessible_site_ids is not None:
-            from sqlalchemy import select as sa_select
-
-            valid_q = (
-                sa_select(CameraEvent.id)
-                .join(Camera, CameraEvent.camera_id == Camera.id)
-                .where(CameraEvent.id.in_(event_ids))
-            )
-            if organization_id:
-                valid_q = valid_q.where(Camera.organization_id == organization_id)
-            if accessible_site_ids is not None:
-                valid_q = valid_q.where(Camera.site_id.in_(list(accessible_site_ids)))
-            if without_camera_ids:
-                valid_q = valid_q.where(CameraEvent.camera_id.notin_(without_camera_ids))
-            valid_result = await self.db.execute(valid_q)
-            event_ids = [row[0] for row in valid_result.all()]
-            if not event_ids:
-                return 0
+        # Narrow event_ids to the ones that exist and the caller may actually touch (own
+        # org AND, for a site-limited caller, granted sites) before the bulk UPDATE. For
+        # a platform administrator too, whose missing ones were not counted (E1591).
+        valid_q = (
+            select(CameraEvent.id)
+            .join(Camera, CameraEvent.camera_id == Camera.id)
+            .where(CameraEvent.id.in_(event_ids))
+        )
+        if organization_id:
+            valid_q = valid_q.where(Camera.organization_id == organization_id)
+        if accessible_site_ids is not None:
+            valid_q = valid_q.where(Camera.site_id.in_(list(accessible_site_ids)))
+        if without_camera_ids:
+            valid_q = valid_q.where(CameraEvent.camera_id.notin_(without_camera_ids))
+        valid_result = await self.db.execute(valid_q)
+        event_ids = [row[0] for row in valid_result.all()]
+        if not event_ids:
+            return 0, asked
 
         now = datetime.now(UTC)
         stmt = (
@@ -2395,7 +2409,7 @@ class CameraEventService:
         update_result = await self.db.execute(stmt)
         await self.db.commit()
         count: int = update_result.rowcount  # type: ignore[attr-defined]
-        return count
+        return count, asked - len(set(event_ids))
 
 
 # =============================================================================
@@ -3081,7 +3095,7 @@ class NVRDiscoveryService:
             .limit(1)
         )
         if existing.scalar_one_or_none():
-            raise CameraError(
+            raise CameraAlreadyImported(
                 "This camera is already imported. Edit the existing camera to update its settings."
             )
 
@@ -3549,7 +3563,8 @@ class CameraAccessService:
         q = (
             select(CameraAccessGrant, User.email, User.full_name)
             .outerjoin(User, CameraAccessGrant.user_id == User.id)
-            .where(CameraAccessGrant.organization_id == organization_id)
+            # A deleted account sees nothing any more, so its grants say nothing (E1757).
+            .where(CameraAccessGrant.organization_id == organization_id, User.deleted_at.is_(None))
         )
         if camera_id:
             q = q.where(CameraAccessGrant.camera_id == camera_id)

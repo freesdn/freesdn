@@ -279,8 +279,10 @@ async def test_static_routes_create_edit_delete_and_apply(writes_on) -> None:
     assert box.writes().count(("POST", "/routing/apply")) == 3
 
 
-async def test_two_identical_rows_are_a_conflict_not_a_guess(writes_on) -> None:
-    box = FakePfSense(indexed={ROUTES: [_route("198.51.100.0/24"), _route("198.51.100.0/24")]})
+async def test_two_rows_alike_that_differ_are_a_conflict_not_a_guess(writes_on) -> None:
+    """Two that are the same in every field are no guess (E1600, test_pfsense_routes_and_twins)."""
+    other = {**_route("198.51.100.0/24"), "descr": "other"}
+    box = FakePfSense(indexed={ROUTES: [_route("198.51.100.0/24"), other]})
     ref = _refs(box, ROUTES, "routes")[0]
     result = await make_adapter(box).delete_static_route(ref)
     assert not result.success and result.error_code == "CONFLICT"

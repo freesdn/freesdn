@@ -1,7 +1,6 @@
 {
   "SetupPage": {
     "errors": {
-      "checkStatus": "Failed to check setup status",
       "title": "Setup error"
     },
     "actions": {
@@ -96,7 +95,9 @@
       "lower": "At least one lowercase letter",
       "upper": "At least one uppercase letter",
       "digit": "At least one number",
-      "special": "At least one special character"
+      "special": "At least one special character",
+      "met": "Met",
+      "missing": "Not met"
     },
     "strength": {
       "veryWeak": "Very weak",
@@ -233,6 +234,7 @@
     "fields": {
       "controllerType": "Controller type *",
       "controllerTypePlaceholder": "Select controller type",
+      "controllerTypeHint": "Cameras, phones and PBX systems are added on their own pages after the setup.",
       "connectionMode": "Connection mode",
       "modeLocal": "Local",
       "modeCloud": "Cloud",
@@ -321,6 +323,7 @@
       "label": "Migrations",
       "upToDate": "Schema up to date",
       "countDetail": "{{applied}} applied, {{pending}} pending",
+      "noVersion": "No schema version found",
       "running": "Running…",
       "runningBanner": {
         "title": "Running database migrations…",
@@ -345,6 +348,13 @@
   "ModulesStep": {
     "title": "Enable modules",
     "subtitle": "Select the features you want to enable",
+    "categories": {
+      "core": "Core",
+      "security": "Security",
+      "communications": "Communications",
+      "monitoring": "Monitoring",
+      "operations": "Operations"
+    },
     "badges": {
       "recommended": "Recommended",
       "required": "Required"
@@ -464,6 +474,8 @@
       "title": "System requirements",
       "description": "Checking that your system meets the requirements",
       "required": "Required: {{value}}",
+      "diskSpace": "Disk space",
+      "gbFree": "{{size}} GB free",
       "allMet": "All system requirements met. You're ready to continue!",
       "notMet": "Some requirements are not met. Please resolve them before continuing."
     },

@@ -78,6 +78,7 @@ import {
 } from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { useRowButtonName } from '../rowButtonName';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -115,6 +116,7 @@ export function MikroTikFirmwareTab({
   isActive,
 }: MikroTikFirmwareTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_mikrotik_system.py).
   const mayWrite = useMayWrite('network:write');
   // Installing an update and removing a package ask for more.
@@ -369,8 +371,8 @@ export function MikroTikFirmwareTab({
       {/* Card 2: Available update */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Rocket className="h-4 w-4" /> {t('MikroTikFirmwareTab.availableUpdate.title')}
               </CardTitle>
@@ -560,6 +562,7 @@ export function MikroTikFirmwareTab({
                                 size="sm"
                                 variant="outline"
                                 onClick={() => enablePkgMut.mutate(name)}
+                                {...named(t('MikroTikFirmwareTab.actions.enable'), name)}
                                 disabled={!mayWrite || enablePkgMut.isPending || name === '-'}
                               >
                                 {enablePkgMut.isPending && enablePkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Power className="h-3 w-3 mr-1" />}
@@ -570,6 +573,7 @@ export function MikroTikFirmwareTab({
                                 size="sm"
                                 variant="outline"
                                 onClick={() => setPkgConfirm({ name, action: 'disable' })}
+                                {...named(t('MikroTikFirmwareTab.actions.disable'), name)}
                                 disabled={!mayWrite || disablePkgMut.isPending || name === '-'}
                               >
                                 {disablePkgMut.isPending && disablePkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <PowerOff className="h-3 w-3 mr-1" />}
@@ -580,6 +584,7 @@ export function MikroTikFirmwareTab({
                               size="sm"
                               variant="destructive"
                               onClick={() => setPkgConfirm({ name, action: 'uninstall' })}
+                              {...named(t('MikroTikFirmwareTab.actions.uninstall'), name)}
                               disabled={!mayWriteDevice || uninstallPkgMut.isPending || name === '-'}
                             >
                               {uninstallPkgMut.isPending && uninstallPkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <PackageX className="h-3 w-3 mr-1" />}
@@ -662,7 +667,7 @@ export function MikroTikFirmwareTab({
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-firmware-confirm">{t('MikroTikFirmwareTab.installDialog.tokenLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-firmware-confirm"
                 autoComplete="off"
                 spellCheck={false}

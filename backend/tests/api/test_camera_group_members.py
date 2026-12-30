@@ -195,7 +195,8 @@ async def test_a_new_list_leaves_the_cameras_of_other_sites_in(yard, sent: str, 
     """E816: each of these took b1 and b2 out."""
     assert await yard.shown(yard.limited) == "a1 a2"
 
-    changed = await yard.change(name="yard 2", camera_ids=sent.split())
+    # As the page sends it: the name of the group with the list.
+    changed = await yard.change(name="yard", camera_ids=sent.split())
 
     assert changed.status_code == 200, changed.text
     assert await yard.shown() == after
@@ -356,8 +357,9 @@ async def test_nobody_lifts_a_limit_by_taking_the_camera_out(
 
 
 async def test_the_callers_own_group_is_renamed_but_not_changed(yard) -> None:
-    """The page sends the cameras it shows with a new name. That changes nobody's rights:
-    it was refused, as the cameras it does not show would have left."""
+    """The page sends the cameras it shows with a new name. That changes nobody's rights."""
+    changed = await yard.change(yard.admin, camera_ids=["a1", "a2"])
+    assert changed.status_code == 200, changed.text
     await yard.grant(yard.limited.user, ("live",), group_id=yard.group.id)
     renamed = await yard.change(name="yard 2", camera_ids=["a1", "a2"])
     assert renamed.status_code == 200, renamed.text
@@ -368,7 +370,7 @@ async def test_the_callers_own_group_is_renamed_but_not_changed(yard) -> None:
         refused = await yard.change(**body)
         assert refused.status_code == 403, refused.text
         assert "your own camera access" in refused.text
-    assert await yard.shown() == "a1 b1 a2 b2"
+    assert await yard.shown() == "a1 a2"
 
 
 # --- Cameras of sites the caller does not have, or only reads ---
@@ -410,6 +412,86 @@ async def test_a_group_with_cameras_of_another_site_is_not_deleted(
         gone = await yard.ask("DELETE", f"/groups/{yard.group.id}", yard.admin)
         assert gone.status_code == 204, gone.text
     assert (await yard.ask("GET", f"/groups/{yard.group.id}")).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("members", "deleted", "status"),
+    [
+        ("a1 b1 a2 b2", "", 403),
+        ("a1 a2", "", 200),
+        ("", "", 200),
+        # Its recordings are still looked at through the group.
+        ("a1 b1", "b1", 403),
+    ],
+)
+async def test_a_group_is_renamed_by_who_has_all_its_cameras(
+    yard, members: str, deleted: str, status: int
+) -> None:
+    """E852, owner decision 2026-12-29: an account limited to sites renames a group only when
+    all of its cameras are at these sites."""
+    changed = await yard.change(yard.admin, camera_ids=members.split())
+    assert changed.status_code == 200, changed.text
+    for name in deleted.split():
+        yard.cameras[name].deleted_at = datetime.now(UTC)
+    await yard.db.commit()
+
+    answer = await yard.change(name="mine")
+
+    assert answer.status_code == status, answer.text
+    if status == 403:
+        assert answer.json()["error"]["message"] == (
+            "This group also holds cameras that you have no access to, so you cannot rename "
+            "it. An organization administrator can."
+        )
+    read = (await yard.ask("GET", f"/groups/{yard.group.id}")).json()
+    assert read["name"] == ("mine" if status == 200 else "yard")
+    assert (await yard.change(yard.admin, name="theirs")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        ({"color": "#ff0000"}, "change its color"),
+        ({"description": "ours", "icon": "door"}, "change its description and icon"),
+    ],
+)
+async def test_nor_is_what_else_everybody_sees_of_it_changed(yard, body: Any, said: str) -> None:
+    refused = await yard.change(**body)
+    assert refused.status_code == 403, refused.text
+    assert f"so you cannot {said}." in refused.text
+    # With a refused change nothing else is saved.
+    both = await yard.change(**body, add_camera_ids=["a3"])
+    assert both.status_code == 403, both.text
+    assert await yard.shown() == "a1 b1 a2 b2"
+
+
+async def test_the_cameras_of_a_shared_group_are_changed_with_its_name_as_it_is(yard) -> None:
+    """The page sends all of the group with a change of its cameras."""
+    group = (await yard.ask("GET", f"/groups/{yard.group.id}")).json()
+    same = {field: group[field] or "" for field in ("name", "description", "color", "icon")}
+    # As the page sends a text that was stored through the API with spaces around it.
+    yard.group.description = " By the door "
+    await yard.db.commit()
+    same["description"] = "By the door"
+
+    changed = await yard.change(**same, camera_ids=["a1", "a2", "a3"])
+
+    assert changed.status_code == 200, changed.text
+    assert await yard.shown() == "a1 b1 a2 b2 a3"
+
+
+async def test_who_only_reads_a_site_does_not_rename_a_group_with_its_cameras(yard) -> None:
+    assert (await yard.change(yard.reader, name="mine")).status_code == 403
+    changed = await yard.change(yard.admin, camera_ids=["b1", "b2"])
+    assert changed.status_code == 200, changed.text
+    assert (await yard.change(yard.reader, name="mine")).status_code == 200
+
+
+async def test_an_empty_group_is_made_and_renamed_by_an_account_limited_to_sites(yard) -> None:
+    made = await yard.ask("POST", "/groups/", body={"name": "empty"})
+    assert made.status_code == 201, made.text
+    renamed = await yard.ask("PATCH", f"/groups/{made.json()['id']}", body={"name": "still empty"})
+    assert renamed.status_code == 200, renamed.text
 
 
 async def test_a_deleted_camera_on_a_recorder_elsewhere_keeps_the_group(yard) -> None:
@@ -536,7 +618,7 @@ async def test_a_save_does_not_lift_the_limit_on_a_deleted_camera(yard, caller: 
 
     # An administrator may change the cameras of the group too.
     cameras = ["a1"] if caller == "limited" else ["a3"]
-    saved = await yard.change(getattr(yard, caller), name="yard 2", camera_ids=cameras)
+    saved = await yard.change(getattr(yard, caller), name="yard", camera_ids=cameras)
     assert saved.status_code == 200, saved.text
 
     refused = await access.cameras_refused(yard.limited.user.id, "can_playback")

@@ -41,7 +41,7 @@ const mount = () => renderWithProviders(<BackupsPage />, { initialPath: '/backup
 const card = async () => (await screen.findByRole('heading', { name: 'Nightly core' })).closest('.rounded-lg') as HTMLElement;
 const writes = () => state.requests.filter((c) => (c.method === 'post' || c.method === 'put') && c.url?.startsWith('/backups/schedules')).map((c) => JSON.parse(c.data as string));
 async function edit() {
-  fireEvent.pointerDown(within(await card()).getByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false });
+  fireEvent.pointerDown(within(await card()).getByRole('button', { name: 'Actions for Nightly core' }), { button: 0, ctrlKey: false });
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit schedule' }));
   return screen.findByRole('dialog', { name: 'Edit backup schedule' });
 }
@@ -110,7 +110,7 @@ it('says so when the server keeps the site and the location that were cleared', 
 it('offers an operator no schedule change the server refuses', async () => {
   useAuthStore.setState({ user: identity('site_admin') });
   mount();
-  fireEvent.pointerDown(within(await card()).getByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false });
+  fireEvent.pointerDown(within(await card()).getByRole('button', { name: 'Actions for Nightly core' }), { button: 0, ctrlKey: false });
   for (const item of await screen.findAllByRole('menuitem')) expect(item).toHaveAttribute('aria-disabled', 'true');
   expect(screen.getByRole('button', { name: 'Create schedule', hidden: true })).toBeDisabled();
 });

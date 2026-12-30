@@ -7,6 +7,7 @@
     "actions": {
       "syncRegistry": "同步注册表"
     },
+    "signedCatalog": "列于已签名的目录中。下载内容会与该目录核对。",
     "filters": {
       "searchPlaceholder": "搜索插件…"
     },
@@ -43,7 +44,10 @@
     },
     "empty": {
       "title": "未找到插件",
-      "description": "请尝试调整搜索条件或类别筛选"
+      "description": "请尝试调整搜索条件或类别筛选",
+      "catalogAsk": "由超级管理员在此页面读取已签名的目录。",
+      "catalogSync": "请使用上方的“同步注册表”读取已签名的目录。",
+      "catalogTitle": "目录中还没有插件"
     },
     "card": {
       "reinstall": "重新安装 v{{version}}",
@@ -55,7 +59,8 @@
       "byAuthor": "作者：{{author}}",
       "installed": "已安装",
       "install": "安装",
-      "updateTo": "更新到 v{{version}}"
+      "updateTo": "更新到 v{{version}}",
+      "actionNamed": "{{action}}：{{name}}"
     },
     "restartRequired": {
       "title": "已安装。重启 API 以完成。",
@@ -75,6 +80,7 @@
   },
   "PluginDetailPage": {
     "reviewsLoadError": "无法加载评价。",
+    "reviewStars": "{{count}} 星（满分 5 星）",
     "disabledWithVersion": "已安装（{{version}}），已停用",
     "notRunningWithVersion": "已安装（{{version}}），未运行",
     "loading": "正在加载插件…",

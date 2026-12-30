@@ -94,10 +94,10 @@ describe('Distribution log', () => {
     reply('get', DETAIL, { ...run, status: 'completed', plan: {}, step_results: [] });
     reply('post', /\/rollback$/, new Refusal(409, 'Another distribution is running at this site'));
     open('distribution');
-    await user.click(await screen.findByRole('button', { name: 'Expand row' }));
+    await user.click(await screen.findByRole('button', { name: /^Steps of / }));
     await waitFor(() => expect(calls('get', DETAIL)).toHaveLength(1));
     const asked = calls('get', LIST).length;
-    await user.click(screen.getByRole('button', { name: 'Rollback' }));
+    await user.click(screen.getByRole('button', { name: /^Rollback / }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Rollback' }));
     expect(await screen.findByText('Another distribution is running at this site')).toBeInTheDocument();
     await waitFor(() => expect(calls('get', DETAIL)).toHaveLength(2));
@@ -114,7 +114,7 @@ describe('Delete a VLAN', () => {
   async function askToDelete(user: ReturnType<typeof userEvent.setup>) {
     reply('get', /^\/firewall\/vlans$/, page([vlan]));
     open('vlans');
-    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('button', { name: /^Actions for / }));
     await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: /delete/i }));
@@ -159,7 +159,7 @@ describe('Edit a VLAN', () => {
   async function openEdit(user: ReturnType<typeof userEvent.setup>, row: Record<string, unknown> = vlan) {
     reply('get', /^\/firewall\/vlans$/, page([row]));
     open('vlans');
-    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('button', { name: /^Actions for / }));
     await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
     return screen.findByRole('dialog', { name: /Edit VLAN 30/ });
   }
@@ -227,7 +227,7 @@ describe('Apply a template with DHCP on', () => {
     reply('get', /^\/firewall\/templates$/, page([template]));
     reply('post', /\/templates\/t-1\/apply/, { id: 'v-9', vlan_id: 30, name: 'Guest', site_id: demoIds.hq, message });
     open('templates');
-    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('button', { name: /^Actions for / }));
     await user.click(await screen.findByRole('menuitem', { name: 'Apply to a site' }));
     const dialog = await screen.findByRole('dialog', { name: /Apply to a site/ });
     await user.click(within(dialog).getByRole('combobox'));
@@ -306,7 +306,7 @@ describe('Drift check', () => {
     const user = userEvent.setup();
     open('drift');
     const reapply = async () => {
-      await user.click(await screen.findByRole('button', { name: 'More actions' }));
+      await user.click(await screen.findByRole('button', { name: /^Actions for / }));
       await user.click(await screen.findByRole('menuitem', { name: /Re-apply/ }));
     };
     await reapply();
@@ -317,7 +317,7 @@ describe('Drift check', () => {
     reply('get', /\/drift\/events$/, page([]));
     await reapply();
     expect(await screen.findByText(why)).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Actions for / })).not.toBeInTheDocument());
   }, 20_000);
 });
 

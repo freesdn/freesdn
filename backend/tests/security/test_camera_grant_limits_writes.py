@@ -654,9 +654,30 @@ async def test_the_events_of_a_camera_a_grant_does_not_show_are_left_out(fleet: 
             await ask
         assert missing.value.status_code == 404
     both = BulkAcknowledgeRequest(event_ids=[hidden.id, shown.id])
-    assert (await api.bulk_acknowledge_events(both, user, service))["acknowledged_count"] == 1
+    answer = await api.bulk_acknowledge_events(both, user, service)
+    assert (answer["acknowledged_count"], answer["left_out"]) == (1, 1), "and says so (E1546)"
     await fleet.db.refresh(hidden)
     assert hidden.is_acknowledged is False
+    # One that was acknowledged before is not left out.
+    again = await api.bulk_acknowledge_events(both, user, service)
+    assert (again["acknowledged_count"], again["left_out"]) == (0, 1)
+
+
+async def test_an_event_that_does_not_exist_is_left_out_for_everybody(fleet: Any) -> None:
+    """E1591: for a platform administrator, who is limited to nothing, it counted as neither. A
+    limited account is told the same of one that is missing and of one it may not see."""
+    hidden, shown = await _events(fleet)
+    service = CameraEventService(fleet.db)
+    user = await fleet.user()
+    limits = {"organization_id": user.organization_id, "without_camera_ids": {hidden.camera_id}}
+    counts = [
+        await service.bulk_acknowledge([event, uuid4()], user.id, **limits)
+        for event in (hidden.id, uuid4(), shown.id)
+    ]
+    assert counts == [(0, 2), (0, 2), (1, 1)]
+
+    assert await service.bulk_acknowledge([hidden.id, shown.id, uuid4()], user.id) == (1, 1)
+    assert await service.bulk_acknowledge([uuid4()], user.id) == (0, 1)
 
 
 @pytest.mark.parametrize("role", ["org_admin", "site_admin", "operator", "viewer"])

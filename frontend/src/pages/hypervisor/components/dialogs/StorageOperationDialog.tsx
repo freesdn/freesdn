@@ -85,9 +85,9 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       {(review.isError || (review.isSuccess && !valid)) && <p role="alert">{t('StorageOperationDialog.reviewFailed')}</p>}
       {review.isError && <p className="text-sm">{getApiErrorMessage(review.error)}</p>}
       {valid && reviewed && <div className="space-y-3">
-        <p className="font-mono break-all">{reviewed.snapshot.volume}</p>
+        <p className="font-mono wrap-anywhere">{reviewed.snapshot.volume}</p>
         <p>{t('StorageOperationDialog.sizeLine', { size: formatBytes(reviewed.snapshot.size), bytes: reviewed.snapshot.size.toLocaleString(formatLocale()), type: reviewed.snapshot.storage_type })}</p>
-        <p className="text-xs font-mono break-all">{reviewed.expected_digest}</p>
+        <p className="text-xs font-mono wrap-anywhere">{reviewed.expected_digest}</p>
         <Label htmlFor="storage-confirm">{t('StorageOperationDialog.confirm', { volume: expectedVolume })}</Label>
         <Input id="storage-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={pending || changed} autoComplete="off" />
       </div>}

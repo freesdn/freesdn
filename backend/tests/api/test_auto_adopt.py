@@ -430,3 +430,46 @@ class TestAgentObservationLiveness:
         # Unchanged — controller stays the authority.
         assert device.status == DeviceStatus.OFFLINE
         assert device.last_seen == before
+
+
+@pytest.mark.parametrize("found_by", ["agent of the other site", "agent of the site", "a person"])
+async def test_an_agent_makes_devices_in_its_own_site_only(
+    db_session: AsyncSession, site_with_auto_adopt, found_by: str
+) -> None:
+    """E1551: a report names the driver and the confidence itself. With the key of one agent
+    a device could be made in every site that adopts by itself and names its subnet."""
+    from sqlalchemy import select
+
+    from app.models.agents import RemoteAgent
+    from app.models.core import Site
+    from app.models.devices import Device, DiscoveredHost
+    from app.services.discovered_hosts import upsert_batch
+
+    site = site_with_auto_adopt["site"]
+    site.subnets = [{"cidr": "192.168.50.0/24"}]
+    other = Site(organization_id=site.organization_id, name="other", slug=uuid4().hex)
+    db_session.add(other)
+    await db_session.flush()
+    reporter = other if found_by == "agent of the other site" else site
+    agent = RemoteAgent(
+        organization_id=site.organization_id,
+        site_id=reporter.id,
+        name="agent",
+        agent_type="site",
+        agent_key=uuid4().hex,
+    )
+    db_session.add(agent)
+    await db_session.flush()
+
+    await upsert_batch(
+        db_session,
+        site_id=reporter.id if found_by != "a person" else other.id,
+        organization_id=site.organization_id,
+        discovered_by_agent_id=None if found_by == "a person" else agent.id,
+        hosts=[_high_conf_host()],
+    )
+
+    host = (await db_session.scalars(select(DiscoveredHost))).one()
+    assert host.site_id == site.id, "it waits in the site that has the subnet"
+    devices = (await db_session.scalars(select(Device).where(Device.site_id == site.id))).all()
+    assert len(devices) == (0 if found_by == "agent of the other site" else 1)

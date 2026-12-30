@@ -33,7 +33,8 @@
       "edit": "Editar",
       "enable": "Activar",
       "disable": "Desactivar",
-      "delete": "Eliminar {{name}}"
+      "delete": "Eliminar {{name}}",
+      "named": "{{action}}: {{name}}"
     },
     "empty": {
       "title": "Aún no hay conexiones",
@@ -80,7 +81,7 @@
     "dialog": {
       "rightsYours": "Se ejecuta con tus permisos.",
       "rightsOther": "Se ejecuta con los permisos de la última persona que la activó. Cuando la guardes activada, se ejecutará con los tuyos.",
-      "noFile": "Este paso necesita un archivo y ningún paso anterior lo crea, así que fallará. Añade antes uno que lo haga, como la captura de una cámara.",
+      "noFile": "Este paso necesita un archivo y ningún paso anterior lo crea, así que fallará. Agrega antes uno que lo haga, como la captura de una cámara.",
       "createTitle": "Crear conexión",
       "editTitle": "Editar conexión",
       "description": "Cuando se dispara el evento de origen, los pasos se ejecutan en orden. Los pasos que escriben en dispositivos dejan un cambio en espera de aprobación del operador; nunca se aplican automáticamente.",
@@ -93,9 +94,9 @@
       "compatible_other": "{{count}} operaciones compatibles, {{allowed}} que puedes configurar.",
       "produces": "Produce <code>{{media}}</code>.",
       "flow": "Flujo",
-      "flowHelp": "Haz clic en un nodo para editar ese paso; el nodo discontinuo <strong>Añadir paso</strong> amplía la cadena. Un enlace azul <clip/> indica que el artefacto anterior se entrega a la siguiente operación.",
+      "flowHelp": "Haz clic en un nodo para editar ese paso; el nodo discontinuo <strong>Agregar paso</strong> amplía la cadena. Un enlace azul <clip/> indica que el artefacto anterior se entrega a la siguiente operación.",
       "steps": "Pasos",
-      "addStep": "Añadir paso",
+      "addStep": "Agregar paso",
       "stepNumber": "Paso {{n}}",
       "removeStep": "Quitar el paso {{n}}",
       "pickOperation": "Elige una operación…",
@@ -107,7 +108,7 @@
       "continueOnError": "Continuar la cadena aunque este paso falle",
       "paramsHelp": "<clip/> = el artefacto del origen se puede entregar a esta operación. Los parámetros admiten plantillas: <code>{{trigger}}</code> y <code>{{steps}}</code>.",
       "conditions": "Condiciones (opcional)",
-      "conditionsHelp": "Un grupo de condiciones JSON evaluado sobre los datos del disparador. Déjalo vacío para disparar con cada evento coincidente.",
+      "conditionsHelp": "Un grupo de condiciones en JSON que se compara con los datos del disparador. Déjalo vacío para ejecutar con cada evento coincidente.",
       "cooldown": "Enfriamiento (segundos)",
       "cooldownHelp": "Segundos mínimos entre disparos; protege contra avalanchas y bucles que se amplifican solos. 0 significa sin enfriamiento.",
       "enabled": "Activada",
@@ -140,7 +141,7 @@
       "pickOperation": "elige una operación…",
       "staged": "en espera",
       "needs": "requiere <code>{{permission}}</code>",
-      "addStep": "Añadir paso",
+      "addStep": "Agregar paso",
       "data": "datos",
       "searchCompatible": "Buscar operaciones compatibles…",
       "noMatch": "Ninguna operación compatible coincide.",
@@ -160,6 +161,10 @@
       "dataHelp": "Los campos que lleva este evento. Rellena los que usan los pasos.",
       "invalid": "Debe ser un objeto JSON válido.",
       "run": "Ejecutar los pasos ahora"
+    },
+    "tiers": {
+      "native": "Integrado",
+      "plugin": "plugin"
     }
   }
 }

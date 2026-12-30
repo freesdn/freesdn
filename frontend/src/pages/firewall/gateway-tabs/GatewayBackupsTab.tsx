@@ -27,11 +27,19 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { useRowButtonName } from '../rowButtonName';
 import { useGatewayNotSupported } from './useGatewayNotSupported';
 import { GatewayReturnedNone } from './GatewayLiveReadNotice';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
 import { formatDecimal } from '@/lib/number';
+
+/** The gateway's own time in the reader's locale; a value that is not a date as sent. */
+function savedAt(timestamp: string | null | undefined): string {
+  if (!timestamp) return '-';
+  const at = Date.parse(timestamp);
+  return Number.isFinite(at) ? formatDateTime(at) : timestamp;
+}
 
 export interface GatewayBackupsTabProps {
   backups: GatewayBackupMetadata[] | null;
@@ -67,6 +75,7 @@ export function GatewayBackupsTab({
   // The configuration file is for super admins: it holds every secret of the gateway.
   const mayDownload = useMayExportConfig();
   const notSupported = useGatewayNotSupported();
+  const named = useRowButtonName();
   // Revert confirmation, destructive overwrite of running config.
   const [pendingRevert, setPendingRevert] = useState<{ filename: string; inventory: GatewayBackupMetadata[] } | null>(null);
   const canRevert = !backupsLoading && backups !== null && pendingRevert?.inventory === backups
@@ -75,22 +84,16 @@ export function GatewayBackupsTab({
 
   const backupColumns: DataTableColumn<GatewayBackupMetadata>[] = [
     { id: 'filename', header: t('GatewayBackupsTab.columns.filename'), accessorFn: (r) => r.filename, sortable: true },
-    // The gateway's own time (OPNsense `time_iso`) in the reader's locale; the raw value stays in the tooltip, and
-    // a value that is not a date is shown as sent.
-    { id: 'date', header: t('GatewayBackupsTab.columns.date'), accessorFn: (r) => r.timestamp, cell: (r) => {
-      const at = Date.parse(r.timestamp);
-      return (
-        <span className="text-sm" title={r.timestamp || undefined}>
-          {r.timestamp ? (Number.isFinite(at) ? formatDateTime(at) : r.timestamp) : '-'}
-        </span>
-      );
-    }},
+    // OPNsense sends `time_iso`; the raw value stays in the tooltip.
+    { id: 'date', header: t('GatewayBackupsTab.columns.date'), accessorFn: (r) => r.timestamp, className: 'min-w-32', cell: (r) => (
+      <span className="text-sm" title={r.timestamp || undefined}>{savedAt(r.timestamp)}</span>
+    )},
     { id: 'size', header: t('GatewayBackupsTab.columns.size'), accessorFn: (r) => r.size_bytes, cell: (r) => (
       <span title={t('GatewayBackupsTab.sizeExact', { bytes: formatDecimal(r.size_bytes, 0) })}>{formatBytes(r.size_bytes)}</span>
     )},
     { id: 'actions', header: '', cell: (r) => (
       <div className="flex gap-1">
-        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => { if (backups && !backupsLoading) setPendingRevert({ filename: r.filename, inventory: backups }); }}>
+        <Button disabled={!mayWrite} variant="ghost" size="sm" {...named(t('GatewayBackupsTab.actions.revert'), r.filename)} onClick={() => { if (backups && !backupsLoading) setPendingRevert({ filename: r.filename, inventory: backups }); }}>
           <RotateCcw className="h-3.5 w-3.5 mr-1" /> {t('GatewayBackupsTab.actions.revert')}
         </Button>
         <Button disabled={!mayWrite} variant="ghost" size="sm" aria-label={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} title={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} onClick={() => { if (backups && !backupsLoading) onDeleteBackup(r.filename); }}>
@@ -180,19 +183,34 @@ export function GatewayBackupsTab({
                 </CardContent>
               );
             }
+            const lines = diff.diff_lines as string[];
             return (
               <CardContent className="space-y-3">
-                <div className="flex items-center gap-4 text-sm">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
                   <Badge variant={diff.has_changes ? 'destructive' : 'default'}>{diff.has_changes ? t('GatewayBackupsTab.diff.changesDetected') : t('GatewayBackupsTab.diff.noChanges')}</Badge>
-                  {diff.summary && <span className="text-muted-foreground">{diff.summary}</span>}
+                  {/* Counted here: the server's own `summary` is an English sentence. */}
+                  {diff.has_changes && (
+                    <span className="text-muted-foreground">
+                      {t('GatewayBackupsTab.diff.lines', {
+                        added: formatDecimal(lines.filter((line) => line.startsWith('+') && !line.startsWith('+++')).length, 0),
+                        removed: formatDecimal(lines.filter((line) => line.startsWith('-') && !line.startsWith('---')).length, 0),
+                      })}
+                    </span>
+                  )}
                 </div>
                 {typeof diff.compared_with?.filename === 'string' && (
                   <p className="text-sm text-muted-foreground">
                     {t('GatewayBackupsTab.diff.comparedWith', {
-                      timestamp: diff.compared_with.timestamp || '-',
+                      timestamp: savedAt(diff.compared_with.timestamp),
                       description: diff.compared_with.description || diff.compared_with.filename,
                       defaultValue: 'Compared with the configuration saved {{timestamp}}: {{description}}',
                     })}
+                  </p>
+                )}
+                {/* The server stops after a fixed number of lines, and the counts above are of those lines only. */}
+                {diff.truncated === true && (
+                  <p role="status" className="text-sm text-warning">
+                    {t('GatewayBackupsTab.diff.cut', { shown: formatDecimal(lines.length, 0) })}
                   </p>
                 )}
                 {diff.diff_lines && diff.diff_lines.length > 0 && (

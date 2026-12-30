@@ -14,11 +14,10 @@ ran: a VLAN deleted in the network module raised no drift event, and a
 finished gateway sync never scheduled the drift check its own publisher
 comment promises.
 
-Two further defects only became visible once the handlers were live: both
-``_on_network_vlan_created`` and ``_on_device_status_changed`` read payload
-keys that their publishers have never sent, so subscribing them alone would
-have produced two handlers that log and return.  Those payload shapes are
-pinned here against the real publishers.
+A further defect only became visible once the handlers were live:
+``_on_network_vlan_created`` read payload keys that its publisher has never
+sent, so subscribing it alone would have produced a handler that logs and
+returns.  That payload shape is pinned here against the real publisher.
 """
 
 from __future__ import annotations
@@ -163,7 +162,11 @@ def test_the_firewall_module_really_declares_the_gateway_handlers() -> None:
     """The production wiring this all exists for. ``gateway`` is in
     ``EXCLUDED_MODULES`` so it never reaches the registry; FirewallModule is
     the module that actually carries the gateway handler map, which is also
-    why subscribing the registry cannot double-register them."""
+    why subscribing the registry cannot double-register them.
+
+    None for ``device.status.changed`` (E1595): that one looked a device's id up among the
+    gateways of the role maps, which it never is. The firewall poll says when a brain is gone.
+    """
     from app.modules.firewall.module import FirewallModule
     from app.modules.loader import EXCLUDED_MODULES
 
@@ -175,7 +178,6 @@ def test_the_firewall_module_really_declares_the_gateway_handlers() -> None:
         "network.vlan.updated",
         "network.vlan.deleted",
         "network.wifi.#",
-        "device.status.changed",
         "gateway.sync.completed",
     }
 
@@ -199,7 +201,6 @@ class _FakeSession:
         self._gets = gets
         self.added: list[Any] = []
         self.committed = False
-        self.executed = 0
 
     async def __aenter__(self) -> _FakeSession:
         return self
@@ -208,7 +209,6 @@ class _FakeSession:
         return False
 
     async def execute(self, _stmt: Any) -> _FakeResult:
-        self.executed += 1
         return _FakeResult(self._results.pop(0) if self._results else None)
 
     async def get(self, model: Any, _pk: Any) -> Any:
@@ -295,57 +295,6 @@ async def test_vlan_created_still_skips_a_site_without_gateway_orchestration(
 
     assert not session.added
     assert not session.committed
-
-
-async def test_device_status_changed_reads_the_nested_transition(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``publish_device_event`` nests the transition under ``data``; all four
-    publishers (app/tasks/sync.py:123/152/316/444) pass
-    ``data={"name", "old_status", "new_status"}``.  The handler read a flat
-    ``payload["status"]`` that no publisher sets, so it returned before ever
-    opening a session and the brain-offline alert could not fire.
-    """
-    from app.modules.gateway.events import handlers as gw
-
-    session = _FakeSession(results=[None], gets={})
-    monkeypatch.setattr(gw, "_get_session", lambda: _returns(session))
-
-    await gw._on_device_status_changed(
-        Event(
-            event_type="device.status.changed",
-            category=EventCategory.DEVICE,
-            payload={
-                "device_id": str(uuid4()),
-                "site_id": str(uuid4()),
-                "data": {"name": "brain", "old_status": "online", "new_status": "offline"},
-            },
-        )
-    )
-
-    assert session.executed == 1, "handler never looked for a brain assignment"
-
-
-async def test_device_status_changed_ignores_an_online_transition(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.modules.gateway.events import handlers as gw
-
-    session = _FakeSession(results=[None], gets={})
-    monkeypatch.setattr(gw, "_get_session", lambda: _returns(session))
-
-    await gw._on_device_status_changed(
-        Event(
-            event_type="device.status.changed",
-            category=EventCategory.DEVICE,
-            payload={
-                "device_id": str(uuid4()),
-                "data": {"old_status": "offline", "new_status": "online"},
-            },
-        )
-    )
-
-    assert session.executed == 0
 
 
 async def _returns(value: Any) -> Any:

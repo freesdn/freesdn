@@ -6,7 +6,7 @@
  *
  * Talks to /api/v1/gateway-system/*. Covers:
  *   - Controller-level: backups, SMTP, notifications, SSL cert,
- *     admins, global settings, maintenance window, cloud-access.
+ *     admins, global settings, cloud-access.
  *   - Site-level: time/NTP, LED schedule, reboot schedules,
  *     notifications subscription.
  *   - Monitoring: SNMP and syslog exporters (site-scoped).
@@ -46,7 +46,6 @@ export type ControllerConfigName =
   | 'notifications'
   | 'ssl_cert'
   | 'global'
-  | 'maintenance'
   | 'cloud_access';
 
 export type SiteConfigName =

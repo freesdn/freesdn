@@ -33,6 +33,12 @@ it('claims nothing while the summary loads', async () => {
   expect(screen.queryByText(/No topology data/i)).toBeNull();
 });
 
+it('says why the summary could not be read', async () => {
+  summary.mockRejectedValue(Object.assign(new Error('Request failed'), { isAxiosError: true, response: { status: 503, data: { detail: 'The database is in maintenance.' } } }));
+  renderWithProviders(<NetworkDashboardPage />, { initialPath: '/network' });
+  expect(await screen.findByText('The database is in maintenance.')).toBeInTheDocument();
+});
+
 it('does not call a network without devices critical', async () => {
   summary.mockResolvedValue({ data: {
     devices: { total: 0, online: 0, offline: 0, by_type: {} },

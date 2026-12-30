@@ -24,6 +24,7 @@ from app.core.organization_access import (
     organization_holds_last_super_admin,
     sign_out_organization_members,
 )
+from app.core.required_fields import refuse_null
 from app.core.site_access import site_scope_filter
 from app.core.user_lifecycle import lock_user_lifecycle
 from app.db import get_session
@@ -395,6 +396,7 @@ async def update_organization(
             )
         else:
             update_data.pop("settings")
+    refuse_null(update_data, Organization)
 
     changed = []
     for field, value in update_data.items():

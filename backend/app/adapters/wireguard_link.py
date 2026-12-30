@@ -20,7 +20,7 @@ import base64
 import binascii
 import ipaddress
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -63,6 +63,48 @@ def _key_bytes(value: Any) -> bytes | None:
     except (binascii.Error, ValueError):
         return None
     return raw if len(raw) == 32 else None
+
+
+#: What a field that holds a WireGuard key is called, by the vendors and by FreeSDN, without
+#: its punctuation.
+_KEY_FIELDS = ("publickey", "pubkey", "privatekey", "privkey", "presharedkey", "psk")
+
+#: What a peer of RouterOS takes in place of a key (lab router 7.25.3, 2026-12-29): "auto",
+#: the router makes the key, and "none", no private key. It refuses "none" for a preshared one.
+ROUTEROS_PEER_WORDS = {"presharedkey": ("auto",), "privatekey": ("auto", "none")}
+
+#: What a WireGuard key is, for a refusal. The key itself is never in one.
+KEY_WANTED = "is no WireGuard key: 44 characters that end in =, as WireGuard's own tools print it"
+
+
+def is_wireguard_key(value: Any) -> bool:
+    """32 bytes in base64, written the one way WireGuard itself reads."""
+    raw = _key_bytes(value) if isinstance(value, str) else None
+    return raw is not None and base64.b64encode(raw).decode() == value
+
+
+def bad_wireguard_keys(
+    fields: Mapping[str, Any],
+    *,
+    all_wireguard: bool = True,
+    words: Mapping[str, Collection[str]] | None = None,
+) -> list[str]:
+    """The names in ``fields`` of the keys that are none (E1713). An empty one is not judged:
+    no preshared key, or a key the device makes. ``all_wireguard``: every field belongs to
+    WireGuard; else only one whose name says so (UniFi's ``x_wireguard_private_key``).
+    ``words``: what the device takes in place of a key, by the field."""
+    bad = []
+    for name, value in fields.items():
+        plain = re.sub(r"[^a-z]", "", str(name).lower())
+        if value in (None, "") or not (
+            plain in _KEY_FIELDS
+            if all_wireguard
+            else "wireguard" in plain and plain.endswith(_KEY_FIELDS)
+        ):
+            continue
+        if not is_wireguard_key(value) and value not in (words or {}).get(plain, ()):
+            bad.append(str(name))
+    return bad
 
 
 def _split_endpoint(value: Any) -> tuple[str, str]:
@@ -157,6 +199,21 @@ def peer_elsewhere(
 #: What a push that is done may have to say: somebody has to know it, or do something.
 SWITCHED_ON = "it was switched off before and is on now"
 KEY_LOST = "its peer was made new, so a preshared key set on it by hand has to be entered again"
+
+#: The same, asked about before the push (E1574).
+KEY_MAY_GO = (
+    "this push takes the other side's address away, which pfSense does only with a new peer. A "
+    "preshared key set on the peer by hand is gone then, and pfSense does not tell FreeSDN "
+    "whether it has one. If it has, keep a copy of it and enter it again on pfSense afterwards"
+)
+
+#: The same of the undo of a push (E1619).
+KEY_MAY_GO_UNDONE = (
+    "this push gives the other side an address, and if the push has to be undone, pfSense takes "
+    "that address away only with a new peer. A preshared key set on the peer by hand is gone "
+    "then, and pfSense does not tell FreeSDN whether it has one. If it has, keep a copy of it, "
+    "to enter it again on pfSense should the push fail"
+)
 
 
 def to_act_on(message: str | None) -> str:

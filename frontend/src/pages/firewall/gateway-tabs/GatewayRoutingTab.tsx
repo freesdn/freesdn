@@ -9,7 +9,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useTranslation } from 'react-i18next';
-import { CheckCircle, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,7 @@ import { routeEnabled, rowWriteId } from './gatewayRowForms';
 import { filledColumns } from '@/lib/filledColumns';
 import { keyLabel } from '@/lib/statusText';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { YesNoIcon } from './YesNoIcon';
 
 export interface GatewayRoutingTabProps {
   staticRoutes: any[];
@@ -33,6 +34,8 @@ export interface GatewayRoutingTabProps {
   onEditRoute?: (item: any) => void;
   onDeleteRoute: (item: any, vid: string) => void;
 }
+
+const arpName = (name: unknown) => (typeof name === 'string' && name.trim() !== '?' ? name.trim() : '');
 
 export function GatewayRoutingTab({
   staticRoutes,
@@ -56,14 +59,14 @@ export function GatewayRoutingTab({
     { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayRoutingTab.staticRoutes.columns.description'), accessorFn: (r: any) => r.description || r.descr || '-' },
     { id: 'disabled', header: t('GatewayRoutingTab.staticRoutes.columns.active'), cell: (r: any) => {
       const active = routeEnabled(r);
-      return active ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      return <YesNoIcon yes={active} />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = rowWriteId(r);
       return vid ? (
         <div className="flex justify-end">
-          {onEditRoute && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditRoute(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteRoute(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          {onEditRoute && <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: r.network || vid })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditRoute(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: r.network || vid })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteRoute(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -90,8 +93,8 @@ export function GatewayRoutingTab({
     <>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('GatewayRoutingTab.staticRoutes.title')}</CardTitle>
               <CardDescription>{t('GatewayRoutingTab.staticRoutes.description')}</CardDescription>
             </div>
@@ -123,8 +126,9 @@ export function GatewayArpCard({ arpEntries, arpLoading }: { arpEntries: any[]; 
     { id: 'ip', header: t('GatewayRoutingTab.arpTable.columns.ip'), accessorFn: (r: any) => r.ip_address || r.ip || '-', sortable: true },
     { id: 'mac', header: t('GatewayRoutingTab.arpTable.columns.mac'), accessorFn: (r: any) => r.mac_address || r.mac || '-' },
     // RouterOS keeps no hostname in its ARP table: the column shows only when some row has one.
-    ...(arpEntries.some((r: any) => typeof r.hostname === 'string' && r.hostname.trim())
-      ? [{ id: 'hostname', header: t('GatewayRoutingTab.arpTable.columns.hostname'), accessorFn: (r: any) => r.hostname || '-' }]
+    // pfSense writes "?" for a host it has no name for.
+    ...(arpEntries.some((r: any) => arpName(r.hostname))
+      ? [{ id: 'hostname', header: t('GatewayRoutingTab.arpTable.columns.hostname'), accessorFn: (r: any) => arpName(r.hostname) || '-' }]
       : []),
     { id: 'interface', header: t('GatewayRoutingTab.arpTable.columns.interface'), accessorFn: (r: any) => r.interface_name || r.interface || '-' },
     // OPNsense names a MAC's manufacturer, pfSense does not: a column no row fills is left out, not shown as "-".

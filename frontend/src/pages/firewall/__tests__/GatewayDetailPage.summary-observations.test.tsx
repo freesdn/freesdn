@@ -94,7 +94,7 @@ it('keeps measured zero loss independent of an unknown latency sample', async ()
 });
 it('renders numeric zero uptime', async () => {
   await show({ ...legacyBody(), uptime_text: undefined, uptime: 0 });
-  expect(within(card('Uptime')).getByText('0')).toBeInTheDocument();
+  expect(within(card('Uptime')).getByText('0m')).toBeInTheDocument();
 });
 it.each(['services_running', 'services_stopped'])('does not invent the other half of %s', async field => {
   await show({ ...legacyBody(), [field]: 3 });

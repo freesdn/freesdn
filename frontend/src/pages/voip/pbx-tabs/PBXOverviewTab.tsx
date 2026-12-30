@@ -114,13 +114,14 @@ export function PBXOverviewTab({
             description: t('PBXOverviewTab.stats.lastSync'),
           },
           {
-            title: t('PBXOverviewTab.stats.voicemails'),
-            // FreeSDN does not import voicemail messages yet (see the Voicemail page's notice), so the backend's
-            // unread count is always 0; say so rather than report an empty inbox.
-            value: '-',
+            title: t('PBXOverviewTab.stats.newVoicemails'),
+            // Null before the first sync: not known, not none.
+            value: dash?.unread_voicemails ?? '-',
             icon: Voicemail,
             variant: 'default',
-            description: t('PBXOverviewTab.stats.voicemailNotImported'),
+            description: dash?.unread_voicemails == null
+              ? t('PBXOverviewTab.stats.lastSync')
+              : t('PBXOverviewTab.stats.inMailboxes', { count: dash.voicemail_boxes }),
           },
         ]}
       />
@@ -155,17 +156,17 @@ export function PBXOverviewTab({
               const status = trunkStatus(t, trunk.status);
               const channels = trunkChannels(trunk);
               return (
-                <div key={i} className="flex items-center justify-between p-3 bg-muted rounded-lg">
-                  <div className="flex items-center gap-3">
+                <div key={i} className="flex items-center justify-between gap-3 p-3 bg-muted rounded-lg">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className={cn('w-3 h-3 shrink-0 rounded-full', status.dot)} />
-                    <div>
+                    <div className="min-w-0 break-words">
                       <p className="font-medium">{trunk.name}</p>
                       <p className="text-sm text-muted-foreground">
                         {trunk.technology || trunk.tech || trunk.trunk_type || 'SIP'} · {trunk.sip_server || trunk.host || t('common:Value.notAvailable')}
                       </p>
                     </div>
                   </div>
-                  <div className="text-right text-sm">
+                  <div className="shrink-0 text-right text-sm">
                     <p className={status.text}>{status.label}</p>
                     <p className="font-mono text-muted-foreground">{`${channels.used} / ${channels.limit} ${t('PBXOverviewTab.trunks.channels')}`}</p>
                   </div>
@@ -192,13 +193,13 @@ export function PBXOverviewTab({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {queues.map((queue, i) => (
             <div key={i} className="bg-card rounded-lg border border-border p-4">
-              <div className="flex items-center justify-between mb-4">
-                <div>
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="min-w-0 break-words">
                   <h2 className="font-semibold">{queue.display_name || queue.name || '-'}</h2>
                   {queue.strategy && <p className="text-sm text-muted-foreground">{ringStrategyLabel(t, queue.strategy)}</p>}
                 </div>
                 {(queue.callers_waiting ?? 0) > 0 && (
-                  <span className="px-2 py-1 bg-warning/10 text-warning rounded text-sm font-medium">
+                  <span className="shrink-0 px-2 py-1 bg-warning/10 text-warning rounded text-sm font-medium">
                     {t('PBXOverviewTab.queues.waitingBadge', { count: queue.callers_waiting })}
                   </span>
                 )}
@@ -256,6 +257,10 @@ export function PBXOverviewTab({
               <span className="text-muted-foreground">{t('PBXOverviewTab.connection.lastSync')}</span>
               <span>{!dash ? '-' : dash.last_sync ? formatTimeAgo(dash.last_sync) : t('PBXOverviewTab.connection.never')}</span>
             </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">{t('PBXOverviewTab.connection.lastContact')}</span>
+              <span>{!dash ? '-' : dash.last_seen ? formatTimeAgo(dash.last_seen) : t('PBXOverviewTab.connection.never')}</span>
+            </div>
           </div>
         </div>
 
@@ -285,13 +290,13 @@ export function PBXOverviewTab({
             />
           ) : (
             <>
-              <table className="w-full">
-                <thead className="bg-muted">
+              <table className="w-full divide-y divide-border">
+                <thead>
                   <tr>
-                    <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground uppercase">{t('PBXOverviewTab.extensions.colExt')}</th>
-                    <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground uppercase">{t('PBXOverviewTab.extensions.colName')}</th>
-                    <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground uppercase">{t('PBXOverviewTab.extensions.colStatus')}</th>
-                    <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground uppercase">{t('PBXOverviewTab.extensions.colVm')}</th>
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">{t('PBXOverviewTab.extensions.colExt')}</th>
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">{t('PBXOverviewTab.extensions.colName')}</th>
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">{t('PBXOverviewTab.extensions.colStatus')}</th>
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">{t('PBXOverviewTab.extensions.colVm')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -308,7 +313,7 @@ export function PBXOverviewTab({
                         }
                       </td>
                       <td className="px-4 py-2">
-                        {ext.voicemail_enabled && <Voicemail className="h-3.5 w-3.5 text-muted-foreground" />}
+                        {ext.voicemail_enabled && <><Voicemail aria-hidden className="h-3.5 w-3.5 text-muted-foreground" /><span className="sr-only">{t('common:yes')}</span></>}
                       </td>
                     </tr>
                   ))}

@@ -114,7 +114,7 @@ export default function OverlayDiscoveryTab({ active, noMesh = false }: OverlayD
             {t('VPNPage.overlayDiscovery.subtitle')}
           </p>
         </div>
-        <Button variant="outline" size="sm" className="shrink-0" onClick={() => refetch()} disabled={isFetching}>
+        <Button variant="outline" size="sm" className="shrink-0" onClick={() => refetch()} busy={isFetching}>
           <RefreshCw className={`mr-1 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
           {t('VPNPage.overlayDiscovery.refresh')}
         </Button>
@@ -137,7 +137,7 @@ export default function OverlayDiscoveryTab({ active, noMesh = false }: OverlayD
       )}
 
       {isError && !data ? null : isLoading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-40 w-full" />
           ))}
@@ -153,7 +153,7 @@ export default function OverlayDiscoveryTab({ active, noMesh = false }: OverlayD
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {devices.map((d) => (
             <DiscoveredDeviceCard
               key={`${d.source}:${d.address}`}

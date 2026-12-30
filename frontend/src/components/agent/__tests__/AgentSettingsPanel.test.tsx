@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test-utils/render';
+import { signInAs } from '@/pages/voip/__tests__/viewOnly';
 import { AgentSettingsPanel } from '../AgentSettingsPanel';
 
 vi.mock('@/lib/api/agents', () => ({
@@ -13,6 +14,7 @@ vi.mock('@/lib/api/agents', () => ({
 }));
 
 import { agentsApi } from '@/lib/api/agents';
+import { useAuthStore } from '@/stores/authStore';
 
 const agent: any = {
   id: 'agent-1',
@@ -36,9 +38,21 @@ const agent: any = {
   updated_at: new Date().toISOString(),
 };
 
+const signedIn = useAuthStore.getState();
+
 describe('AgentSettingsPanel', () => {
+  afterEach(() => useAuthStore.setState(signedIn));
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('an account that may only view can read the settings and flip nothing it could not save', () => {
+    signInAs('viewer', ['agent:read']);
+    renderWithProviders(<AgentSettingsPanel agent={agent} />);
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
+    expect(screen.getByDisplayValue('Field lab laptop')).toBeDisabled();
+    expect(screen.getByDisplayValue('ops@example.com')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
   });
 
   it('prefills fields from the agent shape', () => {
@@ -95,6 +109,6 @@ describe('AgentSettingsPanel', () => {
       offline_notified_at: new Date().toISOString(),
     };
     renderWithProviders(<AgentSettingsPanel agent={withAlert} />);
-    expect(screen.getByText(/Last alert dispatched/i)).toBeInTheDocument();
+    expect(screen.getByText(/Last alert sent/i)).toBeInTheDocument();
   });
 });

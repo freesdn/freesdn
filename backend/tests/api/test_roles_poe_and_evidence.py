@@ -50,6 +50,41 @@ async def test_poe_on_a_port_is_for_administrators(
 
 
 @pytest.mark.parametrize(
+    ("role", "status"),
+    [("guest", 403), ("viewer", 403), ("operator", 403), ("site_admin", 404), ("org_admin", 404)],
+)
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("PATCH", f"poe/ports/{uuid4()}", {"poe_enabled": False}),
+        ("POST", f"poe/ports/{uuid4()}/reset", {}),
+        ("POST", "poe/ports/bulk", {"port_ids": [str(uuid4())], "poe_enabled": False}),
+    ],
+)
+async def test_the_poe_page_asks_for_what_the_switch_page_asks_for(
+    db_session, monkeypatch, method: str, path: str, body: Any, role: str, status: int
+) -> None:
+    """E1632: a site administrator switched PoE on the switch page and saw "view only" here."""
+    use_session(db_session, monkeypatch)
+    user = await account(db_session, await organization(db_session), role)
+    async with signed_in(user) as client:
+        answer = await client.request(method, f"/api/v1/{path}", json=body)
+    assert answer.status_code == status, answer.text
+
+
+@pytest.mark.parametrize(("role", "status"), [("site_admin", 403), ("org_admin", 404)])
+async def test_a_poe_schedule_stays_with_the_organizations_administrators(
+    db_session, monkeypatch, role: str, status: int
+) -> None:
+    """It may name ports of every site."""
+    use_session(db_session, monkeypatch)
+    user = await account(db_session, await organization(db_session), role)
+    async with signed_in(user) as client:
+        answer = await client.delete(f"/api/v1/poe/schedules/{uuid4()}")
+    assert answer.status_code == status, answer.text
+
+
+@pytest.mark.parametrize(
     ("role", "status"), [("guest", 403), ("viewer", 200), ("operator", 200), ("org_admin", 200)]
 )
 async def test_a_guest_reads_no_evidence_holds(db_session, role: str, status: int) -> None:

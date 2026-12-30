@@ -196,7 +196,7 @@ describe('BulkOperationsPage list and details', () => {
     } as never);
     const user = renderPage();
     const row = (await screen.findByText('bbbbbbbb…')).closest('tr') as HTMLElement;
-    await user.click(within(row).getByRole('button', { name: 'Details' }));
+    await user.click(within(row).getByRole('button', { name: 'Details: Reboot bbbbbbbb' }));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('Lobby switch')).toBeInTheDocument();
     expect(within(dialog).getByText('reboot refused: read-only mode is on')).toBeInTheDocument();
@@ -204,6 +204,16 @@ describe('BulkOperationsPage list and details', () => {
     expect(within(dialog).getByText(/no longer has the permission/)).toBeInTheDocument();
     expect(within(dialog).queryByText('Core switch')).not.toBeInTheDocument();
   });
+
+  it('says when a running job can no longer be read', async () => {
+    // The dialog went on saying "Running" with the numbers of the last read.
+    vi.mocked(enterpriseApi.getBulkOperation).mockResolvedValueOnce({ data: jobs[2] } as never).mockRejectedValue(new Error('503'));
+    const user = renderPage();
+    const row = (await screen.findByText('cccccccc…')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Details: Reboot cccccccc' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('button', { name: /Try again|Retry/ }, { timeout: 8000 })).toBeInTheDocument();
+  }, 15_000);
 });
 
 it('offers no change to an account that may only look', async () => {
@@ -214,8 +224,8 @@ it('offers no change to an account that may only look', async () => {
     await screen.findByText('aaaaaaaa…');
     expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-    for (const name of ['New operation', 'Cancel']) expect(screen.getByRole('button', { name })).toBeDisabled();
-    for (const button of screen.getAllByRole('button', { name: 'Details' })) expect(button).toBeEnabled();
+    for (const name of ['New operation', 'Cancel: Reboot cccccccc']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    for (const button of screen.getAllByRole('button', { name: /^Details: / })) expect(button).toBeEnabled();
   } finally {
     useAuthStore.setState({ user: before });
   }
@@ -229,7 +239,7 @@ it('offers an operator the reboot only, to start and to cancel', async () => {
       data: [jobs[2], job({ job_id: 'dddddddd-0000-0000-0000-000000000004', operation: 'firmware_update', status: 'running', completed_at: null })],
     } as never);
     const user = renderPage();
-    const cancel = async (id: string) => within((await screen.findByText(id)).closest('tr') as HTMLElement).getByRole('button', { name: 'Cancel' });
+    const cancel = async (id: string) => within((await screen.findByText(id)).closest('tr') as HTMLElement).getByRole('button', { name: /^Cancel: / });
     expect(await cancel('cccccccc…')).toBeEnabled();
     expect(await cancel('dddddddd…')).toBeDisabled();
     expect(screen.queryByText('Your access lets you view this page, but not change anything on it.')).not.toBeInTheDocument();
@@ -255,4 +265,19 @@ it('finds an operation by the words it shows', async () => {
   await user.type(screen.getByPlaceholderText('Search bulk operations…'), 'push config');
   await waitFor(() => expect(screen.queryByText('aaaaaaaa…')).not.toBeInTheDocument());
   expect(screen.getByText('dddddddd…')).toBeInTheDocument();
+});
+
+it('names the job that could not be cancelled, and why', async () => {
+  vi.mocked(enterpriseApi.listBulkOperations).mockResolvedValue({
+    data: [jobs[2], job({ job_id: 'dddddddd-0000-0000-0000-000000000004', status: 'pending', started_at: null, completed_at: null })],
+  } as never);
+  vi.mocked(enterpriseApi.cancelBulkOperation).mockImplementation(async (id: string) => {
+    if (id.startsWith('d')) throw { isAxiosError: true, response: { status: 409, data: { error: { code: 409, message: 'The job has already ended' } } } };
+    return { data: {} } as never;
+  });
+  const user = renderPage();
+  await screen.findByText('dddddddd…');
+  await user.click(screen.getAllByRole('checkbox')[0]);
+  await user.click(await screen.findByRole('button', { name: 'Cancel running' }));
+  expect(await screen.findByText(/Reboot dddddddd: The job has already ended/)).toBeInTheDocument();
 });

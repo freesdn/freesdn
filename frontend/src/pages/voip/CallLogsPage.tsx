@@ -198,7 +198,7 @@ export default function CallLogsPage() {
       />
 
       {isError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('CallLogsPage.error.loadFailed')}</span>

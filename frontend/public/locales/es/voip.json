@@ -80,7 +80,7 @@
       "did": "Número DID",
       "cid": "Coincidencia de CID",
       "destination": "Destino",
-      "destinationHint": "A dónde van las llamadas coincidentes, p. ej. from-did-direct,200,1 para sonar la extensión 200."
+      "destinationHint": "A dónde van las llamadas coincidentes, p. ej. from-did-direct,200,1 para que suene la extensión 200."
     },
     "errors": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -183,7 +183,7 @@
       "email": "Correo",
       "new": "Nuevos",
       "old": "Antiguos",
-      "didRoute": "DID / Ruta",
+      "didRoute": "DID / ruta",
       "cidMatch": "Coincidencia de CID",
       "destination": "Destino",
       "cidPrefix": "Prefijo de CID",
@@ -223,7 +223,7 @@
       "secretByPbx": "FreePBX crea el secreto SIP de una extensión nueva.",
       "voicemail": "Buzón de voz",
       "voicemailHint": "FreePBX activa el buzón de voz solo con un PIN.",
-      "callerIdNeedsNumber": "Añade el número del identificador de llamadas: FreePBX guarda el nombre solo con su número.",
+      "callerIdNeedsNumber": "Agrega el número del identificador de llamadas: FreePBX guarda el nombre solo con su número.",
       "callerIdNameChars": "Un nombre de identificador de llamadas no puede contener \", < ni >."
     },
     "trunkDialog": {
@@ -426,7 +426,7 @@
       "trunkDetail": "No se leyeron los detalles de la troncal, así que se muestran los valores de la lista:",
       "extensionLiveMissing": "No se leyó el estado en vivo de la extensión. Es posible que la PBX no haya respondido."
     },
-    "readOnlyCalls": "El modo de solo lectura está activado: se rechazan realizar y colgar llamadas.",
+    "readOnlyCalls": "El modo de solo lectura está activado: no se permite realizar ni colgar llamadas.",
     "readOnlyReload": "El modo de solo lectura está activado: se rechaza aplicar la configuración."
   },
   "PhoneDetailPage": {
@@ -739,7 +739,7 @@
       "status": "Estado",
       "connection": "Conexión",
       "extensions": "Extensiones",
-      "lastSynced": "Última sincronización"
+      "lastContact": "Último contacto"
     },
     "rowActions": {
       "viewDashboard": "Ver panel",
@@ -811,12 +811,11 @@
       "fields": {
         "pbxType": "Tipo de PBX",
         "displayName": "Nombre para mostrar",
-        "ipAddress": "Dirección IP / Nombre de host",
-        "apiPort": "Puerto de API",
+        "ipAddress": "IP o nombre de host",
+        "apiPort": "Puerto API",
         "sipPort": "Puerto SIP",
         "username": "Usuario",
         "password": "Contraseña",
-        "apiKey": "Clave de API (opcional)",
         "clientId": "ID de cliente",
         "clientSecret": "Secreto de cliente",
         "description": "Descripción (opcional)"
@@ -824,15 +823,15 @@
       "placeholders": {
         "displayName": "PBX de oficina",
         "username": "admin",
-        "apiKey": "Si lo requiere tu PBX",
         "clientId": "Desde la aplicación M2M",
         "description": "Breve descripción"
       },
+      "loginHint": "FreeSDN usa este acceso para las páginas web de la PBX y también para AMI y ARI. Crea en la PBX un usuario de AMI con el mismo nombre y contraseña; si no, FreeSDN no puede mostrar ni controlar las llamadas en vivo.",
       "oauth": {
         "heading": "Aplicación OAuth2 máquina a máquina",
         "optional": "(FreePBX 16+, opcional)",
         "createAt": "Crea una en",
-        "whenSet": "Cuando se configura, el adaptador utiliza la superficie de API REST + GraphQL autorizada (78 consultas, 105 mutaciones) en lugar de la autenticación heredada por sesión web."
+        "whenSet": "Con ella, FreeSDN lee y cambia la PBX mediante su API. Sin ella, FreeSDN lee la PBX por sus páginas web y rechaza los cambios."
       },
       "tls": {
         "label": "Permitir certificado TLS autofirmado / expirado",
@@ -847,11 +846,12 @@
         "action": "Eliminar sistemas PBX"
       },
       "delete": {
-        "title": "¿Eliminar {{name}}?",
+        "title": "¿Eliminar \"{{name}}\"?",
         "action": "Eliminar PBX"
       }
     }
   },
+  "rowAction": "{{action}}: {{row}}",
   "ExtensionsPage": {
     "status": {
       "idle": "Inactiva",
@@ -1024,14 +1024,15 @@
       "rightNow": "Ahora mismo",
       "extensions": "Extensiones",
       "sipTrunks": "Troncales SIP",
-      "voicemails": "Mensajes de voz",
+      "newVoicemails": "Mensajes de voz nuevos",
+      "inMailboxes": "en {{count}} buzones",
+      "inMailboxes_one": "en {{count}} buzón",
       "unreadMessages": "Mensajes sin leer",
       "callsToday": "Llamadas de hoy",
       "ringGroups": "Grupos de timbre",
       "queues": "Colas",
       "ivrMenus": "Menús IVR",
-      "dids": "DIDs",
-      "voicemailNotImported": "Aún no se importan",
+      "dids": "DID",
       "registeredCount": "{{count}} registradas",
       "registeredCount_one": "{{count}} registrada",
       "lastSync": "De la última sincronización",
@@ -1057,6 +1058,7 @@
       "sipPort": "Puerto SIP",
       "asterisk": "Asterisk",
       "lastSync": "Última sincronización",
+      "lastContact": "Último contacto",
       "never": "Nunca",
       "checking": "Comprobando…",
       "notRead": "Sin leer"
@@ -1135,7 +1137,7 @@
       }
     },
     "timeConditions": {
-      "title": "Condiciones de tiempo ({{count}})",
+      "title": "Condiciones horarias ({{count}})",
       "columns": {
         "name": "Nombre",
         "timezone": "Zona horaria",
@@ -1153,14 +1155,15 @@
     "fields": {
       "displayName": "Nombre visible",
       "description": "Descripción",
-      "ipAddress": "Dirección IP / Nombre de host",
+      "ipAddress": "IP o nombre de host",
       "apiPort": "Puerto API",
       "sipPort": "Puerto SIP",
       "username": "Usuario",
       "password": "Contraseña"
     },
     "auth": {
-      "heading": "Autenticación"
+      "heading": "Autenticación",
+      "application": "Los cambios en extensiones, grupos de timbrado y rutas entrantes necesitan una aplicación de API. Créala en FreePBX en Connectivity → API → Applications (Machine-to-Machine app). Deja ambos campos vacíos para conservar la guardada."
     },
     "actions": {
       "saveSettings": "Guardar configuración",
@@ -1177,33 +1180,35 @@
   },
   "VoicemailPage": {
     "title": "Buzón de voz",
-    "subtitle": "{{total}} mensajes · {{unread}} sin leer",
-    "subtitle_one": "{{total}} mensaje · {{unread}} sin leer",
-    "dataLoadError": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos.",
-    "unknown": "Desconocido",
-    "urgent": "Urgente",
-    "empty": "No hay mensajes de voz guardados. FreeSDN todavía no copia el buzón de voz desde la PBX: escúchalo en el teléfono o en FreePBX.",
-    "itemName": "mensajes de voz",
-    "columns": {
-      "from": "De",
-      "mailbox": "Buzón",
-      "duration": "Duración",
-      "date": "Fecha"
+    "mailboxCount": "{{count}} buzones",
+    "mailboxCount_one": "{{count}} buzón",
+    "newCount": "{{count}} mensajes nuevos",
+    "newCount_one": "{{count}} mensaje nuevo",
+    "subtitlePending": "Los buzones de tus PBX",
+    "itemName": "buzones",
+    "empty": "No hay buzones en tus PBX.",
+    "notRead": "No se pudieron leer los buzones de {{names}}. Faltan aquí, y sus mensajes faltan en los recuentos.",
+    "oldCounts": "La última sincronización no pudo leer los buzones de {{name}}. Estos recuentos son de una anterior.",
+    "notice": {
+      "title": "Los mensajes se quedan en la PBX",
+      "body": "Estos son los buzones de cada PBX con sus mensajes nuevos y antiguos, según su última sincronización. Para escucharlos, usa el teléfono o la PBX: FreeSDN no copia los mensajes."
     },
-    "actions": {
-      "markRead": "Marcar como leído",
-      "download": "Descargar",
-      "downloadUnavailable": "La reproducción de audio no está disponible: la grabación se almacena solo en la PBX.",
-      "delete": "Eliminar"
+    "noPbx": {
+      "title": "No hay ninguna PBX conectada",
+      "description": "Conecta una PBX para ver sus buzones y cuántos mensajes nuevos hay en cada uno.",
+      "action": "Ir a Sistemas PBX"
+    },
+    "columns": {
+      "mailbox": "Buzón",
+      "new": "Nuevos",
+      "old": "Antiguos",
+      "pbx": "PBX",
+      "read": "Leído"
     },
     "stats": {
-      "totalMessages": "Total de mensajes",
-      "unread": "Sin leer",
-      "urgent": "Urgentes"
-    },
-    "collectionNotice": {
-      "title": "Los mensajes de voz aún no se importan",
-      "body": "FreeSDN todavía no copia los mensajes de voz de tu PBX, por lo que esta bandeja permanece vacía aunque las personas dejen mensajes. Escucha los mensajes en el teléfono o en la PBX. Los buzones aparecen en la pestaña Buzón de voz de cada PBX, en Sistemas PBX."
+      "mailboxes": "Buzones",
+      "new": "Mensajes nuevos",
+      "old": "Mensajes antiguos"
     }
   },
   "PBXExtensionsTab": {
@@ -1221,7 +1226,7 @@
     }
   },
   "PBXDidsTab": {
-    "heading": "DID / Rutas entrantes",
+    "heading": "DID / rutas entrantes",
     "routesConfigured": "{{count}} rutas entrantes configuradas",
     "routesConfigured_one": "{{count}} ruta entrante configurada",
     "itemName": "DID",
@@ -1242,16 +1247,9 @@
     "empty": "No se encontraron buzones de voz o el adaptador no está conectado"
   },
   "VoIPPage": {
-    "toasts": {
-      "markReadFailed": "No se pudo marcar como leído",
-      "deleteVoicemailFailed": "No se pudo eliminar el mensaje de voz"
-    },
     "confirm": {
-      "deleteVoicemail": "¿Eliminar este mensaje de voz?",
       "deletePbxTitle": "¿Eliminar la PBX \"{{name}}\"?",
-      "deletePbxBody": "FreeSDN deja de administrar esta PBX y elimina su configuración de conexión. No se cambia nada en la propia PBX.",
-      "deleteVoicemailBody": "Solo se quita de FreeSDN. El mensaje permanece en el buzón de la PBX.",
-      "deleteVoicemailAction": "Eliminar mensaje de voz"
+      "deletePbxBody": "FreeSDN deja de administrar esta PBX y elimina su configuración de conexión. No se cambia nada en la propia PBX."
     },
     "ringGroupsTab": {
       "cardDescription": "Configura cómo se distribuyen las llamadas entrantes a los grupos de extensiones",
@@ -1492,7 +1490,7 @@
         "action": "Reiniciar teléfonos"
       },
       "delete": {
-        "title": "¿Eliminar {{name}}?",
+        "title": "¿Eliminar \"{{name}}\"?",
         "action": "Eliminar teléfono"
       },
       "decommission": {
@@ -1596,7 +1594,7 @@
     },
     "header": {
       "title": "Descubrimiento de teléfonos",
-      "subtitle": "Escanea la red en busca de teléfonos VoIP y endpoints"
+      "subtitle": "Escanea la red en busca de teléfonos y otros dispositivos VoIP"
     },
     "errors": {
       "loadFailed": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -1688,6 +1686,7 @@
       "subtitle_one": "{{count}} plantilla de aprovisionamiento"
     },
     "actions": {
+      "menuFor": "Acciones para {{name}}",
       "newTemplate": "Nueva plantilla",
       "edit": "Editar",
       "duplicate": "Duplicar",
@@ -1865,7 +1864,7 @@
       "extensions": "Extensiones",
       "trunks": "Troncales",
       "ringGroups": "Grupos de timbre",
-      "dids": "DIDs",
+      "dids": "DID",
       "timeConditions": "Condiciones horarias",
       "contacts": "Contactos",
       "recordings": "Grabaciones",
@@ -1875,7 +1874,7 @@
       "announcements": "Anuncios",
       "certificates": "Certificados",
       "backupJobs": "Trabajos de copia de seguridad",
-      "amiManagers": "Gestores AMI"
+      "amiManagers": "Administradores AMI"
     },
     "sectionErrors": {
       "title_one": "{{count}} sección no se pudo leer en la última sincronización",

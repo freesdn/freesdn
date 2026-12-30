@@ -369,6 +369,28 @@ async def test_unavailable_or_cancelled_owned_artifact_never_creates_release(pub
     assert (await releases(f), await reservation_probes.journal(f), preparation_probes.files(f)) == before
 
 
+async def test_a_release_is_not_published_before_its_file_is_uploaded(publisher):
+    """E1680: it answered 503 "storage unavailable" while the storage was in order. Without
+    the storage it still does, and once the file is there the same operation is published."""
+    f = publisher
+    configure(f, organization=f.org)
+    credential = await lifecycle_probes.headers(f)
+    f.action = "reserve"
+    assert (await reservation_probes.call(f, credential)).status_code == 200
+    before = await reservation_probes.journal(f)
+    early = await call(f, credential)
+    assert early.status_code == 409 and "not uploaded yet" in early.text
+    assert await releases(f) == [] and await reservation_probes.journal(f) == before
+
+    moved = f.artifacts.with_name("elsewhere")
+    f.artifacts.rename(moved)
+    assert (await call(f, credential)).status_code == 503
+    moved.rename(f.artifacts)
+    await prepare_owned(f, credential)
+    assert (await call(f, credential)).status_code == 200
+    assert len(await releases(f)) == 1
+
+
 async def test_the_same_bytes_under_another_file_number_are_published(publisher):
     """A volume that was moved or restored holds them that way (E1379)."""
     f = publisher

@@ -217,7 +217,7 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
 
         {/* Error state */}
         {isError && !isNotSupportedError(error) && (
-          <div className="rounded-md border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
             {t("RecordingSchedulePanel.errors.loadFailed")}
             {`: ${getApiErrorMessage(error)}`}
           </div>
@@ -276,10 +276,10 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
 
             {/* Mutation feedback */}
             {mutation.isSuccess && !isDirty && (
-              <p className="text-xs text-success">{t("RecordingSchedulePanel.feedback.saveSuccess")}</p>
+              <p role="status" className="text-xs text-success">{t("RecordingSchedulePanel.feedback.saveSuccess")}</p>
             )}
             {mutation.isError && (
-              <p className="text-xs text-destructive">
+              <p role="alert" className="text-xs text-destructive">
                 {t("RecordingSchedulePanel.errors.saveFailed")}
                 {`: ${getApiErrorMessage(mutation.error)}`}
               </p>

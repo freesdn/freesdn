@@ -214,8 +214,6 @@ async def _plan(session: Any) -> tuple[dict[str, tuple[str, Any]], list[_Side]]:
 async def _read_box(box: str, slot_key: str, adapter: Any) -> list[dict[str, Any]] | None:
     """The box's WireGuard handshake rows; None when it was not read (busy, cooling
     down, unreachable, or the read is not supported)."""
-    if getattr(adapter, "shows_wireguard_handshakes", True) is False:
-        return None
     from app.adapters.base import AdapterResult
     from app.core.device_breaker import controller_breaker, controller_key
     from app.core.device_poll import device_poll

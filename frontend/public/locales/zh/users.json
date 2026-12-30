@@ -11,17 +11,19 @@
     "itemNamePlural": "用户",
     "roles": {
       "super_admin": "超级管理员",
+      "admin": "管理员",
       "org_admin": "组织管理员",
       "site_admin": "站点管理员",
       "operator": "操作员",
       "viewer": "查看者",
+      "guest": "访客",
       "api_key": "API 密钥"
     },
     "status": {
       "noOrganization": "没有组织，看不到任何内容",
-      "active": "活跃",
-      "inactive": "未激活",
-      "pending": "未激活，从未登录"
+      "active": "已启用",
+      "inactive": "已禁用",
+      "pending": "已禁用，从未登录"
     },
     "mfa": {
       "enabled": "已启用",
@@ -44,12 +46,12 @@
     "stats": {
       "totalUsers": "用户总数",
       "registeredAccounts": "已注册账户",
-      "active": "活跃",
-      "percentActive": "{{percent}}% 活跃",
+      "active": "已启用",
+      "percentActive": "{{percent}}% 已启用",
       "administrators": "管理员",
       "orgSuperAdmins": "组织/超级管理员",
       "mfaEnabled": "已启用 MFA",
-      "percentSecured": "{{percent}}% 已加固",
+      "percentSecured": "{{percent}}% 已受保护",
       "noUsers": "无用户"
     },
     "toolbar": {

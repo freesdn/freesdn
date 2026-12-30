@@ -48,6 +48,17 @@ async function fillForm(name: RegExp, host: string) {
 }
 
 describe('ControllersStep', () => {
+  it('asks for the controller types again when the form is opened after a failed read', async () => {
+    api.getControllerTypes.mockReset().mockRejectedValueOnce(new Error('down')).mockResolvedValue([type('mikrotik', 'MikroTik RouterOS')]);
+    const user = userEvent.setup();
+    renderWithProviders(<ControllersStep onNext={vi.fn()} onPrevious={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: /add controller/i }));
+    await waitFor(() => expect(api.getControllerTypes).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole('combobox', { name: /controller type/i }));
+    expect(await screen.findByRole('option', { name: /mikrotik/i })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('tests without a site and adds the controller to the site made by the wizard', async () => {
     const user = await fillForm(/mikrotik/i, '192.0.2.1');
     // The server takes a UUID or nothing: an empty text is refused with 422.

@@ -190,7 +190,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                         aria-sort={sortField === col.field ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
                       >
                         <button
-                          className="inline-flex items-center hover:text-foreground"
+                          className="-my-1 inline-flex items-center py-1 hover:text-foreground"
                           onClick={() => handleSort(col.field)}
                         >
                           {col.label}
@@ -210,7 +210,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                       onClick={() => setSelectedDeviceId(device.device_id)}
                       {...pressable(() => setSelectedDeviceId(device.device_id), { role: null })}
                     >
-                      <td className="py-2 pr-3">
+                      <td className="py-2 pr-3 max-sm:min-w-32">
                         <Link
                           to={`/devices/${device.device_id}`}
                           className="font-medium hover:underline"
@@ -219,7 +219,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                         </Link>
                       </td>
                       <td className="py-2 pr-3 text-muted-foreground">
-                        {device.site_name ?? '-'}
+                        {device.site_name ?? t('HealthDashboardPage.noSite')}
                       </td>
                       <td className="py-2 pr-3 text-muted-foreground">
                         {getDeviceTypeLabel(device.device_type)}
@@ -259,7 +259,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
 
             {/* Pagination */}
             {totalPages > 1 && (
-              <div className="flex items-center justify-between mt-4 pt-4 border-t">
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-4 pt-4 border-t">
                 <span className="text-sm text-muted-foreground">
                   {data.total === 1
                     ? t('DeviceHealthTable.pagination.totalOne', { count: data.total })
@@ -274,7 +274,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                   >
                     {t('DeviceHealthTable.pagination.previous')}
                   </Button>
-                  <span className="text-sm text-muted-foreground">
+                  <span className="whitespace-nowrap text-sm text-muted-foreground">
                     {t('DeviceHealthTable.pagination.pageOf', { page: page + 1, total: totalPages })}
                   </span>
                   <Button

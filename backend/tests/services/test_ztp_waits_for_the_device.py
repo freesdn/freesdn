@@ -549,16 +549,18 @@ async def test_a_batch_that_adopts_devices_is_a_users_word_on_them(
 
     device = await w.db.get(Device, w.device_id)
     controller = SimpleNamespace(id=device.controller_id, controller_type="omada")
-    client = SimpleNamespace(bulk_adopt_devices=_returns(AdapterResult.ok({})))
+    mac = device.mac_address.replace(":", "-")
+    client = SimpleNamespace(bulk_adopt_devices=_returns({mac: None}))  # None: it was taken
     monkeypatch.setattr(GatewayBulkService, "_get_controller", _returns(controller))
     monkeypatch.setattr(GatewayBulkService, "_get_client", _returns(client))
     monkeypatch.setattr(GatewayBulkService, "_omada_site_of_change", _returns("s"))
     change = SimpleNamespace(
         controller_id=controller.id,
         organization_id=w.org_id,
+        site_id=device.site_id,
         feature="bulk.device.adopt",
         operation="create",
-        payload={"macs": [device.mac_address.replace(":", "-")]},
+        payload={"macs": [mac]},
         target_id=None,
     )
 
@@ -801,16 +803,18 @@ async def test_forgetting_a_device_ends_its_open_adoption(
     user = SimpleNamespace(id=uuid4(), organization_id=w.org_id)
     if page == "bulk":
         controller = SimpleNamespace(id=(await _device()).controller_id, controller_type="omada")
-        client = SimpleNamespace(bulk_forget_devices=_forgotten)
+        mac = (await _device()).mac_address.replace(":", "-")
+        client = SimpleNamespace(bulk_forget_devices=_returns({mac: None}))  # None: taken
         monkeypatch.setattr(GatewayBulkService, "_get_controller", _returns(controller))
         monkeypatch.setattr(GatewayBulkService, "_get_client", _returns(client))
         monkeypatch.setattr(GatewayBulkService, "_omada_site_of_change", _returns("s"))
         change = SimpleNamespace(
             controller_id=controller.id,
             organization_id=w.org_id,
+            site_id=(await _device()).site_id,
             feature="bulk.device.forget",
             operation="create",
-            payload={"macs": [(await _device()).mac_address.replace(":", "-")]},
+            payload={"macs": [mac]},
             target_id=None,
         )
         await GatewayBulkService(w.db).build_applier(change)(change)

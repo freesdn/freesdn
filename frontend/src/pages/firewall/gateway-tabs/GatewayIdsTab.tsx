@@ -130,10 +130,10 @@ export function GatewayIdsTab({
   const [showUpdateRules, setShowUpdateRules] = useState(false);
 
   const idsAlertColumns: DataTableColumn<any>[] = [
-    { id: 'timestamp', header: t('GatewayIdsTab.alertColumns.time'), accessorFn: (r: any) => r.timestamp || r.date || '-', sortable: true, cell: (r: any) => (
+    { id: 'timestamp', header: t('GatewayIdsTab.alertColumns.time'), accessorFn: (r: any) => r.timestamp || r.date || '-', sortable: true, className: 'min-w-32', cell: (r: any) => (
       <span className="text-xs">{r.timestamp ? formatDateTime(new Date(r.timestamp)) : r.date || '-'}</span>
     )},
-    { id: 'severity', header: t('GatewayIdsTab.alertColumns.severity'), cell: (r: any) => (
+    { id: 'severity', phoneLead: true, header: t('GatewayIdsTab.alertColumns.severity'), cell: (r: any) => (
       <Badge variant={r.severity === 'critical' || r.severity === 'high' || r.severity === 1 ? 'destructive' : r.severity === 'medium' || r.severity === 2 ? 'default' : 'secondary'}>
         {vendorWord(t, 'severity', r.severity) || '-'}
       </Badge>
@@ -142,7 +142,7 @@ export function GatewayIdsTab({
     // Suricata's own names (src_ip, alert.signature) stay as a fallback.
     { id: 'source', header: t('GatewayIdsTab.alertColumns.source'), accessorFn: (r: any) => endpoint(r.source_ip || r.src_ip, r.source_port ?? r.src_port) },
     { id: 'dest', header: t('GatewayIdsTab.alertColumns.destination'), accessorFn: (r: any) => endpoint(r.destination_ip || r.dst_ip || r.dest_ip, r.destination_port ?? r.dst_port ?? r.dest_port) },
-    { id: 'signature', header: t('GatewayIdsTab.alertColumns.signature'), accessorFn: (r: any) => r.alert_msg || r.alert?.signature || r.signature || r.msg || '-' },
+    { id: 'signature', phoneLead: true, header: t('GatewayIdsTab.alertColumns.signature'), accessorFn: (r: any) => r.alert_msg || r.alert?.signature || r.signature || r.msg || '-' },
     { id: 'action', header: t('GatewayIdsTab.alertColumns.action'), accessorFn: (r: any) => vendorWord(t, 'alertAction', r.alert?.action || r.action) || '-' },
   ];
 
@@ -212,8 +212,8 @@ export function GatewayIdsTab({
       {/* IDS Alerts */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{!alertsRead ? t('GatewayIdsTab.alerts.titleUnread') : t(alertsCut ? 'GatewayIdsTab.alerts.titleFirst' : 'GatewayIdsTab.alerts.title', { count: idsAlerts.length })}</CardTitle>
               <CardDescription>{t(alertsCut && idsAlertsTruncated === undefined ? 'GatewayIdsTab.alerts.descriptionFirst' : 'GatewayIdsTab.alerts.description')}</CardDescription>
               {idsAlertsTruncated && <ListCapNote shown={idsAlerts.length} total={idsAlertsCount} className="mt-1" />}

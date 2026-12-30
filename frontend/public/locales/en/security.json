@@ -29,7 +29,7 @@
       "amongShown_other": "Among the {{count}} events shown"
     },
     "severity": {
-      "all": "All severity",
+      "all": "All severities",
       "critical": "Critical",
       "high": "High",
       "medium": "Medium",
@@ -48,6 +48,7 @@
       "severityPlaceholder": "Severity",
       "emptyTitle": "No security events",
       "emptyDescription": "No security events have been recorded yet.",
+      "filterEmpty": "No event has the severity you chose.",
       "eventFrom": "Event from {{source}}",
       "unknownSource": "unknown",
       "failed": "Failed",
@@ -57,7 +58,8 @@
       "searchPlaceholder": "Search audit logs…",
       "actionPlaceholder": "Action",
       "emptyTitle": "No audit logs",
-      "emptyDescription": "No audit logs have been recorded yet."
+      "emptyDescription": "No audit logs have been recorded yet.",
+      "filterEmpty": "No entry matches the action or the site you chose."
     },
     "fields": {
       "riskScore": "Risk score",
@@ -77,7 +79,8 @@
       "changes": "Changes"
     },
     "common": {
-      "notAvailable": "N/A"
+      "notAvailable": "N/A",
+      "showAll": "Show all"
     }
   }
 }

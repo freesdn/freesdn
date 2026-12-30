@@ -430,10 +430,20 @@ ROUTE_MOVED = (
 #: options whole and shows four of them (``_mailbox_as_it_is``), so what else was set cannot
 #: be known, kept or named (lab, 2026-12-22: ``nextaftercmd`` and ``maxmsg`` were gone).
 MAILBOX_OPTIONS_RESET = "FreePBX resets other mailbox options such as the message limit."
-#: Said on top of it when AMI could not read ``_ASTDB_MAILBOX_SETTINGS``.
+#: Said on top of it when the PBX has no AMI set up, which alone reads and puts back
+#: ``_ASTDB_MAILBOX_SETTINGS``.
 MAILBOX_NEEDS_AMI = (
     "Without AMI, FreeSDN could not keep the settings Require From Same Extension, Disable (*) "
     "in Voicemail Menu and VmX Locater: check them in FreePBX."
+)
+
+#: Why a mailbox gets no new PIN while the AMI that is set up does not answer (E1573).
+PIN_NEEDS_AMI = (
+    "A new voicemail PIN makes FreePBX reset mailbox settings that only Asterisk's database "
+    "holds: Require From Same Extension, Disable (*) in Voicemail Menu and VmX Locater. "
+    "FreeSDN puts them back over AMI and could not read them now: {why}. Try again; if it "
+    'stays so, look at the AMI user, which needs the write permission "system". Nothing was '
+    "sent to the PBX."
 )
 
 #: The longest text FreePBX's tables hold (core's module.xml). It changes a row by deleting
@@ -2242,27 +2252,40 @@ class FreePBXRestClient:
 
     @staticmethod
     async def _mailbox_settings(ext_number: str, astdb: Any) -> dict[str, str | None]:
-        """What a new PIN resets in Asterisk's database, None for no entry (E587)."""
-        return {
-            key: await astdb.database_get("AMPUSER", f"{ext_number}/{key}")
-            for key in _ASTDB_MAILBOX_SETTINGS
-        }
+        """What a new PIN resets in Asterisk's database, None for no entry (E587). Refused
+        when it cannot be read: sent all the same, the settings were gone and the answer
+        named them afterwards (E1573)."""
+
+        async def _read() -> dict[str, str | None]:
+            return {
+                key: await astdb.database_get("AMPUSER", f"{ext_number}/{key}")
+                for key in _ASTDB_MAILBOX_SETTINGS
+            }
+
+        why = "AMI is not connected"
+        if astdb.connected:
+            try:
+                return await _within(_read())
+            except AdapterError as exc:
+                why = exception_text(exc)[:120]
+        raise FreePBXRefusedChangeError(PIN_NEEDS_AMI.format(why=why), error_code="CONFLICT")
 
     async def _new_pin(
-        self, ext_number: str, pin: Any, mailbox: dict[str, Any] | None, astdb: Any
+        self,
+        ext_number: str,
+        pin: Any,
+        mailbox: dict[str, Any] | None,
+        settings: dict[str, str | None],
+        astdb: Any,
     ) -> str:
         """Turn voicemail on with ``pin``: what the reply says about it, "" for a mailbox that
         is new. ``mailbox`` holds the settings of the one that is there, sent with the PIN;
-        what the write resets in Asterisk's database is put back over AMI (E587)."""
-        settings: dict[str, str | None] = {}
+        ``settings`` what the write resets in Asterisk's database, which is put back over AMI
+        (E587)."""
         notes: list[str] = []
         if mailbox is not None:
             notes.append(MAILBOX_OPTIONS_RESET)
-            try:
-                if astdb is None or not astdb.connected:
-                    raise FreePBXApiError("AMI is not connected")
-                settings = await _within(self._mailbox_settings(ext_number, astdb))
-            except AdapterError:
+            if astdb is None:
                 notes.append(MAILBOX_NEEDS_AMI)
 
         at_risk = self._what_a_reset_loses(ext_number, settings)
@@ -2305,7 +2328,8 @@ class FreePBXRestClient:
     ) -> dict[str, Any] | None:
         """Change an extension's name, outbound caller ID or voicemail, and nothing else.
 
-        ``astdb`` is the PBX's AMI client: a name or caller ID needs it (``_update_user``).
+        ``astdb`` is the PBX's AMI client, None when no AMI is set up: a name or caller ID
+        needs it (``_update_user``).
         All of it ends inside the request it is made in (``REQUEST_SECONDS``).
         """
         if self._auth_mode != "oauth2":
@@ -2351,6 +2375,7 @@ class FreePBXRestClient:
         )
         is_on = _answer(on)
         mailbox: dict[str, Any] | None = None
+        settings: dict[str, str | None] = {}
         if voicemail is True and pin is None:
             # enableVoiceMail requires a PIN: without one, only voicemail that is on
             # already can stay as it is.
@@ -2359,6 +2384,8 @@ class FreePBXRestClient:
             voicemail = None
         elif voicemail is True and is_on:
             mailbox = await _before_sending(self._mailbox_as_it_is(ext_number), READ_SECONDS, kept)
+            if astdb is not None:
+                settings = await self._mailbox_settings(ext_number, astdb)
         elif voicemail is False and is_on is False:
             # FreePBX refuses to turn off what is off, and the name was changed by then.
             voicemail = None
@@ -2380,7 +2407,7 @@ class FreePBXRestClient:
             )
             self._gql_write_result(result, "disableVoiceMail")
         elif voicemail is True:
-            note = await self._new_pin(ext_number, pin, mailbox, astdb)
+            note = await self._new_pin(ext_number, pin, mailbox, settings, astdb)
         elif not change:
             return None
         message = f"Extension {ext_number} updated"

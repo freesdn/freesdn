@@ -8,7 +8,7 @@
  * Fetches the rich /organizations/{id}/dashboard payload.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -48,7 +48,7 @@ import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { deviceCounts } from '@/lib/deviceCounts';
 import { api } from '@/lib/api';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
 
@@ -130,8 +130,7 @@ function RecentSiteRow({ site }: { site: SiteWithStats }) {
 
   return (
     <Link to={`/sites/${site.id}`}
-      className="flex w-full items-center gap-4 rounded-lg border p-3 text-left transition-colors hover:bg-muted/30"
-
+      className="flex w-full min-w-0 items-center gap-4 rounded-lg border p-3 text-left transition-colors hover:bg-muted/30"
     >
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
         <Building2 className="h-5 w-5 text-primary" />
@@ -271,7 +270,7 @@ function OverviewTab({ dashboard }: { dashboard: OrgDashboard }) {
         ]}
       />
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         {/* Recent Sites */}
         <Card className="lg:col-span-2">
           <CardHeader className="flex flex-row items-center justify-between">
@@ -403,8 +402,18 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
   // disabled switch with the reason instead of a 403 on Save.
   const canChangeStatus = useAuthStore((s) => Boolean(s.user?.is_superuser));
   const confirm = useConfirm();
+  const [emailChecked, setEmailChecked] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const nameMissing = name.trim().length === 0;
+  // Only what is surely no address; the server has the last word.
+  const emailWrong = contactEmail.trim() !== '' && !/^[^\s@]+@[^\s@]+$/.test(contactEmail.trim());
 
   const handleSave = async () => {
+    if (emailWrong) {
+      setEmailChecked(true);
+      emailRef.current?.focus();
+      return;
+    }
     if (dashboard.is_active && !isActive) {
       const ok = await confirm({
         title: t('OrganizationDetailPage.settingsTab.deactivate.title', { name: dashboard.name }),
@@ -451,24 +460,32 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{tc('organizations.fields.name')} *</label>
-          <Input aria-label={tc('organizations.fields.name')} aria-required="true" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input aria-label={tc('organizations.fields.name')} aria-required="true" aria-invalid={nameMissing || undefined} aria-describedby={nameMissing ? 'org-name-error' : undefined} maxLength={255} value={name} onChange={(e) => setName(e.target.value)} />
+          {nameMissing && <p id="org-name-error" className="text-xs text-destructive">{t('OrganizationDetailPage.settingsTab.nameRequired')}</p>}
         </div>
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{tc('organizations.fields.ownerEmail')}</label>
           <Input aria-label={tc('organizations.fields.ownerEmail')}
+            ref={emailRef}
             type="email"
+            aria-invalid={(emailChecked && emailWrong) || undefined}
+            aria-describedby={emailChecked && emailWrong ? 'org-email-error' : undefined}
             value={contactEmail}
             onChange={(e) => setContactEmail(e.target.value)}
             placeholder={tc('organizations.placeholders.ownerEmail')}
           />
+          {emailChecked && emailWrong && (
+            <p id="org-email-error" className="text-xs text-destructive">{t('OrganizationDetailPage.settingsTab.emailInvalid')}</p>
+          )}
         </div>
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{t('OrganizationDetailPage.info.phone')}</label>
-          <Input aria-label={t('OrganizationDetailPage.info.phone')} value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
+          <Input aria-label={t('OrganizationDetailPage.info.phone')} maxLength={32} value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
         </div>
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{tc('organizations.fields.description')}</label>
           <Textarea aria-label={tc('organizations.fields.description')}
+            maxLength={2000}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={tc('organizations.placeholders.description')}
@@ -497,7 +514,7 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
         <div className="flex justify-end">
           <Button
             onClick={() => void handleSave()}
-            disabled={mutation.isPending || name.trim().length === 0}
+            disabled={mutation.isPending || nameMissing}
           >
             {mutation.isPending ? tc('saving') : tc('save')}
           </Button>
@@ -541,15 +558,15 @@ export default function OrganizationDetailPage() {
   if (isError && !dashboard) {
     return (
       <div className="space-y-6">
+        <h1 className="sr-only">{t('common:organizations.title')}</h1>
         <Button asChild variant="ghost"><Link to="/organizations">
           <ArrowLeft className="mr-2 h-4 w-4" /> {t('OrganizationDetailPage.backToOrganizations')}
         </Link></Button>
         <ErrorState
           error={failure}
           message={t('OrganizationDetailPage.error.loadFailed')}
-          onRetry={() => {
-            void refetch();
-          }}
+          // Gone, or a wrong link: another try could never work.
+          onRetry={isNotFoundError(failure) ? undefined : () => void refetch()}
         />
       </div>
     );

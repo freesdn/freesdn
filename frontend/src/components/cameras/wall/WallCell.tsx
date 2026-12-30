@@ -37,6 +37,7 @@ import {
   Info,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { MseLivePlayer } from '../MseLivePlayer';
 import { cameraEventLabel } from '../cameraEventTypes';
 import type { WallCamera, CellHighlight, CellReplay } from './types';
@@ -117,7 +118,7 @@ export const WallCell = memo(function WallCell({
   withinLiveBudget = true,
   liveLimit,
 }: WallCellProps) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'cameras']);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isOnline = camera && (camera.status === 'online' || camera.status === 'recording');
   const [dragOver, setDragOver] = useState(false);
@@ -472,7 +473,11 @@ export const WallCell = memo(function WallCell({
       {/* Status dot */}
       {showStatus && !camera.is_recording && !shouldShowLive && !replay && (
         <div className="absolute top-1 left-1 z-10">
-          <Circle className="h-2 w-2 fill-success text-success" />
+          {shownCameraStatus(camera) === NOT_REPORTED ? (
+            <span role="img" aria-label={t('common:NotReportedBadge.why')} title={t('common:NotReportedBadge.why')}>
+              <Circle className="h-2 w-2 fill-card text-muted-foreground" />
+            </span>
+          ) : <Circle className="h-2 w-2 fill-success text-success" />}
         </div>
       )}
 
@@ -507,7 +512,7 @@ export const WallCell = memo(function WallCell({
                   'rounded bg-black/60 hover:bg-black/80 flex items-center justify-center text-white/80 hover:text-white',
                   compact ? 'h-5 w-5' : 'h-6 w-6',
                 )}
-                aria-label={t('WallCell.actions.enlarge')} title={t('WallCell.actions.enlarge')}
+                aria-label={t('cameras:WallCell.enlarge', { name: camera.name })} title={t('WallCell.actions.enlarge')}
               >
                 <Maximize2 className={compact ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
               </button>
@@ -518,7 +523,7 @@ export const WallCell = memo(function WallCell({
                 'rounded bg-black/60 hover:bg-black/80 flex items-center justify-center text-white/80 hover:text-white',
                 compact ? 'h-5 w-5' : 'h-6 w-6',
               )}
-              aria-label={t('WallCell.actions.remove')} title={t('WallCell.actions.remove')}
+              aria-label={t('cameras:WallCell.remove', { name: camera.name })} title={t('WallCell.actions.remove')}
             >
               <X className={compact ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
             </button>

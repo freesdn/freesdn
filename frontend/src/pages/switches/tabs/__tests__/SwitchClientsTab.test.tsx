@@ -34,7 +34,7 @@ describe('SwitchClientsTab', () => {
   it('says that the controller does not serve the clients (501), with no error and no retry', async () => {
     const error = Object.assign(new Error('501'), { isAxiosError: true, response: { status: 501, data: { detail: 'This controller does not serve this read' } } });
     renderWithProviders(<SwitchClientsTab clients={[]} isLoading={false} error={error} onRetry={() => {}} />);
-    expect(await screen.findByText('This controller does not serve this.')).toBeInTheDocument();
+    expect(await screen.findByText('FreeSDN cannot read this from this controller.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
     expect(screen.queryByText('Total Clients')).toBeNull();

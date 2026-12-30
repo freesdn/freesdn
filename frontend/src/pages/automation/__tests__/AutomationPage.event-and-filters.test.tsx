@@ -53,7 +53,7 @@ afterEach(() => {
 
 async function openEdit(user: ReturnType<typeof userEvent.setup>) {
   renderWithProviders(<AutomationPage />, { initialPath: '/automation' });
-  await user.click(await screen.findByRole('button', { name: 'More actions' }));
+  await user.click(await screen.findByRole('button', { name: /^More actions/ }));
   await user.click(await screen.findByRole('menuitem', { name: /Edit/ }));
   return screen.findByRole('dialog');
 }
@@ -67,7 +67,7 @@ describe('editing the trigger', () => {
     RULES = [rule('r-1', 'Uplink loss', { trigger_config: { event_pattern: 'device.status.changed', site_id: 's-1' } })];
     const user = userEvent.setup();
     const dialog = await openEdit(user);
-    await choose(user, dialog, 'Trigger event', 'device.updated');
+    await choose(user, dialog, /^Trigger event/, 'device.updated');
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].trigger_config).toEqual({ event_pattern: 'device.updated', site_id: 's-1' });
@@ -78,7 +78,7 @@ describe('editing the trigger', () => {
     const user = userEvent.setup();
     const dialog = await openEdit(user);
     await choose(user, dialog, /Trigger type/, 'Event');
-    await choose(user, dialog, 'Trigger event', 'device.updated');
+    await choose(user, dialog, /^Trigger event/, 'device.updated');
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ trigger_type: 'event', trigger_config: { event_pattern: 'device.updated' } });
@@ -87,7 +87,7 @@ describe('editing the trigger', () => {
   it('shows a stored pattern that is not one of the listed events', async () => {
     RULES = [rule('r-1', 'Uplink loss', { trigger_config: { event_pattern: 'device.*' } })];
     const dialog = await openEdit(userEvent.setup());
-    expect(within(dialog).getByRole('combobox', { name: 'Trigger event' })).toHaveTextContent('device.*');
+    expect(within(dialog).getByRole('combobox', { name: /^Trigger event/ })).toHaveTextContent('device.*');
   });
 });
 
@@ -114,7 +114,7 @@ it('lists more than the first 50 rules', async () => {
 it('says that a deleted rule leaves its history', async () => {
   const user = userEvent.setup();
   renderWithProviders(<AutomationPage />, { initialPath: '/automation' });
-  await user.click(await screen.findByRole('button', { name: 'More actions' }));
+  await user.click(await screen.findByRole('button', { name: /^More actions/ }));
   await user.click(await screen.findByRole('menuitem', { name: /Delete/ }));
   const ask = await screen.findByRole('alertdialog');
   expect(ask).toHaveTextContent('Its past runs stay in the execution history.');
@@ -123,7 +123,7 @@ it('says that a deleted rule leaves its history', async () => {
 it('names the groups of events in the words of the page, not of the server', async () => {
   const user = userEvent.setup();
   const dialog = await openEdit(user);
-  await user.click(within(dialog).getByRole('combobox', { name: 'Trigger event' }));
+  await user.click(within(dialog).getByRole('combobox', { name: /^Trigger event/ }));
   expect(await screen.findByText('Device events')).toBeInTheDocument();
   expect(screen.queryByText('Device Events')).toBeNull();
 });

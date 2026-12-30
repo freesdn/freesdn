@@ -604,4 +604,6 @@ class TestTargetIdGuards:
         with pytest.raises(HTTPException) as exc:
             await applier(change)
         assert exc.value.status_code == 400
-        assert "target_id" in str(exc.value.detail).lower()
+        # In words since E1621 for the firewall.
+        said = str(exc.value.detail).lower()
+        assert "target_id" in said or "this change does not say which firewall rule to" in said

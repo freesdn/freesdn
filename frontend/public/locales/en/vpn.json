@@ -69,9 +69,8 @@
       "connect": "Connect with auth key"
     },
     "advanced": {
-      "show": "Show",
-      "hide": "Hide",
-      "label": "Advanced options"
+      "show": "Show advanced options",
+      "hide": "Hide advanced options"
     },
     "options": {
       "acceptRoutes": {
@@ -243,7 +242,8 @@
       "enabled": "Enabled",
       "disabled": "Disabled",
       "unknown": "Unknown",
-      "checking": "Checking…"
+      "checking": "Checking…",
+      "named": "{{action}}: {{name}}"
     },
     "reconnect": {
       "lastError": "Last error:",
@@ -257,8 +257,8 @@
       "notChecked": "Not checked",
       "title": "Health history",
       "uptime": "Uptime:",
-      "avg": "Avg: {{value}}ms",
-      "max": "Max: {{value}}ms",
+      "avg": "Avg: {{value}} ms",
+      "max": "Max: {{value}} ms",
       "loadError": "Failed to load health history",
       "noData": "No health check data for this time range",
       "healthy": "Healthy",
@@ -321,7 +321,8 @@
       "recordOnly": "FreeSDN cannot connect this type. The entry is kept as a record only.",
       "providerFixed": "The provider of an existing connection cannot be changed.",
       "configKeepHelp": "A stored config is never shown. Leave this empty to keep it, or paste a full one to replace it.",
-      "setupKeyKeepHelp": "A stored key is never shown. Leave this empty to keep it."
+      "setupKeyKeepHelp": "A stored key is never shown. Leave this empty to keep it.",
+      "generic": "Generic"
     },
     "deleteDialog": {
       "takesDown": "FreeSDN takes this VPN down first. Devices it reaches only through it go offline, and so do you if you came in this way.",
@@ -398,7 +399,7 @@
     },
     "toasts": {
       "pingResult": "Ping result",
-      "reachable": "Reachable ({{latency}}ms)",
+      "reachable": "Reachable ({{latency}} ms)",
       "unreachable": "Unreachable",
       "operationFailed": "Operation failed",
       "success": "Success",
@@ -448,7 +449,9 @@
     },
     "coexistence": {
       "title": "Tailscale and NetBird are both configured",
-      "body": "Both overlays use the 100.64.0.0/10 range and can conflict on one host. FreeSDN automatically runs Tailscale with --netfilter-mode=off so they coexist. Trade-off: with netfilter off, Tailscale exit-node and subnet routing stop working. If you need those, set FREESDN_TAILSCALE_NETFILTER_MODE=on and accept the NetBird conflict risk. If a device on one overlay is unreachable, reconnect Tailscale and avoid overlapping peer IPs across the two networks."
+      "body": "Both networks use the addresses 100.64.0.0/10. So that they can run on one host, FreeSDN starts Tailscale with --netfilter-mode=off.",
+      "more": "What this changes",
+      "tradeOff": "With netfilter off, the Tailscale exit node and subnet routing do not work. If you need them, set FREESDN_TAILSCALE_NETFILTER_MODE=on; Tailscale and NetBird can then get in each other's way. If a device on one of the networks cannot be reached, reconnect Tailscale and check that no address is used in both."
     },
     "stats": {
       "activeConnections": "Active connections",

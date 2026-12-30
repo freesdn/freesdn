@@ -81,6 +81,9 @@ class _Box(Router):
     async def get_firewall_filter_rule(self, rid: str) -> dict[str, Any]:
         return next(row for row in self.filter if row[".id"] == rid)
 
+    async def get_dhcp_servers(self) -> list[dict[str, Any]]:
+        return []
+
     async def get_ip_addresses(self) -> list[dict[str, Any]]:
         rows = await super().get_ip_addresses()
         return [{".id": f"*{number}", **row} for number, row in enumerate(rows, 1)]

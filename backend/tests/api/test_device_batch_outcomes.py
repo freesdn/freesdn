@@ -121,6 +121,8 @@ def batch_adapter_patch(f):
                 raise RuntimeError(MARKER)
 
         def __getattr__(self, method):
+            if method == "on_site_found":  # its controller has no sites (E1618)
+                raise AttributeError(method)
             assert method == (
                 "reboot_device" if f.batch_case["action"] == "batch-reboot" else "upgrade_firmware"
             )

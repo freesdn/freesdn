@@ -1,4 +1,11 @@
 {
+  "CheckFirst": {
+    "title": "Comprobar antes de eliminar",
+    "body": "FreeSDN lee primero el router y te dice qué podría quedar sin conexión con esta eliminación. Con esto no se cambia nada. Puede tardar hasta 30 segundos.",
+    "action": "Comprobar en el router",
+    "working": "Comprobando en el router…",
+    "nothingChanged": "No se cambió nada"
+  },
   "PendingChangesPage": {
     "header": {
       "title": "Cambios pendientes",
@@ -48,8 +55,12 @@
     },
     "actions": {
       "discardTooltip": "Descartar este cambio",
+      "discardNamed": "Descartar este cambio: {{name}}",
       "applyTooltip": "Aplicar al controlador en vivo",
-      "apply": "Aplicar"
+      "apply": "Aplicar",
+      "applyNamed": "Aplicar {{name}}",
+      "resolveNamed": "Marcar como resuelto: {{name}}",
+      "notAllowed": "Tu acceso no te permite aplicar ni descartar este cambio."
     },
     "confirmApply": {
       "title": "¿Aplicar al controlador en vivo?",

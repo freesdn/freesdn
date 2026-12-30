@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 
 /**
  * A device time as the reader's local date and time when it names its zone ("Z" or an offset), as OPNsense's log
@@ -12,6 +12,19 @@ export function zonedTime(value: unknown): string {
   const zoned = /(Z|[+-]\d\d:?\d\d)$/.test(value.trim());
   const ms = zoned ? Date.parse(value) : NaN;
   return Number.isFinite(ms) ? formatDateTime(new Date(ms)) : value;
+}
+
+/**
+ * A device's own clock as its face reads, with its offset: "Dec 8, 2026, 9:30:00 AM (UTC+08:00)". Beside the time zone
+ * the device is set to, the reader's local time looked like a clock that is hours wrong. Anything else as given.
+ */
+export function ownClock(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const [, face, offset] = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)$/.exec(value.trim()) ?? [];
+  const ms = face ? Date.parse(`${face.replace(' ', 'T')}Z`) : NaN;
+  if (!Number.isFinite(ms)) return value;
+  const read = new Intl.DateTimeFormat(formatLocale(), { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' }).format(ms);
+  return `${read} (UTC${offset === 'Z' ? '' : offset})`;
 }
 
 /** An ISO time string that names its zone, the only kind `zonedTime` converts. */

@@ -26,7 +26,7 @@ from app.schemas.discovery import (
     MAX_SCAN_HOSTS_TOTAL,
     _estimate_target_hosts,
     _reject_unsafe_scan_ip,
-    _validate_scan_target,
+    _validate_agent_scan_target,
 )
 
 # =============================================================================
@@ -228,9 +228,9 @@ class HeartbeatCreate(BaseSchema):
     memory_percent: float = Field(ge=0, le=100)
     disk_percent: float = Field(ge=0, le=100)
     status: AgentStatus = AgentStatus.ONLINE
-    latency_ms: float | None = None
-    managed_devices: int = 0
-    active_tasks: int = 0
+    latency_ms: float | None = Field(None, ge=0)
+    managed_devices: int = Field(0, ge=0)
+    active_tasks: int = Field(0, ge=0)
 
 
 class HeartbeatResponse(BaseSchema):
@@ -261,7 +261,7 @@ def _checked_targets(targets: list[str]) -> list[str]:
     """validate every target via the same SSRF/size guards used
     by the discovery AgentScanRequest, and enforce the aggregate host-count
     cap so a batch of /16 CIDRs can't DoS the scanner."""
-    validated = [_validate_scan_target(t) for t in targets]
+    validated = [_validate_agent_scan_target(t) for t in targets]
     total = sum(_estimate_target_hosts(t) for t in validated)
     if total > MAX_SCAN_HOSTS_TOTAL:
         raise ValueError(
@@ -359,6 +359,10 @@ class TaskResponse(BaseSchema):
 # =============================================================================
 
 
+#: How long a scan may take: the agent ends one then, whatever is asked.
+SCAN_LONGEST_SECONDS = 1800
+
+
 class InteractiveScanRequest(BaseSchema):
     """Operator-triggered network scan via WS push.
 
@@ -383,8 +387,9 @@ class InteractiveScanRequest(BaseSchema):
             "Optional CIDR / host list. When omitted, the agent scans its auto-detected interfaces."
         ),
     )
-    # The agent ends a scan after 600 s, whatever is asked.
-    timeout_seconds: int = Field(default=300, ge=10, le=600)
+    # A full scan needs some 200 s for each 254 addresses: 600 s at most here was too short
+    # for larger networks (E1556).
+    timeout_seconds: int = Field(default=300, ge=10, le=SCAN_LONGEST_SECONDS)
 
     @field_validator("targets")
     @classmethod

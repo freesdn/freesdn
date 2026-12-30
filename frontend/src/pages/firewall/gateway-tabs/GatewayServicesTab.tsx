@@ -291,14 +291,19 @@ export function GatewayServicesTab({
                 // OPNsense sends a word and a flag, pfSense a boolean `status`; with neither, the state is not known.
                 const running = flagOn(svc.running) || svc.status === true || svc.status === 'running';
                 const known = svc.running != null || (svc.status != null && svc.status !== 'unknown');
+                // OpenWrt: started, and it keeps no process (`firewall` loads its rules and ends). It can be stopped.
+                const loaded = !running && svc.status === 'loaded';
                 // Services are addressed by name: pfSense's `id` is the row's place in the list.
                 const svcName = String(svc.name || svc.id || `service-${i}`);
                 const locked = serviceIsLocked(svc);
+                // OpenWrt names what FreeSDN does with each service; the others leave it out.
+                const actions: string[] | null = Array.isArray(svc.actions) ? svc.actions : null;
+                const offers = (action: string) => !actions || actions.includes(action);
                 return (
                   <div key={i} className="flex flex-wrap items-center justify-between gap-y-1 py-2 px-3 rounded-lg border">
                     <div className="flex min-w-0 items-center gap-3">
                       <Badge variant={running ? 'default' : 'secondary'} className="text-xs min-w-16 shrink-0 justify-center whitespace-nowrap">
-                        {!known ? t('GatewayServicesTab.services.unknown') : running ? t('GatewayServicesTab.services.running') : t('GatewayServicesTab.services.stopped')}
+                        {!known ? t('GatewayServicesTab.services.unknown') : running ? t('GatewayServicesTab.services.running') : loaded ? t('GatewayServicesTab.services.loaded') : t('GatewayServicesTab.services.stopped')}
                       </Badge>
                       <div>
                         <span className="font-medium text-sm">{svc.name || svc.id || '-'}</span>
@@ -306,19 +311,22 @@ export function GatewayServicesTab({
                       </div>
                     </div>
                     <div className="ml-auto flex items-center gap-1">
-                      {!running && (
-                        <Button variant="ghost" size="sm" onClick={() => onServiceAction(svcName, 'start')} disabled={!mayWrite || serviceActionPending}>
+                      {!running && !loaded && offers('start') && (
+                        <Button variant="ghost" size="sm" aria-label={t('GatewayWords.row.named', { action: t('GatewayServicesTab.actions.start'), name: svcName })} onClick={() => onServiceAction(svcName, 'start')} disabled={!mayWrite || serviceActionPending}>
                           <Play className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.start')}
                         </Button>
                       )}
-                      {running && !locked && (
-                        <Button variant="ghost" size="sm" onClick={() => setPendingAction({ name: svcName, action: 'stop' })} disabled={!mayWrite || serviceActionPending}>
+                      {(running || loaded) && !locked && offers('stop') && (
+                        <Button variant="ghost" size="sm" aria-label={t('GatewayWords.row.named', { action: t('GatewayServicesTab.actions.stop'), name: svcName })} onClick={() => setPendingAction({ name: svcName, action: 'stop' })} disabled={!mayWrite || serviceActionPending}>
                           <Square className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.stop')}
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" onClick={() => setPendingAction({ name: svcName, action: 'restart' })} disabled={!mayWrite || serviceActionPending}>
+                      {actions?.length === 0 && (
+                        <span className="text-xs text-muted-foreground">{t('GatewayServicesTab.services.notControlled')}</span>
+                      )}
+                      {offers('restart') && <Button variant="ghost" size="sm" aria-label={t('GatewayWords.row.named', { action: t('GatewayServicesTab.actions.restart'), name: svcName })} onClick={() => setPendingAction({ name: svcName, action: 'restart' })} disabled={!mayWrite || serviceActionPending}>
                         <RotateCcw className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.restart')}
-                      </Button>
+                      </Button>}
                     </div>
                   </div>
                 );
@@ -428,6 +436,9 @@ export function GatewayServicesTab({
                   {pendingAction.action === 'stop' ? t('GatewayServicesTab.confirm.vpnStop') : t('GatewayServicesTab.confirm.vpnRestart')}
                 </span>
               )}
+              {pendingAction?.action === 'stop' && pendingAction.name === 'firewall' && (
+                <span className="mt-2 block text-foreground">{t('GatewayServicesTab.confirm.firewallStop')}</span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -507,8 +518,8 @@ function CaptiveSessions({ zones, data, loading, error, onRetry }: { zones: any[
                   <td className="px-3 py-2 font-mono text-xs">{s.mac_address || '-'}</td>
                   <td className="px-3 py-2">{zoneName(s.zone)}</td>
                   <td className="px-3 py-2 whitespace-nowrap">{sessionStart(s.start_time)}</td>
-                  <td className="px-3 py-2 tabular-nums">{traffic(s.bytes_in)}</td>
-                  <td className="px-3 py-2 tabular-nums">{traffic(s.bytes_out)}</td>
+                  <td className="px-3 py-2 tabular-nums whitespace-nowrap">{traffic(s.bytes_in)}</td>
+                  <td className="px-3 py-2 tabular-nums whitespace-nowrap">{traffic(s.bytes_out)}</td>
                 </tr>
               ))}
             </tbody>

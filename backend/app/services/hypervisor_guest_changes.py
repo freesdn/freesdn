@@ -262,13 +262,28 @@ async def _config(adapter: Any, plan: dict[str, Any], *, current: bool = False) 
 
 
 def _tags(value: Any) -> set[str]:
-    """A guest's tags, split on what the request's pattern and Proxmox take between them.
+    """A guest's tags, split on what the request's pattern and Proxmox take between them."""
+    return {tag for tag in re.split(r"[,;\s]+", str(value or "")) if tag}
 
-    In lower case: Proxmox saves "Web" as "web" unless the cluster's tag style is
-    case-sensitive (``get_unique_tags`` in PVE::GuestHelpers), and that guest was then held
-    back as not verified (E912). A change of case alone that did not take is not seen.
+
+async def _tags_kept(adapter: Any, sent: Any, saved: Any) -> bool:
+    """Whether ``saved`` is what this cluster makes of the tags ``sent``.
+
+    Proxmox saves "Web" as "web" unless the cluster's tag style is case-sensitive
+    (``get_unique_tags`` in PVE::GuestHelpers), and that guest was then held back as not
+    verified (E912). Where the case counts, "web" after "Web" is the tag from before, and the
+    change did not take (E1579). A tag style that Proxmox does not name is its default.
     """
-    return {tag for tag in re.split(r"[,;\s]+", str(value or "").lower()) if tag}
+    if _tags(saved) == _tags(sent):
+        return True
+    options = await adapter.get_cluster_options()
+    if not options.success or not isinstance(options.data, dict):
+        return False
+    style = options.data.get("tag-style")
+    if isinstance(style, str):
+        style = dict(part.split("=", 1) for part in style.split(",") if "=" in part)
+    keeps_case = style.get("case-sensitive") if isinstance(style, dict) else None
+    return str(keeps_case).lower() not in {"1", "true", "yes", "on"}
 
 
 def _matches(actual: dict[str, Any], desired: dict[str, Any]) -> bool:
@@ -281,8 +296,9 @@ def _matches(actual: dict[str, Any], desired: dict[str, Any]) -> bool:
             if str(actual_value).lower() not in ({"1", "true"} if value else {"0", "false"}):
                 return False
         elif key == "tags":
-            # Proxmox lists them with ";": "web,db" was saved and called unknown (E912).
-            if _tags(actual_value) != _tags(value):
+            # Proxmox lists them with ";": "web,db" was saved and called unknown (E912). In
+            # lower case they may be the ones sent: ``_tags_kept`` asks the cluster.
+            if _tags(actual_value) not in (_tags(value), _tags(str(value).lower())):
                 return False
         elif key == "description":
             # Proxmox keeps it as comment lines: a container's comes back with a newline
@@ -296,6 +312,13 @@ def _matches(actual: dict[str, Any], desired: dict[str, Any]) -> bool:
     return True
 
 
+async def _holds(adapter: Any, actual: dict[str, Any], desired: dict[str, Any]) -> bool:
+    """Whether a guest's configuration ``actual`` holds what was asked for."""
+    return _matches(actual, desired) and (
+        "tags" not in desired or await _tags_kept(adapter, desired["tags"], actual.get("tags"))
+    )
+
+
 async def readback(adapter: Any, plan: dict[str, Any]) -> dict[str, Any]:
     """Read desired and current configuration, never infer success from HTTP alone."""
     observation: dict[str, Any] = {"status": "unknown", "detail": "guest_state_not_verified"}
@@ -306,9 +329,9 @@ async def readback(adapter: Any, plan: dict[str, Any]) -> dict[str, Any]:
     elif plan["action"] == "template":
         if latest.get("template") in (1, True, "1"):
             observation.update(status="succeeded", detail="guest_state_verified")
-    elif plan["action"] == "config" and _matches(latest, plan["config"]):
+    elif plan["action"] == "config" and await _holds(adapter, latest, plan["config"]):
         current = await _config(adapter, plan, current=True)
-        if _matches(current, plan["config"]):
+        if await _holds(adapter, current, plan["config"]):
             observation.update(status="succeeded", detail="guest_state_verified")
         else:
             observation.update(status="pending", detail=PENDING_RESTART)

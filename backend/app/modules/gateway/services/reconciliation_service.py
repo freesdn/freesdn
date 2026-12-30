@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -57,6 +57,7 @@ from app.modules.gateway.services.import_service import (
     _wizard_vlans,
 )
 from app.modules.gateway.services.sync_service import _as_int, _first, _rows
+from app.services import vlan_records
 from app.services.device_writes import controller_scope, ledger_session, request_actor_id
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,8 @@ logger = logging.getLogger(__name__)
 # Concurrency bound for parallel device queries
 _DEVICE_SEMAPHORE = asyncio.Semaphore(5)
 _DEVICE_TIMEOUT = 15.0  # seconds
+#: For reading a controller's own id of a VLAN it just made: the VLAN stands without it.
+_LISTED_TIMEOUT = 10.0
 _GATEWAY_CHANGED = (
     "The gateway was removed, or pointed at other hardware, while earlier parts of this "
     "change ran; nothing was sent to it"
@@ -172,6 +175,8 @@ class ReconciliationService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
+        #: The controller's own id of each VLAN a distribution just made, by member key.
+        self._listed_ids: dict[str, str | None] = {}
 
     # ── 1. Import from Brain ─────────────────────────────────────────────
 
@@ -724,6 +729,10 @@ class ReconciliationService:
         members = []
         details: dict[str, dict[str, Any]] = {}
         limb_of: dict[str, str] = {}
+        limb_vlans: dict[str, tuple[Any, CanonicalVLAN]] = {}
+        #: What a controller took: its id here, the VLAN, and its own id for that.
+        made: list[tuple[UUID, CanonicalVLAN, str]] = []
+        self._listed_ids = {}
         for limb in limbs:
             for vlan in canon_vlans:
                 key = f"{limb.device_id}:{vlan.vlan_id}"
@@ -734,6 +743,7 @@ class ReconciliationService:
                     "vlan_name": vlan.name,
                 }
                 limb_of[key] = str(limb.device_id)
+                limb_vlans[key] = (limb, vlan)
                 members.append(await self._limb_member(key, limb, vlan, org_id=org_id))
 
         failed_device_ids: set[str] = set()
@@ -762,6 +772,9 @@ class ReconciliationService:
                 if member.status == "applied":
                     detail["action"] = "created"
                     result.distributed += 1
+                    if listed := self._listed_ids.get(member.key):
+                        limb, vlan = limb_vlans[member.key]
+                        made.append((limb.controller_id, vlan, listed))
                 elif member.status == "not_applied":
                     detail["action"] = "not_applied"
                     detail["error"] = member.reason or "not applied"
@@ -812,10 +825,8 @@ class ReconciliationService:
                 result.failed_devices,
             )
 
-        if not dry_run:
-            role_map.last_reconciled_at = datetime.now(UTC)
-            await self.db.flush()
-
+        role_map.last_reconciled_at = datetime.now(UTC)
+        await self._keep_controller_vlans(made)
         return result
 
     # ── Adapter helpers ──────────────────────────────────────────────────
@@ -966,10 +977,17 @@ class ReconciliationService:
             async def _write() -> Any:
                 async with adapter:
                     if as_dict:
-                        return await adapter.create_vlan(body)
-                    return await adapter.create_vlan(vlan.vlan_id, vlan.name)
+                        made = await adapter.create_vlan(body)
+                    else:
+                        made = await adapter.create_vlan(vlan.vlan_id, vlan.name)
+                    with suppress(TimeoutError):
+                        self._listed_ids[key] = await asyncio.wait_for(
+                            vlan_records.listed_vlan_id(adapter, vlan.vlan_id, made),
+                            timeout=_LISTED_TIMEOUT,
+                        )
+                    return made
 
-            return await asyncio.wait_for(_write(), timeout=_DEVICE_TIMEOUT)
+            return await asyncio.wait_for(_write(), timeout=_DEVICE_TIMEOUT + _LISTED_TIMEOUT)
 
         return GroupMember(
             key=key,
@@ -983,6 +1001,62 @@ class ReconciliationService:
             perform=_create,
             preflight=_preflight,
         )
+
+    async def _keep_controller_vlans(self, made: list[tuple[UUID, CanonicalVLAN, str]]) -> None:
+        """Keep the VLANs that controllers just took as the network module keeps one, under the
+        controller's own id for it. The alignment check reads those records: it went on calling
+        the VLAN missing until the next sync, and a second distribution was refused by the
+        controller as a duplicate (E1693).
+
+        The VLANs are on the controllers by now, so an error here is logged and is not the
+        distribution's: the next sync makes the record. Controllers in one order, so two
+        distributions never wait on each other; committed before the answer, after which the
+        page reads the alignment again."""
+        try:
+            for controller_id, vlan, listed in sorted(made, key=lambda m: (str(m[0]), m[2])):
+                await self._record_controller_vlan(controller_id, vlan, listed)
+            await self.db.commit()
+        except Exception:
+            logger.exception("The VLANs were made on the controllers, but not recorded here")
+            await self.db.rollback()
+
+    async def _record_controller_vlan(
+        self, controller_id: UUID, vlan: CanonicalVLAN, listed: str
+    ) -> None:
+        from app.models.core import Controller
+        from app.modules.network.models import Network
+
+        # A sync that read the VLAN meanwhile has its record already.
+        await vlan_records.lock_controller(self.db, controller_id)
+        known = await self.db.scalar(
+            select(Network.id)
+            .where(
+                Network.controller_id == controller_id,
+                Network.external_id == listed,
+                Network.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+        ctrl = await self.db.get(Controller, controller_id)
+        if known is not None or ctrl is None:
+            return
+        # The site a sync would give it: a role map can name a controller of another site,
+        # whose VLANs belong there unless a site of its own is mapped to this one.
+        mapped = {str(site).lower() for site in (ctrl.site_mappings or {}).values()}
+        record = Network(
+            controller_id=controller_id,
+            site_id=vlan.site_id if str(vlan.site_id) in mapped else ctrl.site_id,
+            external_id=listed,
+            name=vlan.name,
+            vlan_id=vlan.vlan_id,
+            description=vlan.description,
+            dhcp_enabled=False,
+        )
+        self.db.add(record)
+        await self.db.flush()
+        # One record changes a VLAN (D4).
+        other = await vlan_records.writer_elsewhere(self.db, record, ctrl, listed)
+        vlan_records.mark(record, vlan_records.NOT_CREATED if other else vlan_records.CREATED)
 
     async def _gateway_limb_member(
         self, key: str, gateway_id: UUID, vlan: CanonicalVLAN, org_id: UUID

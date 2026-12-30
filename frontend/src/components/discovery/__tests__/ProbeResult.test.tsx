@@ -31,7 +31,7 @@ it('shows no card where nothing was sent (the demo)', async () => {
   oneHost();
   vi.mocked(agentsApi.fingerprintHost).mockResolvedValue({ data: { demo: true, message: 'Demo mode: changes are disabled' } } as never);
   renderWithProviders(<Toaster><AgentDiscoveriesTab siteId="s-1" /></Toaster>);
-  await user.click(await screen.findByRole('button', { name: 'Deep probe this host' }));
+  await user.click(await screen.findByRole('button', { name: /^Deep probe this host: / }));
   expect(await screen.findByText('Demo mode: changes are disabled')).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: /Deep probe of/ })).not.toBeInTheDocument();
   expect(status).not.toHaveBeenCalled();
@@ -43,7 +43,7 @@ it('follows the probe that was sent and shows what the host answered', async () 
   vi.mocked(agentsApi.fingerprintHost).mockResolvedValue({ data: { task_id: 't-1' } } as never);
   answer({ status: 'running', result: null });
   renderWithProviders(<AgentDiscoveriesTab siteId="s-1" />);
-  await user.click(await screen.findByRole('button', { name: 'Deep probe this host' }));
+  await user.click(await screen.findByRole('button', { name: /^Deep probe this host: / }));
   const shown = within(await card());
   expect(shown.getByText(/agent is probing the host/)).toBeInTheDocument();
   expect(agentsApi.fingerprintHost).toHaveBeenCalledWith('a-1', IP);

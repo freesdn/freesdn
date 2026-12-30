@@ -22,6 +22,11 @@
   "confirm": "确认",
   "cancel": "取消",
   "save": "保存",
+  "changesSaved": "更改已保存",
+  "nameCreated": "已创建“{{name}}”",
+  "nameDeleted": "已删除“{{name}}”",
+  "exportDone": "导出文件已下载",
+  "reviewSent": "评价已提交",
   "delete": "删除",
   "edit": "编辑",
   "create": "创建",
@@ -96,7 +101,27 @@
     "username": "zhangwei",
     "fullName": "张伟"
   },
+  "NotReportedBadge": {
+    "why": "此录像机不报告摄像头是否在线。"
+  },
+  "fieldLabels": {
+    "status": "状态",
+    "enabled": "启用状态",
+    "type": "类型",
+    "mode": "模式",
+    "name": "名称",
+    "version": "版本",
+    "interface": "接口",
+    "gateway": "网关",
+    "channel": "信道",
+    "channel_width": "信道宽度",
+    "tx_power": "发射功率",
+    "tx_power_mode": "发射功率模式",
+    "tx_power_level": "发射功率级别",
+    "radio_enable": "射频开关"
+  },
   "statusValues": {
+    "not_reported": "未报告",
     "io-error": "I/O 错误",
     "internal-error": "内部错误",
     "fence": "隔离中",
@@ -239,17 +264,7 @@
   },
   "alertTypes": {
     "threshold": "阈值",
-    "backup_job_failed": "备份失败",
-    "camera_motion_detected": "检测到移动",
-    "firmware_update_available": "有可用的固件更新",
-    "hypervisor_node_memory": "节点内存",
-    "network_device_offline": "设备离线",
-    "network_rf_utilization": "信道利用率",
-    "network_uplink_flap": "上行链路不稳定",
-    "network_wan_latency": "WAN 延迟",
-    "power_poe_budget": "PoE 预算",
-    "storage_pool_capacity": "存储池容量",
-    "voip_registration_lost": "注册丢失"
+    "pattern": "模式"
   },
   "notificationCategories": {
     "system": "系统",
@@ -569,7 +584,7 @@
     "toast": {
       "cancelRequested": "已请求取消扫描",
       "cancelFailed": "取消失败",
-      "dispatched": "扫描已下发",
+      "dispatched": "扫描已发送给代理",
       "dispatchedDescription": "{{scanType}} 扫描正在 {{agentName}} 上运行",
       "failedToStart": "扫描启动失败"
     },
@@ -579,7 +594,8 @@
       "scanTypeFilterNote": "已按该代理公布的能力进行筛选。",
       "targetsLabel": "目标（可选，每行一个或以逗号分隔）",
       "targetsHint": "留空则扫描代理自动检测到的接口。",
-      "timeoutLabel": "超时（秒）"
+      "timeoutLabel": "超时（秒）",
+      "fullScanTime": "完整扫描每个 /24 网段约需 4 分钟，使用 1.0.7 之前的代理则需要 8 分钟以上。请为每个 /24 预留约 300 秒（旧版代理约 600 秒），最多 1800 秒。"
     },
     "result": {
       "discoveredHostsPrefix": "发现的主机会推送到",
@@ -819,6 +835,61 @@
   "ContextActionsMenu": {
     "loading": "加载中…"
   },
+  "ControllerLogin": {
+    "apiKey": "API 密钥 *",
+    "apiSecret": "API 密钥（Secret） *",
+    "apiKeyOwner": "API 密钥所有者 *",
+    "hint": {
+      "omada": "请使用控制器自身的管理员账户，而不是您的 TP-Link ID。",
+      "openwrt": "可以使用 root 用户。其他用户需要先在路由器上添加权限文件（rpcd ACL），请参阅文档中的 OpenWrt 页面。",
+      "proxmox": "请输入不带域的用户名：root@pam 只需填 root。也可以使用任意域的 API 令牌：在此填写令牌 ID（user@realm!name），并将令牌密钥填入密码。",
+      "opnsense": "请在 OPNsense 的 System → Access → Users 中创建密钥。您在那里登录用的密码在此无效。",
+      "truenas": "请在 TrueNAS 的 API Keys 中创建密钥。所有者是该密钥所属的账户，例如 truenas_admin。",
+      "pfsense": "请先在 pfSense 上安装 REST API 软件包，然后输入 pfSense 的本地用户。",
+      "unifi": "请使用 UniFi 控制器的本地账户，不要使用 Ubiquiti 云账户。",
+      "mikrotik": "需要 RouterOS 7.1 或更高版本。请先启用其 Web 服务：/ip/service/enable www-ssl"
+    },
+    "port": {
+      "omada": "端口：Omada 软件控制器为 8043，OC200 等硬件控制器为 443",
+      "unifi": "端口：自行部署的 UniFi Network Application 为 8443，UDM 或 Cloud Key 等 UniFi 主机为 443"
+    }
+  },
+  "ConnectionReason": {
+    "auth": "登录被拒绝。请检查用户名和密码，并确认该账户拥有 FreeSDN 所需的权限。",
+    "authOpnsense": "OPNsense 拒绝了登录。请检查 API 密钥及其 Secret，并确认该密钥的用户拥有 FreeSDN 所需的权限。",
+    "authTruenas": "TrueNAS 拒绝了登录。请检查 API 密钥及其所有者，即该密钥所属的账户；该账户必须允许登录。",
+    "authProxmox": "Proxmox 拒绝了登录。使用 API 令牌时，请检查令牌 ID（user@realm!name）和令牌密钥；使用密码时，请检查用户名、密码和域（pam 或 pve）。",
+    "deniedProxmox": "Proxmox 拒绝了访问。该用户或 API 令牌缺少权限：读取至少需要 PVEAuditor 角色。",
+    "authCloud": "Omada 云拒绝了登录。请检查客户端 ID、客户端密钥和 Omada 控制器 ID。",
+    "unreachable": "无法连接。请检查地址和端口，并确认 FreeSDN 可以访问该网络。",
+    "unreachableCloud": "无法连接 Omada 云。请检查云区域，并确认 FreeSDN 可以向互联网建立 HTTPS 连接（端口 443）。",
+    "timeout": "未及时收到应答。请检查地址和端口。设备也可能正忙。",
+    "failed": "无法连接。请检查地址、端口和登录信息。",
+    "failedLog": "无法连接。请检查地址、端口和登录信息。确切原因请查看服务器日志。",
+    "unexpected": "发生意外错误。确切原因请查看服务器日志。",
+    "blockedAddress": "FreeSDN 不会连接此地址：它属于服务器自身或云元数据服务。",
+    "noAddress": "此主机名没有对应的地址。请检查拼写，或直接输入 IP 地址。",
+    "operation": "上次向此控制器发送的请求失败。请检查连接、登录信息和设置。",
+    "discovery": "无法读取设备。请检查连接和设置。",
+    "detailsNotRead": "已读取设备，但未读取其端口、网络、Wi-Fi 和客户端。下次同步时会重试。",
+    "nothingContacted": "没有联系任何设备。话机在 VoIP 中添加，不作为控制器添加。",
+    "proxmox": "Proxmox 返回了错误。",
+    "proxmoxStatus": "Proxmox 返回了错误（HTTP {{status}}）。",
+    "loginLimit": "该控制台每分钟只允许少量登录，因此 FreeSDN 会等待一段时间再登录。这与您的登录信息无关。",
+    "defaultUser": "未输入用户名，因此测试以 \"{{user}}\" 登录。如果 AMI 和网页使用其他用户，请输入该用户。",
+    "certificate": "设备的证书未被接受：{{reason}}。请在设备上安装受信任的证书，或为该设备关闭证书验证。",
+    "certificateReason": {
+      "issuer": "颁发者未知",
+      "notYet": "证书尚未生效",
+      "expired": "证书已过期",
+      "selfSigned": "证书为自签名",
+      "selfSignedChain": "证书链以自签名证书结尾",
+      "revoked": "证书已被吊销",
+      "otherName": "证书是为其他主机名颁发的",
+      "otherAddress": "证书是为其他 IP 地址颁发的",
+      "unverified": "无法验证证书"
+    }
+  },
   "AddControllerModal": {
     "title": {
       "omada": "添加 Omada 控制器",
@@ -826,7 +897,7 @@
     },
     "description": {
       "omada": "连接 Omada 控制器并将其站点映射到 FreeSDN 站点。",
-      "default": "连接 SDN 控制器以管理网络设备。对于防火墙、摄像头、PBX 或虚拟化平台，请使用各自的专用页面。"
+      "default": "连接网络控制器或网关。摄像头、PBX、虚拟化平台和存储有各自的页面。"
     },
     "submitLabel": "添加控制器",
     "steps": {
@@ -963,7 +1034,8 @@
       "tabArchive": "归档",
       "empty": "暂无通知",
       "emptyArchive": "暂无已归档通知",
-      "dismissAria": "关闭通知",
+      "dismissAria": "关闭通知：{{title}}",
+      "unread": "未读",
       "loadMore": "加载更多"
     },
     "userMenu": {
@@ -1159,7 +1231,7 @@
   },
   "vendorSupport": {
     "tiers": {
-      "native": "原生（完整支持）",
+      "native": "内置，完整支持",
       "onvif": "ONVIF（通用，仅实时画面）"
     },
     "addHint": "本版本仅原生支持海康威视（实时、录像、回放、区域）。其他厂商通过通用 ONVIF 连接，仅支持实时画面；录像、回放和区域功能暂不可用。",
@@ -1267,7 +1339,7 @@
   },
   "RecordOnly": {
     "title": "未删除",
-    "body": "你可以只移除 FreeSDN 中的记录，设备保持不变。",
+    "body": "您可以只移除 FreeSDN 中的记录，设备保持不变。",
     "action": "仅移除记录",
     "keep": "保留",
     "done": "仅移除了 FreeSDN 中的记录"
@@ -1803,8 +1875,14 @@
     },
     "error": {
       "title": "错误",
+      "pageTitle": "无法加载此页面",
       "description": "出现错误",
       "retry": "重试"
+    },
+    "notOffered": {
+      "title": "此处不可用",
+      "description": "FreeSDN 无法从此控制器或设备读取此内容。",
+      "omadaVersion": "FreeSDN 无法从此版本的 Omada 控制器读取此内容。"
     },
     "inlineError": {
       "retry": "重试"
@@ -2005,7 +2083,7 @@
       "instructions": "请输入身份验证器应用中的 6 位验证码，或您的一个备份代码。",
       "codeLabel": "验证码或备份代码",
       "verifying": "验证中…",
-      "verifyButton": "验证验证码",
+      "verifyButton": "验证",
       "backToLogin": "返回登录"
     },
     "login": {
@@ -2134,6 +2212,7 @@
     "feed": {
       "title": "摄像头事件",
       "ackAll": "全部确认",
+      "leftOut": "有 {{count}} 个未处理：您无权更改，或者它已不存在。",
       "hideAcknowledged": "隐藏已确认",
       "hideAcknowledgedAria": "隐藏已确认事件",
       "showAllEvents": "显示所有事件",
@@ -2903,6 +2982,12 @@
       "portRange": "端口必须为 1-65535",
       "minSeconds": "最少 60 秒"
     },
+    "account": {
+      "username": "用户名",
+      "client_id": "客户端 ID",
+      "token_id": "API 令牌 ID",
+      "required": "请输入登录此控制器所用的账户"
+    },
     "secret": {
       "label": {
         "password": "密码",
@@ -2910,6 +2995,7 @@
         "token_secret": "API 令牌密钥"
       },
       "description": "新地址需要再次输入密钥：已保存的密钥绝不会发送到新地址。",
+      "keep": "留空则保留已保存的内容。",
       "required": "请输入密钥以保存新地址"
     }
   },
@@ -3035,7 +3121,7 @@
       "goToSites": "转到站点",
       "goToUsers": "转到用户",
       "goToPlugins": "转到插件",
-      "goToReconciliation": "转到对账"
+      "goToReconciliation": "转到配置协调"
     }
   },
   "DriverSelector": {
@@ -3116,7 +3202,7 @@
       "SLA": "SLA",
       "Bulk Operations": "批量操作",
       "Device Lifecycle": "设备生命周期",
-      "Reconciliation": "对账",
+      "Reconciliation": "配置协调",
       "Firmware": "固件",
       "Gateway VPN": "网关 VPN",
       "Gateway Firmware": "网关固件",
@@ -3296,10 +3382,10 @@
   },
   "FlowLabels": {
     "overlayOffline": "{{provider}}（离线）",
-    "nodeDescription": "按 Enter 或空格键选择节点。按 Delete 删除，按 Esc 取消。",
-    "nodeDescriptionKeyboard": "按 Enter 或空格键选择节点，然后可用方向键移动节点。按 Delete 删除，按 Esc 取消。",
+    "nodeDescription": "按 Enter 或空格键选择节点，按 Esc 取消。",
+    "nodeDescriptionKeyboard": "按 Enter 或空格键选择节点，然后可用方向键移动节点。按 Esc 取消。",
     "nodeMoved": "已移动所选节点。新位置 x: {{x}}，y: {{y}}",
-    "edgeDescription": "按 Enter 或空格键选择连线，然后可按 Delete 删除或按 Esc 取消。",
+    "edgeDescription": "按 Enter 或空格键选择连线，按 Esc 取消。",
     "controls": "地图控件",
     "zoomIn": "放大",
     "zoomOut": "缩小",
@@ -3315,7 +3401,8 @@
     "docs": "文档",
     "getFreeSDN": "获取 FreeSDN",
     "blockedTitle": "只读演示",
-    "blockedMessage": "演示模式：已禁用更改"
+    "blockedMessage": "演示模式：已禁用更改",
+    "notHere": "演示中不提供此功能。"
   },
   "DemoStart": {
     "title": "在一个地方管理不同厂商的设备",
@@ -3420,6 +3507,9 @@
     "camera": "摄像头"
   },
   "netInput": {
+    "hostAddress": "请输入一个 IP 地址，不带 /24 之类的前缀。",
+    "netmask": "请输入子网掩码，例如 255.255.255.0。",
+    "networkList": "请输入网络，例如 192.0.2.0/24，多个网络用逗号分隔。",
     "address": "不是有效的 IP 地址或网络。",
     "port": "请使用 1 到 65535 之间的端口，或 8000-8080 这样的范围。",
     "mac": "请使用 02:00:00:aa:bb:cc 这样的 MAC 地址。",
@@ -3474,7 +3564,9 @@
     "ahead": "录像机的时钟比 FreeSDN 快 {{amount}}；回放已做补偿，显示的是 FreeSDN 的时间。",
     "measured": "测量于 {{when}}。",
     "notMeasured": "尚未测量录像机的时钟；显示的是录像机自己的时间。",
-    "holdWindow": "按录像机时钟：{{window}}（偏移 {{amount}}）"
+    "holdWindow": "按录像机时钟：{{window}}（偏移 {{amount}}）",
+    "daylightUnread": "无法读取录像机的夏令时设置。上次调整时钟之前的录像可能相差一小时：请核对画面中的时钟。",
+    "shownTwice": "录像机的时钟在当晚被拨慢。该片段可能还包含前后同一小时的录像。"
   },
   "IntegerInput": {
     "range": "请输入 {{min}} 到 {{max}} 之间的整数。",

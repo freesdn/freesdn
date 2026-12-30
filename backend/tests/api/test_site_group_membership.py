@@ -128,3 +128,36 @@ async def test_an_account_limited_to_sites_leaves_the_groups_alone(db_session):
     everywhere = _user(org.id, role="site_admin")
     await ep.delete_site_group(europe.id, db=db_session, user=everywhere)
     assert branch.site_group_id is None
+
+
+async def test_a_group_name_in_use_is_refused_in_words(db_session):
+    """It was "Internal server error", on making a group and on renaming one."""
+    org, (core, branch, _lab), (europe, office) = await _org(db_session)
+    admin = _user(org.id)
+    ids, own = (core.id, branch.id, office.id), org.id
+    await db_session.commit()
+
+    async def taken(call, words):
+        with pytest.raises(HTTPException) as refused:
+            await call
+        assert (refused.value.status_code, refused.value.detail) == (409, words)
+
+    words = "A site group with this name exists already."
+    new = ep.SiteGroupCreate(name="Europe")
+    await taken(ep.create_site_group(new, db=db_session, user=admin), words)
+    rename = ep.SiteGroupUpdate(name="Europe")
+    await taken(ep.update_site_group(ids[2], rename, db=db_session, user=_user(own)), words)
+
+    words = "This site has a device group with this name already."
+    admin = _user(own)
+    first = await ep.create_device_group(
+        ep.DeviceGroupCreate(name="Floor 1", site_id=ids[0]), db=db_session, user=admin
+    )
+    first_id = first.id
+    again = ep.DeviceGroupCreate(name="Floor 1", site_id=ids[0])
+    await taken(ep.create_device_group(again, db=db_session, user=admin), words)
+    other = ep.DeviceGroupCreate(name="Floor 1", site_id=ids[1])
+    moved = await ep.create_device_group(other, db=db_session, user=_user(own))
+    assert moved.id != first_id
+    move = ep.DeviceGroupUpdate(site_id=ids[0])
+    await taken(ep.update_device_group(moved.id, move, db=db_session, user=_user(own)), words)

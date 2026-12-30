@@ -41,6 +41,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { ErrorState, FailedRead, StaleReadBanner, ReadProblem } from '@/components/ui/empty-state';
 import { isNotFoundError } from '@/lib/api/errors';
 import { pluginUpdateOffer } from '@/lib/plugin-version';
+import { SignedCatalogNote } from './SignedCatalogNote';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -90,6 +91,8 @@ interface PluginDetail {
   rating: number;
   rating_count: number;
   is_verified: boolean;
+  /** The entry comes from a catalogue whose signature was checked. Not a review, and nothing about an installed copy. */
+  signed_catalog?: boolean;
   is_featured: boolean;
 }
 
@@ -193,7 +196,7 @@ export default function PluginDetailPage() {
       setReviewBody('');
       setReviewTitle('');
       setReviewRating(5);
-      toast({ title: t('common:success') });
+      toast({ title: t('common:reviewSent') });
     },
   });
 
@@ -208,16 +211,24 @@ export default function PluginDetailPage() {
 
   // Only a 404 means it does not exist; any other failure is a load error with a retry.
   if (isError && !plugin && !isNotFoundError(pluginLoadError)) {
-    return <ErrorState error={pluginLoadError} onRetry={() => void refetchPlugin()} />;
+    return <ErrorState error={pluginLoadError} onRetry={() => void refetchPlugin()} back={{ label: t('PluginDetailPage.backToMarketplace'), to: '/marketplace' }} />;
   }
 
   // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
   if (!plugin || isNotFoundError(pluginLoadError)) {
     return (
-      <Alert variant="destructive">
-        <AlertCircle className="h-4 w-4" />
-        <AlertDescription>{t('PluginDetailPage.notFound')}</AlertDescription>
-      </Alert>
+      <div className="space-y-4">
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription><h1>{t('PluginDetailPage.notFound')}</h1></AlertDescription>
+        </Alert>
+        <Button asChild variant="outline">
+          <Link to="/marketplace">
+            <ArrowLeft className="h-4 w-4 mr-2" />
+            {t('PluginDetailPage.backToMarketplace')}
+          </Link>
+        </Button>
+      </div>
     );
   }
 
@@ -312,6 +323,11 @@ export default function PluginDetailPage() {
                     <br />
                     {t('PluginDetailPage.installDialog.pluginLabel')}{' '}
                     <strong>{plugin.name}</strong> v{plugin.latest_version} {t('PluginDetailPage.by')} {plugin.author_name}
+                    {plugin.signed_catalog && (
+                      <span className="mt-3 block">
+                        <SignedCatalogNote />
+                      </span>
+                    )}
                     {plugin.is_verified ? null : (
                       <>
                         <br />
@@ -340,6 +356,7 @@ export default function PluginDetailPage() {
 
       {/* Metadata: badges + author / version / rating / downloads */}
       <div className="space-y-2">
+        {plugin.signed_catalog && (!installedPlugin || offer) && <SignedCatalogNote />}
         {installedPlugin?.status === 'error' && offer && (
           <p className="text-sm text-destructive">{t('PluginDetailPage.notRunningWithVersion', { version: installedPlugin.version })}</p>
         )}
@@ -478,7 +495,7 @@ export default function PluginDetailPage() {
         {reviews?.reviews.map((review) => (
           <div key={review.id} className="border-b py-4">
             <div className="flex items-center gap-2">
-              <div className="flex">
+              <div className="flex" role="img" aria-label={t('PluginDetailPage.reviewStars', { count: review.rating })}>
                 {[1, 2, 3, 4, 5].map((n) => (
                   <Star
                     key={n}
@@ -529,7 +546,7 @@ export default function PluginDetailPage() {
             {t('PluginDetailPage.submitReview')}
           </Button>
           {submitReviewMutation.isError && (
-            <p className="text-xs text-destructive">              {getApiErrorMessage(submitReviewMutation.error, t('PluginDetailPage.submitReviewFailed'))}
+            <p role="alert" className="text-xs text-destructive">              {getApiErrorMessage(submitReviewMutation.error, t('PluginDetailPage.submitReviewFailed'))}
             </p>
           )}
         </div>

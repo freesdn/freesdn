@@ -43,11 +43,11 @@ export function PBXExtensionsTab({
   const mayWrite = useMayWrite('voip.manage_phones');
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t('PBXExtensionsTab.heading')}</h2>
           <p className="text-sm text-muted-foreground">
-            {t('PBXExtensionsTab.countSummary', { count: extensions.length })}
+            {t('PBXExtensionsTab.countSummary', { count: !extensions.length && (extLoading || !!loadError) ? ('-' as unknown as number) : extensions.length })}
           </p>
         </div>
         <div className="flex gap-2">

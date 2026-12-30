@@ -80,6 +80,31 @@ async def test_health_settings_of_a_site_with_two_configs(
     assert (primary.health_check_ip, backup.health_check_ip) == ("10.8.0.1", None)
 
 
+@pytest.mark.parametrize(
+    ("sent", "told"),
+    [
+        ({"health_check_interval": 30}, True),
+        ({"latency_threshold_ms": 90}, True),
+        ({"health_check_ip": "10.8.0.1"}, False),
+    ],
+)
+async def test_health_settings_that_nothing_reads_are_said_to_have_no_effect(
+    db_session: Any, org: Organization, monkeypatch: pytest.MonkeyPatch, sent: Any, told: bool
+) -> None:
+    """E1157: the interval and the latency limit were answered with "success" alone, but a
+    site's VPN is checked only by a test, whatever they say."""
+    monkeypatch.setattr(vpn_ep, "_verify_site_org", AsyncMock())
+    site = await _site(db_session, org, _TESTED)
+    none = {"health_check_interval": None, "health_check_ip": None, "latency_threshold_ms": None}
+
+    answer = await vpn_ep.update_health_config(
+        site.id, session=db_session, current_user=_admin(org), **{**none, **sent}
+    )
+
+    assert {name: answer[name] for name in sent} == sent
+    assert ("have no effect" in (answer["note"] or "")) is told
+
+
 async def test_a_name_another_connection_has_is_refused(db_session: Any, org: Organization) -> None:
     """E322."""
     first, second = (

@@ -35,6 +35,14 @@ it('names the storage and nodes that could not be read, each once', async () => 
   expect(await screen.findByText('Could not be read: nas-backup on pve1, pve2, the list of nodes')).toBeInTheDocument();
 });
 
+it('counts virtual machines and containers together, and says so', async () => {
+  const row = (vmid: number, vm_type: string) => ({ vmid, vm_type, name: `g${vmid}`, node: 'pve1', last_backup_time: null, age_hours: null, is_stale: null, status: 'never' });
+  api.getBackupAgeReport.mockResolvedValue(report({ complete: true, read_failures: [], total_vms: 2, vms: [row(101, 'qemu'), row(301, 'lxc')] }));
+  page();
+  expect((await screen.findByText('Total guests')).nextElementSibling).toHaveTextContent('2');
+  expect(screen.queryByText('Total VMs')).toBeNull();
+});
+
 it('says nothing of it when everything was read', async () => {
   api.getBackupAgeReport.mockResolvedValue(report({ complete: true, read_failures: [] }));
   page();
@@ -49,4 +57,12 @@ it('an age of 47.6 hours is two days, not "1d 24h"', async () => {
   }));
   page();
   expect(await screen.findByText('2d 0h')).toBeInTheDocument();
+});
+
+it('a report that failed is said once, with one retry, and promises no data below', async () => {
+  api.getBackupAgeReport.mockRejectedValue(new Error('no answer'));
+  page();
+  expect(await screen.findByRole('button', { name: 'Try again' })).toBeEnabled();
+  expect(screen.queryByText(/data below may be stale/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 });

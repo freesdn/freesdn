@@ -242,19 +242,19 @@
       "evidence": {
         "title": "证据保全",
         "hold": "保全为证据",
-        "holdHint": "将该时间段从 NVR 复制到防篡改存储，并附带 SHA-256 哈希（法律保全）",
-        "held": "已创建证据保全, 正在后台归档",
+        "holdHint": "将该时间段从 NVR 复制到 FreeSDN 服务器，并附带其 SHA-256 哈希，以便发现之后的改动（法律保全）",
+        "held": "已创建证据保全，正在后台归档",
         "holdFailed": "无法创建证据保全",
-        "statusReady": "已封存",
+        "statusReady": "已保存",
         "statusArchiving": "归档中…",
         "statusFailed": "失败",
         "watermarked": "含水印",
-        "download": "下载封存副本",
+        "download": "下载已保存的副本",
         "release": "解除保全（删除归档）",
         "confirmRelease": "确定解除此证据保全吗？归档副本及其哈希将被永久删除。",
-        "hint": "保全是服务器端的持久副本，使用 SHA-256 哈希封存以保证证据链。它们在 NVR 保留期轮转后仍然存在，并记录到审计日志中。",
+        "hint": "保全是保存在 FreeSDN 服务器上的副本，每个副本都附带其 SHA-256 哈希，以便发现之后的改动。NVR 覆盖录像后它们仍然保留，并记录到审计日志中。",
         "confirmReleaseTitle": "解除此证据保全？",
-        "confirmReleaseBody": "封存副本及其 SHA-256 哈希将被永久删除。如果 NVR 已覆盖该时间段，将不再保留任何副本。",
+        "confirmReleaseBody": "已保存的副本及其 SHA-256 哈希将被永久删除。如果 NVR 已覆盖该时间段，将不再保留任何副本。",
         "releaseAction": "解除保全",
         "releaseFailed": "无法解除证据保全"
       },
@@ -312,6 +312,15 @@
       "autoFill": "用在线摄像头自动填充"
     }
   },
+  "rowAction": "{{action}}：{{row}}",
+  "WallCell": {
+    "enlarge": "放大 {{name}}",
+    "remove": "从墙上移除 {{name}}"
+  },
+  "CameraAccessPanel": {
+    "accessLevelOf": "{{name}} 的访问级别",
+    "revokeAccessOf": "撤销 {{name}} 的访问权限"
+  },
   "CamerasPage": {
     "title": "摄像头",
     "headerDescription": "{{total}} 个摄像头 · {{online}} 个在线",
@@ -337,6 +346,7 @@
       "healthTitle": "{{fps}} fps · {{kbps}} kbps"
     },
     "actions": {
+      "menuFor": "{{name}} 的操作",
       "liveView": "实时查看",
       "cancel": "取消",
       "saving": "保存中…",
@@ -371,6 +381,7 @@
       "deselectAll": "取消全选",
       "selectAll": "全选（{{count}}）",
       "clearSelection": "清除选择",
+      "viewOnlyStay": "您只能查看的站点中的摄像头会保留在分组中。",
       "noMatchTitle": "没有符合筛选条件的摄像头",
       "noMatchDescription": "请尝试调整搜索或筛选条件。",
       "selectColor": "选择颜色 {{color}}",
@@ -402,8 +413,6 @@
       "allVendors": "所有厂商",
       "floorLabel": "楼层",
       "allFloors": "所有楼层",
-      "zoneLabel": "区域",
-      "allZones": "所有区域",
       "featuresLabel": "功能",
       "ptzOnly": "仅 PTZ",
       "audioOnly": "仅音频",
@@ -647,8 +656,8 @@
       "duration": "时长",
       "watermark": "水印",
       "holdN": "保全 {{count}} 个摄像头",
-      "hint": "将网格中每个摄像头的同一时间段封存到防篡改存储，并附带 SHA-256 哈希：每个摄像头一段片段，符合法庭要求的证据链。",
-      "held": "已为 {{count}} 个摄像头创建证据保全, 正在后台归档",
+      "hint": "将网格中每个摄像头的同一时间段复制到 FreeSDN 服务器，每个摄像头一段片段，并附带其 SHA-256 哈希，以便发现之后的改动。",
+      "held": "已为 {{count}} 个摄像头创建证据保全，正在后台归档",
       "failed": "无法创建证据保全",
       "releaseFailed": "无法释放证据保全",
       "viewOnlySite": "这些摄像头中至少有一个位于您只能查看的站点，因此无法在此保全证据。",
@@ -758,7 +767,6 @@
       "macAddress": "MAC 地址",
       "channelCapacity": "已发现的通道",
       "deviceType": "设备类型",
-      "deviceId": "设备 ID",
       "hardwareVer": "硬件版本",
       "encoderVer": "编码器版本",
       "firmwareDate": "固件日期"
@@ -1119,6 +1127,7 @@
       "percentOf": "{{total}} 的 {{pct}}%"
     },
     "actions": {
+      "menuFor": "{{name}} 的操作",
       "viewDetails": "查看详情",
       "syncChannels": "同步通道",
       "delete": "删除",
@@ -1128,7 +1137,6 @@
     "card": {
       "channel": "{{count}} 个通道",
       "channels": "{{count}} 个通道",
-      "online": "{{count}} 个在线",
       "firmware": "固件 {{version}}",
       "unknownVendor": "未知厂商",
       "synced": "已同步 {{date}}",

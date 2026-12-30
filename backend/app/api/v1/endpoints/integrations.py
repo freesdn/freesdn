@@ -30,6 +30,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user, get_session
+from app.core.required_fields import refuse_null
 from app.core.url_secrets import reply_text
 from app.models import UserRole
 
@@ -666,6 +667,7 @@ async def update_integration(
     """Update an integration (and its underlying webhook URL/events/secret)."""
     _require_admin(user)
     from app.models.integrations import Integration
+    from app.models.webhooks import Webhook
     from app.services.webhooks import PersistentWebhookService
 
     org_id = _org_id(user)
@@ -682,6 +684,9 @@ async def update_integration(
 
     # Update Integration fields
     update_data = data.model_dump(exclude_unset=True)
+    refuse_null(update_data, Integration)
+    # A null URL keeps the stored one (``update_webhook``).
+    refuse_null({key: value for key, value in update_data.items() if key != "url"}, Webhook)
     webhook_update: dict[str, Any] = {}
 
     for field in ("name", "description", "event_subscriptions", "config"):

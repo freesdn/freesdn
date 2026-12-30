@@ -32,8 +32,11 @@ or silently rolling back would be the wrong answer to what was asked.
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 
 def _src():
@@ -108,12 +111,52 @@ def test_the_version_comparison_is_numeric_not_textual():
     Reusing the loader's parser rather than comparing strings. As text
     "1.10.0" < "1.9.0", which would refuse every tenth release as a downgrade.
     """
-    assert "_version_tuple" in _body(), "versions are being compared as strings"
+    assert "version_order(" in _body(), "versions are being compared as strings"
+
+
+VERSIONS = ["1.2.0-alpha", "1.2.0-beta.2", "1.2.0-beta.10", "1.2.0-rc.1", "1.2.0", "1.10.0"]
+
+
+@pytest.mark.parametrize("target", VERSIONS)
+@pytest.mark.parametrize("installed", VERSIONS)
+async def test_a_pre_release_is_updated_to_its_finished_version(
+    monkeypatch: pytest.MonkeyPatch, installed: str, target: str
+) -> None:
+    """E1752: 1.2.0-beta.2 counted as newer than 1.2.0, so its owner never got 1.2.0."""
+    from app.api.v1.endpoints import marketplace as mp
+
+    row = SimpleNamespace(status="installed", version=installed)
+    found = SimpleNamespace(scalar_one_or_none=lambda: row)
+    session = SimpleNamespace(execute=AsyncMock(return_value=found))
+    offer = SimpleNamespace(plugin_id="demo", latest_version=target)
+    download = AsyncMock(side_effect=HTTPException(status_code=502, detail="downloading"))
+    monkeypatch.setattr(mp, "is_unscoped_superuser", lambda _user: True)
+    monkeypatch.setattr(mp, "capture_plugin_mutation_authority", MagicMock())
+    monkeypatch.setattr(mp, "_marketplace_mutation_check", MagicMock())
+    monkeypatch.setattr(mp, "_resolve_published", AsyncMock(return_value=offer))
+    monkeypatch.setattr(mp, "_download_and_verify", download)
+
+    with pytest.raises(HTTPException) as answer:
+        await mp.upgrade_from_marketplace("demo", MagicMock(), MagicMock(), session)
+
+    newer = VERSIONS.index(target) - VERSIONS.index(installed)
+    said = "downloading" if newer > 0 else "already on" if newer == 0 else "newer than"
+    assert said in answer.value.detail
+
+
+def test_a_version_with_a_zero_more_is_the_same_version():
+    """The page takes 1.2 and 1.2.0 for one version, the server took the second for newer."""
+    from app.plugins.loader import version_order
+
+    assert version_order("1.2") == version_order("1.2.0") != version_order("1.20")
+    assert version_order("1.2") < version_order("1.2.0.1")
+    assert version_order("1.2.0-rc.1") == version_order("1.2-rc.1") < version_order("1.2")
+    assert version_order("0") == version_order("0.0.0")
 
 
 def test_an_unparseable_version_does_not_block_the_upgrade():
     """
-    ``_version_tuple`` returns None for anything it cannot judge, and the guard
+    ``version_order`` returns None for anything it cannot judge, and the guard
     only fires when BOTH sides parsed. A plugin versioned "nightly" should still
     be updatable, not permanently stuck behind a comparison that cannot be made.
     """

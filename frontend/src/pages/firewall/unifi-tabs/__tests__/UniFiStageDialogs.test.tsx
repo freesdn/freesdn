@@ -35,7 +35,7 @@ it('a restart names the device, and says what applying it asks for', async () =>
   const user = userEvent.setup();
   renderWithProviders(<Toaster><UniFiDevicesTab controllerId="c" site="default" isActive /></Toaster>);
   await user.type(screen.getByPlaceholderText('aa:bb:cc:dd:ee:ff'), MAC);
-  await user.click(screen.getByRole('button', { name: 'Restart' }));
+  await user.click(screen.getByRole('button', { name: /^Restart/ }));
   const dialog = await screen.findByRole('alertdialog');
   expect(dialog).toHaveAccessibleDescription(
     `This adds the change for ${MAC} to Pending changes. Nothing happens on the device until it is applied there. Applying it asks you to type APPLY and needs a site admin.`,

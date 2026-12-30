@@ -2963,7 +2963,10 @@ class NetbirdService:
         return None
 
     async def ping(self, target: str, timeout: float = 5.0) -> float | None:
-        """Ping a Netbird peer (a plain ping: NetBird routes it)."""
+        """Ping a Netbird peer (a plain ping: NetBird routes it). None while NetBird is not
+        connected: an answer then came by another way, and read as a peer reached (E1711)."""
+        if not (await self.get_status()).get("connected"):
+            return None
         return await icmp_ping(target, timeout)
 
     async def connect(
@@ -3606,6 +3609,9 @@ class PersistentVPNService:
                 config.created_by = created_by
             session.add(config)
         await session.flush()
+        # The database sets updated_at on an update: read back, or the reply that shows it
+        # failed and the change was rolled back (E1700).
+        await session.refresh(config)
         return config
 
     # ------- Health Checks -------

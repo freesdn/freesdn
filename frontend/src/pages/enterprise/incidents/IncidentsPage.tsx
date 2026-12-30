@@ -35,6 +35,7 @@ import {
   AlertTriangle,
   Bell,
   Eye,
+  Search,
   Layers,
   Plus,
   Play,
@@ -115,7 +116,7 @@ export default function IncidentsPage() {
   // Rule form schema. `patterns` is JSON-as-text so we can show parse errors.
   const ruleSchema = z
     .object({
-      name: z.string().min(1, t('IncidentsPage.validation.nameRequired')),
+      name: z.string().trim().min(1, t('IncidentsPage.validation.nameRequired')),
       scope: z.string(),
       severity: z.string(),
       window: z.coerce
@@ -193,7 +194,9 @@ export default function IncidentsPage() {
   // An incident takes "write" at its own site as well.
   const mayWriteAt = useMayWriteAt();
   // The rules, and a run of them, cover the whole organization.
-  const mayWriteRules = !useSiteLimited() && mayWrite;
+  // The server shows them to nobody who is limited to sites: no rules, and a count of 0.
+  const siteLimited = useSiteLimited();
+  const mayWriteRules = !siteLimited && mayWrite;
 
   const bulkRun = useBulkRun();
   const setStatus = (chosen: Incident[], status: Incident['status']) => bulkRun(
@@ -227,10 +230,8 @@ export default function IncidentsPage() {
       correlationApi.trigger({ ...data, ...(selectedSiteId && { site_id: selectedSiteId }) }),
     onSuccess: (res, vars) => {
       // Surface the engine summary the backend returns
-      // ({rules_evaluated, incidents_created, incidents_updated, ...}) so
-      // both Trigger and Dry-Run give observable feedback instead of a
-      // silent close. Description composed from existing translated labels
-      // + the returned counts (no new locale keys).
+      // ({rules_evaluated, incidents_created, incidents_updated, ...}). A dry
+      // run counts what a run would do.
       const r = (res?.data ?? {}) as {
         rules_evaluated?: number;
         incidents_created?: number;
@@ -238,12 +239,12 @@ export default function IncidentsPage() {
         dry_run?: boolean;
       };
       toast({
-        title: vars?.dry_run
-          ? t('IncidentsPage.dialogs.trigger.dryRun')
-          : t('IncidentsPage.actions.runCorrelation'),
-        description: `${t('IncidentsPage.tabs.rules', { count: r.rules_evaluated ?? 0 })} · `
-          + `+${r.incidents_created ?? 0} / ~${r.incidents_updated ?? 0} `
-          + `${t('IncidentsPage.itemNames.incidents')}`,
+        title: t(vars?.dry_run ? 'IncidentsPage.run.dryFinished' : 'IncidentsPage.run.finished'),
+        description: [
+          t('AlertRulesPage.toast.rulesChecked', { count: r.rules_evaluated ?? 0 }),
+          t(vars?.dry_run ? 'IncidentsPage.run.wouldCreate' : 'IncidentsPage.run.created', { count: r.incidents_created ?? 0 }),
+          t(vars?.dry_run ? 'IncidentsPage.run.wouldUpdate' : 'IncidentsPage.run.updated', { count: r.incidents_updated ?? 0 }),
+        ].join(' · '),
       });
       if (!vars?.dry_run) forgetIncidentLists(queryClient);
     },
@@ -278,6 +279,8 @@ export default function IncidentsPage() {
 
   const stats = statsQuery.data;
   const allIncidents: Incident[] = useMemo(() => incidentsQuery.data?.incidents || [], [incidentsQuery.data?.incidents]);
+  // The list polls: the open incident shows its row as it is now, not as it was when it was opened.
+  const openIncident = selectedIncident && (allIncidents.find((i) => i.id === selectedIncident.id) ?? selectedIncident);
   const rules = rulesQuery.data?.rules || [];
 
   // Client-side search filter
@@ -310,7 +313,7 @@ export default function IncidentsPage() {
         <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'}>{statusText(t, row.severity)}</StatusBadge>
       ),
     },
-    { id: 'title', header: t('IncidentsPage.columns.title'), accessorKey: 'title' },
+    { id: 'title', phoneLead: true, header: t('IncidentsPage.columns.title'), accessorKey: 'title', className: 'sm:min-w-56' },
     {
       id: 'status',
       header: t('IncidentsPage.columns.status'),
@@ -337,7 +340,13 @@ export default function IncidentsPage() {
       id: 'opened_at',
       header: t('IncidentsPage.columns.opened'),
       accessorKey: 'opened_at',
-      cell: (row) => <span className="whitespace-nowrap text-sm">{row.opened_at ? formatDateTime(new Date(row.opened_at)) : '-'}</span>,
+      // Date and time may stand below each other, never cut: on one line they pushed the column under the row buttons.
+      cell: (row) => row.opened_at ? (
+        <span className="text-sm">
+          <span className="inline-block whitespace-nowrap">{formatDateTime(new Date(row.opened_at), 'date')}</span>{' '}
+          <span className="inline-block whitespace-nowrap">{formatDateTime(new Date(row.opened_at), 'time')}</span>
+        </span>
+      ) : '-',
     },
     {
       id: 'actions',
@@ -350,6 +359,7 @@ export default function IncidentsPage() {
           </Button>
           {row.status === 'open' && (
             <Button disabled={!mayWriteAt('event:write', row.site_id) || updateIncidentMutation.isPending}
+              aria-label={t('IncidentsPage.actions.investigateNamed', { name: row.title })}
               variant="ghost"
               size="sm"
               onClick={() => updateIncidentMutation.mutate({
@@ -357,6 +367,7 @@ export default function IncidentsPage() {
                 data: { status: 'investigating' },
               })}
             >
+              <Search className="mr-1 h-4 w-4" aria-hidden="true" />
               {t('IncidentsPage.actions.investigate')}
             </Button>
           )}
@@ -467,6 +478,7 @@ export default function IncidentsPage() {
   ];
 
   // ── Bulk handlers ──
+  const mayChangeChosen = selectedIncidents.every((i) => mayWriteAt('event:write', i.site_id));
   const handleBulkAcknowledge = () => {
     void setStatus(selectedIncidents.filter((i) => i.status === 'open'), 'investigating');
     setSelectedIncidents([]);
@@ -556,7 +568,7 @@ export default function IncidentsPage() {
           (with retry) so zeros aren't mistaken for real values. */}
       <div className={statsQuery.isError ? 'opacity-50' : undefined}>
         {statsQuery.isError && (
-          <div className="mb-2 flex items-center gap-2 text-xs text-destructive">
+          <div role="alert" className="mb-2 flex items-center gap-2 text-xs text-destructive">
             <AlertTriangle className="h-3.5 w-3.5" />
             <span>{t('IncidentsPage.errors.loadFailed')}</span>
             <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => statsQuery.refetch()}>
@@ -565,14 +577,14 @@ export default function IncidentsPage() {
           </div>
         )}
         <StatsGrid
-          columns={4}
+          columns={siteLimited ? 2 : 4}
           isLoading={statsQuery.isLoading}
           unavailable={statsQuery.isError && !stats}
           stats={[
-            { title: t('IncidentsPage.stats.activeRules.title'), value: stats?.active_rules ?? 0, icon: Zap, variant: 'default', description: t('IncidentsPage.stats.activeRules.description') },
+            ...(siteLimited ? [] : [{ title: t('IncidentsPage.stats.activeRules.title'), value: stats?.active_rules ?? 0, icon: Zap, variant: 'default' as const, description: t('IncidentsPage.stats.activeRules.description') }]),
             { title: t('IncidentsPage.stats.openIncidents.title'), value: stats?.open_incidents ?? 0, icon: AlertTriangle, variant: 'destructive', description: t('IncidentsPage.stats.openIncidents.description') },
             { title: t('IncidentsPage.stats.last24h.title'), value: stats?.incidents_last_24h ?? 0, icon: Bell, variant: 'default', description: t('IncidentsPage.stats.last24h.description') },
-            { title: t('IncidentsPage.stats.totalRules.title'), value: stats?.total_rules ?? 0, icon: Layers, variant: 'default', description: t('IncidentsPage.stats.totalRules.description') },
+            ...(siteLimited ? [] : [{ title: t('IncidentsPage.stats.totalRules.title'), value: stats?.total_rules ?? 0, icon: Layers, variant: 'default' as const, description: t('IncidentsPage.stats.totalRules.description') }]),
           ]}
         />
       </div>
@@ -583,7 +595,7 @@ export default function IncidentsPage() {
             {t('IncidentsPage.tabs.incidents')}{incidentsQuery.data && <TabCount>{incidents.length}</TabCount>}
           </TabsTrigger>
           <TabsTrigger value="rules">
-            {t('IncidentsPage.tabs.rulesLabel')}{rulesQuery.data && <TabCount>{rules.length}</TabCount>}
+            {t('IncidentsPage.tabs.rulesLabel')}{rulesQuery.data && !siteLimited && <TabCount>{rules.length}</TabCount>}
           </TabsTrigger>
         </TabsList>
 
@@ -642,6 +654,8 @@ export default function IncidentsPage() {
               isLoading={incidentsQuery.isLoading}
               selectable={mayWrite}
               onSelectionChange={setSelectedIncidents}
+              selectedRows={selectedIncidents}
+              getRowLabel={(r) => r.title}
               searchable={false}
               itemName={t('IncidentsPage.itemNames.incidents')}
               getRowId={(r) => r.id}
@@ -653,9 +667,9 @@ export default function IncidentsPage() {
             itemName={t('IncidentsPage.itemNames.incident')}
             onClear={() => setSelectedIncidents([])}
             actions={[
-              { label: t('IncidentsPage.actions.acknowledge'), icon: Check, onClick: handleBulkAcknowledge },
-              { label: t('IncidentsPage.actions.assign'), icon: UserPlus, onClick: () => setShowAssignDialog(true) },
-              { label: t('IncidentsPage.actions.close'), icon: XIcon, variant: 'destructive', onClick: handleBulkClose },
+              { label: t('IncidentsPage.actions.acknowledge'), icon: Check, onClick: handleBulkAcknowledge, disabled: !mayChangeChosen || !selectedIncidents.some((i) => i.status === 'open') },
+              { label: t('IncidentsPage.actions.assign'), icon: UserPlus, onClick: () => setShowAssignDialog(true), disabled: !mayChangeChosen },
+              { label: t('IncidentsPage.actions.close'), icon: XIcon, variant: 'destructive', onClick: handleBulkClose, disabled: !mayChangeChosen },
             ]}
           />
         </TabsContent>
@@ -668,6 +682,8 @@ export default function IncidentsPage() {
               message={t('IncidentsPage.errors.loadFailed')}
               onRetry={() => rulesQuery.refetch()}
             />
+          ) : siteLimited ? (
+            <p className="text-sm text-muted-foreground">{t('IncidentsPage.rulesHidden')}</p>
           ) : (
             <DataTable
               columns={ruleColumns}
@@ -682,39 +698,39 @@ export default function IncidentsPage() {
       </Tabs>
 
       {/* Incident Detail Dialog */}
-      <Dialog open={!!selectedIncident} onOpenChange={(open) => !open && setSelectedIncident(null)}>
+      <Dialog open={!!openIncident} onOpenChange={(open) => !open && setSelectedIncident(null)}>
         <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <StatusBadge variant={SEVERITY_VARIANT[selectedIncident?.severity || 'info'] || 'severity_info'}>
-                {statusText(t, selectedIncident?.severity)}
+              <StatusBadge variant={SEVERITY_VARIANT[openIncident?.severity || 'info'] || 'severity_info'}>
+                {statusText(t, openIncident?.severity)}
               </StatusBadge>
-              {selectedIncident?.title}
+              {openIncident?.title}
             </DialogTitle>
           </DialogHeader>
-          {selectedIncident && (
+          {openIncident && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div>
                   <span className="text-muted-foreground">{t('IncidentsPage.detail.statusLabel')}</span>{' '}
-                  <StatusBadge variant={STATUS_VARIANT[selectedIncident.status] || 'neutral'}>
-                    {statusText(t, selectedIncident.status)}
+                  <StatusBadge variant={STATUS_VARIANT[openIncident.status] || 'neutral'}>
+                    {statusText(t, openIncident.status)}
                   </StatusBadge>
                 </div>
-                <div><span className="text-muted-foreground">{t('IncidentsPage.detail.openedLabel')}</span> {selectedIncident.opened_at ? formatDateTime(new Date(selectedIncident.opened_at)) : '-'}</div>
-                <div><span className="text-muted-foreground">{t('IncidentsPage.detail.eventsLabel')}</span> {selectedIncident.event_count}</div>
-                <div><span className="text-muted-foreground">{t('IncidentsPage.detail.devicesLabel')}</span> {selectedIncident.affected_devices?.length || 0}</div>
-                {selectedIncident.assigned_to && (
+                <div><span className="text-muted-foreground">{t('IncidentsPage.detail.openedLabel')}</span> {openIncident.opened_at ? formatDateTime(new Date(openIncident.opened_at)) : '-'}</div>
+                <div><span className="text-muted-foreground">{t('IncidentsPage.detail.eventsLabel')}</span> {openIncident.event_count}</div>
+                <div><span className="text-muted-foreground">{t('IncidentsPage.detail.devicesLabel')}</span> {openIncident.affected_devices?.length || 0}</div>
+                {openIncident.assigned_to && (
                   <div className="flex items-center gap-1">
-                    <span className="text-muted-foreground">{t('IncidentsPage.detail.assignedLabel')}</span> <AssigneeName userId={selectedIncident.assigned_to} />
+                    <span className="text-muted-foreground">{t('IncidentsPage.detail.assignedLabel')}</span> <AssigneeName userId={openIncident.assigned_to} />
                   </div>
                 )}
               </div>
-              {selectedIncident.description && (
-                <pre className="text-sm bg-muted p-3 rounded-md whitespace-pre-wrap">{selectedIncident.description}</pre>
+              {openIncident.description && (
+                <pre className="text-sm bg-muted p-3 rounded-md whitespace-pre-wrap">{openIncident.description}</pre>
               )}
-              {selectedIncident.root_cause && (
-                <div><Label>{t('IncidentsPage.detail.rootCause')}</Label><p className="text-sm mt-1">{selectedIncident.root_cause}</p></div>
+              {openIncident.root_cause && (
+                <div><Label>{t('IncidentsPage.detail.rootCause')}</Label><p className="text-sm mt-1">{openIncident.root_cause}</p></div>
               )}
 
               <div>
@@ -749,13 +765,13 @@ export default function IncidentsPage() {
 
               <DialogFooter>
                 <div className="flex gap-2">
-                  {selectedIncident.status === 'open' && (
-                    <Button disabled={!mayWriteAt('event:write', selectedIncident.site_id) || updateIncidentMutation.isPending} onClick={() => { updateIncidentMutation.mutate({ id: selectedIncident.id, data: { status: 'investigating' } }); setSelectedIncident(null); }}>
+                  {openIncident.status === 'open' && (
+                    <Button disabled={!mayWriteAt('event:write', openIncident.site_id) || updateIncidentMutation.isPending} onClick={() => { updateIncidentMutation.mutate({ id: openIncident.id, data: { status: 'investigating' } }); setSelectedIncident(null); }}>
                       {t('IncidentsPage.actions.startInvestigation')}
                     </Button>
                   )}
-                  {['open', 'investigating', 'mitigating'].includes(selectedIncident.status) && (
-                    <Button disabled={!mayWriteAt('event:write', selectedIncident.site_id) || updateIncidentMutation.isPending} variant="outline" onClick={() => { updateIncidentMutation.mutate({ id: selectedIncident.id, data: { status: 'resolved' } }); setSelectedIncident(null); }}>
+                  {['open', 'investigating', 'mitigating'].includes(openIncident.status) && (
+                    <Button disabled={!mayWriteAt('event:write', openIncident.site_id) || updateIncidentMutation.isPending} variant="outline" onClick={() => { updateIncidentMutation.mutate({ id: openIncident.id, data: { status: 'resolved' } }); setSelectedIncident(null); }}>
                       {t('IncidentsPage.actions.resolve')}
                     </Button>
                   )}
@@ -770,7 +786,7 @@ export default function IncidentsPage() {
       <FormDialog<RuleFormValues>
         open={showRuleDialog}
         onOpenChange={(open) => { setShowRuleDialog(open); if (!open) setEditingRule(null); }}
-        title={editingRule ? t('edit', { ns: 'common' }) : t('IncidentsPage.dialogs.newRule.title')}
+        title={editingRule ? t('common:editNamed', { name: editingRule.name }) : t('IncidentsPage.dialogs.newRule.title')}
         schema={ruleSchema}
         defaultValues={ruleFormValues}
         submitLabel={editingRule ? t('save', { ns: 'common' }) : t('IncidentsPage.dialogs.newRule.submit')}

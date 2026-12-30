@@ -219,6 +219,20 @@ async def test_the_editors_default_rule_resolves_its_alerts(org, announced):
     assert announced.notified == [f"[RESOLVED] {quiet.title}"]
 
 
+async def test_the_resolution_names_the_rule_as_the_alert_did(org, announced):
+    """An automation rule on "alert.*" that asks for the alert rule's name never heard of
+    the resolution, and a ticket's text had no rule: it carries all the alert did (E1760)."""
+    rule = await _rule(org)
+    alert = await _alert(org, rule, quiet_for=960)
+    async with CelerySessionLocal() as db:
+        await AlertRuleService(db)._publish_fired(await db.merge(alert))
+    assert await alert_tasks._auto_resolve_for_org(str(org)) == {"resolved": 1}
+
+    fired, resolved = announced.events
+    assert resolved["rule_name"] == rule.name and resolved["message"] == "cpu hot"
+    assert {k: resolved.get(k) for k in fired} == fired
+
+
 async def test_a_rule_with_its_own_timeout_uses_it(org, announced):
     rule = await _rule(org, auto_resolve_after_seconds=1200)
     quiet = await _alert(org, rule, quiet_for=1260)

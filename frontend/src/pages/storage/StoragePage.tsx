@@ -11,7 +11,7 @@
  * through the Pending Changes dual gate, WS-only (SCALE 25.04+).
  */
 
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Trans, useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
@@ -234,6 +234,8 @@ export default function StoragePage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        // Beside its buttons the title broke inside the word on a tablet ("Almacenam-iento").
+        className="sm:flex-col xl:flex-row"
         icon={HardDrive}
         title={t('header.title')}
         titleBadge={<CapabilityMaturityBadge capabilityId="storage" />}
@@ -459,14 +461,14 @@ function StorageDashboard({
               <HealthRing value={usedPct} tone={fillTone(usedPct)} size="lg" label={t('capacity.used')} />
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 title={inv.system.hostname || inv.name} className="text-xl font-semibold tracking-tight truncate">
+                  <h2 title={inv.system.hostname || inv.name} className="text-xl font-semibold tracking-tight truncate max-sm:whitespace-normal max-sm:break-words">
                     {inv.system.hostname || inv.name}
                   </h2>
                   {inv.system.version && (
                     <Badge variant="outline" className="text-xs font-normal">{inv.system.version}</Badge>
                   )}
                 </div>
-                <div className="text-sm text-muted-foreground truncate" title={[inv.host, inv.system.product].filter(Boolean).join(' · ')}>
+                <div className="text-sm text-muted-foreground truncate max-sm:whitespace-normal max-sm:break-words" title={[inv.host, inv.system.product].filter(Boolean).join(' · ')}>
                   {inv.host}
                   {inv.system.product ? ` · ${inv.system.product}` : ''}
                 </div>
@@ -507,7 +509,7 @@ function StorageDashboard({
                   <div className="flex items-center gap-2">
                     <span className="font-semibold uppercase text-xs tracking-wide">{zfsStatusText(t, a.level)}</span>
                     {a.klass && <span className="text-xs">{a.klass}</span>}
-                    {a.at_ms && <span className="text-xs">· {relativeTime(a.at_ms) ?? ''}</span>}
+                    {a.at_ms && <span title={formatDateTime(a.at_ms)} className="text-xs">· {relativeTime(a.at_ms) ?? ''}</span>}
                   </div>
                   <div className="break-words">{a.message}</div>
                 </div>
@@ -598,6 +600,7 @@ function StorageDashboard({
           itemName={t('sections.disksItemName')}
           getRowId={(d) => d.name}
           searchable
+          searchPlaceholder={t('disks.search')}
           paginated={inv.disks.length > 50}
           defaultPageSize={50}
         />
@@ -614,6 +617,7 @@ function StorageDashboard({
           columns={datasetColumnsWithActions(t, canWrite, writeDisabledReason, (d) => setSnapshotTarget(d))}
           getRowId={(d) => d.id}
           searchable
+          searchPlaceholder={t('datasets.search')}
           paginated={inv.datasets.length > 25}
           emptyState={<div className="py-10 text-center text-sm text-muted-foreground">{t('datasets.empty')}</div>}
         />
@@ -640,6 +644,7 @@ function StorageDashboard({
           columns={snapshotColumns(t, canWrite, writeDisabledReason, (s) => setDeleteSnap(s))}
           getRowId={(sn) => sn.id}
           searchable
+          searchPlaceholder={t('snapshots.search')}
           paginated={inv.snapshots.length > 25}
           emptyState={
             <div className="py-10 text-center text-sm text-muted-foreground">{t('snapshots.empty')}</div>
@@ -781,7 +786,7 @@ const datasetColumns = (t: TFunction): DataTableColumn<StorageDataset>[] => [
     id: 'used',
     header: t('datasets.used'),
     accessorFn: (d) => d.used_bytes,
-    className: 'text-right tabular-nums',
+    className: 'text-right tabular-nums whitespace-nowrap',
     headerClassName: 'text-right',
     cell: (d) => formatBytes(d.used_bytes),
   },
@@ -838,6 +843,7 @@ function datasetColumnsWithActions(
           variant="ghost"
           disabled={!canWrite}
           title={disabledReason}
+          aria-label={t('actions.rowAction', { action: t('datasets.snapshotAction'), name: d.id })}
           onClick={() => onSnapshot(d)}
         >
           <Camera className="mr-1.5 h-3.5 w-3.5" /> {t('datasets.snapshotAction')}
@@ -871,13 +877,14 @@ function snapshotColumns(
       id: 'used',
       header: t('snapshots.used'),
       accessorFn: (sn) => sn.used_bytes,
-      className: 'text-right tabular-nums',
+      className: 'text-right tabular-nums whitespace-nowrap',
       headerClassName: 'text-right',
       cell: (sn) => (sn.used_bytes > 0 ? formatBytes(sn.used_bytes) : <span className="text-muted-foreground">-</span>),
     },
     {
       id: 'created',
       header: t('snapshots.created'),
+      className: 'min-w-32',
       accessorFn: (sn) => sn.created_at ?? '',
       cell: (sn) => <span className="text-xs text-muted-foreground">{snapshotTime(sn.created_at)}</span>,
     },
@@ -893,6 +900,7 @@ function snapshotColumns(
           className="text-destructive hover:text-destructive hover:bg-destructive/10"
           disabled={!canWrite}
           title={disabledReason}
+          aria-label={t('common:deleteNamed', { name: sn.id })}
           onClick={() => onDelete(sn)}
         >
           <Trash2 className="mr-1.5 h-3.5 w-3.5" /> {t('snapshots.deleteAction')}
@@ -909,7 +917,10 @@ function Fact({ Icon, label, value }: { Icon: LucideIcon; label: string; value: 
       <Icon className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
       <div className="min-w-0">
         <div className="text-xs text-muted-foreground">{label}</div>
-        <div className="text-sm font-medium truncate" title={value}>{value}</div>
+        <div className="text-sm font-medium truncate max-sm:whitespace-normal max-sm:break-words" title={value}>
+          {/* A time zone breaks after the slash, not inside the city. */}
+          {value.split('/').map((part, i) => <Fragment key={i}>{i > 0 && <>/<wbr /></>}{part}</Fragment>)}
+        </div>
       </div>
     </div>
   );
@@ -1017,6 +1028,7 @@ function PoolCard({
             className="flex-1"
             disabled={!canWrite || scanning}
             title={!canWrite ? writeDisabledReason : rebuilding ? t('pool.resilverRunning') : scrubbing ? t('pool.scrubRunning') : undefined}
+            aria-label={t('actions.rowAction', { action: scrubbing ? t('pool.scrubbing') : t('pool.scrub'), name: p.name })}
             onClick={onScrub}
           >
             <Play className="mr-1.5 h-3.5 w-3.5" /> {scrubbing ? t('pool.scrubbing') : t('pool.scrub')}
@@ -1026,6 +1038,7 @@ function PoolCard({
             variant="ghost"
             disabled={!canWrite}
             title={writeDisabledReason}
+            aria-label={t('actions.rowAction', { action: t('pool.dataset'), name: p.name })}
             onClick={onNewDataset}
           >
             <Layers className="mr-1.5 h-3.5 w-3.5" /> {t('pool.dataset')}

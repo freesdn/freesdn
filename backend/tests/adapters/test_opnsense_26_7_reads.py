@@ -143,7 +143,7 @@ async def test_pf_statistics_is_the_info_section() -> None:
     assert requests == [("GET", PF_INFO)]
 
 
-TEMPERATURE = "/api/diagnostics/system/systemTemperature"
+TEMPERATURE = "/api/diagnostics/system/system_temperature"
 
 
 async def test_a_box_without_a_sensor_has_no_temperature_read() -> None:
@@ -418,7 +418,7 @@ async def test_a_trust_failure_that_is_not_a_404_stays_generic() -> None:
     assert not result.success and result.error_code == "TRUST_INVENTORY_FAILED"
 
 
-DISK = "/api/diagnostics/system/systemDisk"
+DISK = "/api/diagnostics/system/system_disk"
 
 
 async def test_disk_usage_is_the_root_file_system() -> None:
@@ -503,7 +503,7 @@ async def test_netflow_with_a_collector_is_enabled() -> None:
 
 
 EXPORT = "/api/interfaces/overview/export"
-NETSTAT = "/api/diagnostics/interface/getInterfaceStatistics"
+NETSTAT = "/api/diagnostics/interface/get_interface_statistics"
 COUNTERS = {
     "bytes received": "4200",
     "bytes transmitted": "900",

@@ -84,7 +84,7 @@ describe('the results of a scan', () => {
   const openResults = async () => {
     const user = userEvent.setup();
     renderWithProviders(<DiscoveryPage />);
-    await user.click(await screen.findByRole('button', { name: /Results/ }));
+    await user.click(await screen.findByRole('button', { name: /^Results: \d.*, / }));
     return screen.findByRole('dialog');
   };
 
@@ -117,7 +117,7 @@ it('shows what a scan found by its end, when its results were opened while it ra
   list = [scan({ status: 'running', completed_at: null })];
   detail = () => scan({ status: 'running', completed_at: null, results: [found(77)] });
   renderWithProviders(<DiscoveryPage />);
-  await user.click(await screen.findByRole('button', { name: 'Results' }));
+  await user.click(await screen.findByRole('button', { name: /^Results: \d.*, / }));
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByText('10.10.30.77')).toBeInTheDocument();
   detail = () => scan({ results: [found(77), found(78)] });
@@ -129,7 +129,7 @@ it('does not say a scan that still runs found no devices, and counts what the sc
   list = [scan({ status: 'running', completed_at: null, devices_found: 5 })];
   detail = () => scan({ status: 'running', completed_at: null, devices_found: 7, results: null });
   renderWithProviders(<DiscoveryPage />);
-  await user.click(await screen.findByRole('button', { name: 'Results' }));
+  await user.click(await screen.findByRole('button', { name: /^Results: \d.*, / }));
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByText('The scan is still running. Its devices are listed here when it ends.')).toBeInTheDocument();
   expect(within(dialog).queryByText('No devices in this scan')).not.toBeInTheDocument();
@@ -143,7 +143,7 @@ it('says that a finished scan is not complete, as a note and not as a failure', 
   detail = () => scan({ error_message: note, results: [{ ip: '10.10.30.77', mac: '02:0b:82:00:00:77', vendor: 'grandstream', methods: ['http'], phone_id: PHONE_ID, is_new: true }] });
   renderWithProviders(<DiscoveryPage />);
   expect(await screen.findByText(note)).not.toHaveClass('text-destructive');
-  await user.click(screen.getByRole('button', { name: 'Results' }));
+  await user.click(screen.getByRole('button', { name: /^Results: \d.*, / }));
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByRole('note')).toHaveTextContent(`Not everything was scanned or stored: ${note}`);
   expect(within(dialog).getByText('10.10.30.77')).toBeInTheDocument();

@@ -21,6 +21,7 @@
       "deliveryHistory": "投递历史",
       "delete": "删除",
       "replay": "重放",
+      "replayNamed": "重放：{{name}}",
       "replayAll": "全部重放",
       "menuFor": "{{name}} 的操作"
     },
@@ -55,7 +56,6 @@
     "columns": {
       "integration": "集成",
       "status": "状态",
-      "events": "事件",
       "deliveries7d": "投递量（7 天）",
       "successRate": "成功率",
       "lastDelivery": "上次投递",
@@ -68,8 +68,8 @@
     },
     "events": {
       "all": "所有事件",
-      "typeCount": "{{n}} 种类型",
-      "typeCountPlural": "{{n}} 种类型"
+      "typeCount": "{{n}} 种事件类型",
+      "typeCountPlural": "{{n}} 种事件类型"
     },
     "confirm": {
       "delete": "删除此集成？这也会移除所有投递历史。",
@@ -87,6 +87,7 @@
       "deleteFailed": "删除集成失败",
       "testDelivered": "测试事件已投递",
       "testFailed": "测试失败",
+      "replayQueued": "已排队等待重新发送",
       "replayFailed": "重放失败",
       "replayAllFailed": "全部重放失败"
     },
@@ -135,7 +136,7 @@
           "descN8n": "从 n8n 工作流触发节点复制 “Webhook URL”。",
           "descSlack": "在您的 Slack 应用设置中创建一个传入 webhook。",
           "descPagerduty": "使用您的 PagerDuty Events API v2 集成 URL。",
-          "descDefault": "将接收 FreeSDN 事件负载的 HTTPS 端点。"
+          "descDefault": "接收 FreeSDN 事件的 HTTPS 地址。"
         },
         "secret": {
           "label": "HMAC 密钥（可选）",
@@ -176,10 +177,12 @@
       "noDeliveries": "暂无投递",
       "attempt": "· 第 {{n}} 次尝试",
       "http": "HTTP {{code}}",
-      "dlqEmpty": "没有死信条目 · 所有投递均正常。",
+      "dlqEmpty": "没有死信条目。投递的所有重试都失败后，才会列在这里。",
+      "replayNeedsEnabled": "此集成已禁用。请先启用，再重放其死信。",
       "attemptsCount": "· {{n}} 次尝试",
       "unknownFailure": "未知失败",
       "finalAttempt": "最后一次尝试：{{time}}",
+      "recorded": "记录于：{{time}}",
       "replayed": "已重放：{{time}}"
     },
     "needsPlugin": "需要插件",
@@ -193,11 +196,11 @@
       },
       "slack": {
         "label": "Slack",
-        "description": "集成发送的是原始事件负载，Slack 会拒绝。请使用“设置”中的“通知”来连接 Slack，它会正确设置消息格式。"
+        "description": "集成以纯数据形式发送事件，Slack 会拒绝。请在“设置”的“通知”中配置 Slack，消息会在那里使用正确的格式。"
       },
       "teams": {
         "label": "Microsoft Teams",
-        "description": "集成发送的是原始事件负载，Teams 会拒绝。请使用“设置”中的“通知”来连接 Teams，它会正确设置消息格式。"
+        "description": "集成以纯数据形式发送事件，Teams 会拒绝。请在“设置”的“通知”中配置 Teams，消息会在那里使用正确的格式。"
       },
       "pagerduty": {
         "label": "PagerDuty",

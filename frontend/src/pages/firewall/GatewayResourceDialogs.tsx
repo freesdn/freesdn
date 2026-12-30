@@ -375,7 +375,7 @@ export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: E
           <StaysOnDevice>{t('GatewayResourceDialogs.dnsOverride.otherAddresses', { addresses: otherAddresses.join(', ') })}</StaysOnDevice>
         )}
         <fieldset disabled={!!kept} className="min-w-0 space-y-3 py-2">
-          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}<RequiredMark /></Label><Input required aria-label={t('GatewayResourceDialogs.fields.hostname')} placeholder={t('GatewayResourceDialogs.placeholders.myserver')} value={form.hostname} onChange={(e) => set('hostname', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.hostname')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.hostname')} placeholder={t('GatewayResourceDialogs.placeholders.myserver')} value={form.hostname} onChange={(e) => set('hostname', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.domain')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.domain')} placeholder="example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.ipAddress')} placeholder="192.168.1.100" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
@@ -533,6 +533,17 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
   const noTargetPort = isEdit && isBlank(String(item.target_port ?? item.local_port ?? ''))
     && !isBlank(String(item.destination_port ?? item.dst_port ?? item.port ?? ''));
 
+  // The server takes a forward with ports only. One of another protocol (pfSense: null is every protocol) has none.
+  const own = isEdit ? String(item.protocol || '') : '';
+  const hasPorts = !isEdit || /^(tcp|udp|tcp[/ ]udp)$/i.test(own) || !isBlank(String(item.destination_port ?? item.dst_port ?? item.port ?? ''));
+  const kept = hasPorts ? null : own && own !== 'any'
+    ? t('GatewayResourceDialogs.portForward.noPorts', { protocol: own.toUpperCase() })
+    : t('GatewayResourceDialogs.portForward.noPortsAny');
+  const protocol = !kept || own ? form.protocol : 'any';
+  const protocols = ['tcp', 'udp', 'tcp/udp'];
+  // The gateway's own spelling or protocol: without its entry the box was empty.
+  if (protocol && !protocols.includes(protocol)) protocols.push(protocol);
+
   useEffect(() => {
     if (item) {
       setForm({
@@ -564,20 +575,19 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.portForward.titleEdit') : t('GatewayResourceDialogs.portForward.titleNew')}</DialogTitle>
           <DialogDescription>{sentences(t('GatewayResourceDialogs.portForward.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
-        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
-        {destination && <StaysOnDevice>{t('GatewayResourceDialogs.portForward.otherDestination', { address: destination })}</StaysOnDevice>}
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!kept) mutation.mutate(); }}>
+        {kept && <KeptOnDevice>{kept}</KeptOnDevice>}
+        {!kept && destination && <StaysOnDevice>{t('GatewayResourceDialogs.portForward.otherDestination', { address: destination })}</StaysOnDevice>}
         {noTargetPort && <KeptOnDevice>{t('GatewayResourceDialogs.portForward.noTargetPort')}</KeptOnDevice>}
-        <div className="space-y-3 py-2">
+        <fieldset disabled={!!kept} className="min-w-0 space-y-3 py-2">
           <div className="grid grid-cols-2 gap-3">
             <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="wan" value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
             <div>
               <Label>{t('GatewayResourceDialogs.fields.protocol')}</Label>
-              <Select value={form.protocol} onValueChange={(v) => set('protocol', v)}>
+              <Select value={protocol} onValueChange={(v) => set('protocol', v)}>
                 <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.protocol')}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="tcp">TCP</SelectItem>
-                  <SelectItem value="udp">UDP</SelectItem>
-                  <SelectItem value="tcp/udp">TCP/UDP</SelectItem>
+                  {protocols.map((p) => <SelectItem key={p} value={p}>{p === 'any' ? t('GatewayResourceDialogs.options.any') : p.toUpperCase()}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -586,19 +596,19 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
             <div><Label>{t('GatewayResourceDialogs.fields.extPort')}<RequiredMark /></Label><CheckedInput required check="port" aria-label={t('GatewayResourceDialogs.fields.extPort')} placeholder="8080" value={form.destination_port} onChange={(e) => set('destination_port', e.target.value)} /></div>
             <div><Label>{t('GatewayResourceDialogs.fields.targetIp')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.targetIp')} placeholder="192.168.1.150" value={form.target_ip} onChange={(e) => set('target_ip', e.target.value)} /></div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.targetPort')}<RequiredMark /></Label><CheckedInput required check="port" aria-label={t('GatewayResourceDialogs.fields.targetPort')} placeholder="80" value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.srcAddressOpt')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.srcAddressOpt')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_net || ''} onChange={(e) => set('source_net', e.target.value)} /></div>
+          <div className="grid grid-cols-2 gap-x-3">
+            <div className="field-cell"><Label>{t('GatewayResourceDialogs.fields.targetPort')}<RequiredMark /></Label><CheckedInput required check="port" aria-label={t('GatewayResourceDialogs.fields.targetPort')} placeholder="80" value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></div>
+            <div className="field-cell"><Label>{t('GatewayResourceDialogs.fields.srcAddressOpt')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.srcAddressOpt')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_net || ''} onChange={(e) => set('source_net', e.target.value)} /></div>
           </div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
           <div className="flex items-center gap-2">
             <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
             <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
           </div>
-        </div>
+        </fieldset>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button type="submit" disabled={mutation.isPending || netProblem('port', form.destination_port) || netProblem('address', form.target_ip) || netProblem('port', form.target_port) || isBlank(form.destination_port) || isBlank(form.target_ip) || isBlank(form.target_port)}>
+          <Button type="submit" disabled={!!kept || mutation.isPending || netProblem('port', form.destination_port) || netProblem('address', form.target_ip) || netProblem('port', form.target_port) || isBlank(form.destination_port) || isBlank(form.target_ip) || isBlank(form.target_port)}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
@@ -681,7 +691,7 @@ export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item, vendo
 const ALIAS_TYPES = ['host', 'network', 'port', 'url', 'geoip', 'mac', 'external'] as const;
 
 const aliasSchema = z.object({
-  name: z.string().min(1, 'Name is required'),
+  name: z.string().trim().min(1, 'Name is required'),
   // A string, not ALIAS_TYPES: an edit keeps a type the list does not offer (an OPNsense network group, ASN ...).
   type: z.string().min(1),
   content: z
@@ -897,7 +907,7 @@ export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId, item 
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.wireGuardServer.titleEdit') : t('GatewayResourceDialogs.wireGuardServer.title')}</DialogTitle>
-          <DialogDescription>{sentences(t('GatewayResourceDialogs.wireGuardServer.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? '' : t('GatewayResourceDialogs.wireGuardServer.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -974,7 +984,7 @@ export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId, item }:
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.wireGuardPeer.titleEdit') : t('GatewayResourceDialogs.wireGuardPeer.title')}</DialogTitle>
-          <DialogDescription>{sentences(t('GatewayResourceDialogs.wireGuardPeer.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? '' : t('GatewayResourceDialogs.wireGuardPeer.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -990,7 +1000,7 @@ export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId, item }:
             </Select>
           </div>
           <div><Label>{t('GatewayResourceDialogs.fields.name')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.name')} placeholder="peer-laptop" value={form.name} onChange={(e) => set('name', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.publicKey')}{!isEdit && <RequiredMark />}</Label><Input required={!isEdit} aria-label={t('GatewayResourceDialogs.fields.publicKey')} placeholder={t('GatewayResourceDialogs.placeholders.base64PublicKey')} value={form.public_key} onChange={(e) => set('public_key', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.publicKey')}{!isEdit && <RequiredMark />}</Label><Input required={!isEdit} verbatim aria-label={t('GatewayResourceDialogs.fields.publicKey')} placeholder={t('GatewayResourceDialogs.placeholders.base64PublicKey')} value={form.public_key} onChange={(e) => set('public_key', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.allowedIps')}<RequiredMark /></Label><CheckedInput required check="addressList" aria-label={t('GatewayResourceDialogs.fields.allowedIps')} placeholder="10.10.10.2/32" value={form.allowed} onChange={(e) => set('allowed', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.endpointOptional')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.endpointOptional')} placeholder="vpn.example.com:51820" value={form.endpoint} onChange={(e) => set('endpoint', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.keepalive')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.keepalive')} min={0} max={65535} value={form.keepalive} onValueChange={(n) => set('keepalive', n)} onClear={() => set('keepalive', null)} /></div>
@@ -1052,6 +1062,9 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId, vendo
       && !(isServer && initial.tunnel_network && !form.tunnel_network.trim())
       && !(!isServer && initial.remote && !form.remote.trim())
     : (!certified || (!!certificate && (isServer ? !!form.tunnel_network?.trim() : !!form.remote?.trim()))));
+  // What Save waits for: a new instance needs both, an edit only what the instance already has.
+  const addressNeeded = isEdit ? !!(isServer ? initial.tunnel_network : initial.remote) : certified;
+  const certificateNeeded = certified && !isEdit;
   const protocols = ['udp', 'tcp', ...(['udp', 'tcp'].includes(form.protocol) ? [] : [form.protocol])];
 
   const mutation = useWriteMutation(
@@ -1106,20 +1119,20 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId, vendo
             <div><Label>{t('GatewayResourceDialogs.fields.port')}</Label><IntegerInput aria-label={t('GatewayResourceDialogs.fields.port')} min={1} max={65535} value={form.port || 1194} onValueChange={(n) => set('port', n)} /></div>
           </div>
           {(certified || isEdit) && (isServer ? (
-            <div><Label>{t('GatewayResourceDialogs.fields.tunnelNetwork')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.tunnelNetwork')} placeholder="10.8.0.0/24" value={form.tunnel_network || ''} onChange={(e) => set('tunnel_network', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.tunnelNetwork')}{addressNeeded && <RequiredMark />}</Label><CheckedInput required={addressNeeded} check="address" aria-label={t('GatewayResourceDialogs.fields.tunnelNetwork')} placeholder="10.8.0.0/24" value={form.tunnel_network || ''} onChange={(e) => set('tunnel_network', e.target.value)} /></div>
           ) : (
-            <div><Label>{t('GatewayResourceDialogs.fields.remoteServer')}</Label><CheckedInput check="address" aria-label={t('GatewayResourceDialogs.fields.remoteServer')} placeholder="vpn.example.com" value={form.remote || ''} onChange={(e) => set('remote', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.remoteServer')}{addressNeeded && <RequiredMark />}</Label><CheckedInput required={addressNeeded} check="address" aria-label={t('GatewayResourceDialogs.fields.remoteServer')} placeholder="vpn.example.com" value={form.remote || ''} onChange={(e) => set('remote', e.target.value)} /></div>
           ))}
           {/* An edit keeps the instance's certificate, so the field is there only to switch to another one. */}
           {certified && (!isEdit || certificates.length > 0) && <div>
-            <Label>{t('GatewayResourceDialogs.fields.certificate')}</Label>
+            <Label>{t('GatewayResourceDialogs.fields.certificate')}{certificateNeeded && <RequiredMark />}</Label>
             {certsFailed ? (
               <p className="text-sm text-destructive">{t('GatewayResourceDialogs.openVpn.certificatesFailed')}</p>
             ) : !certsLoading && certificates.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t(pfsense ? 'GatewayResourceDialogs.openVpn.noCertificatesPfsense' : 'GatewayResourceDialogs.openVpn.noCertificates')}</p>
             ) : (
               <Select value={certificate} onValueChange={(v) => set('certificate', v)}>
-                <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.certificate')}><SelectValue placeholder={isEdit ? t('GatewayResourceDialogs.openVpn.keepCertificate') : t('GatewayResourceDialogs.placeholders.chooseCertificate')} /></SelectTrigger>
+                <SelectTrigger aria-required={certificateNeeded || undefined} aria-label={t('GatewayResourceDialogs.fields.certificate')}><SelectValue placeholder={isEdit ? t('GatewayResourceDialogs.openVpn.keepCertificate') : t('GatewayResourceDialogs.placeholders.chooseCertificate')} /></SelectTrigger>
                 <SelectContent>
                   {certificates.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
                 </SelectContent>
@@ -1313,7 +1326,7 @@ export function ShaperPipeFormDialog({ open, onOpenChange, gatewayId, vendor, it
           {sqm ? (
             <div><Label>{t('GatewayResourceDialogs.fields.sqmInterface')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.sqmInterface')} placeholder="wan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
           ) : (
-            <div><Label>{t('GatewayResourceDialogs.fields.mask')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.mask')} placeholder="none / src-ip / dst-ip" value={form.mask || ''} onChange={(e) => set('mask', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.mask')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.mask')} placeholder="none / src-ip / dst-ip" value={form.mask || ''} onChange={(e) => set('mask', e.target.value)} /></div>
           )}
           {isEdit && <EnabledSwitch id={enabledId} checked={form.enabled ?? true} onChange={(v) => set('enabled', v)} label={t('GatewayResourceDialogs.fields.ruleEnabled')} />}
         </div>
@@ -1421,6 +1434,9 @@ export function ShaperRuleFormDialog({ open, onOpenChange, gatewayId, pipes, que
     enabled: form.enabled ?? true, direction: initial?.direction === null ? null : ((form.direction || 'both') as ShaperDirection),
   });
   const changes = initial ? shaperRuleChanges(initial, asForm()) : null;
+  // A protocol the form does not offer (igmp, tcp_ack) keeps its own entry, or the box is empty.
+  const protocols = ['tcp', 'udp', 'icmp'];
+  if (form.protocol && form.protocol !== 'any' && !protocols.includes(form.protocol)) protocols.push(form.protocol);
   // An edit shows Direction when the row carries one (the read gives it since 2ea274694).
   const showDirection = !isEdit || initial?.direction != null;
 
@@ -1475,16 +1491,14 @@ export function ShaperRuleFormDialog({ open, onOpenChange, gatewayId, pipes, que
                 <SelectTrigger aria-label={t('GatewayResourceDialogs.fields.protocol')}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="any">{t('GatewayResourceDialogs.options.any')}</SelectItem>
-                  <SelectItem value="tcp">TCP</SelectItem>
-                  <SelectItem value="udp">UDP</SelectItem>
-                  <SelectItem value="icmp">ICMP</SelectItem>
+                  {protocols.map((p) => <SelectItem key={p} value={p}>{p.toUpperCase()}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>{t('GatewayResourceDialogs.fields.source')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.source')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source || ''} onChange={(e) => set('source', e.target.value)} /></div>
-            <div><Label>{t('GatewayResourceDialogs.fields.destination')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.destination')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination || ''} onChange={(e) => set('destination', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.source')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.source')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source || ''} onChange={(e) => set('source', e.target.value)} /></div>
+            <div><Label>{t('GatewayResourceDialogs.fields.destination')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.destination')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.destination || ''} onChange={(e) => set('destination', e.target.value)} /></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             {showDirection && <div>
@@ -1594,7 +1608,7 @@ export function IDSSettingsFormDialog({
               </SelectContent>
             </Select>
           </div>
-          <div><Label>{t('GatewayResourceDialogs.fields.interfacesCsv')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.interfacesCsv')} placeholder="lan, wan" value={form.interfaces} onChange={(e) => set('interfaces', e.target.value)} /></div>
+          <div><Label>{t('GatewayResourceDialogs.fields.interfacesCsv')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.interfacesCsv')} placeholder="lan, wan" value={form.interfaces} onChange={(e) => set('interfaces', e.target.value)} /></div>
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>

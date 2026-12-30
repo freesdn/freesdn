@@ -50,9 +50,26 @@ def _copied() -> str:
     return encrypt_field(ELSEWHERE)
 
 
-def test_the_copied_text_would_open_to_the_secret() -> None:
-    """Why it matters: stored as sent, the copy opened to the secret it seals."""
-    assert open_channels({"note": _copied()}) == {"note": ELSEWHERE}
+def test_a_copy_that_was_stored_before_stays_sealed_and_is_shown_masked() -> None:
+    """E1549: versions before 27.01 took it. After the update it opened to the secret it
+    seals: shown to every reader in a field like a note, and sent in a header."""
+    copied = _copied()
+    kept = {"note": copied, "webhook": {"headers": {"X-Copy": copied}}, "list": [copied]}
+
+    opened = open_channels(kept)
+    shown = str(mask_channels(opened, context="rule"))
+
+    assert opened == kept
+    assert ELSEWHERE not in shown and copied not in shown
+    assert shown.count("***REDACTED:") == 3
+
+
+@pytest.mark.parametrize("value", ["https://hooks.example.invalid/e61", 42, ["a", 1], {"k": "v"}])
+def test_what_a_channel_seals_itself_opens_as_it_was(value: Any) -> None:
+    plain = {"webhook": {"headers": value}}
+    sealed = seal_channels(plain)
+    assert sealed != plain
+    assert open_channels(sealed) == plain
 
 
 @pytest.mark.parametrize(

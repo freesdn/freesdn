@@ -77,7 +77,7 @@
     },
     "pills": {
       "isolated": "Aislada",
-      "steering": "Dirección",
+      "steering": "Direccionamiento",
       "limited": "Limitada"
     },
     "itemName": "red",
@@ -209,8 +209,8 @@
         "downloadLimit": "Límite de descarga (Mbps)",
         "uploadLimit": "Límite de subida (Mbps)"
       },
-      "controllerFieldsReadOnly": "Este SSID está en un controlador. FreeSDN aún no puede configurar allí el aislamiento de clientes, la dirección de banda, el roaming rápido ni los límites de velocidad; cámbialos en el propio controlador.",
-      "controllerFieldsNotSent": "Un controlador aún no recibe de FreeSDN el aislamiento de clientes, la dirección de banda, el roaming rápido ni los límites de velocidad. Configúralos en el propio controlador.",
+      "controllerFieldsReadOnly": "Este SSID está en un controlador. FreeSDN aún no puede configurar allí el aislamiento de clientes, el direccionamiento de banda, la itinerancia rápida ni los límites de velocidad; cámbialos en el propio controlador.",
+      "controllerFieldsNotSent": "Un controlador aún no recibe de FreeSDN el aislamiento de clientes, el direccionamiento de banda, la itinerancia rápida ni los límites de velocidad. Configúralos en el propio controlador.",
       "enabledOnController": "Este SSID está en un controlador, que activa o desactiva cada SSID por punto de acceso. Actívalo o desactívalo allí.",
       "problems": {
         "ssid": "Escribe un nombre de red.",
@@ -262,7 +262,7 @@
       "totalClients": "Total de clientes",
       "onlineCount": "{{value}} en línea",
       "online": "En línea",
-      "connectedPercent": "{{percent}} % conectados",
+      "connectedPercent": "{{percent}}% conectados",
       "noClients": "Sin clientes",
       "wireless": "Inalámbricos",
       "wifiClients": "Clientes WiFi",
@@ -329,6 +329,7 @@
     "actions": {
       "export": "Exportar",
       "viewDetails": "Ver detalles",
+      "menuFor": "Acciones para {{name}}",
       "block": "Bloquear",
       "unblock": "Desbloquear",
       "delete": "Eliminar",
@@ -383,7 +384,7 @@
       "heading": "Acceso rápido",
       "vlans": {
         "title": "VLAN",
-        "description": "Administre la segmentación de red"
+        "description": "Administra la segmentación de red"
       },
       "wifi": {
         "title": "Redes WiFi",
@@ -395,7 +396,7 @@
       },
       "ports": {
         "title": "Puertos de switch",
-        "description": "Administre las configuraciones de puertos"
+        "description": "Administra las configuraciones de puertos"
       }
     },
     "deviceTypes": {
@@ -403,6 +404,7 @@
       "accessPoint": "Puntos de acceso",
       "gateway": "Puertas de enlace",
       "router": "Enrutadores",
+      "firewall": "Firewalls",
       "other": "Otros"
     },
     "deviceBreakdown": {
@@ -438,6 +440,8 @@
       "connectedVia": "conectados mediante",
       "linksCount": "{{count}} enlaces",
       "linksCount_one": "{{count}} enlace",
+      "noLinks": "{{count}} dispositivos, sin enlaces conocidos entre ellos",
+      "noLinks_one": "{{count}} dispositivo, sin enlaces conocidos",
       "noData": "No hay datos de topología disponibles",
       "openViewer": "Abrir el visor de topología interactivo"
     }
@@ -607,6 +611,9 @@
       "successUnnamed": "Las ediciones de la VLAN {{vlanId}} ahora se envían al controlador.",
       "chooseLegendUnnamed": "VLAN del controlador con la etiqueta {{vlanId}}"
     }
+  },
+  "RightsNote": {
+    "partOff": "Tu acceso no incluye las acciones desactivadas."
   },
   "SiteField": {
     "label": "Sitio",

@@ -101,6 +101,9 @@ const API_ONLY_ACTIONS: Record<string, string> = {
   'camera.motion_detection': 'cameraMotionDetection',
   'camera.reboot': 'cameraReboot',
   'fabric.operation': 'fabricOperation',
+  'llm.classify': 'llmClassify',
+  'llm.extract': 'llmExtract',
+  'llm.summarize': 'llmSummarize',
 };
 const isListedAction = (type: string) => ACTION_TYPE_OPTIONS.some((a) => a.value === type);
 
@@ -181,7 +184,7 @@ const RuleCard: React.FC<RuleCardProps> = ({ rule, onToggle, onDelete, onTrigger
         
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label={t('common:moreActions')} className="shrink-0 text-muted-foreground">
+            <Button variant="ghost" size="icon" aria-label={t('AutomationPage.ruleCard.moreActionsNamed', { name: rule.name })} className="shrink-0 text-muted-foreground">
               <MoreVertical className="h-5 w-5" />
             </Button>
           </DropdownMenuTrigger>
@@ -217,7 +220,7 @@ const RuleCard: React.FC<RuleCardProps> = ({ rule, onToggle, onDelete, onTrigger
         </p>
       )}
 
-      <div className="mt-4 flex items-center space-x-6 text-sm">
+      <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">
         <div className="flex items-center text-muted-foreground">
           <span>{t(`AutomationPage.triggerTypes.${rule.trigger_type}`, { defaultValue: humanizeValue(rule.trigger_type) })}</span>
         </div>
@@ -234,8 +237,8 @@ const RuleCard: React.FC<RuleCardProps> = ({ rule, onToggle, onDelete, onTrigger
         )}
       </div>
 
-      <div className="mt-4 flex items-center justify-between">
-        <div className="flex items-center space-x-2">
+      <div className="mt-4 flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-sm text-muted-foreground">{t('AutomationPage.ruleCard.priority', { value: rule.priority })}</span>
           {rule.cooldown_seconds > 0 && (
             <span className="text-sm text-muted-foreground">{t('AutomationPage.ruleCard.cooldown', { value: rule.cooldown_seconds })}</span>
@@ -297,7 +300,7 @@ export const ExecutionRow: React.FC<ExecutionRowProps> = ({ execution, ruleName 
 
   return (
     <tr className="hover:bg-muted/50">
-      <td className="px-6 py-4 whitespace-nowrap">
+      <td className="px-4 py-3 whitespace-nowrap">
         <span className="text-sm font-medium text-foreground" title={execution.rule_id ?? undefined}>
           {ruleLabel}
         </span>
@@ -305,23 +308,23 @@ export const ExecutionRow: React.FC<ExecutionRowProps> = ({ execution, ruleName 
           <span className="ml-2 text-xs text-muted-foreground">{t('AutomationPage.executionRow.deletedRule')}</span>
         )}
       </td>
-      <td className="px-6 py-4 whitespace-nowrap">
+      <td className="px-4 py-3 whitespace-nowrap">
         <StatusBadge variant={successVariant} hideIcon size="sm">
           {successLabel}
         </StatusBadge>
       </td>
-      <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-muted-foreground">
         {t('AutomationPage.executionRow.actionsCount', { count: actionsCount, n: actionsCount.toLocaleString(formatLocale()) })}
       </td>
-      <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-muted-foreground">
         {execution.duration_ms ? formatElapsedMs(execution.duration_ms) : '-'}
       </td>
-      <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-muted-foreground">
         {formatDateTime(new Date(execution.triggered_at))}
       </td>
-      <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-muted-foreground">
         {execution.error ? (
-          <span className="text-destructive line-clamp-3 break-words whitespace-normal max-w-xs" title={execution.error}>
+          <span className="text-destructive line-clamp-3 break-words whitespace-normal min-w-48 max-w-xs" title={execution.error}>
             {execution.error}
           </span>
         ) : (
@@ -429,6 +432,7 @@ const ActionRows: React.FC<ActionRowsProps> = ({ form, original, implementedActi
                     <FormControl>
                       <Input
                         {...f}
+                        aria-required={key === 'to' || undefined}
                         type={key === 'to' ? 'email' : key === 'url' ? 'url' : 'text'}
                         autoComplete="off"
                         placeholder={
@@ -473,8 +477,8 @@ const ActionRows: React.FC<ActionRowsProps> = ({ form, original, implementedActi
 
 const createRuleSchema = z
   .object({
-    name: z.string().min(1, 'Rule name is required'),
-    description: z.string(),
+    name: z.string().trim().min(1, 'Rule name is required').max(255), // the server's own limits
+    description: z.string().max(2000),
     trigger_type: z.string().min(1),
     // Which event fires the rule. There was no field for this at all, so the
     // form posted an empty trigger_config -- and the engine read a missing
@@ -501,6 +505,8 @@ const createRuleSchema = z
   .refine((v) => v.trigger_type !== 'event' || v.event_pattern.trim().length > 0, {
     message: 'Choose the event that triggers this rule',
     path: ['event_pattern'],
+    // Also while another field is wrong: a cooldown left empty kept this message back until the next try.
+    when: () => true,
   });
 type CreateRuleFormValues = z.infer<typeof createRuleSchema>;
 
@@ -517,7 +523,7 @@ function ruleSchemaFor(original: AutomationAction[] | undefined) {
       const problem = targetProblem(row, original);
       if (problem) ctx.addIssue({ code: 'custom', message: TARGET_MESSAGES[problem], path: ['actions', i, 'target'] });
     });
-  });
+  }, { when: () => true });
 }
 
 const createRuleDefaults: CreateRuleFormValues = {
@@ -590,7 +596,7 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
       noValidate
       open={isOpen}
       onOpenChange={(next) => { if (!next) onClose(); }}
-      title={isEdit ? t('AutomationPage.ruleCard.actions.edit') : t('AutomationPage.createModal.title')}
+      title={isEdit ? t('AutomationPage.createModal.editTitle') : t('AutomationPage.createModal.title')}
       schema={schema}
       defaultValues={defaultValues}
       submitLabel={isEdit ? t('common:save') : t('AutomationPage.createModal.submitLabel')}
@@ -676,6 +682,12 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
                     {TRIGGER_TYPES.map((opt) => (
                       <SelectItem key={opt.value} value={opt.value}>{t(`AutomationPage.triggerTypes.${opt.labelKey}`)}</SelectItem>
                     ))}
+                    {/* A rule stored with a trigger that is no longer offered shows it; the field was empty. */}
+                    {rule && !TRIGGER_TYPES.some((opt) => opt.value === rule.trigger_type) && (
+                      <SelectItem value={rule.trigger_type}>
+                        {t(`AutomationPage.triggerTypes.${rule.trigger_type}`, { defaultValue: humanizeValue(rule.trigger_type) })}
+                      </SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
                 <FormMessage />
@@ -693,11 +705,12 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
                       defaultValue: 'Trigger event',
                     })}
                   </FormLabel>
-                  <Select value={field.value} onValueChange={field.onChange}>
+                  {/* Until the events are here, "every event" would be the only choice. */}
+                  <Select value={field.value} onValueChange={field.onChange} disabled={eventsQuery.isPending}>
                     <FormControl>
-                      <SelectTrigger>
+                      <SelectTrigger ref={field.ref} aria-required="true">
                         <SelectValue
-                          placeholder={t('AutomationPage.createModal.fields.eventPattern.placeholder', {
+                          placeholder={eventsQuery.isPending ? t('common:loading') : t('AutomationPage.createModal.fields.eventPattern.placeholder', {
                             defaultValue: 'Choose the event that fires this rule',
                           })}
                         />
@@ -741,7 +754,7 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
             />
           )}
           <ActionRows form={form} original={rule?.actions} implementedActions={implementedActions} />
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <FormField
               control={form.control}
               name="priority"
@@ -792,34 +805,38 @@ export default function AutomationPage() {
   const [executions, setExecutions] = useState<AutomationExecution[]>([]);
   const [executionsTotal, setExecutionsTotal] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Two reads: one that failed does not hide what the other brought.
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState<string>('');
   const [filterEnabled, setFilterEnabled] = useState<string>('');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingRule, setEditingRule] = useState<AutomationRule | null>(null);
 
   const loadData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      // The filters work on the rows read here: 200 is the server's largest page.
-      const params: Record<string, string> = { per_page: '200' };
-      const [rulesRes, executionsRes] = await Promise.all([
-        automationApi.listRules(params),
-        automationApi.listExecutions({ per_page: 20 }),
-      ]);
-
-      setRules(rulesRes.data.items || []);
-      setRulesTotal(rulesRes.data.total ?? 0);
-      setExecutions(executionsRes.data.items || []);
-      setExecutionsTotal(executionsRes.data.total ?? 0);
-    } catch (err: unknown) {
-      console.error('Failed to load automation data:', err);
-      setError(getApiErrorMessage(err, t('AutomationPage.errors.loadFailed')));
-    } finally {
-      setLoading(false);
+    setLoading(true);
+    // The filters work on the rows read here: 200 is the server's largest page.
+    const params: Record<string, string> = { per_page: '200' };
+    const [rulesRes, executionsRes] = await Promise.allSettled([
+      automationApi.listRules(params),
+      automationApi.listExecutions({ per_page: 20 }),
+    ]);
+    const problem = (res: PromiseSettledResult<unknown>) => {
+      if (res.status === 'fulfilled') return null;
+      console.error('Failed to load automation data:', res.reason);
+      return getApiErrorMessage(res.reason, t('AutomationPage.errors.loadFailed'));
+    };
+    setRulesError(problem(rulesRes));
+    setHistoryError(problem(executionsRes));
+    if (rulesRes.status === 'fulfilled') {
+      setRules(rulesRes.value.data.items || []);
+      setRulesTotal(rulesRes.value.data.total ?? 0);
     }
+    if (executionsRes.status === 'fulfilled') {
+      setExecutions(executionsRes.value.data.items || []);
+      setExecutionsTotal(executionsRes.value.data.total ?? 0);
+    }
+    setLoading(false);
   }, [t]);
 
   useEffect(() => {
@@ -897,6 +914,8 @@ export default function AutomationPage() {
       (!filterType || r.trigger_type === filterType)
       && (!filterEnabled || r.status === (filterEnabled === 'true' ? 'active' : 'disabled')),
   );
+  // What is on screen is from an earlier read. With nothing on screen the tab itself says that the read failed.
+  const staleError = activeTab === 'rules' ? rules.length > 0 && rulesError : executions.length > 0 && historyError;
   const clearFilters = () => {
     setFilterType('');
     setFilterEnabled('');
@@ -924,6 +943,8 @@ export default function AutomationPage() {
           titleBadge={<CapabilityMaturityBadge capabilityId="automation" />}
           description={t('AutomationPage.header.description')}
           icon={Zap}
+          onRefresh={loadData}
+          refreshing={loading}
           primaryAction={{
             label: t('AutomationPage.header.createRule'),
             icon: Plus,
@@ -932,15 +953,15 @@ export default function AutomationPage() {
         />
 
         {/* Error Alert */}
-        {error && rules.length > 0 && (
-          <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-4">
-            <span className="text-destructive">{error}</span>
+        {staleError && (
+          <div role="alert" className="bg-destructive/10 border border-destructive/20 rounded-lg p-4">
+            <span className="text-destructive">{staleError}</span>
           </div>
         )}
 
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList>
-            <TabsTrigger value="rules">{t('AutomationPage.tabs.rules')}<TabCount>{rules.length}</TabCount></TabsTrigger>
+            <TabsTrigger value="rules">{t('AutomationPage.tabs.rules')}{!(rulesError && rules.length === 0) && <TabCount>{rules.length}</TabCount>}</TabsTrigger>
             <TabsTrigger value="history">{t('AutomationPage.tabs.history')}</TabsTrigger>
           </TabsList>
 
@@ -970,16 +991,13 @@ export default function AutomationPage() {
                   <SelectItem value="false">{t('AutomationPage.filters.disabled')}</SelectItem>
                 </SelectContent>
               </Select>
-              <Button variant="outline" onClick={loadData} disabled={loading}>
-                {t('AutomationPage.filters.refresh')}
-              </Button>
             </div>
 
             <ListCapNote shown={rules.length} total={rulesTotal} />
 
             {/* Rules Grid */}
-            {rules.length === 0 && error ? (
-              <ErrorState message={error} onRetry={loadData} variant="card" />
+            {rules.length === 0 && rulesError ? (
+              <ErrorState message={rulesError} onRetry={loadData} variant="card" />
             ) : rules.length === 0 ? (
               <EmptyState
                 icon={Zap}
@@ -1016,8 +1034,8 @@ export default function AutomationPage() {
           <TabsContent value="history" className="space-y-3">
           <ListCapNote shown={executions.length} total={executionsTotal} />
           <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
-            {executions.length === 0 && error ? (
-              <ErrorState message={error} onRetry={loadData} variant="card" />
+            {executions.length === 0 && historyError ? (
+              <ErrorState message={historyError} onRetry={loadData} variant="card" />
             ) : executions.length === 0 ? (
               <EmptyState
                 icon={History}
@@ -1028,24 +1046,24 @@ export default function AutomationPage() {
             ) : (
               <TableScroller>
               <table className="min-w-full divide-y divide-border">
-                <thead className="bg-muted">
+                <thead>
                   <tr>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('AutomationPage.historyTable.rule')}
                     </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('AutomationPage.historyTable.status')}
                     </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('AutomationPage.historyTable.actions')}
                     </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('AutomationPage.historyTable.duration')}
                     </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('AutomationPage.historyTable.time')}
                     </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('AutomationPage.historyTable.error')}
                     </th>
                   </tr>

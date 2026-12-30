@@ -98,7 +98,7 @@ it('waits out a device-busy 503 calmly and then shows the read', async () => {
   expect(screen.getByTestId('live-read-busy')).toHaveTextContent('Device busy, retrying');
   expect(screen.queryByText(/Gateway status is unavailable/)).not.toBeInTheDocument();
   expect(screen.queryByText(/Some live data could not be loaded/i)).not.toBeInTheDocument();
-  expect(await screen.findByText('3 days', undefined, { timeout: 3000 })).toBeInTheDocument();
+  expect(await screen.findByText('3d 0h', undefined, { timeout: 3000 })).toBeInTheDocument();
   expect(api.summary).toHaveBeenCalledTimes(2);
 });
 

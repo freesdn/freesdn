@@ -63,6 +63,14 @@ describe('AI Assistant at phone width', () => {
     expect(chat.className).not.toMatch(/(^|\s)hidden(\s|$)/);
   });
 
+  it('is as high as what a phone shows, not as the screen without the bars of the browser', () => {
+    // With 100vh the input field at the bottom lay under them.
+    renderWithProviders(<AIAssistantPage />);
+    const frame = panes().chat.parentElement!;
+    expect(frame.className).toContain('100dvh');
+    expect(frame.className).not.toContain('100vh');
+  });
+
   it('does not promise multi-line input', () => {
     renderWithProviders(<AIAssistantPage />);
     expect(screen.getByText('Press Enter to send')).toBeTruthy();

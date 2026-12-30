@@ -29,6 +29,7 @@ from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import controller_error, raise_for_adapter_result
 from app.core.dependencies import (
     get_current_active_user,
+    require_permissions,
 )
 from app.core.site_access import assert_can_access_site
 from app.core.tenancy import tenant_filter
@@ -150,9 +151,11 @@ def _org_id(user: Any) -> UUID:
 def _require_admin(user: Any) -> None:
     from app.models.core import UserRole
 
-    # Scope ceiling: PoE writes (port config, power cycle,
-    # bulk toggle, schedule CRUD) must not be reachable by a deliberately read-only
-    # scoped key via its owner's raw role. Matches firmware/ztp/radius.
+    # The schedules only: they may name ports of every site. A port itself asks for
+    # network:write, as the switch page does: a site administrator switches PoE in the own
+    # site (the owner's word, E658), and was refused here (E1632).
+    # Scope ceiling: not reachable by a deliberately read-only scoped key via its owner's
+    # raw role. Matches firmware/ztp/radius.
     if getattr(user, "is_scoped", False):
         raise HTTPException(
             status_code=403, detail="Scoped API keys cannot satisfy role-based gates"
@@ -386,10 +389,9 @@ async def update_poe_port(
     port_id: str,
     data: PoEPortUpdateIn,
     session: AsyncSession = Depends(get_session),
-    _user: Any = Depends(get_current_active_user),
+    _user: Any = Depends(require_permissions("network:write")),
 ) -> Any:
     """Update PoE settings for a port — pushes to controller then updates DB."""
-    _require_admin(_user)
     org_id = _org_id(_user)
     result = await session.execute(
         select(DevicePort)
@@ -467,10 +469,9 @@ async def update_poe_port(
 async def cycle_poe_port(
     port_id: str,
     session: AsyncSession = Depends(get_session),
-    _user: Any = Depends(get_current_active_user),
+    _user: Any = Depends(require_permissions("network:write")),
 ) -> Any:
     """Cycle PoE on a port (disable → wait → re-enable)."""
-    _require_admin(_user)
     org_id = _org_id(_user)
     result = await session.execute(
         select(DevicePort)
@@ -526,10 +527,9 @@ async def cycle_poe_port(
 async def bulk_update_poe(
     data: PoEBulkUpdateIn,
     session: AsyncSession = Depends(get_session),
-    _user: Any = Depends(get_current_active_user),
+    _user: Any = Depends(require_permissions("network:write")),
 ) -> Any:
     """Bulk update PoE settings on multiple ports — pushes to controller."""
-    _require_admin(_user)
     result = await session.execute(
         select(DevicePort)
         .options(selectinload(DevicePort.device).selectinload(Device.controller))

@@ -171,6 +171,25 @@ async def test_actual_prerequisites_are_independent_and_never_repair_existing_st
     record_property("actual_reference_and_identity_observations", result.public())
 
 
+async def test_an_install_without_a_signing_identity_is_no_matter_for_recovery(runtime, caplog):
+    """E1614: every new install logged "unavailable (SigningKeyError); explicit recovery
+    required", and nothing was lost."""
+    f = runtime
+    with caplog.at_level("INFO", logger="app.services.agent_release_startup"):
+        assert (await observe(f)).signing_identity == "unavailable"
+    assert "recovery" not in caplog.text
+    assert "No release signing identity yet" in caplog.text
+
+    # One that was made and is gone is still a matter for recovery.
+    await initialize_identity(f)
+    async with f.engine.begin() as db:
+        await db.execute(text("SET LOCAL session_replication_role = replica"))
+        await db.execute(text("DELETE FROM agents.agent_signing_identities"))
+    caplog.clear()
+    assert (await observe(f)).signing_identity == "unavailable"
+    assert "explicit recovery required" in caplog.text
+
+
 @pytest.mark.parametrize("runtime", ["023_agent_signing_identity"], indirect=True)
 async def test_old_database_is_reported_without_implicit_upgrade_and_explicit_upgrade_recovers(
     runtime,

@@ -35,7 +35,7 @@ from fastapi import HTTPException
 
 from app.adapters.pfsense import refs
 from app.core.adapter_result import raise_for_adapter_result
-from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_pfsense_opened import PfsenseStagedService
 from app.services.adapter_redaction import redact_secrets
 
 # (feature, operation) → bound client method name. The applier
@@ -115,7 +115,45 @@ def refuse_unknown_rule_fields(payload: dict[str, Any], *, staged: bool) -> None
     )
 
 
-class GatewayPfsenseFirewallService(GatewayServiceBase):
+def _alias_name(operation: str, target_id: Any) -> str:
+    if not target_id:
+        raise HTTPException(
+            400,
+            detail=f"{operation} on pfsense.firewall.alias requires target_id (alias name)",
+        )
+    return str(target_id)
+
+
+def _rule_address(operation: str, target_id: Any) -> Any:
+    """What an edit or a delete names its rule by.
+
+    pfSense firewall rules are addressed by their ``tracker`` (an integer that stays with
+    the rule; REST API v2 ids are list positions that shift, and the client resolves the
+    current position from the tracker). The staging table carries ``target_id`` as a
+    string; cast here so a malformed value (alpha, ``"1; DELETE"``, …) is caught at the
+    FreeSDN edge with a clear 400, not at the controller. A rule sharing its tracker is
+    addressed by the ``rule_ref`` the rules table gives it (tracker plus the rule's
+    fields)."""
+    if not target_id:
+        raise HTTPException(
+            400,
+            detail=f"{operation} on pfsense.firewall.rule requires target_id (the rule's tracker)",
+        )
+    try:
+        if refs.is_ref(target_id):
+            return refs.decode(target_id, "firewall_rules")
+        return int(target_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            400,
+            detail=(
+                "pfsense.firewall.rule target_id must be the rule's numeric "
+                "tracker or the rules table's rule_ref"
+            ),
+        ) from exc
+
+
+class GatewayPfsenseFirewallService(PfsenseStagedService):
     """Live reads + staged writes for pfSense firewall config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
@@ -146,6 +184,17 @@ class GatewayPfsenseFirewallService(GatewayServiceBase):
             ),
             "fetched_at": datetime.now(UTC),
         }
+
+    # ── Stage path ───────────────────────────────────────────────────
+
+    async def staged_object(
+        self, client: Any, feature: str, operation: str, target_id: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        if feature == "pfsense.firewall.alias":
+            found = await client.get_alias(_alias_name(operation, target_id))
+        else:
+            found = await client.get_firewall_rule(_rule_address(operation, target_id))
+        return dict(found)
 
     # ── Apply path ───────────────────────────────────────────────────
 
@@ -215,39 +264,8 @@ class GatewayPfsenseFirewallService(GatewayServiceBase):
                     raise_for_adapter_result(result)
                     await client.apply_firewall_changes(force=True)
                     return result
-                # pfSense firewall rules are addressed by their ``tracker``
-                # (an integer that stays with the rule; REST API v2 ids are
-                # list positions that shift, and the client resolves the
-                # current position from the tracker). The staging table
-                # carries ``target_id`` as a string; cast here so a
-                # malformed value (alpha, ``"1; DELETE"``, …) is caught at
-                # the FreeSDN edge with a clear 400, not at the controller.
                 if c.operation in ("update", "delete"):
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                f"{c.operation} on pfsense.firewall.rule "
-                                "requires target_id (the rule's tracker)"
-                            ),
-                        )
-                    # A rule sharing its tracker is addressed by the ``rule_ref``
-                    # the rules table gives it (tracker plus the rule's fields).
-                    rule_id: Any
-                    try:
-                        rule_id = (
-                            refs.decode(target_id, "firewall_rules")
-                            if refs.is_ref(target_id)
-                            else int(target_id)
-                        )
-                    except (TypeError, ValueError) as exc:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                "pfsense.firewall.rule target_id must be the rule's numeric "
-                                "tracker or the rules table's rule_ref"
-                            ),
-                        ) from exc
+                    rule_id = _rule_address(c.operation, target_id)
                     if c.operation == "update":
                         refuse_unknown_rule_fields(payload, staged=False)
                         result = await method(rule_id, payload, force=True)
@@ -271,18 +289,11 @@ class GatewayPfsenseFirewallService(GatewayServiceBase):
                     await client.apply_firewall_changes(force=True)
                     return result
                 if c.operation in ("update", "delete"):
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                f"{c.operation} on pfsense.firewall.alias "
-                                "requires target_id (alias name)"
-                            ),
-                        )
+                    name = _alias_name(c.operation, target_id)
                     if c.operation == "update":
-                        result = await method(target_id, payload, force=True)
+                        result = await method(name, payload, force=True)
                     else:
-                        result = await method(target_id, force=True)
+                        result = await method(name, force=True)
                     # A failed write must NOT commit the ruleset or be marked
                     # "applied" by the staging framework (which only checks for a
                     # raised exception, not result.success) — raise on failure.
@@ -294,4 +305,4 @@ class GatewayPfsenseFirewallService(GatewayServiceBase):
                 return await method(force=True)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
-        return _apply
+        return self.unless_changed(_apply)

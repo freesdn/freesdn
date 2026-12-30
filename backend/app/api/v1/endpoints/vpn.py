@@ -61,6 +61,14 @@ from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.exceptions import AdapterError
+from app.core.adapter_result import controller_error
+from app.core.changed_values import (
+    bad_name,
+    bad_networks,
+    bad_port,
+    refuse_bad_values,
+)
 from app.core.config import settings
 from app.core.crypto import decrypt_credential, encrypt_credential
 from app.core.dependencies import (
@@ -69,6 +77,8 @@ from app.core.dependencies import (
     require_permissions,
     require_unsaved_probe,
 )
+from app.core.kept_secrets import same_address, secret_would_move
+from app.core.required_fields import refuse_null
 from app.core.site_access import (
     assert_can_access_site,
     assert_can_change_org_wide,
@@ -105,7 +115,9 @@ from app.schemas.vpn import (
     VPNProvidersResponse,
     VPNStatusSummaryResponse,
     VPNSubnetResponse,
+    wireguard_without_key,
 )
+from app.services.brain_vpn import BrainNotFoundError
 from app.services.vpn_integration import (
     DAEMON_STATUS_VPN_TYPES,
     OpenVPNService,
@@ -126,6 +138,15 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 svc = PersistentVPNService
+
+# What a new or changed value must be; a stored one passes (E1703).
+_CONNECTION_CHECKS = {"name": bad_name, "port": bad_port, "allowed_ips": bad_networks}
+_CONNECTION_KEY_CHECK = {"wireguard_config_content": wireguard_without_key}
+_SITE_CONFIG_CHECKS = {
+    "vpn_port": bad_port,
+    "remote_subnets": bad_networks,
+    "local_subnets": bad_networks,
+}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -575,6 +596,7 @@ async def create_connection(
     """Create a new VPN connection."""
     assert_can_change_org_wide(user)
     org_id = _org_id(user)
+    refuse_bad_values({**_CONNECTION_CHECKS, **_CONNECTION_KEY_CHECK}, data.model_dump())
     existing = await session.execute(
         select(VPNConnectionRecord).where(
             VPNConnectionRecord.name == data.name,
@@ -707,11 +729,16 @@ async def update_connection(
     """Update a VPN connection."""
     assert_can_change_org_wide(user)
     org_id = _org_id(user)
+    # Held until this save commits, so the address and the key below are the ones another
+    # save left, as for a controller (S4).
     result = await session.execute(
-        select(VPNConnectionRecord).where(
+        select(VPNConnectionRecord)
+        .where(
             VPNConnectionRecord.id == connection_id,
             VPNConnectionRecord.organization_id == org_id,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     record = result.scalar_one_or_none()
     if not record:
@@ -734,6 +761,35 @@ async def update_connection(
         "extra_data",
     }
     update_data = data.model_dump(exclude_unset=True)
+    refuse_null(update_data, VPNConnectionRecord)
+    # The next connect sends the stored setup key to the management server: another
+    # server needs the key again in the same request (E1575, S4).
+    if (
+        "netbird_management_url" in update_data
+        and record.netbird_setup_key
+        and "netbird_setup_key" not in update_data
+        and not same_address(update_data["netbird_management_url"], record.netbird_management_url)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=secret_would_move(
+                "connection", ["netbird_management_url"], ["netbird_setup_key"]
+            ),
+        )
+    if update_data.get("vpn_type") not in (None, record.vpn_type):
+        # Answered as saved, while the connection stayed what it was (E1703).
+        raise HTTPException(
+            422,
+            detail=(
+                f"The type of a connection cannot be changed: this one is {record.vpn_type}. "
+                "Nothing was saved. Add a new connection for the other type."
+            ),
+        )
+    refuse_bad_values(_CONNECTION_CHECKS, update_data, record)
+    if update_data.get("wireguard_config_content") != _safe_decrypt(
+        record.wireguard_config_content
+    ):
+        refuse_bad_values(_CONNECTION_KEY_CHECK, update_data)
     # SECURITY: encrypt credential-bearing fields before storage (the setup key
     # and the .ovpn / wg-quick text, which carry inline private keys). When the
     # field is present in the update, a non-empty value is encrypted and an empty
@@ -1182,7 +1238,8 @@ async def ping_tailscale_target(
     }
 
 
-@router.get("/tailscale/discover/{subnet}")
+# ``path``: a network has a slash in it, and an encoded one arrives decoded (E1705).
+@router.get("/tailscale/discover/{subnet:path}")
 async def discover_tailscale_subnet(
     subnet: str,
     user: CurrentUser = Depends(require_permissions("vpn:read")),
@@ -1517,6 +1574,23 @@ async def get_site_vpn_config(
     return config
 
 
+async def _refuse_bad_site_config(
+    session: AsyncSession, values: dict[str, Any], user: CurrentUser, stored: Any = None
+) -> None:
+    """What a site's configuration cannot hold: 422, and 404 for a controller that is not
+    there or not the caller's (the database refused an unknown one: a 500, E1701)."""
+    from app.services.brain_vpn import BrainVPNService
+
+    refuse_bad_values(_SITE_CONFIG_CHECKS, values, stored)
+    controller_id = values.get("controller_id")
+    if controller_id in (None, getattr(stored, "controller_id", None)):
+        return
+    try:
+        await BrainVPNService(session).get_controller(controller_id, _org_id(user))
+    except BrainNotFoundError:
+        raise HTTPException(404, detail="Controller not found") from None
+
+
 @router.put("/sites/{site_id}/config", response_model=SiteVPNConfigResponse)
 async def update_site_vpn_config(
     site_id: UUID,
@@ -1526,10 +1600,14 @@ async def update_site_vpn_config(
 ) -> Any:
     """Create or update VPN configuration for a site."""
     await _verify_site_org(session, site_id, user)
+    values = data.model_dump(exclude_unset=True)
+    await _refuse_bad_site_config(
+        session, values, user, await svc.get_site_config(session, site_id)
+    )
     config = await svc.upsert_site_config(
         session,
         site_id,
-        data.model_dump(exclude_unset=True),
+        values,
         created_by=user.id,
     )
     return config
@@ -1875,8 +1953,12 @@ async def discover_brain_vpn_servers(
     try:
         svc_brain = BrainVPNService(session)
         return await svc_brain.discover_vpn_servers(controller_id, _org_id(current_user))
+    except BrainNotFoundError as exc:
+        raise HTTPException(404, detail=reply_text(exc))
     except ValueError as exc:
         raise HTTPException(400, detail=reply_text(exc))
+    except AdapterError as exc:
+        raise controller_error(exc) from exc
     except Exception:
         raise HTTPException(500, detail="Failed to discover VPN servers on brain")
 
@@ -1917,8 +1999,12 @@ async def import_brain_vpn(
             "vpn_endpoint": config.vpn_endpoint,
             "remote_subnets": config.remote_subnets,
         }
+    except BrainNotFoundError as exc:
+        raise HTTPException(404, detail=reply_text(exc))
     except ValueError as exc:
         raise HTTPException(400, detail=reply_text(exc))
+    except AdapterError as exc:
+        raise controller_error(exc) from exc
     except Exception:
         raise HTTPException(500, detail="Failed to import VPN config from brain")
 
@@ -1948,8 +2034,12 @@ async def sync_brain_subnets(
             "message": f"Synced {result['added']} subnet(s) from {result['controller']}",
             **result,
         }
+    except BrainNotFoundError as exc:
+        raise HTTPException(404, detail=reply_text(exc))
     except ValueError as exc:
         raise HTTPException(400, detail=reply_text(exc))
+    except AdapterError as exc:
+        raise controller_error(exc) from exc
     except Exception:
         raise HTTPException(500, detail="Failed to sync subnets from brain")
 
@@ -2543,11 +2633,19 @@ async def update_health_config(
     site_id: UUID,
     session: AsyncSession = Depends(get_session),
     current_user: CurrentUser = Depends(require_permissions("vpn:write")),
-    health_check_interval: int | None = Query(None, ge=30, le=3600),
+    health_check_interval: int | None = Query(
+        None, ge=30, le=3600, deprecated=True, description="Stored, but has no effect."
+    ),
     health_check_ip: str | None = Query(None, max_length=45),
-    latency_threshold_ms: int | None = Query(None, ge=50, le=5000),
+    latency_threshold_ms: int | None = Query(
+        None, ge=50, le=5000, deprecated=True, description="Stored, but has no effect."
+    ),
 ) -> Any:
-    """Update health check interval, IP, and latency threshold for a site."""
+    """Update the address that a test of a site's VPN pings.
+
+    The interval and the latency limit are stored and have no effect: a site's VPN is checked
+    only when somebody tests it. The answer's ``note`` says so if one of them was sent.
+    """
     await _verify_site_org(session, site_id, current_user)
 
     from app.models.vpn import SiteVPNConfiguration
@@ -2587,11 +2685,19 @@ async def update_health_config(
         config.latency_threshold_ms = latency_threshold_ms
 
     await session.commit()
+    # E1157: the answer was "success" alone, as if they were used from now on.
+    unused = health_check_interval is not None or latency_threshold_ms is not None
     return {
         "success": True,
         "health_check_interval": config.health_check_interval,
         "health_check_ip": config.health_check_ip,
         "latency_threshold_ms": config.latency_threshold_ms,
+        "note": (
+            "health_check_interval and latency_threshold_ms are stored, but have no effect: "
+            "a site's VPN is checked only when you test it."
+            if unused
+            else None
+        ),
     }
 
 
@@ -2814,6 +2920,7 @@ async def create_site_vpn_config(
     from app.models.vpn import SiteVPNConfiguration
 
     values = data.model_dump()
+    await _refuse_bad_site_config(session, values, current_user)
     if values.get("openvpn_config_content"):
         values["openvpn_config_content"] = encrypt_credential(values["openvpn_config_content"])
     config = SiteVPNConfiguration(
@@ -3012,8 +3119,8 @@ async def push_tunnel_config(
     confirmed: bool = Query(
         False,
         description="The answer to the 409 of type confirmation_required: the push may cut "
-        "FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all "
-        "the same.",
+        "FreeSDN off from a router it reaches through the tunnel (MikroTik), or lose a preshared "
+        "key set by hand (pfSense), and is made all the same.",
     ),
     session: AsyncSession = Depends(get_session),
     current_user: CurrentUser = Depends(require_permissions("vpn:write")),

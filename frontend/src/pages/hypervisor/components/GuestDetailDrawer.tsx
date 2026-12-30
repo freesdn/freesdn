@@ -35,6 +35,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ClosedTabPanels, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { CheckedInput } from '@/components/ui/checked-input';
 import { netProblem } from '@/lib/netInput';
@@ -182,6 +183,10 @@ export function GuestDetailDrawer({
       }),
     onSuccess: () => {
       toast({ title: t('GuestDetailDrawer.toasts.cloudInitSaved') });
+      // These three are never read back. Left in the form, the password stayed on screen and was sent again.
+      setCiPassword('');
+      setCiSshKeys('');
+      setCiIpConfig('');
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'cloudinit'] });
     },
     onError: (err: any) => {
@@ -302,28 +307,17 @@ export function GuestDetailDrawer({
         {readOnly && <p className="mt-3 text-sm text-muted-foreground">{t('DeleteGuestDialog.readOnly')}</p>}
 
         {/* Section tabs */}
-        <div role="tablist" className="flex gap-1 mt-4 border-b pb-0 overflow-x-auto">
-          {sectionTabs.map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={activeSection === tab.key}
-                onClick={() => setActiveSection(tab.key)}
-                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-2 text-sm transition-colors border-b-2 -mb-px ${
-                  activeSection === tab.key
-                    ? 'border-primary text-primary font-medium'
-                    : 'border-transparent text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        <Tabs value={activeSection} onValueChange={(next) => setActiveSection(next as Section)} className="mt-4">
+        <TabsList>
+          {sectionTabs.map(({ key, label, icon: Icon }) => (
+            <TabsTrigger key={key} value={key}>
+              <Icon className="mr-1.5 h-3.5 w-3.5" />
+              {label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <ClosedTabPanels tabs={sectionTabs} open={activeSection} />
+        <TabsContent value={activeSection}>
 
         {/* ── Overview section ─────────────────────────────────────────────── */}
         {activeSection === 'overview' && (
@@ -451,7 +445,7 @@ export function GuestDetailDrawer({
                             </Badge>
                           )}
                         </TableCell>
-                        <TableCell className="text-xs text-muted-foreground break-all max-w-[300px]">
+                        <TableCell className="text-xs text-muted-foreground wrap-anywhere max-w-[300px]">
                           {String(value)}
                         </TableCell>
                       </TableRow>
@@ -561,6 +555,9 @@ export function GuestDetailDrawer({
             )}
           </div>
         )}
+
+        </TabsContent>
+        </Tabs>
 
         {/* Typed-confirm dialogs for irreversible actions (replace native confirm()) */}
         <DestructiveConfirmDialog

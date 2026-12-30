@@ -321,7 +321,7 @@ export function PluginSettingsForm({
       )}
 
       {saved && !warning && !error && (
-        <p className="text-xs text-success">{t('PluginsPage.settings.savedOk')}</p>
+        <p role="status" className="text-xs text-success">{t('PluginsPage.settings.savedOk')}</p>
       )}
 
       <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending || !data}>

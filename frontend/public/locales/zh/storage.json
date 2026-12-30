@@ -8,7 +8,8 @@
     "newDataset": "新建数据集",
     "newPool": "新建存储池",
     "noFreeDisks": "没有可用于新池的空闲磁盘",
-    "noPoolYet": "请先创建存储池"
+    "noPoolYet": "请先创建存储池",
+    "rowAction": "{{action}}：{{name}}"
   },
   "errors": {
     "loadAppliances": "无法加载存储设备。",
@@ -89,7 +90,8 @@
     "status": "状态",
     "unassigned": "未分配",
     "poolVdev": "存储池 / vdev",
-    "errors": "错误"
+    "errors": "错误",
+    "search": "搜索磁盘…"
   },
   "datasets": {
     "empty": "没有数据集。",
@@ -101,7 +103,8 @@
     "flags": "标记",
     "encrypted": "已加密",
     "locked": "已锁定",
-    "snapshotAction": "快照"
+    "snapshotAction": "快照",
+    "search": "搜索数据集…"
   },
   "snapshots": {
     "truncated": "显示 {{total}} 个中的 {{shown}} 个。其余快照请在设备上搜索。",
@@ -110,7 +113,8 @@
     "dataset": "数据集",
     "created": "创建时间",
     "deleteAction": "删除",
-    "used": "已用"
+    "used": "已用",
+    "search": "搜索快照…"
   },
   "pool": {
     "noRedundancy": "无冗余：一块磁盘损坏就可能丢失整个存储池",

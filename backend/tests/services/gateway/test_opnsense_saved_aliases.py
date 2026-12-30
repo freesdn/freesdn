@@ -164,6 +164,19 @@ async def test_a_table_that_cannot_be_read_drops_no_other(status: int, read: int
     assert len(box.read) == read
 
 
+@pytest.mark.parametrize(("status", "unread"), [(500, ["second"]), (403, ["second", "third"])])
+async def test_a_table_that_was_not_read_is_named_as_that(status: int, unread: list[str]) -> None:
+    """E1037: it was left out without a word, as if its alias were loaded."""
+    box = _Client()
+    for name in ("first", "second", "third"):
+        box.add(name, "192.0.2.1\n192.0.2.2", "192.0.2.1")
+    box.refuses["second"] = status
+
+    found = await saved_and_not_loaded(box, [], set())
+
+    assert found.unread == unread and found.refused is (status == 403)
+
+
 @pytest.mark.parametrize("save", ["add_item", "add_item/", "addItem"])
 async def test_an_older_version_is_asked_only_after_a_save_of_an_alias(save: str) -> None:
     """Up to 26.1 the list has no numbers: each table is a request of its own. OPNsense's own
@@ -182,7 +195,39 @@ async def test_no_more_than_twenty_tables_are_read_for_one_load() -> None:
     for number in range(30):
         box.add(f"hosts_{number}", "192.0.2.1\n192.0.2.2", "192.0.2.1")
 
-    assert len(await saved_and_not_loaded(box, [], set())) == len(box.read) == 20
+    found = await saved_and_not_loaded(box, [], set())
+
+    assert len(found) == len(box.read) == 20
+    # E1037: the others were left out without a word.
+    assert found.unread == [f"hosts_{number}" for number in range(20, 30)]
+
+
+async def test_a_restore_that_was_loaded_since_takes_no_reads() -> None:
+    """E1037: after any restore in the history each alias counted as changed, for every alias
+    change since. Only a save after the last load of them says that one can wait."""
+    box = _Client()
+    for number in range(25):
+        box.add(f"hosts_{number}", "192.0.2.1", "192.0.2.1")
+    box.add("twice", "192.0.2.7\n192.0.2.7/32", "192.0.2.7")
+    box.rows[-1]["current_items"] = "2"
+    box.refuses["twice"] = 403
+
+    found = await saved_and_not_loaded(box, [], set(), since_a_load=True)
+
+    # OPNsense counts two entries of ``twice`` where there is one address: no change waits.
+    assert (found, found.unread, box.read) == ([], [], ["twice"])
+
+
+async def test_the_aliases_of_an_earlier_configuration_are_compared_with_what_runs() -> None:
+    """E1030: an alias saved, never loaded and taken back since is in that configuration only."""
+    box = _Client()
+    box.add("office", "192.0.2.1", "192.0.2.1")
+    earlier = {**box.rows[0], "content": "198.51.100.9"}
+    del earlier["current_items"]
+    saves = [_save(f"/api/firewall/alias/set_item/{earlier['uuid']}")]
+
+    assert await saved_and_not_loaded(box, saves, set()) == []
+    assert await saved_and_not_loaded(box, saves, set(), rows=[earlier]) == ["office"]
 
 
 @pytest.mark.parametrize(

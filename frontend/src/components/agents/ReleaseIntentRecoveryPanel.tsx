@@ -136,10 +136,10 @@ export function ReleaseIntentRecoveryPanel({ prepareIntent, preparePayload, disa
         <dt>{t('ReleaseIntentRecoveryPanel.operation')}</dt><dd>{active.document.operation_id}</dd>
         <dt>{t('ReleaseIntentRecoveryPanel.release')}</dt><dd>{active.document.release_id}</dd>
         <dt>{t('ReleaseIntentRecoveryPanel.organization')}</dt><dd>{active.document.organization_id ?? t('ReleaseIntentRecoveryPanel.platformScope')}</dd>
-        <dt>{t('ReleaseIntentRecoveryPanel.intent')}</dt><dd>{active.document.kind}</dd>
+        <dt>{t('ReleaseIntentRecoveryPanel.intent')}</dt><dd>{t(`ReleaseIntentRecoveryPanel.kinds.${active.document.kind}`)}</dd>
         <dt>{t('ReleaseIntentRecoveryPanel.versionTarget')}</dt><dd>{active.document.metadata.version} / {active.document.metadata.platform} / {active.document.metadata.agent_type}</dd>
         <dt>{t('ReleaseIntentRecoveryPanel.bytes')}</dt><dd>{active.document.metadata.file_size}</dd>
-        <dt>{t('ReleaseIntentRecoveryPanel.checksum')}</dt><dd className="break-all">{active.document.metadata.checksum_sha256}</dd>
+        <dt>{t('ReleaseIntentRecoveryPanel.checksum')}</dt><dd className="wrap-anywhere">{active.document.metadata.checksum_sha256}</dd>
       </dl>
       <button className={releaseButtonClassName} type="button" disabled={working} onClick={() => {
         try { if (!disabled && !pending.current) session.current?.download(); } catch (failure) { setError(safeError(failure)); }

@@ -92,8 +92,8 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
 
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Database className="h-5 w-5" />
                 {t('DatabaseStep.status.heading')}
@@ -219,14 +219,17 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                         <p className="text-sm text-muted-foreground">
                           {data.schema_current
                             ? t('DatabaseStep.migrations.upToDate')
-                            : t('DatabaseStep.migrations.countDetail', {
-                                applied: data.migrations_applied ?? 0,
-                                pending: data.migrations_pending ?? 0,
-                              })}
+                            : data.migrations_pending
+                              ? t('DatabaseStep.migrations.countDetail', {
+                                  applied: data.migrations_applied ?? 0,
+                                  pending: data.migrations_pending,
+                                })
+                              : t('DatabaseStep.migrations.noVersion')}
                         </p>
                       </div>
                     </div>
-                    {data.migrations_pending ? (
+                    {/* No version found gives two zeros: that is not up to date either. */}
+                    {!data.schema_current ? (
                       <Button
                         size="sm"
                         onClick={handleMigrate}
@@ -259,7 +262,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
               )}
 
               {data.error && (
-                <div className="p-4 bg-destructive/10 border border-destructive/20 rounded-lg">
+                <div role="alert" className="p-4 bg-destructive/10 border border-destructive/20 rounded-lg">
                   <p className="text-destructive text-sm">{data.error}</p>
                 </div>
               )}

@@ -17,10 +17,13 @@ import FirmwarePage from '../FirmwarePage';
 
 const oldAdapter = api.defaults.adapter;
 let empty = false;
+let refused = '';
 
 beforeEach(() => {
   empty = false;
+  refused = '';
   api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+    if (refused && String(config.url).split('?')[0].endsWith(refused)) throw { isAxiosError: true, response: { status: 409, data: { error: { code: 409, message: 'The firmware module is switched off' } } } };
     const res = (await demoAxiosAdapter(config)) as AxiosResponse;
     if (empty && String(config.url).endsWith('/firmware/schedules')) res.data = { ...res.data, items: [], total: 0 };
     return res;
@@ -43,11 +46,23 @@ it('says why schedules cannot be created or run', async () => {
 it('keeps run now off and turning off and delete on', async () => {
   const user = userEvent.setup();
   render();
-  const more = (await screen.findAllByRole('button', { name: 'More actions' }))[0];
+  const more = (await screen.findAllByRole('button', { name: /^Actions for / }))[0];
   await user.click(more);
   const menu = await screen.findByRole('menu');
   expect(within(menu).getByRole('menuitem', { name: /Run now/ })).toHaveAttribute('data-disabled');
   expect(within(menu).getByRole('menuitem', { name: /Delete/ })).not.toHaveAttribute('data-disabled');
+});
+
+it('each schedule names its menu', async () => {
+  render();
+  const names = (await screen.findAllByRole('button', { name: /^Actions for / })).map((button) => button.getAttribute('aria-label'));
+  expect(new Set(names).size).toBe(names.length);
+});
+
+it.each([['repository', '/firmware/'], ['schedules', '/firmware/schedules']])('a list of %s that could not be read says why', async (tab, url) => {
+  refused = url;
+  renderWithProviders(<FirmwarePage />, { initialPath: `/firmware/${tab}`, routePath: '/firmware/:tab' });
+  expect(await screen.findByText('The firmware module is switched off')).toBeInTheDocument();
 });
 
 it('does not invite creating a schedule when there are none', async () => {

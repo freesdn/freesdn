@@ -21,7 +21,7 @@ import {
   ArrowRight,
   EyeOff,
 } from 'lucide-react';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -43,6 +43,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import { enterpriseApi, devicesApi } from '@/lib/api';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
+import { failureText } from '@/hooks/useBulkRun';
 import { formatDateTime } from '@/lib/formatLocale';
 import { statusText } from '@/lib/statusText';
 import { ListCapNote } from '@/components/ui/list-cap-note';
@@ -74,6 +75,11 @@ export default function ReconciliationPage() {
   const { toast } = useToast();
   // The server's own rule for a run and for a device's settings (enterprise.py).
   const mayWrite = useMayWrite('config:write');
+  const mayWriteAt = useMayWriteAt();
+
+  const nameOf = (d: DeviceWithConfig) => d.name || d.ip_address || t('ReconciliationPage.unnamed');
+  // The server refuses a device of a site this account only reads.
+  const mayChangeChosen = selectedDevices.every((d) => mayWriteAt('config:write', d.site_id));
 
   const errToast = (title: string) => (err: unknown) => {
     const detail = getApiErrorMessage(err, t('ReconciliationPage.errors.unknown'));
@@ -101,6 +107,8 @@ export default function ReconciliationPage() {
     data: deviceConfig,
     isLoading: configLoading,
     error: configError,
+    isRefetchError: configStale,
+    dataUpdatedAt: configReadAt,
     refetch: refetchConfig,
   } = useQuery({
     queryKey: ['enterprise', 'device-config', selectedDeviceId, { siteId: selectedSiteId }],
@@ -170,7 +178,7 @@ export default function ReconciliationPage() {
       title: failed > 0
         ? t('ReconciliationPage.errors.reconcileFailed')
         : t('HealthDashboardPage.toast.reconcileDispatched.title'),
-      description: parts.join(' · '),
+      description: [parts.join(' · '), failureText(targets, results, nameOf)].filter(Boolean).join('\n'),
     });
   };
 
@@ -200,7 +208,7 @@ export default function ReconciliationPage() {
       title: failed > 0
         ? t('ReconciliationPage.errors.updateSettingsFailed')
         : t('ReconciliationPage.toast.dismissedTitle'),
-      description: parts.join(' · '),
+      description: [parts.join(' · '), failureText(targets, results, nameOf)].filter(Boolean).join('\n'),
     });
   };
 
@@ -263,14 +271,15 @@ export default function ReconciliationPage() {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button variant="ghost" size="sm" onClick={() => { setSelectedDeviceId(r.id); setConfigTab('three-state'); }}>
+          <Button variant="ghost" size="sm" aria-label={t('ReconciliationPage.actions.inspectNamed', { name: nameOf(r) })} onClick={() => { setSelectedDeviceId(r.id); setConfigTab('three-state'); }}>
             <Eye className="h-4 w-4 mr-1" /> {t('ReconciliationPage.actions.inspect')}
           </Button>
           <Button
             variant="ghost"
             size="sm"
+            aria-label={t('ReconciliationPage.actions.reconcileNamed', { name: nameOf(r) })}
             onClick={() => reconcileMutation.mutate({ scope: 'device', scope_id: r.id })}
-            disabled={!mayWrite || reconcileMutation.isPending}
+            disabled={!mayWriteAt('config:write', r.site_id) || reconcileMutation.isPending}
           >
             <GitCompareArrows className="h-4 w-4 mr-1" /> {t('ReconciliationPage.actions.reconcile')}
           </Button>
@@ -316,7 +325,7 @@ export default function ReconciliationPage() {
               );
             },
             loading: reconcileMutation.isPending,
-            disabled: !mayWrite,
+            disabled: selectedSiteId ? !mayWriteAt('config:write', selectedSiteId) : !mayWrite,
           },
         ]}
       />
@@ -349,6 +358,8 @@ export default function ReconciliationPage() {
         isLoading={devicesLoading}
         selectable={mayWrite}
         onSelectionChange={setSelectedDevices}
+        selectedRows={selectedDevices}
+        getRowLabel={nameOf}
         searchable={false}
         getRowId={r => r.id}
         itemName={t('ReconciliationPage.itemNamePlural')}
@@ -362,11 +373,13 @@ export default function ReconciliationPage() {
           {
             label: t('ReconciliationPage.actions.rerun'),
             icon: Play,
+            disabled: !mayChangeChosen,
             onClick: () => { void runBulkReconcile(); },
           },
           {
             label: t('ReconciliationPage.actions.dismissDiff'),
             icon: EyeOff,
+            disabled: !mayChangeChosen,
             onClick: () => { void runBulkDismissDiff(); },
           },
         ]}
@@ -384,6 +397,7 @@ export default function ReconciliationPage() {
             <div className="py-8 text-center text-muted-foreground">{t('ReconciliationPage.inspector.loading')}</div>
           ) : deviceConfig ? (
             <div className="min-w-0 space-y-4">
+              <StaleReadBanner show={configStale} updatedAt={configReadAt} onRetry={() => void refetchConfig()} />
               <div className="flex items-center gap-4 flex-wrap">
                 <div className="flex items-center gap-2">
                   {driftCheck === 'drifted'
@@ -402,11 +416,11 @@ export default function ReconciliationPage() {
                     aria-label={t('ReconciliationPage.inspector.autoRemediate')}
                     checked={deviceConfig.auto_remediate}
                     // Every remediation is refused (services/enterprise.py): it can only be switched off.
-                    disabled={!mayWrite || !deviceConfig.auto_remediate || settingsMutation.isPending}
+                    disabled={!mayWriteAt('config:write', inspected?.site_id) || !deviceConfig.auto_remediate || settingsMutation.isPending}
                     onCheckedChange={v => settingsMutation.mutate({ deviceId: selectedDeviceId!, settings: { auto_remediate: v } })}
                   />
                   {/* No label: a click on the words would switch it off for good. */}
-                  <span className="text-sm font-medium leading-none">{t('ReconciliationPage.inspector.autoRemediate')}</span>
+                  <span className="text-sm font-medium leading-tight">{t('ReconciliationPage.inspector.autoRemediate')}</span>
                 </div>
               </div>
               {deviceConfig.push_error && (

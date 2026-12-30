@@ -37,6 +37,38 @@ class ReportDeliveryError(ValueError):
     """A fixed, non-sensitive operator error code."""
 
 
+#: What a person reads who saves a schedule that mails, by the code it is refused with. The
+#: reply was the code alone: "delivery_epoch_required" names no setting (E1761).
+REFUSALS = {
+    "delivery_epoch_required": (
+        "Reports are not mailed on this server yet. Set SLA_REPORT_DELIVERY_EPOCH in the env "
+        "file to a new UUID (the command uuidgen makes one) and restart FreeSDN."
+    ),
+    "https_frontend_origin_required": (
+        "The mail holds a link to FreeSDN: set FRONTEND_URL in the env file to its https "
+        "address, without a path, and restart FreeSDN."
+    ),
+    "verified_smtp_provider_required": (
+        "Choose an SMTP or Gmail SMTP provider of your organization that is switched on and "
+        "verified (page Notification Providers)."
+    ),
+    "verified_tls_required": "The provider sends without TLS. Switch TLS on in its settings.",
+    "smtp_sender_invalid": "The provider's sender is not an email address. Correct it there.",
+    "actor_read_permission_required": "Your account may not read SLA reports.",
+    "one_to_fifty_recipients_required": "Name 1 to 50 recipients.",
+    "recipient_invalid": "One of the recipients is not an email address.",
+    "recipients_must_be_authorized_org_users": (
+        "Every recipient has to be an active user of your organization who may read the "
+        "reports of all sites in it."
+    ),
+}
+
+
+def refusal_text(exc: ReportDeliveryError) -> str:
+    """The sentence for the code ``exc`` holds; a code without one is shown as it is."""
+    return REFUSALS.get(str(exc), str(exc))
+
+
 def configured_delivery_epoch() -> UUID | None:
     value = settings.SLA_REPORT_DELIVERY_EPOCH
     return UUID(value) if value else None

@@ -44,7 +44,7 @@ const dialogs: [string, () => Promise<HTMLElement>, RegExp][] = [
   ['PBX', async () => {
     renderWithProviders(<PBXPage />, { initialPath: '/voip/pbx' });
     await user.click((await screen.findAllByRole('button', { name: 'Add PBX' }))[0]);
-    return screen.findByRole('textbox', { name: 'IP address / hostname' });
+    return screen.findByRole('textbox', { name: 'IP address or name' });
   }, /it answered/i],
   ['camera', async () => {
     renderWithProviders(<AddDeviceDialog open onOpenChange={() => {}} />);

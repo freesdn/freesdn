@@ -21,6 +21,7 @@
       "deliveryHistory": "Historial de entregas",
       "delete": "Eliminar",
       "replay": "Reintentar",
+      "replayNamed": "Reintentar: {{name}}",
       "replayAll": "Reintentar todo",
       "menuFor": "Acciones para {{name}}"
     },
@@ -55,7 +56,6 @@
     "columns": {
       "integration": "Integración",
       "status": "Estado",
-      "events": "Eventos",
       "deliveries7d": "Entregas (7 d)",
       "successRate": "Tasa de éxito",
       "lastDelivery": "Última entrega",
@@ -68,8 +68,8 @@
     },
     "events": {
       "all": "Todos los eventos",
-      "typeCount": "{{n}} tipo",
-      "typeCountPlural": "{{n}} tipos"
+      "typeCount": "{{n}} tipo de evento",
+      "typeCountPlural": "{{n}} tipos de evento"
     },
     "confirm": {
       "delete": "¿Eliminar esta integración? Esto también elimina todo el historial de entregas.",
@@ -87,6 +87,7 @@
       "deleteFailed": "No se pudo eliminar la integración",
       "testDelivered": "Evento de prueba entregado",
       "testFailed": "Prueba fallida",
+      "replayQueued": "En cola para volver a enviarse",
       "replayFailed": "Reintento fallido",
       "replayAllFailed": "Reintento de todo fallido"
     },
@@ -135,7 +136,7 @@
           "descN8n": "Copia la \"URL del webhook\" desde el nodo de activación de tu flujo de n8n.",
           "descSlack": "Crea un webhook entrante en la configuración de tu aplicación de Slack.",
           "descPagerduty": "Usa la URL de integración de tu Events API v2 de PagerDuty.",
-          "descDefault": "El endpoint HTTPS que recibirá las cargas útiles de eventos de FreeSDN."
+          "descDefault": "La dirección HTTPS que recibe los eventos de FreeSDN."
         },
         "secret": {
           "label": "Secreto HMAC (opcional)",
@@ -176,11 +177,13 @@
       "noDeliveries": "Aún no hay entregas",
       "attempt": "· Intento {{n}}",
       "http": "HTTP {{code}}",
-      "dlqEmpty": "No hay entradas fallidas · todas las entregas están en buen estado.",
+      "dlqEmpty": "No hay mensajes fallidos. Una entrega aparece aquí cuando han fallado todos sus reintentos.",
+      "replayNeedsEnabled": "Esta integración está deshabilitada. Habilítala para reintentar sus mensajes fallidos.",
       "attemptsCount": "· {{n}} intentos",
       "attemptsCount_one": "· {{n}} intento",
       "unknownFailure": "Fallo desconocido",
       "finalAttempt": "Último intento: {{time}}",
+      "recorded": "Registrado: {{time}}",
       "replayed": "Reintentado: {{time}}"
     },
     "needsPlugin": "Requiere un complemento",
@@ -194,11 +197,11 @@
       },
       "slack": {
         "label": "Slack",
-        "description": "Una integración envía la carga útil del evento sin formato, que Slack rechaza. Usa Configuración, Notificaciones para Slack, que da el formato correcto al mensaje."
+        "description": "Una integración envía el evento como datos sin formato y Slack los rechaza. Configura Slack en Configuración, Notificaciones, donde el mensaje recibe el formato correcto."
       },
       "teams": {
         "label": "Microsoft Teams",
-        "description": "Una integración envía la carga útil del evento sin formato, que Teams rechaza. Usa Configuración, Notificaciones para Teams, que da el formato correcto al mensaje."
+        "description": "Una integración envía el evento como datos sin formato y Teams los rechaza. Configura Teams en Configuración, Notificaciones, donde el mensaje recibe el formato correcto."
       },
       "pagerduty": {
         "label": "PagerDuty",

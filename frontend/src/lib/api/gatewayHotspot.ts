@@ -30,9 +30,6 @@ export const gatewayHotspotApi = {
   listOperators: (controllerId: string, siteId: string) =>
     api.get(`${prefix(controllerId, siteId)}/operators`),
 
-  getSmsGateway: (controllerId: string, siteId: string) =>
-    api.get(`${prefix(controllerId, siteId)}/sms-gateway`),
-
   getFormFields: (
     controllerId: string,
     siteId: string,

@@ -76,3 +76,14 @@ it('does not scan the subnets of the site before for a site without any', async 
   await choose('South');
   expect(targets).toHaveValue('10.0.0.0/24, 10.8.0.1');
 }, 15_000);
+
+it('says which of the two kinds of scan is chosen, and at which step it is', async () => {
+  const user = userEvent.setup();
+  open();
+  // Told by the colour of the border only.
+  expect(screen.getByRole('button', { name: /Controller/, pressed: false })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /Controller/ }));
+  expect(screen.getByRole('button', { name: /Controller/, pressed: true })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Target');
+}, 15_000);

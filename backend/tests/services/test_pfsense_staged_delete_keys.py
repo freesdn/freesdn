@@ -35,6 +35,8 @@ from app.services.adapter_pfsense_nat import GatewayPfsenseNatService
 from app.services.adapter_staging import AdapterStagingService, _validate_url_path_payload_keys
 
 MAC = "aa:bb:cc:dd:ee:01"
+#: What a delete is for, as the box has it when the delete is staged (E1598).
+ON_THE_BOX = {"descr": "as it was"}
 
 
 @pytest.fixture
@@ -52,14 +54,26 @@ def staged(monkeypatch) -> list[dict[str, Any]]:
         calls.append(kwargs)
         return SimpleNamespace(**kwargs)
 
+    async def fake_client(self, *_a: Any, **_kw: Any) -> Any:
+        client = MagicMock()
+        for read in ("dhcp_static_mapping", "dns_host_override", "port_forward"):
+            setattr(client, f"get_{read}", AsyncMock(return_value={"id": 3, **ON_THE_BOX}))
+        return client
+
     monkeypatch.setattr(GatewayServiceBase, "_resolve_controller_or_gateway", fake_resolve)
+    monkeypatch.setattr(GatewayServiceBase, "_get_client", fake_client)
     monkeypatch.setattr(AdapterStagingService, "stage_change", fake_stage_change)
     return calls
 
 
 def _stored(staged: list[dict[str, Any]]) -> dict[str, Any]:
+    """The change as it is stored, without the object noted beside its key."""
     (row,) = [c for c in staged if "feature" in c]
-    return row
+    if "_opened" not in row["payload"]:
+        return row
+    key = {k: v for k, v in row["payload"].items() if k != "_opened"}
+    assert row["payload"]["_opened"] == ON_THE_BOX  # its list position is not noted
+    return {**row, "payload": key}
 
 
 async def _stage(svc_cls, feature, operation, payload, target_id=None):

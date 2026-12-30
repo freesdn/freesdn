@@ -50,7 +50,7 @@ it.each([['NeedsLogin', 'Not signed in'], ['Stopped', 'Offline']])('on the Tails
   const card = (await screen.findByTitle('freesdn-host')).closest('.h-full') as HTMLElement;
   expect(within(card).getByText(label)).toBeInTheDocument();
   expect(within(card).queryByText('Online')).toBeNull();
-  expect(within(card).getByRole('button', { name: 'Ping' })).toBeDisabled();
+  expect(within(card).getByRole('button', { name: /^Ping: / })).toBeDisabled();
   // Who else is in the tailnet is not known then: "No other devices are connected" was no answer of Tailscale.
   expect(screen.queryByText('No Tailscale peers')).toBeNull();
 });
@@ -71,7 +71,7 @@ it('on the Tailscale tab a node that is signed in and runs reads Online', async 
   renderWithProviders(<VPNPage />, { initialPath: '/vpn/tailscale', routePath: '/vpn/:tab' });
   const card = (await screen.findByTitle('freesdn-host')).closest('.h-full') as HTMLElement;
   expect(within(card).getByText('Online')).toBeInTheDocument();
-  expect(within(card).getByRole('button', { name: 'Ping' })).toBeEnabled();
+  expect(within(card).getByRole('button', { name: /^Ping: / })).toBeEnabled();
   expect(screen.getByText('No Tailscale peers')).toBeInTheDocument();
 });
 

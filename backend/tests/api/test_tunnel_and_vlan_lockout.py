@@ -42,6 +42,8 @@ from app.adapters.exceptions import AdapterTimeoutError
 from app.adapters.mikrotik import wireguard
 from app.adapters.mikrotik.adapter import MikroTikAdapter
 from app.adapters.mikrotik.client import MikroTikAPIError
+from app.adapters.pfsense import client as pfsense_client
+from app.adapters.pfsense.adapter import PfSenseAdapter
 from app.adapters.wireguard_link import side_name, tunnel_side, wireguard_public_key
 from app.api.v1.deps import get_db
 from app.api.v1.endpoints import network
@@ -63,6 +65,7 @@ from app.services.vpn_orchestration import (
     push_payload,
     side_identity,
 )
+from tests.adapters.test_firewall_tunnel_in_place import _PfSense
 from tests.services.test_mikrotik_reach import Router, _behind_a_vlan, _by, _may_not_read
 
 HOSTS = ("192.0.2.1", "192.0.2.2")
@@ -1064,3 +1067,153 @@ async def test_the_answer_is_in_the_record_of_the_change(
     _made(reply)
     rows = list((await lab.db.execute(select(AdapterPendingChange))).scalars())
     assert rows and {row.payload.get("confirmed") for row in rows} == {confirmed}
+
+
+async def _pfsense_at_side_b(
+    lab: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, endpoint: str | None = None
+) -> _PfSense:
+    """Side b's gateway is a pfSense the tunnel was pushed to before, with a preshared key set
+    on the peer by hand since. The other side has the address ``endpoint`` now, or none."""
+    box = _PfSense()
+    monkeypatch.setattr(pfsense_client, "_is_adapter_read_only", lambda: False)
+    mikrotik = adapter_factory.get_adapter
+
+    def get_adapter(controller_type: str = "", *, host: str = "", **kw: Any) -> Any:
+        if controller_type == "pfsense":
+            return box.adapter()
+        return mikrotik(controller_type, host=host, **kw)
+
+    def opened_again(*, base_url: str, **_kw: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=base_url,
+            headers=pfsense_client.DEFAULT_HEADERS,
+            transport=httpx.MockTransport(box.device),
+        )
+
+    monkeypatch.setattr(pfsense_client, "build_async_client", opened_again)
+    monkeypatch.setattr(adapter_factory, "get_adapter", get_adapter)
+    gateway = await lab.db.get(Device, lab.tunnel.gateway_b_device_id)
+    controller = await lab.db.get(Controller, gateway.controller_id)
+    controller.controller_type = "pfsense"
+    before = {**push_payload(lab.tunnel.config_b, lab.tunnel_id), "vpn_type": "wireguard"}
+    pushed = await box.adapter().push_vpn_config("aa:bb", before)
+    assert pushed.success, pushed.error
+    box.device.peers[0]["presharedkey"] = "set-by-hand"
+    box.sent.clear()
+    lab.tunnel.config_b = {**lab.tunnel.config_b, "peer_endpoint": endpoint}
+    await lab.db.commit()
+    return box
+
+
+#: The pushes that write side b.
+PUSHES_B = ("reprovision", "push side b")
+
+
+@pytest.mark.parametrize("what", PUSHES_B)
+async def test_a_push_that_may_lose_a_preshared_key_is_asked_about(
+    lab: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """E1574: pfSense takes the address off a peer only with a new one, which has no preshared
+    key, and lists none. The push said so when the key was gone."""
+    box = await _pfsense_at_side_b(lab, monkeypatch)
+
+    reply = await _act(lab, what)
+
+    assert reply.status_code == 409, reply.text
+    error = reply.json()["error"]
+    assert (error["type"], error["confirm_with"]) == ("confirmation_required", "confirmed")
+    assert "Side b: this push takes the other side's address away" in error["message"]
+    assert "preshared key set on the peer by hand is gone then" in error["message"]
+    assert "send it again with confirmed=true" in error["message"]
+    assert box.sent == [] and lab.a.writes == []
+    assert "set-by-hand" in repr(box.rows())
+
+    _made(await _act(lab, what, confirmed="true"))
+    assert "POST peer" in [write for write, _body in box.sent]
+
+
+@pytest.mark.parametrize("what", PUSHES_B)
+async def test_a_push_whose_undo_may_lose_a_preshared_key_is_asked_about(
+    lab: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """E1619: the push gives the peer an address in place, and only a new peer takes it away
+    again. The undo said so when the key was gone."""
+    had = lab.tunnel.config_b["peer_endpoint"]
+    lab.tunnel.config_b = {**lab.tunnel.config_b, "peer_endpoint": None}
+    box = await _pfsense_at_side_b(lab, monkeypatch, endpoint=had)
+
+    reply = await _act(lab, what)
+
+    assert reply.status_code == 409, reply.text
+    said = reply.json()["error"]["message"]
+    assert "Side b: this push gives the other side an address, and if the push has to be" in said
+    assert "preshared key set on the peer by hand is gone then" in said
+    assert box.sent == [] and lab.a.writes == []
+
+    _made(await _act(lab, what, confirmed="true"))
+    assert "set-by-hand" in repr(box.rows())
+
+
+@pytest.mark.parametrize("what", PUSHES_B)
+@pytest.mark.parametrize("why", ["the key is listed", "the address stays", "another address"])
+async def test_a_push_that_loses_no_preshared_key_does_not_ask(
+    lab: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, what: str, why: str
+) -> None:
+    """E1574: a key pfSense lists is sent again with the new peer, and any other change of the
+    peer keeps it."""
+    before = lab.tunnel.config_b["peer_endpoint"]
+    now = {"the address stays": before, "another address": "203.0.113.9:51820"}
+    box = await _pfsense_at_side_b(lab, monkeypatch, endpoint=now.get(why))
+    box.lists_preshared = why == "the key is listed"
+
+    _made(await _act(lab, what))
+
+    assert "set-by-hand" in repr(box.rows())
+
+
+async def test_the_other_sides_push_does_not_ask_about_the_key(
+    lab: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1574: that push leaves the pfSense as it is."""
+    box = await _pfsense_at_side_b(lab, monkeypatch)
+    _made(await _act(lab, "push side a"))
+    assert box.sent == []
+
+
+@pytest.mark.parametrize("what", PUSHES_B)
+async def test_a_key_is_looked_for_again_before_the_push(
+    lab: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """E1574: the address was still there, or the pfSense did not answer, when the question
+    could have been asked."""
+    box = await _pfsense_at_side_b(lab, monkeypatch)
+
+    async def nothing_to_ask(*_args: Any, **_kw: Any) -> None: ...
+
+    monkeypatch.setattr(VPNOrchestrationService, "ask_before_cutting_off", nothing_to_ask)
+
+    reply = await _act(lab, what)
+
+    assert reply.json()["success"] is False, reply.text
+    if what == "push side b":
+        assert "preshared key set on the peer by hand is gone then" in reply.text
+        assert "did not see that when it looked first; nothing was sent" in reply.text
+    assert box.sent == [] and "set-by-hand" in repr(box.rows())
+
+
+async def test_nothing_is_pushed_to_a_pfsense_that_does_not_say(
+    lab: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1574: what a push would lose there is not known then."""
+    box = await _pfsense_at_side_b(lab, monkeypatch)
+
+    async def silent(*_args: Any, **_kw: Any) -> Any:
+        raise AdapterTimeoutError("no answer from 192.0.2.2") from httpx.ReadTimeout("")
+
+    monkeypatch.setattr(PfSenseAdapter, "_held_side", silent)
+
+    reply = await _act(lab, "push side b")
+
+    assert reply.json()["success"] is False, reply.text
+    assert "cannot tell what a push would lose there; nothing was sent" in reply.text
+    assert box.sent == []

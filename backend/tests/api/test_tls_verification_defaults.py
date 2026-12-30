@@ -191,7 +191,8 @@ def _patch_safe_http(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]
         **_kw: object,
     ) -> _FakeResponse:
         calls.append({"verify_tls": verify_tls, "follow_redirects": follow_redirects, "url": url})
-        return _FakeResponse(200)
+        # A login counts where the device refuses who has none (E1677).
+        return _FakeResponse(200 if auth else 401)
 
     monkeypatch.setattr(su, "safe_http_request", _fake_shr)
     return calls

@@ -103,6 +103,7 @@ def _templates(options: dict[str, Any], *, dhcp_enabled: bool = True) -> Templat
     """The service with one stored template, "cams"."""
     db = MagicMock()
     db.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: None))
+    db.scalar = AsyncMock(return_value=uuid4())  # the site it is applied to is there (E1714)
     db.flush, db.refresh = AsyncMock(), AsyncMock()
     service = TemplateService(db)
     service.get_template = AsyncMock(  # type: ignore[method-assign]

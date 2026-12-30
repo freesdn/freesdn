@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { automationActionTypes, automationRules, automationTriggerTypes, configBackupTargets, demoDrivers } from '../opsFixtures';
+import { automationActionTypes, automationRules, automationTriggerTypes, configBackupDiff, configBackupTargets, configBackupVersions, demoDrivers } from '../opsFixtures';
 
 const read = (p: string) => readFileSync(resolve(process.cwd(), p), 'utf8').replace(/\r\n/g, '\n');
 const automation = read('../backend/app/services/automation.py');
@@ -26,6 +26,16 @@ const handled = new Set(
 const implementedTriggers = new Set(
   [...(automation.match(/IMPLEMENTED_TRIGGER_TYPES[^{]*\{([^}]*)\}/)?.[1] ?? '').matchAll(/TriggerType\.([A-Z_]+)/g)].map((m) => m[1].toLowerCase()),
 );
+
+it('a version of a saved configuration counts the lines that its comparison shows', () => {
+  for (const { id, latest_version } of configBackupTargets) {
+    const version = configBackupVersions(id)[0];
+    const diff = configBackupDiff(id, latest_version!);
+    expect(version.summary).toEqual({ added: diff.added, removed: diff.removed });
+    expect(diff.lines.filter((l) => /^\+(?!\+\+ )/.test(l))).toHaveLength(diff.added);
+    expect(diff.lines.filter((l) => /^-(?!-- )/.test(l))).toHaveLength(diff.removed);
+  }
+});
 
 describe('demo automation only claims what the engine runs', () => {
   it('read the backend lists', () => {

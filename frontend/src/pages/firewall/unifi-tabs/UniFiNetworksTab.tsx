@@ -40,6 +40,9 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
+import { BuiltInBadge } from './BuiltInBadge';
+import { isBuiltIn } from './builtIn';
 const enc = encodeURIComponent;
 
 interface UniFiNetwork {
@@ -104,6 +107,8 @@ const BLANK: CreateForm = {
 // create form's refine-in-drawer philosophy.
 interface UpdateForm {
   targetId: string;
+  /** What the network is called now. */
+  label: string;
   name: string;
   subnet: string;
 }
@@ -125,6 +130,7 @@ export function UniFiNetworksTab({
   isActive,
 }: UniFiNetworksTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_networks.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -201,7 +207,7 @@ export function UniFiNetworksTab({
                 name: vars.form.name,
               })
             : vars.kind === 'update'
-              ? vars.form.targetId
+              ? vars.form.label
               : vars.label,
       });
       setConfirm(null);
@@ -223,10 +229,12 @@ export function UniFiNetworksTab({
     form.vlan_id >= 1 &&
     form.vlan_id <= 4094 &&
     form.name.trim().length > 0 &&
-    !netProblem('address', form.subnet);
+    !netProblem('address', form.subnet) &&
+    !(form.dhcp_enabled && (netProblem('address', form.dhcp_start) || netProblem('address', form.dhcp_stop)));
   const canUpdate =
     !!editing &&
-    (editing.name.trim().length > 0 || editing.subnet.trim().length > 0);
+    (editing.name.trim().length > 0 || editing.subnet.trim().length > 0) &&
+    !netProblem('address', editing.subnet);
 
   return (
     <Card>
@@ -246,7 +254,7 @@ export function UniFiNetworksTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -322,7 +330,7 @@ export function UniFiNetworksTab({
           </div>
           {form.dhcp_enabled ? (
             <div className="grid grid-cols-2 gap-3">
-              <Input aria-label={t('UniFiNetworksTab.form.dhcpStartPlaceholder')}
+              <CheckedInput check="address" aria-label={t('UniFiNetworksTab.form.dhcpStartPlaceholder')}
                 placeholder={t('UniFiNetworksTab.form.dhcpStartPlaceholder')}
                 value={form.dhcp_start}
                 onChange={(e) =>
@@ -330,7 +338,7 @@ export function UniFiNetworksTab({
                 }
                 className="font-mono text-sm"
               />
-              <Input aria-label={t('UniFiNetworksTab.form.dhcpStopPlaceholder')}
+              <CheckedInput check="address" aria-label={t('UniFiNetworksTab.form.dhcpStopPlaceholder')}
                 placeholder={t('UniFiNetworksTab.form.dhcpStopPlaceholder')}
                 value={form.dhcp_stop}
                 onChange={(e) =>
@@ -355,17 +363,19 @@ export function UniFiNetworksTab({
         {/* Inline edit form (rename / re-subnet a network). Appears when
             the operator clicks the pencil on a listed network. */}
         {editing ? (
-          <div className="border border-primary/40 rounded-lg p-3 space-y-3">
-            <Label className="text-sm font-medium">
-              {t('UniFiNetworksTab.form.updateNetwork')}{' '}
+          <div key={editing.targetId} className="border border-primary/40 rounded-lg p-3 space-y-3">
+            <p className="text-sm font-medium break-words">
+              {t('UniFiNetworksTab.form.updateNetwork')} {editing.label !== editing.targetId && <>{editing.label} </>}
               <code className="font-mono">{editing.targetId}</code>
-            </Label>
+            </p>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label htmlFor="edit-name" className="text-xs">
                   {t('UniFiNetworksTab.form.networkName')}
                 </Label>
+                {/* The form stands above the list: the focus brings it into view from a row further down. */}
                 <Input
+                  autoFocus
                   id="edit-name"
                   placeholder={t('UniFiNetworksTab.form.unchanged')}
                   value={editing.name}
@@ -381,7 +391,7 @@ export function UniFiNetworksTab({
                 <Label htmlFor="edit-subnet" className="text-xs">
                   {t('UniFiNetworksTab.form.subnet')}
                 </Label>
-                <Input
+                <CheckedInput check="address"
                   id="edit-subnet"
                   placeholder={t('UniFiNetworksTab.form.unchanged')}
                   value={editing.subnet}
@@ -417,7 +427,7 @@ export function UniFiNetworksTab({
         ) : null}
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiNetworksTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiNetworksTab.unknownError'))}
           </div>
@@ -450,12 +460,13 @@ export function UniFiNetworksTab({
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
-                  <Button aria-label={t('common:edit')}
+                  <Button {...named(t('common:edit'), n.name || n._id)}
                     size="sm"
                     variant="ghost"
                     onClick={() =>
                       setEditing({
                         targetId: n._id,
+                        label: n.name || n._id,
                         name: '',
                         subnet: '',
                       })
@@ -464,7 +475,8 @@ export function UniFiNetworksTab({
                   >
                     <Pencil className="h-4 w-4" />
                   </Button>
-                  <Button aria-label={t('common:delete')}
+                  {isBuiltIn(n) ? <BuiltInBadge /> : (
+                  <Button {...named(t('common:delete'), n.name || n._id)}
                     size="sm"
                     variant="ghost"
                     onClick={() =>
@@ -479,6 +491,7 @@ export function UniFiNetworksTab({
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
+                  )}
                 </div>
               </li>
             ))}
@@ -504,7 +517,7 @@ export function UniFiNetworksTab({
                 name: t('UniFiNetworksTab.toast.staged.description', { vlanId: confirm.form.vlan_id, name: confirm.form.name }),
               })}
               {confirm?.kind === 'create' && confirm.form.subnet && <> {t('UniFiNetworksTab.dialog.subnetLabel')} {confirm.form.subnet}</>}
-              {confirm?.kind === 'update' && t('UniFiStage.update', { name: confirm.form.name || confirm.form.targetId })}
+              {confirm?.kind === 'update' && t('UniFiStage.update', { name: confirm.form.label })}
               {confirm?.kind === 'delete' && t('UniFiStage.delete', { name: confirm.label })}
             </AlertDialogDescription>
           </AlertDialogHeader>

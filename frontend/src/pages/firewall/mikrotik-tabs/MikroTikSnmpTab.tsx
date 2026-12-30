@@ -76,6 +76,7 @@ import {
 } from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { useRowButtonName } from '../rowButtonName';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -178,6 +179,7 @@ export function MikroTikSnmpTab({
   isActive,
 }: MikroTikSnmpTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_mikrotik_security.py).
   const mayWrite = useMayWrite('controller:write');
   const queryClient = useQueryClient();
@@ -429,8 +431,8 @@ export function MikroTikSnmpTab({
       {/* Card 1: SNMP server config */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Activity className="h-4 w-4" /> {t('MikroTikSnmpTab.server.title')}
               </CardTitle>
@@ -491,8 +493,8 @@ export function MikroTikSnmpTab({
       {/* Sub-table 1: Trap targets */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Send className="h-4 w-4" /> {t('MikroTikSnmpTab.traps.title')}
               </CardTitle>
@@ -541,6 +543,7 @@ export function MikroTikSnmpTab({
                           size="sm"
                           variant="destructive"
                           onClick={() => setTrapDeleteTarget(trap)}
+                          {...named(t('MikroTikSnmpTab.actions.delete'), asStr(trap.host))}
                         >
                           <Trash2 className="h-3 w-3 mr-1" aria-hidden="true" />
                           {t('MikroTikSnmpTab.actions.delete')}
@@ -558,8 +561,8 @@ export function MikroTikSnmpTab({
       {/* Sub-table 2: SNMPv3 users */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <User className="h-4 w-4" /> {t('MikroTikSnmpTab.v3Users.title')}
               </CardTitle>
@@ -631,6 +634,7 @@ export function MikroTikSnmpTab({
                             disabled={!mayWrite}
                             size="sm"
                             variant="outline"
+                            {...named(t('MikroTikSnmpTab.actions.edit'), asStr(u.name))}
                             onClick={() => {
                               setEditingV3User(u);
                               setV3UserDialogOpen(true);
@@ -644,6 +648,7 @@ export function MikroTikSnmpTab({
                             size="sm"
                             variant="destructive"
                             onClick={() => setV3UserDeleteTarget(u)}
+                            {...named(t('MikroTikSnmpTab.actions.delete'), asStr(u.name))}
                           >
                             <Trash2 className="h-3 w-3 mr-1" aria-hidden="true" />
                             {t('MikroTikSnmpTab.actions.delete')}
@@ -882,8 +887,8 @@ export function MikroTikSnmpTab({
                 disabled={!!editingV3User}
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-x-3">
+              <div className="field-cell gap-y-2">
                 <Label htmlFor="mtk-v3-auth-proto">{t('MikroTikSnmpTab.v3Dialog.authProtocol')}</Label>
                 <Select
                   value={v3UserForm.authProtocol}
@@ -903,7 +908,7 @@ export function MikroTikSnmpTab({
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
+              <div className="field-cell gap-y-2">
                 <Label htmlFor="mtk-v3-enc-proto">{t('MikroTikSnmpTab.v3Dialog.encryptionProtocol')}</Label>
                 <Select
                   value={v3UserForm.encryptionProtocol}

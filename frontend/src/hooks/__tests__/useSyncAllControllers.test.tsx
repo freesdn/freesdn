@@ -55,6 +55,14 @@ it('leaves the row of a PBX out, and still reads every page of the list', async 
   expect(sync.mock.calls.map(([id]) => id)).toEqual(['on-3']);
 });
 
+it('leaves a Grandstream entry out, which the server refuses to sync', async () => {
+  list([...all, { id: 'phone', site_id: 'a', is_active: true, controller_type: 'grandstream' } as (typeof all)[number]]);
+  const sync = vi.spyOn(controllersApi, 'sync').mockResolvedValue({ data: {} } as never);
+  await run();
+  expect(await screen.findByText('Sync initiated for 2 controllers.')).toBeInTheDocument();
+  expect(sync.mock.calls.map(([id]) => id)).toEqual(['on-1', 'on-2']);
+});
+
 it('keeps to the site it is given', async () => {
   list();
   const sync = vi.spyOn(controllersApi, 'sync').mockResolvedValue({ data: {} } as never);

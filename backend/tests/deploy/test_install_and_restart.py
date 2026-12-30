@@ -340,7 +340,7 @@ def test_a_log_is_shown_without_the_secrets_of_the_file(folder: Path) -> None:
         assert hidden not in result.stdout
 
 
-# ── docker-compose.yml ───────────────────────────────────────────────────────
+# ── docker-compose.yml ─────────────────
 
 
 def seconds(duration: str) -> int:
@@ -660,3 +660,32 @@ def test_an_outage_of_one_database_names_that_database() -> None:
 
     assert [n for n in down if fires("FreeSDNPostgresDown", down[n])] == ["postgres"]
     assert [n for n in down if fires("FreeSDNLogDBDown", down[n])] == ["logdb"]
+
+
+# ── docker-compose.yml ───────────────────────────────────────────────────────
+
+
+def _services() -> dict[str, Any]:
+    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+
+
+def test_services_with_one_image_build_the_same_thing() -> None:
+    """The installer builds each image once, for one of its services (E1613)."""
+    builds: dict[str, list[tuple[str, Any]]] = {}
+    for name, service in _services().items():
+        if service.get("build"):
+            builds.setdefault(service.get("image") or name, []).append((name, service["build"]))
+    shared = {image: them for image, them in builds.items() if len(them) > 1}
+    assert shared
+    for image, them in shared.items():
+        assert all(build == them[0][1] for _, build in them), (image, [name for name, _ in them])
+
+
+@pytest.mark.parametrize("tier", ["lite", "pro", "max"])
+def test_the_api_starts_with_the_databases_its_tier_names(tier: str) -> None:
+    """On Max the log database is reached through its own pooler. ``up --wait api``, as the
+    restore page says, did not start that one: the API could not find it and failed."""
+    lines = (ROOT / f".env.{tier}.example").read_text(encoding="utf-8").splitlines()
+    said = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+    hosts = {said.get("DB_HOST", "postgres"), said.get("LOGDB_HOST", "logdb")}
+    assert hosts <= set(_services()["api"]["depends_on"])

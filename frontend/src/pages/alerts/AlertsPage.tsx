@@ -44,9 +44,9 @@ import {
   CheckSquare,
   Settings,
   ArrowRight,
-  AlertTriangle,
 } from 'lucide-react';
 import { isValid } from 'date-fns';
+import { AlertSubject } from '@/components/alerts/AlertSubject';
 import { StillToSettleNote } from '@/components/alerts/StillToSettleNote';
 import { canResolveAlert, mayResolveAlert, shownAlertStatus } from '@/components/alerts/settling';
 import { useMayWrite, useMayWriteAt, useSiteLimited } from '@/components/auth/writeAccess';
@@ -79,7 +79,7 @@ import {
 } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { DisabledReason } from '@/components/ui/disabled-reason';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, InlineErrorBanner } from '@/components/ui/empty-state';
 import {
   api,
   alertRulesApi,
@@ -108,7 +108,6 @@ import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { ObjectView } from '@/components/object-view/ObjectView';
-import { formatPercent } from '@/lib/number';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -451,6 +450,7 @@ export default function AlertsPage() {
   const markAllReadMutation = useMutation({
     mutationFn: () => notificationApi.markAllAsRead(),
     onSuccess: () => {
+      markAllReviewed();
       forgetAlertLists(queryClient);
       forgetIncidentLists(queryClient);
       queryClient.invalidateQueries({ queryKey: ['security-events'] });
@@ -564,6 +564,12 @@ export default function AlertsPage() {
     incidents: incidentsQuery.isError,
     security: securityQuery.isError,
   };
+  const tabError: Record<AlertTab, unknown> = {
+    all: alertInstancesQuery.error ?? incidentsQuery.error ?? securityQuery.error,
+    rules: alertInstancesQuery.error,
+    incidents: incidentsQuery.error,
+    security: securityQuery.error,
+  };
 
   const refetchAll = () => {
     alertRuleStatsQuery.refetch();
@@ -578,6 +584,7 @@ export default function AlertsPage() {
   const unifiedColumns: DataTableColumn<UnifiedAlert>[] = [
     {
       id: 'severity',
+      phoneLead: true,
       header: t('AlertsPage.columns.severity'),
       accessorFn: (row) => severityRank(row.severity),
       sortable: true,
@@ -599,6 +606,7 @@ export default function AlertsPage() {
     },
     {
       id: 'title',
+      phoneLead: true,
       header: t('AlertsPage.columns.title'),
       accessorKey: 'title',
       cell: (row) => (
@@ -625,7 +633,7 @@ export default function AlertsPage() {
       accessorKey: 'timestamp',
       sortable: true,
       cell: (row) => (
-        <span className="text-sm text-muted-foreground whitespace-nowrap">
+        <span title={formatDateTime(new Date(row.timestamp))} className="text-sm text-muted-foreground whitespace-nowrap">
           {row.timestamp && isValid(new Date(row.timestamp))
             ? relativeTime(new Date(row.timestamp), { style: 'long' })
             : '-'}
@@ -645,38 +653,49 @@ export default function AlertsPage() {
 
   // ── Bulk Actions ──
 
+  type Change = (alert: UnifiedAlert) => (() => Promise<unknown>) | undefined;
+
   /** One change for every chosen row that can take it: alerts and incidents can be chosen together. */
-  function runOnSelected(change: (alert: UnifiedAlert) => (() => Promise<unknown>) | undefined) {
+  function runOnSelected(change: Change) {
     const jobs = selectedAlerts.flatMap((alert) => {
       const run = change(alert);
       return run ? [{ title: alert.title, run }] : [];
     });
+    const total = selectedAlerts.length;
     void bulkRun(jobs, (job) => job.title, (job) => job.run(), () => {
       forgetAlertLists(queryClient);
       forgetIncidentLists(queryClient);
+    }, {
+      title: t('AlertsPage.bulk.done', { done: jobs.length, total }),
+      description: jobs.length < total ? t('AlertsPage.bulk.leftOut') : undefined,
     });
+    // The table keeps its own ticks: they stayed on the rows after the bar was gone.
+    selectionInfo?.clearSelection();
     setSelectedAlerts([]);
   }
 
+  /** An action that no chosen row can take did nothing, without a word. */
+  const noneTakes = (change: Change) => !selectedAlerts.some((alert) => change(alert));
+
   // Security events are skipped: there is no review endpoint yet.
-  const handleBulkAcknowledge = () => runOnSelected(({ source, raw }) => {
+  const bulkAcknowledge: Change = ({ source, raw }) => {
     const { id, status } = raw as AlertInstance | Incident;
     if (source === 'rule' && status === 'firing') return () => alertRulesApi.acknowledgeAlert(id);
     if (source === 'incident' && status === 'open') return () => correlationApi.updateIncident(id, { status: 'investigating' });
     return undefined;
-  });
+  };
 
-  const handleBulkResolve = () => runOnSelected(({ source, raw }) => {
+  const bulkResolve: Change = ({ source, raw }) => {
     const { id, status } = raw as AlertInstance | Incident;
     if (source === 'rule' && canResolveAlert(raw as AlertInstance)) return () => alertRulesApi.resolveAlert(id);
     if (source === 'incident' && ['open', 'investigating', 'mitigating'].includes(status)) return () => correlationApi.updateIncident(id, { status: 'resolved' });
     return undefined;
-  });
+  };
 
-  const handleBulkSuppress = () => runOnSelected(({ source, raw }) =>
+  const bulkSuppress: Change = ({ source, raw }) =>
     (source === 'rule' && !(raw as AlertInstance).suppressed
       ? () => alertRulesApi.suppressAlert(raw.id, { suppress_minutes: 60 })
-      : undefined));
+      : undefined);
 
   // ── Single Actions ──
 
@@ -726,24 +745,23 @@ export default function AlertsPage() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  markAllReadMutation.mutate();
-                  markAllReviewed();
-                }}
+                onClick={() => markAllReadMutation.mutate()}
                 disabled={markAllReadMutation.isPending || totalActive === 0}
               >
                 <CheckSquare className="h-4 w-4 mr-2" />
                 {t('AlertsPage.actions.markAllRead')}
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => evaluateMutation.mutate()}
-                disabled={!mayChangeAlerts || evaluateMutation.isPending}
-              >
-                <Play className="h-4 w-4 mr-2" />
-                {t('AlertsPage.actions.evaluateRules')}
-              </Button>
+              <DisabledReason reason={mayChangeAlerts ? undefined : t('AlertsPage.viewOnly')}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => evaluateMutation.mutate()}
+                  disabled={!mayChangeAlerts || evaluateMutation.isPending}
+                >
+                  <Play className="h-4 w-4 mr-2" />
+                  {t('AlertsPage.actions.evaluateRules')}
+                </Button>
+              </DisabledReason>
               <DisabledReason reason={mayChangeIncidents && !siteLimited ? undefined : t('AlertsPage.correlateNeeds')}>
                 <Button
                   variant="outline"
@@ -769,12 +787,7 @@ export default function AlertsPage() {
       )}
 
       {hasQueryError && (
-        <Card className="border-destructive">
-          <CardContent noOffset className="p-4 flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
-            <span className="text-sm">{t('AlertsPage.errors.partialLoad')}</span>
-          </CardContent>
-        </Card>
+        <InlineErrorBanner onRetry={refetchAll}>{t('AlertsPage.errors.partialLoad')}</InlineErrorBanner>
       )}
 
       {/* Stats Row */}
@@ -841,23 +854,29 @@ export default function AlertsPage() {
           {
             label: t('AlertsPage.bulk.acknowledge'),
             icon: Check,
-            disabled: refusedSelection,
-            onClick: handleBulkAcknowledge,
+            disabled: refusedSelection || noneTakes(bulkAcknowledge),
+            onClick: () => runOnSelected(bulkAcknowledge),
           },
           {
             label: t('AlertsPage.bulk.resolve'),
             icon: CheckCircle,
-            disabled: refusedSelection,
-            onClick: handleBulkResolve,
+            disabled: refusedSelection || noneTakes(bulkResolve),
+            onClick: () => runOnSelected(bulkResolve),
           },
           {
             label: t('AlertsPage.bulk.suppress1h'),
             icon: BellOff,
-            disabled: !mayChangeAlerts || selectedAlerts.some((a) => a.source === 'rule' && !mayChange(a)),
-            onClick: handleBulkSuppress,
+            disabled: !mayChangeAlerts || selectedAlerts.some((a) => a.source === 'rule' && !mayChange(a)) || noneTakes(bulkSuppress),
+            onClick: () => runOnSelected(bulkSuppress),
           },
         ]}
-      />
+      >
+        {refusedSelection ? (
+          <span className="text-xs opacity-70">{t('AlertsPage.bulk.notAll')}</span>
+        ) : [bulkAcknowledge, bulkResolve, bulkSuppress].some(noneTakes) && (
+          <span className="text-xs opacity-70">{t('AlertsPage.bulk.noneTakes')}</span>
+        )}
+      </BulkActionsBar>
 
       {/* Tabbed Alert Table */}
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}>
@@ -884,10 +903,11 @@ export default function AlertsPage() {
                 defaultPageSize={25}
                 itemName={t('AlertsPage.dataTable.itemName')}
                 getRowId={(row) => row.id}
+                getRowLabel={(row) => row.title}
                 isLoading={tabPending[tab] && tabData[tab].length === 0}
                 emptyState={
                   tabFailed[tab] ? (
-                    <ErrorState onRetry={refetchAll} />
+                    <ErrorState error={tabError[tab]} onRetry={refetchAll} />
                   ) : (
                   <EmptyState
                     icon={CheckCircle}
@@ -910,9 +930,9 @@ export default function AlertsPage() {
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }}>
         <Card className={cn('border-dashed border-muted-foreground/30 hover:border-primary/50 transition-colors cursor-pointer', PRESSABLE_FOCUS)} {...opensPage('/alert-rules', navigate)}>
           <CardContent noOffset className="py-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <Settings className="h-5 w-5 text-muted-foreground" />
+                <Settings className="h-5 w-5 shrink-0 text-muted-foreground" />
                 <div>
                   <p className="font-medium text-sm">{t('AlertsPage.engineCard.title')}</p>
                   <p className="text-xs text-muted-foreground">
@@ -920,7 +940,7 @@ export default function AlertsPage() {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-3 text-muted-foreground">
+              <div className="flex shrink-0 items-center gap-3 text-muted-foreground">
                 {ruleStats && <span className="text-sm">{t('AlertsPage.engineCard.activeRules', { count: ruleStats.active_rules || 0 })}</span>}
                 <ArrowRight className="h-4 w-4" />
               </div>
@@ -939,11 +959,12 @@ export default function AlertsPage() {
         onAcknowledge={handleAcknowledge}
         onResolve={handleResolve}
         onSuppress={(alert, minutes, reason) => {
+          // It closes with the answer: a refusal took the reason somebody typed along.
           if (alert.source === 'rule') {
-            suppressAlertMutation.mutate({ id: (alert.raw as AlertInstance).id, minutes, reason });
+            suppressAlertMutation.mutate({ id: (alert.raw as AlertInstance).id, minutes, reason }, { onSuccess: () => setSelectedUnified(null) });
           }
-          setSelectedUnified(null);
         }}
+        suppressing={suppressAlertMutation.isPending}
         incidentEvents={incidentEventsQuery.data || []}
         incidentEventsLoading={incidentEventsQuery.isLoading}
         incidentEventsFailed={!incidentEventsQuery.data && incidentEventsQuery.error}
@@ -958,7 +979,7 @@ export default function AlertsPage() {
 // ═════════════════════════════════════════════════════════════════════════
 
 function UnifiedAlertDetail({
-  alert, mayChange, onClose, onAcknowledge, onResolve, onSuppress, incidentEvents, incidentEventsLoading, incidentEventsFailed, onRetryIncidentEvents,
+  alert, mayChange, onClose, onAcknowledge, onResolve, onSuppress, suppressing, incidentEvents, incidentEventsLoading, incidentEventsFailed, onRetryIncidentEvents,
 }: {
   alert: UnifiedAlert | null;
   mayChange: boolean;
@@ -966,6 +987,7 @@ function UnifiedAlertDetail({
   onAcknowledge: (a: UnifiedAlert) => void;
   onResolve: (a: UnifiedAlert) => void;
   onSuppress: (a: UnifiedAlert, minutes: number, reason?: string) => void;
+  suppressing: boolean;
   incidentEvents: IncidentEvent[];
   incidentEventsLoading: boolean;
   incidentEventsFailed: unknown;
@@ -1067,11 +1089,15 @@ function UnifiedAlertDetail({
               </div>
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" onClick={() => setShowSuppress(false)}>{t('AlertsPage.suppress.cancel')}</Button>
-                <Button size="sm" onClick={() => { onSuppress(alert, Math.min(43200, Math.max(5, Math.round(suppressMinutes) || 5)), suppressReason || undefined); setShowSuppress(false); }}>
+                <Button size="sm" disabled={suppressing} onClick={() => onSuppress(alert, Math.min(43200, Math.max(5, Math.round(suppressMinutes) || 5)), suppressReason || undefined)}>
                   {t('AlertsPage.suppress.confirm')}
                 </Button>
               </div>
             </div>
+          )}
+
+          {!mayChange && (canSuppress || canAcknowledge || canResolve) && (
+            <p className="text-sm text-muted-foreground">{t('AlertsPage.detail.noAccess')}</p>
           )}
         </div>
 
@@ -1105,6 +1131,7 @@ function AlertRuleDetail({ instance }: { instance: AlertInstance }) {
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3 text-sm">
+        <AlertSubject alert={instance} />
         <div>
           <Label className="text-muted-foreground">{t('AlertsPage.ruleDetail.occurrences')}</Label>
           <p className="mt-1 font-mono">{instance.occurrence_count}</p>
@@ -1282,7 +1309,7 @@ function SecurityDetail({ event }: { event: SecurityEvent }) {
                 style={{ width: `${event.risk_score}%` }}
               />
             </div>
-            <span className="font-bold text-sm">{formatPercent(event.risk_score)}</span>
+            <span className="font-bold text-sm">{event.risk_score}/100</span>
           </div>
         </div>
       )}

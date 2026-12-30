@@ -23,7 +23,7 @@ async function menu(tab: string, name: string, item: string) {
   const user = userEvent.setup();
   mount(tab);
   const row = (await screen.findByText(name)).closest('tr')!;
-  await user.click(within(row).getByRole('button', { name: 'More actions' }));
+  await user.click(within(row).getByRole('button', { name: /^Actions for/ }));
   await user.click(await screen.findByRole('menuitem', { name: item }));
   return user;
 }
@@ -45,7 +45,7 @@ it('Suspend is offered for a virtual machine and not for a container, which the 
   const openMenu = async (tab: string, name: string) => {
     const view = mount(tab);
     const row = (await screen.findByText(name)).closest('tr')!;
-    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    await user.click(within(row).getByRole('button', { name: /^Actions for/ }));
     await screen.findByRole('menuitem', { name: 'Reboot' });
     const offered = screen.queryByRole('menuitem', { name: 'Suspend' }) !== null;
     view.unmount();
@@ -62,7 +62,7 @@ it('Delete is offered for a stopped guest only: the server refuses every other s
   const off: Record<string, boolean> = {};
   for (const name of ['guest-101', 'guest-102', 'guest-103']) {
     const row = (await screen.findByText(name)).closest('tr')!;
-    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    await user.click(within(row).getByRole('button', { name: /^Actions for/ }));
     off[name] = (await screen.findByRole('menuitem', { name: 'Delete' })).hasAttribute('data-disabled');
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
@@ -105,4 +105,11 @@ it('Resize says that it is still reading, then why it could not', async () => {
   state.answers[`GET ${API}/nodes/pve1/qemu/101/config`] = { digest: DIGEST, net0: 'virtio=AA:BB' };
   await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
   expect(await within(dialog).findByText('This guest has no disk that can be resized here.')).toBeInTheDocument();
+});
+
+it('offers a linked clone of a template only: Proxmox makes none of another guest', async () => {
+  await menu('vms', 'guest-101', 'Clone');
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/Only a template can have linked clones/)).toBeInTheDocument();
+  expect(dialog.queryByRole('checkbox', { name: /Full clone/ })).not.toBeInTheDocument();
 });

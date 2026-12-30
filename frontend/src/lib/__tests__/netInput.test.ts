@@ -36,6 +36,25 @@ describe('netProblem', () => {
     expect(netProblem('singlePort', 5061)).toBe(false);
   });
 
+  it('takes one address and nothing else where FreeSDN keeps an address of its own', () => {
+    for (const ok of ['', '192.0.2.1', ' 192.0.2.1 ', '2001:db8::1', 'fe80::1%eth0']) expect(netProblem('hostAddress', ok), ok).toBe(false);
+    for (const bad of ['192.0.2.1/24', '192.0.2', 'LAN_GW', 'any', '192.0.2.300', 'fe80::1%', 'fe80::1%a%b', '192.0.2.1%eth0']) expect(netProblem('hostAddress', bad), bad).toBe(true);
+  });
+
+  it('takes a netmask or a prefix length, and no wildcard', () => {
+    for (const ok of ['', '255.255.255.0', '0.0.0.0', '255.255.255.255', '24', '/24', '64']) expect(netProblem('netmask', ok), ok).toBe(false);
+    for (const bad of ['0.0.0.255', '255.0.255.0', '255.255.255', '129', 'abc']) expect(netProblem('netmask', bad), bad).toBe(true);
+  });
+
+  it('takes a list of networks or addresses with commas', () => {
+    for (const ok of ['', '192.0.2.0/24', '192.0.2.5/24, 2001:db8::/32', '0.0.0.0/0,::/0', '192.0.2.9', '192.0.2.0/255.255.255.0', '192.0.2.0/0.0.0.255', 'fe80::1%eth0/64']) {
+      expect(netProblem('networkList', ok), ok).toBe(false);
+    }
+    for (const bad of ['192.0.2.0/33', '5', 'office', '192.0.2.0/24 198.51.100.0/24', '192.0.2.0/', '2001:db8::/129', '10.0.0.0/1.2.3.4', '10.0.0.0/255.0.255.0']) {
+      expect(netProblem('networkList', bad), bad).toBe(true);
+    }
+  });
+
   it('checks a MAC address', () => {
     expect(netProblem('mac', '02:00:00:aa:bb:cc')).toBe(false);
     expect(netProblem('mac', '02-00-00-AA-BB-CC')).toBe(false);

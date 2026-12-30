@@ -2,7 +2,7 @@
   "FirewallPage": {
     "header": {
       "title": "Firewall",
-      "subtitle": "Network security · gateway integrations, rules, NAT, VPN, and IDS/IPS"
+      "subtitle": "Network security · gateway integrations, rules, NAT, and VPN"
     },
     "tabs": {
       "dashboard": "Dashboard",
@@ -10,8 +10,6 @@
       "rules": "Rules",
       "nat": "NAT",
       "vpn": "VPN",
-      "ids": "IDS/IPS",
-      "logs": "Logs",
       "orchestration": "Orchestration"
     },
     "actions": {
@@ -22,11 +20,7 @@
       "viewDetails": "View details",
       "editGateway": "Edit gateway",
       "syncNow": "Sync now",
-      "delete": "Delete",
-      "viewLogs": "View logs",
-      "viewTraffic": "View traffic",
-      "settings": "Settings",
-      "acknowledge": "Acknowledge"
+      "delete": "Delete"
     },
     "status": {
       "online": "Online",
@@ -49,23 +43,12 @@
       "connecting": "Connecting",
       "error": "Error"
     },
-    "severity": {
-      "critical": "Critical",
-      "high": "High",
-      "medium": "Medium",
-      "low": "Low",
-      "info": "Info"
-    },
     "syncStatus": {
       "success": "Synced",
       "failed": "Failed",
       "syncing": "Syncing",
       "never": "Never",
       "idle": "Idle"
-    },
-    "alertStatus": {
-      "acknowledged": "Acknowledged",
-      "open": "Open"
     },
     "addDialog": {
       "title": "Add firewall gateway",
@@ -95,7 +78,7 @@
       "hostPlaceholder": "e.g. 192.168.1.1 or fw.example.com",
       "port": "Port",
       "apiKey": "API key",
-      "apiKeyPlaceholder": "API key from System → Users → API keys",
+      "apiKeyPlaceholder": "API key from System → Access → Users",
       "apiKeyKeepPlaceholder": "Leave blank to keep existing key",
       "apiSecret": "API secret",
       "apiSecretPlaceholder": "API secret",
@@ -132,7 +115,6 @@
       "offline": "Offline",
       "rules": "Rules",
       "vpnUp": "VPN up",
-      "idsAlerts": "IDS alerts",
       "firewallRules": "Firewall rules",
       "natRules": "NAT rules",
       "vpnConnected": "VPN connected",
@@ -142,19 +124,14 @@
       "connected": "Connected",
       "disconnected": "Disconnected",
       "errors": "Errors",
-      "totalAlerts": "Total alerts",
-      "critical": "Critical",
-      "high": "High",
-      "medium": "Medium",
-      "unacknowledged": "Unacknowledged"
+      "neverAsked": "{{count}} not asked yet"
     },
     "dashboard": {
       "gatewayIntegrations": "Gateway integrations",
       "emptyTitle": "No firewalls connected",
       "emptyDescription": "Add an OPNsense, pfSense, or MikroTik gateway to start managing your network security.",
       "securityOverview": "Security overview",
-      "recentAlerts": "Recent alerts",
-      "recentTraffic": "Recent traffic"
+      "liveHint": "Open a gateway to see its live logs and IDS alerts, where FreeSDN can read them."
     },
     "gateways": {
       "title": "Gateways",
@@ -175,15 +152,6 @@
       "title": "VPN tunnels",
       "description": "Site-to-site and remote access VPN connections",
       "searchPlaceholder": "Search VPN tunnels…"
-    },
-    "ids": {
-      "title": "IDS/IPS alerts",
-      "description": "Intrusion detection and prevention alerts",
-      "searchPlaceholder": "Search IDS alerts…"
-    },
-    "logs": {
-      "title": "Firewall logs",
-      "searchPlaceholder": "Search logs by IP, protocol…"
     },
     "gatewayColumns": {
       "gateway": "Gateway",
@@ -220,30 +188,11 @@
       "traffic": "Traffic",
       "connected": "Last connected"
     },
-    "alertColumns": {
-      "severity": "Severity",
-      "time": "Time",
-      "alert": "Alert",
-      "source": "Source",
-      "destination": "Destination",
-      "status": "Status"
-    },
-    "logColumns": {
-      "time": "Time",
-      "action": "Action",
-      "proto": "Proto",
-      "source": "Source",
-      "destination": "Destination",
-      "bytes": "Bytes"
-    },
     "itemNames": {
       "gateways": "gateways",
       "firewallRules": "firewall rules",
       "natRules": "NAT rules",
-      "vpnTunnels": "VPN tunnels",
-      "idsAlerts": "IDS alerts",
-      "alerts": "alerts",
-      "logEntries": "log entries"
+      "vpnTunnels": "VPN tunnels"
     },
     "confirm": {
       "deleteGateway": "Delete gateway \"{{name}}\"? This cannot be undone.",
@@ -273,7 +222,7 @@
   },
   "MikroTikFirewallTab": {
     "ruleFallback": "rule",
-    "dragToReorder": "Drag to reorder rule",
+    "dragToReorder": "Drag to reorder rule {{label}}",
     "no": "No",
     "yes": "Yes",
     "loading": "Loading RouterOS firewall…",
@@ -336,9 +285,9 @@
       "chain": "Chain",
       "action": "Action",
       "proto": "Proto",
-      "src": "Src",
-      "dst": "Dst",
-      "dstPort": "Dst port",
+      "src": "Source",
+      "dst": "Destination",
+      "dstPort": "Destination port",
       "inIface": "In iface",
       "enabled": "Enabled",
       "comment": "Comment",
@@ -351,9 +300,9 @@
       "chain": "Chain",
       "action": "Action",
       "protocol": "Protocol",
-      "srcAddress": "Src address",
-      "dstAddress": "Dst address",
-      "dstPort": "Dst port",
+      "srcAddress": "Source address",
+      "dstAddress": "Destination address",
+      "dstPort": "Destination port",
       "inIface": "In iface",
       "toAddresses": "To addresses",
       "toPorts": "To ports",
@@ -380,7 +329,9 @@
       "over": "Rule {{rule}} is now at position {{position}} of {{total}}.",
       "end": "Rule {{rule}} dropped at position {{position}} of {{total}}. Stage the new order to keep it.",
       "cancel": "Move cancelled. Rule {{rule}} keeps its place."
-    }
+    },
+    "dynamic": "Dynamic",
+    "dynamicHint": "RouterOS made this rule itself. It cannot be moved, edited or deleted."
   },
   "GatewayDetailPage": {
     "lastSyncFailed": "The last sync failed. {{reason}}",
@@ -451,7 +402,9 @@
       "duration": "Duration",
       "itemsSynced": "Items synced",
       "error": "Error",
-      "notStored": "Not stored: {{sections}}"
+      "notStored": "Not stored: {{sections}}",
+      "notRead": "Not read: {{sections}}",
+      "notUpdated": "Not updated: {{sections}}"
     },
     "logColumns": {
       "time": "Time",
@@ -505,8 +458,6 @@
     "success": {
       "sessionKilled": "Session killed",
       "ipsecApplied": "IPsec changes applied",
-      "tunnelConnected": "Tunnel connected",
-      "tunnelDisconnected": "Tunnel disconnected",
       "arpFlushed": "ARP table flushed",
       "idsStarted": "IDS started",
       "idsStopped": "IDS stopped",
@@ -519,7 +470,9 @@
       "backupReverted": "Backup reverted",
       "configDownloaded": "Config downloaded",
       "firmwareCheckComplete": "Firmware check complete",
-      "gatewayHalted": "Gateway halted"
+      "gatewayHalted": "Gateway halted",
+      "tunnelConnecting": "Connecting the tunnel",
+      "tunnelDisconnecting": "Disconnecting the tunnel"
     },
     "rebootDialog": {
       "title": "Reboot gateway?",
@@ -532,7 +485,8 @@
       "nat_rules": "NAT rules",
       "interfaces": "interfaces",
       "dhcp_leases": "DHCP leases",
-      "vpn_tunnels": "VPN tunnels"
+      "vpn_tunnels": "VPN tunnels",
+      "identity": "name and version"
     },
     "download": {
       "started": "Configuration download started",
@@ -725,11 +679,13 @@
     },
     "services": {
       "title": "System services",
-      "description": "Running services on {{vendor}} · click to start / stop / restart",
+      "description": "Services on {{vendor}}: start, stop or restart them here",
       "running": "Running",
+      "loaded": "Loaded",
       "stopped": "Stopped",
       "empty": "No services data available",
-      "unknown": "Unknown"
+      "unknown": "Unknown",
+      "notControlled": "Not controlled from FreeSDN"
     },
     "proxy": {
       "title": "Web proxy (Squid)",
@@ -781,7 +737,8 @@
       "title": "{{action}} {{name}}?",
       "description": "Connected clients may be disconnected.",
       "vpnStop": "FreeSDN itself may reach this gateway through this VPN. If so, stopping it also cuts FreeSDN off, and you must start it again on the gateway itself.",
-      "vpnRestart": "FreeSDN itself may reach this gateway through this VPN. If so, FreeSDN loses the connection until the VPN is back."
+      "vpnRestart": "FreeSDN itself may reach this gateway through this VPN. If so, FreeSDN loses the connection until the VPN is back.",
+      "firewallStop": "Stopping it removes the firewall rules and NAT from the router: nothing is filtered, and the local networks have no internet access until it is started again."
     },
     "common": {
       "yes": "Yes",
@@ -1022,7 +979,8 @@
     },
     "deleteDialog": {
       "title": "Stage delete?",
-      "descriptionPrefix": "This stages a delete for DNS entry"
+      "descriptionPrefix": "This stages a delete for DNS entry",
+      "descriptionSuffix": "."
     },
     "toasts": {
       "createStaged": "DNS static create staged",
@@ -1336,7 +1294,9 @@
       "retry": "Retry comparison",
       "comparedWith": "Compared with the configuration saved {{timestamp}}: {{description}}",
       "changesDetected": "Changes detected",
-      "noChanges": "No changes"
+      "noChanges": "No changes",
+      "lines": "Lines added: {{added}}, removed: {{removed}}",
+      "cut": "Only the first {{shown}} lines of the comparison are shown. There are more changes, and the counts above do not include them."
     },
     "revertDialog": {
       "title": "Revert configuration?",
@@ -1436,10 +1396,10 @@
       "dnsServer": "DNS server",
       "port": "Port",
       "macAddress": "MAC address",
-      "extPort": "Ext. port (dst)",
+      "extPort": "External port",
       "targetIp": "Target IP",
       "targetPort": "Target port",
-      "srcAddressOpt": "Src address (opt)",
+      "srcAddressOpt": "Source address (optional)",
       "sourceNetwork": "Source network",
       "destinationNetwork": "Destination network",
       "natTarget": "NAT target (IP)",
@@ -1490,7 +1450,7 @@
       "chooseCertificate": "Choose a certificate"
     },
     "delete": {
-      "title": "Delete {{resource}}",
+      "title": "Delete: {{resource}}",
       "successMsg": "{{resource}} deleted",
       "confirmBefore": "Are you sure you want to delete ",
       "confirmAfter": "? This will apply immediately to the gateway and cannot be undone."
@@ -1536,7 +1496,9 @@
       "description": "Forward external traffic to an internal host.",
       "created": "Port forward created",
       "updated": "Port forward updated",
-      "otherDestination": "This forward answers on {{address}}, not on the address of the interface. A save here leaves that as it is; it can be changed on the firewall itself."
+      "otherDestination": "This forward answers on {{address}}, not on the address of the interface. A save here leaves that as it is; it can be changed on the firewall itself.",
+      "noPorts": "This forward takes {{protocol}} and has no ports. FreeSDN can save only a forward of TCP or UDP ports; change this one on the firewall itself.",
+      "noPortsAny": "This forward takes every protocol and has no ports. FreeSDN can save only a forward of TCP or UDP ports; change this one on the firewall itself."
     },
     "sourceNat": {
       "title": "New source NAT rule",
@@ -1757,7 +1719,8 @@
     "deleteDialog": {
       "title": "Stage delete?",
       "descriptionBefore": "This stages a delete for",
-      "descriptionAfter": "Apply via the Pending Changes panel."
+      "descriptionAfter": "Apply via the Pending Changes panel.",
+      "descriptionMiddle": ". "
     }
   },
   "MikroTikDhcpTab": {
@@ -2017,7 +1980,7 @@
       },
       "opnsense": {
         "description": "Open-source firewall and routing platform by Deciso B.V.",
-        "docs": "Create API key in System → Access → Users → API keys"
+        "docs": "Create an API key in System → Access → Users"
       },
       "pfsense": {
         "description": "Netgate's open-source firewall (pfSense CE 2.8.1 or 2.9.x with the REST API package v2)",
@@ -2033,7 +1996,7 @@
       }
     },
     "credentials": {
-      "connectionTitle": "{{vendor}} Connection",
+      "connectionTitle": "{{vendor}} connection",
       "hostLabel": "Host / IP address",
       "hostPlaceholder": "192.168.1.1 or firewall.local",
       "hostError": "Invalid host · use a hostname or IP address without spaces",
@@ -2064,7 +2027,7 @@
         "version": "Version",
         "model": "Model",
         "latency": "Latency",
-        "latencyValue": "{{ms}}ms"
+        "latencyValue": "{{ms}} ms"
       }
     },
     "configure": {
@@ -2143,7 +2106,7 @@
         "date": "Date",
         "time": "Time",
         "timezone": "Timezone",
-        "dst": "DST"
+        "dst": "Daylight saving time"
       },
       "dstUnknown": "unknown",
       "ntpNotice": "The router's time servers are not shown here. Edit NTP replaces the whole list; the change is staged, and you apply it from Pending changes.",
@@ -2374,7 +2337,7 @@
       "loading": "Loading Telegraf…",
       "enabled": "Enabled",
       "service": "Service",
-      "graphiteServer": "Graphite server",
+      "outputs": "Outputs",
       "influxUrl": "InfluxDB URL",
       "influxDatabase": "InfluxDB database",
       "influxV2Url": "InfluxDB v2 URL"
@@ -2386,8 +2349,7 @@
       "capture": "Capture",
       "service": "Service",
       "interfaces": "Interfaces",
-      "version": "NetFlow version",
-      "listenPort": "Listen port"
+      "version": "NetFlow version"
     }
   },
   "MikroTikTopologyTab": {
@@ -2550,7 +2512,7 @@
   "UniFiWlansTab": {
     "title": "UniFi WLANs",
     "siteLabel": "Site:",
-    "description": "· Stage PSK rotation and enable/disable. PSK is masked in the input and redacted in the drawer payload preview.",
+    "description": "· Prepare a new password (PSK) or switch a network on or off. The password is hidden here and in Pending changes.",
     "stageByWlanId": "Stage by WLAN ID",
     "wlanIdPlaceholder": "WLAN ID (Mongo ObjectID)",
     "newPskLabel": "New PSK (8-63 chars)",
@@ -2581,7 +2543,7 @@
       "rotatePskTitle": "Rotate PSK?",
       "enableTitle": "Enable WLAN?",
       "disableTitle": "Disable WLAN?",
-      "pskNote": "The new PSK is sent over the same encrypted channel and is masked in the drawer payload."
+      "pskNote": "The new password (PSK) is stored encrypted and stays hidden in Pending changes."
     }
   },
   "GatewayRulesTab": {
@@ -2700,7 +2662,7 @@
       "confirmDelete": "Stage delete of rule '{{name}}'?",
       "col": {
         "name": "Name",
-        "srcDest": "Src → dest",
+        "srcDest": "Source → destination",
         "target": "Target",
         "proto": "Proto",
         "status": "Status"
@@ -3040,7 +3002,8 @@
     },
     "deleteDialog": {
       "title": "Stage delete?",
-      "intro": "This stages a delete for"
+      "intro": "This stages a delete for",
+      "suffix": "."
     },
     "deleteLabel": {
       "server": "hotspot server {{name}}",
@@ -3297,6 +3260,7 @@
     "rawStatus": {
       "title": "Full VPN reply",
       "description": "Everything the gateway answered for VPN, including what the tables above show. Private keys and secrets are hidden.",
+      "unread": "The gateway did not answer for: {{kinds}}. Tunnels of these kinds are missing here.",
       "show": "Show the full reply"
     },
     "copyPublicKey": "Copy public key",
@@ -3350,7 +3314,8 @@
       "relayedVia": "Relayed via {{relay}}",
       "ofTotal": "{{n}} of {{total}}",
       "shownOf": "Showing {{shown}} of {{total}} peers."
-    }
+    },
+    "copyPublicKeyOf": "Copy the public key of {{name}}"
   },
   "GatewayListPage": {
     "syncStatus": {
@@ -3603,7 +3568,7 @@
   "UniFiFirewallTab": {
     "title": "UniFi firewall",
     "siteLabel": "Site:",
-    "description": "Stage zone-based policy, zone, NAT, group, and classic rule create/delete. The zone matrix is read-only. Changes appear in the Pending Changes drawer until applied.",
+    "description": "Create zones and groups, and delete policies, zones, NAT rules, groups and classic rules. The zone matrix is read-only. Changes appear in the Pending Changes drawer until applied.",
     "loading": "Loading…",
     "loadError": "Failed to load firewall config:",
     "unknownError": "Unknown error",
@@ -3630,12 +3595,14 @@
     },
     "matrix": {
       "allow": "allow",
-      "deny": "deny"
+      "deny": "deny",
+      "policyCount": "{{count}} policies",
+      "policyCount_one": "{{count}} policy"
     },
     "fields": {
       "view": "View",
       "name": "Name",
-      "namePlaceholder": "e.g. Allow LAN to WAN",
+      "namePlaceholder": "e.g. Guest devices",
       "groupType": "Group type"
     },
     "form": {
@@ -3672,7 +3639,7 @@
   "UniFiTrafficTab": {
     "title": "UniFi traffic",
     "siteLabel": "Site:",
-    "description": "Stage traffic rule, traffic route, and QoS create/delete. Changes appear in the Pending Changes drawer until applied.",
+    "description": "Create QoS rules, and delete traffic rules, traffic routes and QoS rules. Changes appear in the Pending Changes drawer until applied.",
     "loading": "Loading…",
     "loadError": "Failed to load traffic config:",
     "unknownError": "Unknown error",
@@ -3724,7 +3691,7 @@
   "UniFiDnsTab": {
     "title": "UniFi DNS",
     "siteLabel": "Site:",
-    "description": "Stage static and dynamic DNS record create/delete. Changes appear in the Pending Changes drawer until applied.",
+    "description": "Create static DNS records, and delete static and dynamic ones. Changes appear in the Pending Changes drawer until applied.",
     "loading": "Loading…",
     "loadError": "Failed to load DNS records:",
     "unknownError": "Unknown error",
@@ -3856,7 +3823,9 @@
   "UniFiStage": {
     "create": "This adds the creation of {{name}} to Pending changes. Nothing happens on the controller until it is applied there.",
     "update": "This adds the change of {{name}} to Pending changes. Nothing happens on the controller until it is applied there.",
-    "delete": "This adds the deletion of {{name}} to Pending changes. Nothing happens on the controller until it is applied there."
+    "delete": "This adds the deletion of {{name}} to Pending changes. Nothing happens on the controller until it is applied there.",
+    "builtIn": "Built-in",
+    "builtInHint": "UniFi made this entry itself. It cannot be deleted."
   },
   "UniFiSwitchTab": {
     "title": "UniFi switch ports",
@@ -3871,7 +3840,9 @@
     "portCount": "{{count}} ports",
     "portCount_one": "{{count}} port",
     "status": {
-      "disabled": "disabled"
+      "disabled": "disabled",
+      "up": "Up",
+      "down": "Down"
     },
     "fields": {
       "mac": "Switch MAC",
@@ -3908,6 +3879,12 @@
     "toast": {
       "staged": "Switch change staged",
       "stageFailed": "Failed to stage change"
+    },
+    "poe": {
+      "auto": "auto",
+      "off": "off",
+      "pasv24": "passive 24 V",
+      "passthrough": "passthrough"
     }
   },
   "UniFiPortProfilesTab": {
@@ -3990,6 +3967,13 @@
       "stageFailed": {
         "title": "Failed to stage change"
       }
+    },
+    "power": {
+      "auto": "auto",
+      "high": "high",
+      "medium": "medium",
+      "low": "low",
+      "custom": "custom"
     }
   },
   "UniFiWlanGroupsTab": {
@@ -4092,7 +4076,8 @@
     "connections": {
       "title": "Active connections (PF states)",
       "description": "Current network connections tracked by the firewall",
-      "truncated": "Showing the first {{shown}} of {{count}} states: the firewall stopped the list at that limit.",
+      "truncated": "Showing the first {{shown}} of {{total}} states: the firewall stopped the list at that limit.",
+      "notListed": "Connections on the gateway: {{total}}. It did not list them: the login FreeSDN uses may not be allowed to read the list.",
       "searchPlaceholder": "Search connections…",
       "columns": {
         "protocol": "Protocol",
@@ -4312,6 +4297,10 @@
     },
     "match": {
       "any": "any"
+    },
+    "row": {
+      "actionsFor": "Actions for {{name}}",
+      "named": "{{action}}: {{name}}"
     }
   }
 }

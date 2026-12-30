@@ -313,114 +313,6 @@ async def _on_network_wifi_changed(event: Any) -> None:
     )
 
 
-async def _on_device_status_changed(event: Any) -> None:
-    """A gateway device changed status (online/offline).
-
-    Publishes an alert event when a brain device goes offline so
-    operators see it in the dashboard.  Distribution locks have a
-    5-minute TTL that handles stale-lock cleanup automatically.
-    """
-    payload = getattr(event, "payload", {})
-    device_id = payload.get("device_id")
-    # ``publish_device_event`` (app/core/events.py:819) builds the payload as
-    # {"device_id", "site_id", **kwargs}, and every publisher of this event
-    # type -- app/tasks/sync.py:123/152/316/444, the only four in the tree --
-    # passes the transition as ``data={"name", "old_status", "new_status"}``.
-    # This handler read a flat payload["status"] that no publisher has ever
-    # set, so the guard below rejected every event and the brain-offline
-    # alert could not fire even once the handler was subscribed. ``new_status``
-    # is a DeviceStatus StrEnum locally and a plain string after a Redis
-    # round-trip, hence the str()/lower() normalisation.
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        data = {}
-    raw_status = data.get("new_status", payload.get("status"))
-    status = str(raw_status).lower() if raw_status is not None else None
-
-    logger.info(
-        "gateway: received device.status.changed  device=%s status=%s",
-        device_id,
-        status,
-    )
-
-    if not device_id or status != "offline":
-        return
-
-    # Validate device_id
-    try:
-        device_uuid = UUID(str(device_id))
-    except (ValueError, TypeError):
-        logger.warning("Invalid device_id in status event: %s", device_id)
-        return
-
-    # Check if this device is assigned as a brain anywhere
-    from sqlalchemy.orm import selectinload
-
-    from app.modules.gateway.models import NetworkRole, SiteRoleAssignment
-
-    session = await _get_session()
-    try:
-        async with session:
-            brain_result = await session.execute(
-                select(SiteRoleAssignment)
-                .options(selectinload(SiteRoleAssignment.role_map))
-                .where(
-                    SiteRoleAssignment.gateway_id == device_uuid,
-                    SiteRoleAssignment.role == NetworkRole.BRAIN,
-                )
-            )
-            assignment = brain_result.scalar_one_or_none()
-            if assignment is None:
-                return
-
-            site_id_value = (
-                assignment.role_map.site_id if assignment.role_map else assignment.role_map_id
-            )
-
-            logger.warning(
-                "Brain device %s (site %s) went offline",
-                device_id,
-                site_id_value,
-            )
-
-            # Publish alert via event bus
-            try:
-                from app.core.events import (
-                    Event,
-                    EventCategory,
-                    EventPriority,
-                    get_event_bus,
-                )
-
-                bus = get_event_bus()
-                await bus.publish(
-                    Event(
-                        event_type="gateway.brain.offline",
-                        category=EventCategory.SECURITY,
-                        priority=EventPriority.HIGH,
-                        source="gateway.event_handlers",
-                        # The role map owns the org; the inbound device event is
-                        # the fallback. Org-less events never reach the Fabric.
-                        organization_id=(
-                            str(assignment.role_map.organization_id)
-                            if assignment.role_map
-                            else getattr(event, "organization_id", None)
-                        ),
-                        payload={
-                            "device_id": str(device_id),
-                            "site_id": str(site_id_value),
-                        },
-                    )
-                )
-            except Exception:
-                logger.debug("Failed to emit brain-offline alert", exc_info=True)
-    except Exception:
-        logger.exception(
-            "Failed to check brain status for device %s",
-            device_id,
-        )
-
-
 async def _on_gateway_sync_completed(event: Any) -> None:
     """A gateway sync finished — schedule a drift check via Celery.
 
@@ -456,6 +348,5 @@ def get_handlers() -> dict[str, Callable[..., Coroutine[Any, Any, None]]]:
         "network.vlan.updated": _on_network_vlan_updated,
         "network.vlan.deleted": _on_network_vlan_deleted,
         "network.wifi.#": _on_network_wifi_changed,
-        "device.status.changed": _on_device_status_changed,
         "gateway.sync.completed": _on_gateway_sync_completed,
     }

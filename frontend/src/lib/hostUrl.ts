@@ -19,6 +19,8 @@ export function isBareIpv6(host: string): boolean {
   }
 }
 
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/;
+
 /**
  * What a device form accepts as the host FreeSDN connects to: a host name, an IPv4 address or a bare IPv6 address.
  *
@@ -28,6 +30,8 @@ export function isBareIpv6(host: string): boolean {
  */
 export function deviceHostValid(host: string): boolean {
   const h = host.trim();
+  // Only digits and dots is an address, and no name: 10.10.40.300 is neither.
+  if (/^[\d.]+$/.test(h)) return IPV4.test(h);
   if (/^[a-zA-Z0-9._-]+$/.test(h)) return true;
   return isBareIpv6(h);
 }

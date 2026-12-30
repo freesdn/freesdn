@@ -13,8 +13,7 @@
       "allTriggers": "所有触发器",
       "allStatus": "所有状态",
       "enabled": "已启用",
-      "disabled": "已禁用",
-      "refresh": "刷新"
+      "disabled": "已禁用"
     },
     "triggerTypes": {
       "event": "事件",
@@ -43,7 +42,10 @@
       "notifySlack": "通知 Slack",
       "notifyInApp": "应用内通知",
       "scriptRun": "运行脚本",
-      "apiCall": "API 调用"
+      "apiCall": "API 调用",
+      "llmClassify": "使用 AI 分类",
+      "llmExtract": "使用 AI 提取数据",
+      "llmSummarize": "使用 AI 生成摘要"
     },
     "status": {
       "active": "活动",
@@ -62,7 +64,8 @@
         "edit": "编辑",
         "runNow": "立即运行",
         "delete": "删除"
-      }
+      },
+      "moreActionsNamed": "{{name}} 的更多操作"
     },
     "executionRow": {
       "success": "成功",
@@ -100,7 +103,7 @@
       "fields": {
         "name": {
           "label": "规则名称 *",
-          "placeholder": "例如：重启离线 AP"
+          "placeholder": "例如：AP 离线时通知团队"
         },
         "description": {
           "label": "描述",
@@ -119,7 +122,7 @@
           "label": "冷却时间（秒）"
         },
         "eventPattern": {
-          "label": "触发事件",
+          "label": "触发事件 *",
           "placeholder": "选择触发此规则的事件",
           "advanced": "高级",
           "all": "*（所有事件，数量很大）"
@@ -134,7 +137,7 @@
         "add": "添加操作",
         "target": {
           "url": "Webhook URL",
-          "to": "发送至（电子邮件）",
+          "to": "发送至（电子邮件） *",
           "channel": "Slack 频道"
         },
         "placeholder": {
@@ -146,10 +149,11 @@
         "hiddenHint": "保存的值已隐藏，因为它相当于密钥。输入新值即可替换。",
         "inAppHint": "在 FreeSDN 中通知规则的作者。",
         "optionalHint": {
-          "url": "可选。留空时使用“通知”中设置的 Webhook 渠道。",
-          "channel": "可选。留空时使用“通知”中设置的 Slack 频道。"
+          "url": "可选。消息会直接发送到此地址，不带提供商的标头和签名。留空时使用“通知提供商”中设置的 Webhook。",
+          "channel": "可选。留空时使用“通知提供商”中设置的 Slack 频道。"
         }
-      }
+      },
+      "editTitle": "编辑自动化规则"
     },
     "toast": {
       "runFailed": "规则已运行，但有操作失败",

@@ -18,9 +18,9 @@ it('the SDN tab shows zones and VNets, their references, guest interfaces and a 
   renderWithProviders(<SdnTab controllerId="77777777-7777-4777-8777-777777777777" />, { queryClient: makeTestQueryClient() });
   expect((await screen.findAllByText(/dczone/)).length).toBeGreaterThan(0);
   await user.click(screen.getByRole('button', { name: 'Inspect dependencies' }));
-  await user.selectOptions(await screen.findByLabelText('Dependency family'), 'vnets');
+  await user.selectOptions(await screen.findByLabelText('What to read'), 'vnets');
   expect(screen.getByText('vprod · zone → zones/dczone')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Inspect guest and host attachments' }));
+  await user.click(screen.getByRole('button', { name: 'Read interfaces of guests and hosts' }));
   expect(await screen.findByText('net0 → vmbr0')).toBeInTheDocument();
   await user.type(screen.getByPlaceholderText('pve1'), 'pve-node-01');
   await user.click(screen.getByRole('button', { name: 'Read dry-run' }));

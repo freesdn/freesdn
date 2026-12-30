@@ -30,6 +30,8 @@ reads over the caller's connection.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -54,6 +56,7 @@ from app.adapters.opnsense.client import (
     _holds_item,
 )
 from app.core.url_secrets import reply_text
+from app.services.opnsense_not_loaded import LOADED_UP_TO_KEY
 
 if TYPE_CHECKING:
     from app.services.adapter_opnsense_firewall import LoadHistory
@@ -90,6 +93,9 @@ RESOLVED = "resolved"
 MAY_SETTLE = "firewall:write"
 # In a staged write's applied response: the firewall no longer held it before the next load.
 GONE_KEY = "gone_before_the_load"
+# ... and in the record of a page's change: what its item was when it cut FreeSDN off
+# (``_form``). An older form of the item can come back with a history entry, and is another.
+FORM_KEY = "cut_off_form"
 # In the payload of a staged restart: which changes its note said the restart would start,
 # and when.
 TOLD_KEY = "told_what_starts"
@@ -102,7 +108,17 @@ SENT_TO_KEY = "sent_to"
 LOAD_SENT_KEY = "load_sent"
 # What only FreeSDN itself writes into a payload: from anybody else it is dropped when a
 # change is staged (``AdapterStagingService.stage_change``).
-OWN_KEYS = frozenset({OWN_LOAD_KEY, NOTED_KEY, CUT_OFF_KEY, TOLD_KEY, SENT_TO_KEY, LOAD_SENT_KEY})
+OWN_KEYS = frozenset(
+    {
+        OWN_LOAD_KEY,
+        NOTED_KEY,
+        CUT_OFF_KEY,
+        TOLD_KEY,
+        SENT_TO_KEY,
+        LOAD_SENT_KEY,
+        LOADED_UP_TO_KEY,
+    }
+)
 ALERT_SOURCE = "opnsense_load"
 # What only an alert records (``what_is_held``), where a refusal names the changes, and in its
 # answer: what ends it.
@@ -137,6 +153,8 @@ _RULE = ("get_firewall_rule", "rule")
 _ALIAS = ("get_alias", "alias")
 _SOURCE_NAT = ("get_source_nat_rule", "rule")
 _PORT_FORWARD = ("get_port_forward_rule", "rule")
+# What OPNsense adds to an item when it is read, and works out anew each time (26.7).
+_NOT_SAVED_WITH_IT = ("sort_order", "prio_group", "current_items", "last_updated")
 _ITEMS = {
     "opnsense.firewall.rule": _RULE,
     "opnsense.firewall.alias": _ALIAS,
@@ -764,6 +782,8 @@ def _as_waiting(row: Any) -> Any:
     answer = {RESTORE_POINT_KEY: record.get("restore_point"), "uuid": record.get("uuid")}
     if settled := record.get(SETTLED_KEY):
         answer[SETTLED_KEY] = settled
+    if form := record.get("form"):
+        answer[FORM_KEY] = form
     if settled != GONE:
         answer[CUT_OFF_KEY] = outcome
         # Also when nothing was put back (E822): it may run, and with the packet filter
@@ -776,6 +796,7 @@ def _as_waiting(row: Any) -> Any:
         target_id=None,
         applied_at=_saved_at(row, record),
         applied_response=answer,
+        sent_to=(row.payload.get(SENT_TO_KEY) or {}).get("paths"),
     )
 
 
@@ -1032,8 +1053,10 @@ async def resolved_by_a_person(db: Any, alert: Any, user: Any) -> None:
     may not be dealt with. The staged writes stay as they are; their load settles them. A
     change that only the alert records is over with it (:func:`what_is_held`). In
     the caller's transaction, with an audit entry of its own."""
+    from app.models.alert_rules import UNRECORDED_CHANGE_KEY
     from app.services.adapter_opnsense_firewall import (
         FILTER_HISTORY,
+        RESTORE_POINT_KEY,
         SHAPER_HISTORY,
         _records_of_the_box,
     )
@@ -1057,6 +1080,15 @@ async def resolved_by_a_person(db: Any, alert: Any, user: Any) -> None:
         await _settle_unrecorded(db, records, history, bool(not_saved))
         await _hold(db, [row.id for row in await _page_changes(db, records, history)])
         rows = await _page_changes(db, records, history)
+    elif not still_to_settle(alert):
+        # An alert that was opened again for a change of FreeSDN's own ends when that is gone,
+        # and nothing said that this person ended nothing (E881). It is a record now as well.
+        left = [write for _, write in await _left_behind(db, records, history)]
+        notes = [(_mark_of(write), write) for write in left]
+        its = [w for note, w in notes if note and (note == NOT_SAVED) == bool(not_saved)]
+        if its:
+            runs = its[0].applied_response.get(RESTORE_POINT_KEY) or True
+            alert.extra_metadata = {**(alert.extra_metadata or {}), UNRECORDED_CHANGE_KEY: runs}
     for row in rows:
         cut_off = row.payload[CUT_OFF_KEY]
         # Each of the two alerts is about its own changes (``_fingerprint``).
@@ -1199,6 +1231,27 @@ async def load_goes_out(
         raise HTTPException(503, detail=_NOT_NOTED) from exc
 
 
+async def note_loaded(db: Any, back_to: Any) -> None:
+    """After a load that was kept: note with the change made at once that it was for what was
+    the newest saved configuration before it (``LOADED_UP_TO_KEY``). Without that note FreeSDN
+    goes by when the change was made."""
+    from app.models.staging import AdapterPendingChange
+    from app.services.adapter_staging import claimed_change_id
+    from app.services.device_writes import ledger_session
+
+    entry = getattr(back_to, "newest", None) or getattr(back_to, "backup_id", None)
+    if (change_id := claimed_change_id()) is None or not isinstance(entry, str) or not entry:
+        return
+    try:
+        async with ledger_session(db) as ledger:
+            row = await ledger.get(AdapterPendingChange, change_id, with_for_update=True)
+            if row is not None:
+                row.payload = {**(row.payload or {}), LOADED_UP_TO_KEY: entry}
+                await ledger.commit()
+    except Exception:  # noqa: BLE001 - see the module's docstring
+        logger.warning("OPNsense: up to where a load went was not noted", exc_info=True)
+
+
 async def loads_not_seen(
     db: Any, record_id: UUID | None = None, records: list[UUID] | None = None
 ) -> None:
@@ -1284,6 +1337,7 @@ async def load_cut_off(
     *,
     went_back_to: ConfigRestorePoint | None = None,
     sent: UUID | None = None,
+    client: Any = None,
     again: bool = False,
 ) -> None:
     """After a load that cut FreeSDN off and was not simply put back (``code``, the guard's
@@ -1302,7 +1356,8 @@ async def load_cut_off(
     off too. So it does when no record says where this load went back to.
 
     ``sent``: the change whose load this is about, when it is not the one being made now
-    (:func:`loads_not_seen`)."""
+    (:func:`loads_not_seen`). ``client``: the firewall is asked what cut FreeSDN off while it
+    holds that and lets FreeSDN in (``FORM_KEY``)."""
     from app.models.staging import AdapterPendingChange
     from app.services.adapter_opnsense_firewall import RESTORE_POINT_KEY, _records_of_the_box
     from app.services.adapter_staging import claimed_change_id
@@ -1311,6 +1366,17 @@ async def load_cut_off(
 
     not_saved = code == LOAD_NEWER_NOT_SAVED
     sent_for = sent or claimed_change_id()
+    forms: dict[UUID, str] = {}
+    if client is not None and code == LOAD_RUNS_PREVIOUS:
+        made = {write.id: write for write in started}
+        if page is not None:
+            answer = {"uuid": page.item}
+            made[page.change_id] = SimpleNamespace(
+                feature=page.feature, operation="", target_id=None, applied_response=answer
+            )
+        for change_id, write in made.items():
+            if item := await _read(write, client):
+                forms[change_id] = _form(item)
     try:
         async with ledger_session(db) as ledger:
             records = await _records_of_the_box(ledger, record_id)
@@ -1345,11 +1411,15 @@ async def load_cut_off(
                     record = {**row.payload[CUT_OFF_KEY], "outcome": code}
                     if record.pop(SETTLED_KEY, None) == GONE or absent:
                         record["uuid"] = None
+                    record["form"] = forms.get(row.id)
                     row.payload = {**row.payload, CUT_OFF_KEY: record}
                     continue
                 _unmark(row)
+                answer = {k: v for k, v in (row.applied_response or {}).items() if k != FORM_KEY}
+                form = {FORM_KEY: forms[row.id]} if row.id in forms else {}
+                row.applied_response = {**answer, **form}
                 if absent:
-                    row.applied_response = {**(row.applied_response or {}), GONE_KEY: True}
+                    row.applied_response = {**row.applied_response, GONE_KEY: True}
                 # Also when nothing was put back: with no mark nobody was asked (E822).
                 _mark(row, _NOTES.get(code or "", NOT_RUNNING))
             row = await ledger.get(AdapterPendingChange, page.change_id) if page else None
@@ -1364,6 +1434,7 @@ async def load_cut_off(
                         "restore_point": page.runs.backup_id if page.runs else None,
                         "uuid": page.item,
                         "outcome": code,
+                        "form": forms.get(page.change_id),
                     },
                 }
             alerts = AlertRuleService(ledger)
@@ -1391,7 +1462,8 @@ async def load_cut_off(
             # A person who resolved another alert of this kind meanwhile and this waited for
             # each other, and the database ended this one: nothing was recorded (E937).
             about = (db, record_id, history, code, text, started, page)
-            await load_cut_off(*about, went_back_to=went_back_to, sent=sent, again=True)
+            more = {"went_back_to": went_back_to, "sent": sent, "client": client}
+            await load_cut_off(*about, **more, again=True)
             return
         if (writes := open_write_ledger()) is not None:
             writes.load_unsettled = True  # asked about all the same (``loads_not_seen``)
@@ -1483,14 +1555,49 @@ async def _gone(write: Any, client: Any) -> bool:
 
 async def _holds(write: Any, client: Any) -> bool | None:
     """Whether the firewall holds what ``write`` made or changed; None when not known."""
+    item = await _read(write, client)
+    return None if item is None else bool(item)
+
+
+async def _read(write: Any, client: Any) -> dict[str, Any] | None:
+    """The item ``write`` made or changed as the firewall holds it, empty when it does not;
+    None when not known."""
     item_id = _item(write)
     if client is None or not item_id:
         return None
     reader, key = _ITEMS[write.feature]
     try:
-        return _holds_item(await getattr(client, reader)(str(item_id)), key)
+        held = await getattr(client, reader)(str(item_id))
+        return dict(held[key]) if _holds_item(held, key) else {}
     except Exception:  # noqa: BLE001 - not known: nothing is said about it
         return None
+
+
+def _form(item: dict[str, Any]) -> str:
+    """A short name for what an item is: the value of each field, of a list to choose from
+    what is chosen. Equal for the same item saved again."""
+    fields = {
+        field: sorted(
+            str(option)
+            for option, about in value.items()
+            if isinstance(about, dict) and str(about.get("selected")) in ("1", "True")
+        )
+        if isinstance(value, dict)
+        else str(value)
+        for field, value in item.items()
+        if field not in _NOT_SAVED_WITH_IT
+    }
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+async def _is_back(write: Any, client: Any) -> bool:
+    """Whether a change that was gone is on the firewall again (E716): its item, as it was
+    when it cut FreeSDN off where that is known. An entry from before that change brings the
+    item back as it was then, harmless, and it was asked about as the one that cut off
+    (E766)."""
+    item = await _read(write, client) if was_gone(write) else None
+    was = (write.applied_response or {}).get(FORM_KEY)
+    return bool(item) and was in (None, _form(item or {}))
 
 
 async def settle(
@@ -1543,7 +1650,7 @@ async def settle(
                 if row.id in waiting and not is_gone(write) and await _gone(write, client)
             }
             # Not what a load that was kept started: that runs.
-            back = [w.id for w in left if not kept and was_gone(w) and await _holds(w, client)]
+            back = [write.id for write in left if not kept and await _is_back(write, client)]
             still_open = await _open_alerts(ledger, records, history, hold=True)
             if all_runs and await _unrecorded(ledger, records, history, False):
                 await _settle_unrecorded(ledger, records, history, False)

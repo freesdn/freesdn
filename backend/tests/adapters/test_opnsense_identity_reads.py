@@ -86,6 +86,16 @@ async def test_health_check_names_the_box_and_its_uptime(adapter) -> None:
     assert "/api/core/system/status" not in adapter.seen
 
 
+async def test_the_found_device_has_no_labels_of_a_dialog(adapter) -> None:
+    """E1771: the device page listed "System Status" and "Close" among the firewall's data."""
+    (found,) = await adapter.discover_devices()
+    assert found.name == "fw1.example.test"
+    assert found.raw_data["status"]["metadata"] == {
+        "system": {"status": 2, "message": "No pending messages", "title": "System"},
+        "subsystems": [],
+    }
+
+
 async def test_device_info_names_the_box(adapter) -> None:
     result = await adapter.get_device_info("fw1")
     assert result.success, result.error

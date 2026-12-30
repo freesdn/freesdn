@@ -47,6 +47,9 @@ const TabsList = React.forwardRef<
     setShowRightFade(scrollLeft + clientWidth < scrollWidth - 2);
   }, []);
 
+  // Set once the reader has moved the strip: from then on it stays where they left it, until another tab is chosen.
+  const movedByHand = React.useRef(false);
+
   // Centre the active tab in the strip (smooth). Only the strip scrolls, sideways: scrollIntoView also scrolled the
   // page, so a page whose tabs sat below the fold (Backups on a phone) opened scrolled down past its header.
   const scrollActiveIntoView = React.useCallback(() => {
@@ -66,8 +69,12 @@ const TabsList = React.forwardRef<
 
     updateFades();
 
-    // Resize: container width or content width changed
-    const ro = new ResizeObserver(() => updateFades());
+    // Resize: container width or content width changed. A count that arrives late ("Backups 12") widens the tabs before
+    // the active one and pushed it out of view.
+    const ro = new ResizeObserver(() => {
+      updateFades();
+      if (!movedByHand.current) scrollActiveIntoView();
+    });
     ro.observe(el);
     Array.from(el.children).forEach((c) => ro.observe(c as Element));
 
@@ -80,7 +87,10 @@ const TabsList = React.forwardRef<
         }
       }
       updateFades();
-      if (activeChanged) scrollActiveIntoView();
+      if (activeChanged) {
+        movedByHand.current = false;
+        scrollActiveIntoView();
+      }
     });
     mo.observe(el, {
       childList: true,
@@ -112,22 +122,26 @@ const TabsList = React.forwardRef<
       const atEnd = el.scrollLeft >= overflow && delta > 0;
       if (atStart || atEnd) return; // let page scroll take over at the edges
       e.preventDefault();
+      movedByHand.current = true;
       el.scrollLeft += delta;
     };
     el.addEventListener('wheel', onWheel, { passive: false });
+    const onTouch = () => { movedByHand.current = true; };
+    el.addEventListener('touchmove', onTouch, { passive: true });
 
     return () => {
       ro.disconnect();
       mo.disconnect();
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouch);
       window.removeEventListener('resize', updateFades);
     };
   }, [updateFades, scrollActiveIntoView]);
 
   return (
     <div className="relative w-full border-b border-border">
-      <StripArrows hidden={{ left: showLeftFade, right: showRightFade }} onScroll={(side) => scrollStrip(innerRef.current, side)} />
+      <StripArrows hidden={{ left: showLeftFade, right: showRightFade }} onScroll={(side) => { movedByHand.current = true; scrollStrip(innerRef.current, side); }} />
 
       <TabsPrimitive.List
         ref={setRefs}
@@ -184,6 +198,14 @@ const TabsContent = React.forwardRef<
 TabsContent.displayName = TabsPrimitive.Content.displayName;
 
 /**
+ * The panels of the tabs that are not open, empty and hidden, for a page that draws the open one alone. Every tab
+ * names its panel to a screen reader, and without these the name led nowhere. Stands before the open panel.
+ */
+function ClosedTabPanels({ tabs, open }: { tabs: readonly { key: string }[]; open: string }) {
+  return tabs.filter((tab) => tab.key !== open).map((tab) => <TabsPrimitive.Content key={tab.key} value={tab.key} />);
+}
+
+/**
  * A tab's item count, as a neutral pill after the label ("Policies 4"). Tabs used to write it into the label in
  * brackets ("Policies (4)") on some pages and as this pill on others (PageTabs).
  */
@@ -200,4 +222,4 @@ function TabCount({ children, className }: { children: React.ReactNode; classNam
   );
 }
 
-export { Tabs, TabsList, TabsTrigger, TabsContent, TabCount };
+export { Tabs, TabsList, TabsTrigger, TabsContent, TabCount, ClosedTabPanels };

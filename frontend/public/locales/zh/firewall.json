@@ -2,7 +2,7 @@
   "FirewallPage": {
     "header": {
       "title": "防火墙",
-      "subtitle": "网络安全 · 网关集成、规则、NAT、VPN 和 IDS/IPS"
+      "subtitle": "网络安全 · 网关集成、规则、NAT 和 VPN"
     },
     "tabs": {
       "dashboard": "仪表板",
@@ -10,8 +10,6 @@
       "rules": "规则",
       "nat": "NAT",
       "vpn": "VPN",
-      "ids": "IDS/IPS",
-      "logs": "日志",
       "orchestration": "编排"
     },
     "actions": {
@@ -22,11 +20,7 @@
       "viewDetails": "查看详情",
       "editGateway": "编辑网关",
       "syncNow": "立即同步",
-      "delete": "删除",
-      "viewLogs": "查看日志",
-      "viewTraffic": "查看流量",
-      "settings": "设置",
-      "acknowledge": "确认"
+      "delete": "删除"
     },
     "status": {
       "online": "在线",
@@ -49,23 +43,12 @@
       "connecting": "连接中",
       "error": "错误"
     },
-    "severity": {
-      "critical": "严重",
-      "high": "高",
-      "medium": "中",
-      "low": "低",
-      "info": "信息"
-    },
     "syncStatus": {
       "success": "已同步",
       "failed": "失败",
       "syncing": "同步中",
       "never": "从未",
       "idle": "空闲"
-    },
-    "alertStatus": {
-      "acknowledged": "已确认",
-      "open": "未处理"
     },
     "addDialog": {
       "title": "添加防火墙网关",
@@ -95,7 +78,7 @@
       "hostPlaceholder": "例如：192.168.1.1 或 fw.example.com",
       "port": "端口",
       "apiKey": "API 密钥",
-      "apiKeyPlaceholder": "来自 系统 → 用户 → API 密钥 的 API 密钥",
+      "apiKeyPlaceholder": "来自 System → Access → Users 的 API 密钥",
       "apiKeyKeepPlaceholder": "留空以保留现有密钥",
       "apiSecret": "API 密钥（Secret）",
       "apiSecretPlaceholder": "API 密钥（Secret）",
@@ -132,7 +115,6 @@
       "offline": "离线",
       "rules": "规则",
       "vpnUp": "VPN 已连接",
-      "idsAlerts": "IDS 告警",
       "firewallRules": "防火墙规则",
       "natRules": "NAT 规则",
       "vpnConnected": "VPN 已连接",
@@ -142,19 +124,14 @@
       "connected": "已连接",
       "disconnected": "已断开",
       "errors": "错误",
-      "totalAlerts": "告警总数",
-      "critical": "严重",
-      "high": "高",
-      "medium": "中",
-      "unacknowledged": "未确认"
+      "neverAsked": "{{count}} 个尚未查询"
     },
     "dashboard": {
       "gatewayIntegrations": "网关集成",
       "emptyTitle": "未连接防火墙",
       "emptyDescription": "添加 OPNsense、pfSense 或 MikroTik 网关以开始管理您的网络安全。",
       "securityOverview": "安全概览",
-      "recentAlerts": "最近告警",
-      "recentTraffic": "最近流量"
+      "liveHint": "打开某个网关，即可查看 FreeSDN 能够读取的实时日志和 IDS 警报。"
     },
     "gateways": {
       "title": "网关",
@@ -175,15 +152,6 @@
       "title": "VPN 隧道",
       "description": "站点到站点和远程访问 VPN 连接",
       "searchPlaceholder": "搜索 VPN 隧道…"
-    },
-    "ids": {
-      "title": "IDS/IPS 告警",
-      "description": "入侵检测和防御告警",
-      "searchPlaceholder": "搜索 IDS 告警…"
-    },
-    "logs": {
-      "title": "防火墙日志",
-      "searchPlaceholder": "按 IP、协议搜索日志…"
     },
     "gatewayColumns": {
       "gateway": "网关",
@@ -220,30 +188,11 @@
       "traffic": "流量",
       "connected": "上次连接"
     },
-    "alertColumns": {
-      "severity": "严重程度",
-      "time": "时间",
-      "alert": "告警",
-      "source": "源",
-      "destination": "目标",
-      "status": "状态"
-    },
-    "logColumns": {
-      "time": "时间",
-      "action": "操作",
-      "proto": "协议",
-      "source": "源",
-      "destination": "目标",
-      "bytes": "字节"
-    },
     "itemNames": {
       "gateways": "网关",
       "firewallRules": "防火墙规则",
       "natRules": "NAT 规则",
-      "vpnTunnels": "VPN 隧道",
-      "idsAlerts": "IDS 告警",
-      "alerts": "告警",
-      "logEntries": "日志条目"
+      "vpnTunnels": "VPN 隧道"
     },
     "confirm": {
       "deleteGateway": "删除网关 \"{{name}}\"？此操作无法撤销。",
@@ -273,7 +222,7 @@
   },
   "MikroTikFirewallTab": {
     "ruleFallback": "规则",
-    "dragToReorder": "拖动以重新排序规则",
+    "dragToReorder": "拖动以重新排序规则 {{label}}",
     "no": "否",
     "yes": "是",
     "loading": "正在加载 RouterOS 防火墙…",
@@ -291,7 +240,7 @@
       "filterDeleteStaged": "已暂存过滤规则删除",
       "filterDeleteFailed": "{{ctx}}无法暂存过滤规则删除",
       "reorderStaged": "已暂存过滤规则重新排序",
-      "reorderFailed": "{{ctx}}无法暂存重新排序, 已恢复为服务器顺序",
+      "reorderFailed": "{{ctx}}无法暂存重新排序，已恢复为服务器顺序",
       "natCreateStaged": "已暂存 NAT 规则创建",
       "natCreateFailed": "{{ctx}}无法暂存 NAT 创建",
       "natUpdateStaged": "已暂存 NAT 规则更新",
@@ -343,8 +292,8 @@
       "enabled": "已启用",
       "comment": "备注",
       "actions": "操作",
-      "toAddrs": "目标地址",
-      "toPorts": "目标端口",
+      "toAddrs": "转换后地址",
+      "toPorts": "转换后端口",
       "other": "其他设置"
     },
     "fields": {
@@ -355,8 +304,8 @@
       "dstAddress": "目标地址",
       "dstPort": "目标端口",
       "inIface": "入接口",
-      "toAddresses": "目标地址",
-      "toPorts": "目标端口",
+      "toAddresses": "转换后地址",
+      "toPorts": "转换后端口",
       "comment": "备注"
     },
     "filterDialog": {
@@ -380,7 +329,9 @@
       "over": "规则 {{rule}} 现在位于位置 {{position}} / {{total}}。",
       "end": "规则 {{rule}} 已放到位置 {{position}} / {{total}}。请暂存新顺序以保留更改。",
       "cancel": "已取消移动。规则 {{rule}} 保持原位。"
-    }
+    },
+    "dynamic": "动态",
+    "dynamicHint": "此规则由 RouterOS 自行创建，不能移动、编辑或删除。"
   },
   "GatewayDetailPage": {
     "lastSyncFailed": "上次同步失败。{{reason}}",
@@ -451,7 +402,9 @@
       "duration": "时长",
       "itemsSynced": "已同步项",
       "error": "错误",
-      "notStored": "未保存：{{sections}}"
+      "notStored": "未保存：{{sections}}",
+      "notRead": "未读取：{{sections}}",
+      "notUpdated": "未更新：{{sections}}"
     },
     "logColumns": {
       "time": "时间",
@@ -494,7 +447,7 @@
       "openvpnInstance": "OpenVPN 实例",
       "staticMapping": "静态映射",
       "dnsOverride": "DNS 覆盖",
-      "domainOverride": "域名覆盖",
+      "domainOverride": "域覆盖",
       "alias": "别名",
       "staticRoute": "静态路由",
       "shaperPipe": "整形管道",
@@ -505,8 +458,6 @@
     "success": {
       "sessionKilled": "会话已终止",
       "ipsecApplied": "已应用 IPsec 更改",
-      "tunnelConnected": "隧道已连接",
-      "tunnelDisconnected": "隧道已断开",
       "arpFlushed": "ARP 表已清空",
       "idsStarted": "IDS 已启动",
       "idsStopped": "IDS 已停止",
@@ -519,7 +470,9 @@
       "backupReverted": "备份已还原",
       "configDownloaded": "配置已下载",
       "firmwareCheckComplete": "固件检查完成",
-      "gatewayHalted": "网关已停止"
+      "gatewayHalted": "网关已停止",
+      "tunnelConnecting": "正在连接隧道",
+      "tunnelDisconnecting": "正在断开隧道"
     },
     "rebootDialog": {
       "title": "重启网关？",
@@ -532,7 +485,8 @@
       "nat_rules": "NAT 规则",
       "interfaces": "接口",
       "dhcp_leases": "DHCP 租约",
-      "vpn_tunnels": "VPN 隧道"
+      "vpn_tunnels": "VPN 隧道",
+      "identity": "名称和版本"
     },
     "download": {
       "started": "已开始下载配置",
@@ -725,11 +679,13 @@
     },
     "services": {
       "title": "系统服务",
-      "description": "{{vendor}} 上运行的服务 · 点击以启动 / 停止 / 重启",
+      "description": "{{vendor}} 上的服务：可在此启动、停止或重启",
       "running": "运行中",
+      "loaded": "已加载",
       "stopped": "已停止",
       "empty": "无可用的服务数据",
-      "unknown": "未知"
+      "unknown": "未知",
+      "notControlled": "无法从 FreeSDN 控制"
     },
     "proxy": {
       "title": "Web 代理 (Squid)",
@@ -781,7 +737,8 @@
       "title": "{{action}} {{name}}？",
       "description": "已连接的客户端可能会断开连接。",
       "vpnStop": "FreeSDN 自身可能通过此 VPN 访问该网关。如果是这样，停止后 FreeSDN 也会断开连接，您必须在网关上重新启动它。",
-      "vpnRestart": "FreeSDN 自身可能通过此 VPN 访问该网关。如果是这样，在 VPN 恢复之前 FreeSDN 会断开连接。"
+      "vpnRestart": "FreeSDN 自身可能通过此 VPN 访问该网关。如果是这样，在 VPN 恢复之前 FreeSDN 会断开连接。",
+      "firewallStop": "停止后，路由器上的防火墙规则和 NAT 都会被移除：不再过滤任何流量，本地网络也无法访问互联网，直到再次启动它。"
     },
     "common": {
       "yes": "是",
@@ -1022,7 +979,8 @@
     },
     "deleteDialog": {
       "title": "暂存删除？",
-      "descriptionPrefix": "这将暂存删除 DNS 条目"
+      "descriptionPrefix": "这将暂存删除 DNS 条目",
+      "descriptionSuffix": "。"
     },
     "toasts": {
       "createStaged": "已暂存静态 DNS 创建",
@@ -1133,7 +1091,7 @@
       "protocol": "协议",
       "source": "源",
       "destination": "目标",
-      "target": "目标地址",
+      "target": "转换地址",
       "description": "描述",
       "interface": "接口",
       "destPort": "目标端口",
@@ -1204,7 +1162,7 @@
       "restart": "重启",
       "disable": "禁用",
       "enable": "启用",
-      "poeSet": "PoE 设置"
+      "poeSet": " PoE 设置"
     },
     "dialog": {
       "title": "暂存{{operation}}？",
@@ -1336,7 +1294,9 @@
       "noChanges": "无更改",
       "unavailable": "无法进行比较。必须成功获取两份配置文件，才能判断是否存在更改。",
       "retry": "重试比较",
-      "comparedWith": "对比的是 {{timestamp}} 保存的配置：{{description}}"
+      "comparedWith": "对比的是 {{timestamp}} 保存的配置：{{description}}",
+      "lines": "新增行数：{{added}}，删除行数：{{removed}}",
+      "cut": "仅显示比较结果的前 {{shown}} 行。还有更多更改，上面的计数不包括它们。"
     },
     "revertDialog": {
       "title": "还原配置？",
@@ -1436,9 +1396,9 @@
       "dnsServer": "DNS 服务器",
       "port": "端口",
       "macAddress": "MAC 地址",
-      "extPort": "外部端口（目标）",
-      "targetIp": "目标 IP",
-      "targetPort": "目标端口",
+      "extPort": "外部端口",
+      "targetIp": "内部 IP",
+      "targetPort": "内部端口",
       "srcAddressOpt": "源地址（可选）",
       "sourceNetwork": "源网络",
       "destinationNetwork": "目标网络",
@@ -1490,8 +1450,8 @@
       "chooseCertificate": "选择证书"
     },
     "delete": {
-      "title": "删除 {{resource}}",
-      "successMsg": "已删除 {{resource}}",
+      "title": "删除：{{resource}}",
+      "successMsg": "已删除：{{resource}}",
       "confirmBefore": "确定要删除 ",
       "confirmAfter": " 吗？此操作将立即应用到网关且无法撤销。"
     },
@@ -1530,13 +1490,15 @@
       "updated": "静态映射已更新"
     },
     "portForward": {
-      "noTargetPort": "此转发没有目标端口，因此流量保持外部端口不变。FreeSDN 只能保存带有目标端口的转发。请输入外部端口以保持现状。",
+      "noTargetPort": "此转发没有内部端口，因此流量保持外部端口不变。FreeSDN 只能保存带有内部端口的转发。请输入外部端口以保持现状。",
       "titleNew": "新建端口转发",
       "titleEdit": "编辑端口转发",
       "description": "将外部流量转发到内部主机。",
       "created": "端口转发已创建",
       "updated": "端口转发已更新",
-      "otherDestination": "此转发在 {{address}} 上响应，而不是在接口自身的地址上。在此保存不会改变这一点；可以在防火墙上直接更改。"
+      "otherDestination": "此转发在 {{address}} 上响应，而不是在接口自身的地址上。在此保存不会改变这一点；可以在防火墙上直接更改。",
+      "noPorts": "此转发针对 {{protocol}}，没有端口。FreeSDN 只能保存 TCP 或 UDP 端口的转发；请在防火墙上直接更改此转发。",
+      "noPortsAny": "此转发针对所有协议，没有端口。FreeSDN 只能保存 TCP 或 UDP 端口的转发；请在防火墙上直接更改此转发。"
     },
     "sourceNat": {
       "title": "新建源 NAT 规则",
@@ -1757,7 +1719,8 @@
     "deleteDialog": {
       "title": "暂存删除？",
       "descriptionBefore": "这将暂存删除",
-      "descriptionAfter": "请通过“待处理更改”面板应用。"
+      "descriptionAfter": "请通过“待处理更改”面板应用。",
+      "descriptionMiddle": "。"
     }
   },
   "MikroTikDhcpTab": {
@@ -2011,17 +1974,17 @@
     },
     "vendors": {
       "auth": {
-        "apiKey": "API Key 认证",
+        "apiKey": "API 密钥认证",
         "basic": "用户名/密码",
-        "apiKeyOrBasic": "API Key 或用户名/密码"
+        "apiKeyOrBasic": "API 密钥或用户名/密码"
       },
       "opnsense": {
         "description": "由 Deciso B.V. 开发的开源防火墙和路由平台",
-        "docs": "在 System → Access → Users → API keys 中创建 API key"
+        "docs": "在 System → Access → Users 中创建 API 密钥"
       },
       "pfsense": {
         "description": "Netgate 的开源防火墙（pfSense CE 2.8.1 或 2.9.x，需安装 REST API v2 软件包）",
-        "docs": "安装 pfSense REST API 软件包（v2）。使用 pfSense 本地用户，或在 System → REST API → Keys 中创建的 API key。"
+        "docs": "安装 pfSense REST API 软件包（v2）。使用 pfSense 本地用户，或在 System → REST API → Keys 中创建的 API 密钥。"
       },
       "mikrotik": {
         "description": "基于 RouterOS 的网络平台（v7.1+ REST API）",
@@ -2039,8 +2002,8 @@
       "hostError": "主机无效 · 请使用不含空格的主机名或 IP 地址",
       "portLabel": "端口",
       "portError": "端口必须介于 1 和 65535 之间",
-      "apiKeyLabel": "API Key",
-      "apiKeyPlaceholder": "输入 API key",
+      "apiKeyLabel": "API 密钥",
+      "apiKeyPlaceholder": "输入 API 密钥",
       "apiSecretLabel": "API 密钥（Secret）",
       "apiSecretPlaceholder": "输入 API 密钥（Secret）",
       "usernameLabel": "用户名",
@@ -2143,7 +2106,7 @@
         "date": "日期",
         "time": "时间",
         "timezone": "时区",
-        "dst": "DST"
+        "dst": "夏令时"
       },
       "dstUnknown": "未知",
       "ntpNotice": "此处不显示路由器的时间服务器。“编辑 NTP”会替换整个列表；更改会先暂存，然后在“待处理更改”中应用。",
@@ -2371,7 +2334,7 @@
       "loading": "正在加载 Telegraf…",
       "enabled": "已启用",
       "service": "服务",
-      "graphiteServer": "Graphite 服务器",
+      "outputs": "输出",
       "influxUrl": "InfluxDB URL",
       "influxDatabase": "InfluxDB 数据库",
       "influxV2Url": "InfluxDB v2 地址"
@@ -2383,8 +2346,7 @@
       "capture": "捕获",
       "service": "服务",
       "interfaces": "接口",
-      "version": "NetFlow 版本",
-      "listenPort": "监听端口"
+      "version": "NetFlow 版本"
     }
   },
   "MikroTikTopologyTab": {
@@ -2546,7 +2508,7 @@
   "UniFiWlansTab": {
     "title": "UniFi WLAN",
     "siteLabel": "站点：",
-    "description": "· 暂存 PSK 轮换和启用/禁用。PSK 在输入框中被掩码，并在抽屉负载预览中被隐去。",
+    "description": "· 准备新密码 (PSK)，或启用/禁用网络。密码在此处和“待处理更改”中均被隐藏。",
     "stageByWlanId": "按 WLAN ID 暂存",
     "wlanIdPlaceholder": "WLAN ID（Mongo ObjectID）",
     "newPskLabel": "新 PSK（8-63 个字符）",
@@ -2577,7 +2539,7 @@
       "rotatePskTitle": "轮换 PSK？",
       "enableTitle": "启用 WLAN？",
       "disableTitle": "禁用 WLAN？",
-      "pskNote": "新的 PSK 通过同一加密通道发送，并在抽屉负载中被掩码。"
+      "pskNote": "新密码 (PSK) 会加密保存，并在“待处理更改”中保持隐藏。"
     }
   },
   "GatewayRulesTab": {
@@ -2644,7 +2606,7 @@
     "toasts": {
       "staged": {
         "title": "更改已暂存",
-        "description": "{{msg}}, 打开待处理更改以应用。"
+        "description": "{{msg}}，打开待处理更改以应用。"
       },
       "stageFailed": {
         "title": "暂存失败",
@@ -2710,8 +2672,8 @@
       "confirmDelete": "暂存删除端口转发 '{{name}}'？",
       "col": {
         "name": "名称",
-        "external": "外部 (源:端口)",
-        "internal": "内部 (目标:端口)",
+        "external": "外部（源:端口）",
+        "internal": "内部（目标:端口）",
         "proto": "协议",
         "status": "状态"
       },
@@ -2913,7 +2875,7 @@
     "trapDelete": {
       "title": "删除 trap 目标",
       "confirmPrefix": "移除发往",
-      "confirmSuffix": "的 trap？"
+      "confirmSuffix": " 的 trap？"
     },
     "v3Dialog": {
       "addressesEmptied": "要允许所有地址，请输入 0.0.0.0/0。",
@@ -3030,7 +2992,8 @@
     },
     "deleteDialog": {
       "title": "暂存删除？",
-      "intro": "这将暂存删除"
+      "intro": "这将暂存删除",
+      "suffix": "。"
     },
     "deleteLabel": {
       "server": "热点服务器 {{name}}",
@@ -3284,6 +3247,7 @@
     "rawStatus": {
       "title": "完整 VPN 响应",
       "description": "网关返回的全部 VPN 信息，包括上方表格已显示的内容。私钥和机密已隐藏。",
+      "unread": "网关未返回以下类型：{{kinds}}。此处缺少这些类型的隧道。",
       "show": "显示完整响应"
     },
     "copyPublicKey": "复制公钥",
@@ -3337,7 +3301,8 @@
       "relayedVia": "经 {{relay}} 中继",
       "ofTotal": "{{n}} / {{total}}",
       "shownOf": "显示 {{total}} 个对等节点中的 {{shown}} 个。"
-    }
+    },
+    "copyPublicKeyOf": "复制 {{name}} 的公钥"
   },
   "GatewayListPage": {
     "syncStatus": {
@@ -3443,7 +3408,7 @@
       "description": "L2TP 服务器设置。",
       "loadError": "加载 L2TP 服务器失败",
       "emptyTitle": "L2TP 服务器不可用",
-      "emptyDescription": "没有 /interface/l2tp-server/server 响应, 可能未安装 L2TP 服务器软件包。"
+      "emptyDescription": "没有 /interface/l2tp-server/server 响应，可能未安装 L2TP 服务器软件包。"
     },
     "pptp": {
       "title": "PPTP 服务器",
@@ -3451,7 +3416,7 @@
       "description": "PPTP 服务器设置，为旧客户端保留。仅支持 MS-CHAPv2；建议使用 L2TP/IPsec 或 WireGuard。",
       "loadError": "加载 PPTP 服务器失败",
       "emptyTitle": "PPTP 服务器不可用",
-      "emptyDescription": "没有 /interface/pptp-server/server 响应, 可能未安装 PPTP 服务器软件包。"
+      "emptyDescription": "没有 /interface/pptp-server/server 响应，可能未安装 PPTP 服务器软件包。"
     },
     "sstp": {
       "title": "SSTP 服务器",
@@ -3467,7 +3432,7 @@
       "enableServer": "启用服务器",
       "useIpsec": "使用 IPsec",
       "ipsecSecretLabel": "IPsec 共享密钥",
-      "ipsecSecretPlaceholder": "（留空以保留当前值, 仅在轮换时设置）",
+      "ipsecSecretPlaceholder": "（留空以保留当前值，仅在轮换时设置）",
       "ipsecSecretHelp": "当前密钥从不显示。仅在轮换密钥时输入新值。"
     },
     "toasts": {
@@ -3540,7 +3505,7 @@
     "title": "UniFi 客户端",
     "description": {
       "sitePrefix": "站点：",
-      "rest": "· 暂存阻止 / 解除阻止 / 移除。更改将显示在待处理更改抽屉中，直到应用为止。"
+      "rest": "· 暂存阻止 / 解除阻止 / 移除。更改将显示在“待处理更改”面板中，直到被应用。"
     },
     "stageByMac": {
       "label": "按 MAC 暂存"
@@ -3590,11 +3555,11 @@
   "UniFiFirewallTab": {
     "title": "UniFi 防火墙",
     "siteLabel": "站点：",
-    "description": "暂存基于区域的策略、区域、NAT、组以及经典规则的创建/删除。区域矩阵为只读。更改会显示在“待处理更改”面板中，直到被应用。",
+    "description": "创建区域和组，并删除策略、区域、NAT 规则、组和经典规则。区域矩阵为只读。更改会显示在“待处理更改”面板中，直到被应用。",
     "loading": "正在加载…",
     "loadError": "加载防火墙配置失败：",
     "unknownError": "未知错误",
-    "unnamed": "(未命名)",
+    "unnamed": "（未命名）",
     "empty": "此资源没有条目。请使用上方表单暂存创建。",
     "matrixEmpty": "控制器未报告区域矩阵。",
     "status": {
@@ -3617,12 +3582,13 @@
     },
     "matrix": {
       "allow": "允许",
-      "deny": "拒绝"
+      "deny": "拒绝",
+      "policyCount": "{{count}} 条策略"
     },
     "fields": {
       "view": "视图",
       "name": "名称",
-      "namePlaceholder": "例如：允许 LAN 到 WAN",
+      "namePlaceholder": "例如：访客设备",
       "groupType": "组类型"
     },
     "form": {
@@ -3659,7 +3625,7 @@
   "UniFiTrafficTab": {
     "title": "UniFi 流量",
     "siteLabel": "站点：",
-    "description": "暂存流量规则、流量路由和 QoS 的创建/删除。更改会显示在“待处理更改”面板中，直到被应用。",
+    "description": "创建 QoS 规则，并删除流量规则、流量路由和 QoS 规则。更改会显示在“待处理更改”面板中，直到被应用。",
     "loading": "正在加载…",
     "loadError": "加载流量配置失败：",
     "unknownError": "未知错误",
@@ -3711,7 +3677,7 @@
   "UniFiDnsTab": {
     "title": "UniFi DNS",
     "siteLabel": "站点：",
-    "description": "暂存静态和动态 DNS 记录的创建/删除。更改会显示在“待处理更改”面板中，直到被应用。",
+    "description": "创建静态 DNS 记录，并删除静态和动态记录。更改会显示在“待处理更改”面板中，直到被应用。",
     "loading": "正在加载…",
     "loadError": "加载 DNS 记录失败：",
     "unknownError": "未知错误",
@@ -3843,7 +3809,9 @@
   "UniFiStage": {
     "create": "这会将创建 {{name}} 添加到待处理更改。在那里应用之前，控制器上不会发生任何变化。",
     "update": "这会将 {{name}} 的更改添加到待处理更改。在那里应用之前，控制器上不会发生任何变化。",
-    "delete": "这会将删除 {{name}} 添加到待处理更改。在那里应用之前，控制器上不会发生任何变化。"
+    "delete": "这会将删除 {{name}} 添加到待处理更改。在那里应用之前，控制器上不会发生任何变化。",
+    "builtIn": "内置",
+    "builtInHint": "此条目由 UniFi 自行创建，不能删除。"
   },
   "UniFiSwitchTab": {
     "title": "UniFi 交换机端口",
@@ -3857,7 +3825,9 @@
     "portShort": "P{{port}}",
     "portCount": "{{count}} 个端口",
     "status": {
-      "disabled": "已禁用"
+      "disabled": "已禁用",
+      "up": "已连接",
+      "down": "未连接"
     },
     "fields": {
       "mac": "交换机 MAC",
@@ -3894,6 +3864,12 @@
     "toast": {
       "staged": "已暂存交换机更改",
       "stageFailed": "暂存更改失败"
+    },
+    "poe": {
+      "auto": "自动",
+      "off": "关闭",
+      "pasv24": "无源 24 V",
+      "passthrough": "直通"
     }
   },
   "UniFiPortProfilesTab": {
@@ -3976,6 +3952,13 @@
       "stageFailed": {
         "title": "暂存更改失败"
       }
+    },
+    "power": {
+      "auto": "自动",
+      "high": "高",
+      "medium": "中",
+      "low": "低",
+      "custom": "自定义"
     }
   },
   "UniFiWlanGroupsTab": {
@@ -4077,7 +4060,8 @@
     "connections": {
       "title": "活动连接（PF 状态）",
       "description": "防火墙跟踪的当前网络连接",
-      "truncated": "显示前 {{shown}} 条状态，共 {{count}} 条：防火墙在此上限处截断了列表。",
+      "truncated": "显示前 {{shown}} 条状态，共 {{total}} 条：防火墙在此上限处截断了列表。",
+      "notListed": "网关正在跟踪 {{total}} 条连接，但没有列出它们。FreeSDN 使用的账号可能无权读取该列表。",
       "searchPlaceholder": "搜索连接…",
       "columns": {
         "protocol": "协议",
@@ -4097,7 +4081,7 @@
   "UniFiRadiusTab": {
     "title": "RADIUS 用户",
     "siteLabel": "站点：",
-    "description": "暂存内置 RADIUS 用户的创建/删除（WPA-Enterprise 与端口认证）。更改通过待处理更改抽屉生效。",
+    "description": "暂存内置 RADIUS 用户的创建/删除（WPA-Enterprise 与端口认证）。更改通过“待处理更改”面板应用。",
     "form": {
       "create": "暂存新的 RADIUS 用户"
     },
@@ -4135,7 +4119,7 @@
   "UniFiHotspotTab": {
     "title": "热点",
     "siteLabel": "站点：",
-    "description": "暂存访客凭证与门户操作员。更改通过待处理更改抽屉生效。",
+    "description": "暂存访客凭证与门户操作员。更改通过“待处理更改”面板应用。",
     "kinds": {
       "voucher": "凭证",
       "operator": "操作员"
@@ -4178,8 +4162,8 @@
     "dialog": {
       "createTitle": "暂存热点创建？",
       "deleteTitle": "暂存热点删除？",
-      "createBody": "暂存此热点创建？该更改通过待处理更改抽屉生效。",
-      "deleteBody": "暂存删除 {{label}}？该更改通过待处理更改抽屉生效。"
+      "createBody": "暂存此热点创建？该更改通过“待处理更改”面板应用。",
+      "deleteBody": "暂存删除 {{label}}？该更改通过“待处理更改”面板应用。"
     }
   },
   "UniFiControllerPage": {
@@ -4239,17 +4223,17 @@
   "GatewayCredentials": {
     "mode": {
       "label": "登录方式",
-      "api_key": "仅 API Key",
+      "api_key": "API 密钥",
       "basic": "用户名和密码"
     },
     "hint": {
       "pfsense": {
-        "api_key": "仅使用 REST API v2 的 API key（v2 密钥没有 secret）。请先在 System → REST API → Settings 中启用密钥认证。",
+        "api_key": "仅使用 REST API v2 的 API 密钥（v2 密钥没有 Secret）。请先在 System → REST API → Settings 中启用密钥认证。",
         "basic": "pfSense 本地用户。HTTP Basic 是 REST API 的默认认证方式。"
       }
     },
-    "pfsenseApiKeyPlaceholder": "来自 System → REST API → Keys 的 API key",
-    "editReplaceHint": "新的 API key 会替换已保存的用户名和密码；新的用户名和密码会替换已保存的 API key。"
+    "pfsenseApiKeyPlaceholder": "来自 System → REST API → Keys 的 API 密钥",
+    "editReplaceHint": "新的 API 密钥会替换已保存的用户名和密码；新的用户名和密码会替换已保存的 API 密钥。"
   },
   "MikroTikServicesCard": {
     "title": "IP 服务",
@@ -4297,6 +4281,10 @@
     },
     "match": {
       "any": "任意"
+    },
+    "row": {
+      "actionsFor": "{{name}} 的操作",
+      "named": "{{action}}：{{name}}"
     }
   }
 }

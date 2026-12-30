@@ -26,6 +26,7 @@ from pydantic import (
 
 from app.core.controller_diagnostics import public_controller_error, public_controller_history
 from app.core.redaction import mask_config
+from app.core.required_fields import StoredDict
 from app.core.security import validate_password as _validate_password
 from app.models.core import ControllerStatus, ControllerType, UserRole
 
@@ -341,6 +342,17 @@ class SessionListResponse(BaseSchema):
 # ===========================================
 
 
+#: The languages of the interface (``frontend/src/lib/i18n.ts``).
+APP_LANGUAGES = ("en", "es", "zh")
+
+
+def username_to_type(value: str) -> str:
+    """``<script>`` and three spaces were taken (E1687)."""
+    if not value.strip() or not value.isprintable() or "<" in value or ">" in value:
+        raise ValueError("a username cannot be blank or hold <, > or control characters")
+    return value
+
+
 class UserBase(BaseSchema):
     """Base user schema."""
 
@@ -350,6 +362,8 @@ class UserBase(BaseSchema):
     # without a cap. A 100 MB ``full_name`` was previously accepted
     # all the way to the DB.
     full_name: str | None = Field(None, max_length=255)
+
+    _username = field_validator("username")(username_to_type)
 
 
 class UserCreate(UserBase):
@@ -385,7 +399,7 @@ class UserUpdate(BaseSchema):
     role: UserRole | None = None
     is_active: bool | None = None
     language: str | None = Field(
-        None, min_length=2, max_length=10, description="ISO language code (e.g., 'en', 'fr', 'zh')"
+        None, min_length=2, max_length=10, description="A language of the interface: en, es or zh"
     )
     organization_id: UUID | None = Field(
         None,
@@ -811,7 +825,7 @@ class SiteResponse(TimestampSchema):
         default="UTC", description="IANA timezone (e.g., 'America/New_York', 'Europe/London')"
     )
     is_active: bool
-    settings: dict[str, Any]
+    settings: StoredDict
     time_format: str = "24h"
     date_format: str = "YYYY-MM-DD"
     subnets: list[SiteSubnetOut] = Field(default_factory=list)

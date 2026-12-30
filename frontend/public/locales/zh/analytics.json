@@ -33,6 +33,7 @@
       "otherStatus": "其他状态",
       "organizationHealth": "组织健康度",
       "acrossSitesDevices": "覆盖 {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
+      "healthParts": "根据在线设备、CPU 和内存负载、登录失败以及未结事故计算。“网络健康状况”页面的分数只看设备是否可达。",
       "unit": {
         "site": "个站点",
         "sites": "个站点",
@@ -56,7 +57,7 @@
         "networkClients": "出现过的客户端",
         "networkClientsDesc": "所选时段内 · 目前 {{online}} 在线",
         "activeIncidents": "活动事故",
-        "activeIncidentsDesc": "共 {{total}} 起事故",
+        "activeIncidentsDesc": "本时段内未结或已结束的共 {{total}} 起",
         "avgCpu": "平均 CPU",
         "avgMemory": "平均内存",
         "avgTemperature": "平均温度",
@@ -143,8 +144,8 @@
       },
       "incidents": {
         "title": "事故",
-        "description": "共 {{total}} 起 · {{open}} 起未处理",
-        "empty": "无事故 · 一切正常"
+        "description": "所选时段内：共 {{total}} 起 · 未结 {{open}} 起",
+        "empty": "没有未结事故，本时段内也没有结束的事故"
       }
     },
     "wifi": {
@@ -335,6 +336,9 @@
     },
     "subtext": {
       "online": "{{count}} 个在线",
+      "unknown": "{{count}} 台状态未知",
+      "noKnownState": "没有已知状态的设备",
+      "noDevices": "没有设备",
       "registered": "{{count}} 个已注册",
       "critical": "{{count}} 个严重",
       "connected": "{{count}} 个已连接"

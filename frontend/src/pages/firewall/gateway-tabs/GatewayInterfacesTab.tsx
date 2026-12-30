@@ -77,6 +77,8 @@ export function GatewayInterfacesTab({
   // Flush ARP confirmation, disrupts every L2 conversation on the LAN.
   const [showFlushArp, setShowFlushArp] = useState(false);
 
+  const virtualIps = virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || [];
+
   const counter = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   // OPNsense names its counters bytes_received / bytes_sent.
   const received = (r: any) => counter(r.rx_bytes) ?? counter(r.bytes_received);
@@ -131,8 +133,8 @@ export function GatewayInterfacesTab({
     <>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('GatewayInterfacesTab.interfaces.title')}</CardTitle>
               <CardDescription>{t('GatewayInterfacesTab.interfaces.description')}</CardDescription>
             </div>
@@ -192,10 +194,11 @@ export function GatewayInterfacesTab({
       <Card className="border-border/50">
         <CardHeader className="pb-4">
           <CardTitle>{t('GatewayInterfacesTab.virtualIps.title')}</CardTitle>
-          {!readPending('virtual-ips', 'vips') && (virtualIpsData || vipData) && <CardDescription>{t('GatewayInterfacesTab.virtualIps.description', { count: (virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []).length })}</CardDescription>}
+          {/* One of the two reads can fail: "0 configured" then stood above "Could not read this from the gateway". */}
+          {!readPending('virtual-ips', 'vips') && (virtualIps.length > 0 || (virtualIpsData && vipData)) && <CardDescription>{t('GatewayInterfacesTab.virtualIps.description', { count: virtualIps.length })}</CardDescription>}
         </CardHeader>
         <DataTable
-          data={virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []} emptyState={tableEmpty('virtual-ips', 'vips')}
+          data={virtualIps} emptyState={tableEmpty('virtual-ips', 'vips')}
           isLoading={virtualIpsLoading || vipLoading}
           columns={[
             { id: 'address', header: t('GatewayInterfacesTab.columns.address'), cell: (r: any) => <span className="font-mono text-xs">{r.address}{r.subnet_bits ? `/${r.subnet_bits}` : ''}</span> },

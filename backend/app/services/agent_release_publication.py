@@ -305,9 +305,19 @@ async def execute_release_publication(
                 prepared = None
                 if request.storage_kind == "owned":
                     # The entry point checked root's exact string type for owned storage.
-                    await storage.acquire(cast(str, root), _intent(request), create=False)
-                    await _inspect(owner)
-                    prepared = await storage.run("verify_prepared")
+                    folder = cast(str, root)
+                    try:
+                        await storage.acquire(folder, _intent(request), create=False)
+                        await _inspect(owner)
+                        prepared = await storage.run("verify_prepared")
+                    except FileNotFoundError:
+                        # The storage is there, and no upload was recorded: nothing is lost,
+                        # and "storage unavailable" sent people to the server (E1680).
+                        if row["phase"] != "reserved" or not await anyio.Path(folder).is_dir():
+                            raise
+                        raise HTTPException(
+                            409, "The file of this release is not uploaded yet; upload it first"
+                        ) from None
                     # Covers bytes that finished durably before an uncertain
                     # earlier prepared-state acknowledgment. Never re-upload.
                     await _record_prepared(owner, prepared)

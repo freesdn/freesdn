@@ -44,8 +44,10 @@ def _device_answers(monkeypatch: pytest.MonkeyPatch, codes: dict[str, int]) -> l
 
     asked: list[str] = []
 
-    async def _request(method: str, url: str, **_kw: Any) -> _Response:
+    async def _request(method: str, url: str, auth: Any = None, **_kw: Any) -> _Response:
         scheme = url.split("://", 1)[0]
+        if auth is None:
+            return _Response(401)  # It asks everybody without a login for one (E1677).
         asked.append(scheme)
         return _Response(codes[scheme])
 
@@ -72,16 +74,8 @@ async def test_a_device_that_only_redirects_does_not_pass_the_credential_probe(
     assert result.success is False
     assert f"redirect (HTTP {code})" in result.message
     assert "could not be checked" in result.message
-    assert asked == ["https", "http"]
-
-
-async def test_a_redirect_on_one_scheme_lets_the_other_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _device_answers(monkeypatch, {"https": 302, "http": 200})
-    result = await _probe()
-    assert result.success is True
-    assert result.message == "Authentication successful via HTTP"
+    # The same port, which speaks TLS: the login does not go there in plain text (E1733).
+    assert asked == ["https"]
 
 
 async def test_a_plain_success_still_passes(monkeypatch: pytest.MonkeyPatch) -> None:

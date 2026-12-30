@@ -86,6 +86,13 @@ it('displays the sanitized InfluxDB v2 endpoint', async () => {
   expect(within(panel('telegraf')).getByText('https://owned-v2.example.test/metrics')).toBeInTheDocument();
 });
 
+it('names the outputs that Telegraf writes to', async () => {
+  // The server sends which outputs are on, not the address of a Graphite server.
+  state.telegraf.mockResolvedValue({ data: { gateway_id: ID, vendor: 'opnsense', telegraf: { enabled: true, running: true, output_influxdb: false, output_graphite: true, output_prometheus: true } } });
+  await show('telegraf');
+  expect(within(panel('telegraf')).getByText('Graphite, Prometheus')).toBeInTheDocument();
+});
+
 it.each(['alerts', 'decisions'] as const)('hides stale %s totals and window notices on refresh failure', async field => {
   state.crowdsec.mockResolvedValue({ data: crowdsecWindow(field, 75) });
   const view = await show('crowdsec');

@@ -305,7 +305,7 @@ export function MikroTikQueuesTab({
         <Button
           variant="outline"
           size="sm"
-          disabled={anyFetching}
+          busy={anyFetching}
           onClick={() => {
             simple.refetch();
             tree.refetch();
@@ -323,8 +323,8 @@ export function MikroTikQueuesTab({
       {/* Simple queues */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Gauge className="h-4 w-4" /> {t('MikroTikQueuesTab.simple.title')}
               </CardTitle>
@@ -509,7 +509,7 @@ export function MikroTikQueuesTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-q-target">{t('MikroTikQueuesTab.form.target')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-q-target"
                 value={simpleForm.target}
                 onChange={(e) =>
@@ -556,7 +556,7 @@ export function MikroTikQueuesTab({
               </div>
               <div className="space-y-2">
                 <Label htmlFor="mtk-q-parent">{t('MikroTikQueuesTab.form.parent')}</Label>
-                <Input
+                <Input verbatim
                   id="mtk-q-parent"
                   value={simpleForm.parent}
                   onChange={(e) =>

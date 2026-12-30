@@ -11,7 +11,7 @@
  */
 import { deviceFirmwareStatus } from './firmwareFixtures';
 import {
-  alerts, controllers, dashboardSummary, demoAvg, demoCameras, demoDeviceMetrics, demoVendorLabels, demoVoipPhones,
+  alerts, countedControllers as controllers, dashboardSummary, demoAvg, demoCameras, demoDeviceMetrics, demoVendorLabels, demoVoipPhones,
   devices, enterpriseAnalytics, incidents, sites,
 } from './fixtures';
 
@@ -151,6 +151,8 @@ export function demoComparisonReply() {
     const own = at(demoDeviceMetrics);
     const type = (name: string) => own.filter((d) => d.type === name).length;
     const online = own.filter((d) => d.status === 'online').length;
+    // Neither online nor offline, and no part of the share, as on the server.
+    const unknown = own.filter((d) => d.status === 'unknown').length;
     const phones = at(demoVoipPhones);
     const ownAlerts = at(alerts);
     const open = ownAlerts.filter((a) => a.status === 'active');
@@ -164,7 +166,7 @@ export function demoComparisonReply() {
       name: site.name,
       slug: site.slug,
       devices: {
-        total: own.length, online, online_pct: pct(online, own.length),
+        total: own.length, online, unknown, online_pct: pct(online, own.length - unknown),
         switches: type('switch'), access_points: type('access_point'), cameras: at(demoCameras).length,
         firewalls: type('firewall'), phones: type('voip_phone'),
       },

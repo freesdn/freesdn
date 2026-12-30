@@ -141,7 +141,7 @@
       "webPort": {
         "title": "Puerto web",
         "label": "Puerto de la API web",
-        "description": "El puerto de la API web de la cámara (Hikvision ISAPI, ONVIF), usado para capturas y ajustes. El vídeo usa el puerto RTSP. Vacío: 80 para Hikvision; si no, el puerto RTSP.",
+        "description": "El puerto de la API web de la cámara (Hikvision ISAPI, ONVIF), usado para capturas y ajustes. El video usa el puerto RTSP. Vacío: 80 para Hikvision; si no, el puerto RTSP.",
         "placeholder": "Sin definir",
         "save": "Guardar puerto",
         "savedToast": "Puerto web guardado",
@@ -242,19 +242,19 @@
       "evidence": {
         "title": "Retenciones de evidencia",
         "hold": "Retener como evidencia",
-        "holdHint": "Copia esta ventana de tiempo del NVR a un almacenamiento a prueba de manipulaciones con un hash SHA-256 (retención legal)",
+        "holdHint": "Copia esta ventana de tiempo del NVR al servidor de FreeSDN, con su hash SHA-256, para poder detectar un cambio posterior (retención legal)",
         "held": "Retención de evidencia creada, archivando en segundo plano",
         "holdFailed": "No se pudo crear la retención de evidencia",
-        "statusReady": "Sellado",
+        "statusReady": "Guardado",
         "statusArchiving": "Archivando…",
         "statusFailed": "Falló",
         "watermarked": "con marca",
-        "download": "Descargar copia sellada",
+        "download": "Descargar copia guardada",
         "release": "Liberar retención (eliminar archivo)",
         "confirmRelease": "¿Liberar esta retención de evidencia? La copia archivada y su hash se eliminarán permanentemente.",
-        "hint": "Las retenciones son copias duraderas del lado del servidor, selladas con un hash SHA-256 para la cadena de custodia. Sobreviven a la rotación de retención del NVR y quedan registradas en la auditoría.",
+        "hint": "Las retenciones son copias en el servidor de FreeSDN, cada una con su hash SHA-256, para poder detectar un cambio posterior. Se conservan cuando el NVR sobrescribe sus grabaciones y quedan registradas en la auditoría.",
         "confirmReleaseTitle": "¿Liberar esta retención de evidencia?",
-        "confirmReleaseBody": "La copia sellada y su hash SHA-256 se eliminan permanentemente. Si el NVR ya sobrescribió este intervalo, no quedará ninguna copia.",
+        "confirmReleaseBody": "La copia guardada y su hash SHA-256 se eliminan permanentemente. Si el NVR ya sobrescribió este intervalo, no quedará ninguna copia.",
         "releaseAction": "Liberar retención",
         "releaseFailed": "No se pudo liberar la retención de evidencia"
       },
@@ -312,6 +312,15 @@
       "autoFill": "Llenar automáticamente con cámaras en línea"
     }
   },
+  "rowAction": "{{action}}: {{row}}",
+  "WallCell": {
+    "enlarge": "Ampliar {{name}}",
+    "remove": "Quitar {{name}} del muro"
+  },
+  "CameraAccessPanel": {
+    "accessLevelOf": "Nivel de acceso de {{name}}",
+    "revokeAccessOf": "Revocar el acceso de {{name}}"
+  },
   "CamerasPage": {
     "title": "Cámaras",
     "headerDescription": "{{total}} cámaras · {{online}} en línea",
@@ -338,6 +347,7 @@
       "healthTitle": "{{fps}} fps · {{kbps}} kbps"
     },
     "actions": {
+      "menuFor": "Acciones para {{name}}",
       "liveView": "Vista en vivo",
       "cancel": "Cancelar",
       "saving": "Guardando…",
@@ -372,6 +382,7 @@
       "deselectAll": "Deseleccionar todo",
       "selectAll": "Seleccionar todo ({{count}})",
       "clearSelection": "Borrar selección",
+      "viewOnlyStay": "Las cámaras de un sitio que solo puedes ver se quedan en el grupo.",
       "noMatchTitle": "Ninguna cámara coincide con los filtros",
       "noMatchDescription": "Intenta ajustar tu búsqueda o los criterios de filtro.",
       "selectColor": "Seleccionar color {{color}}",
@@ -404,8 +415,6 @@
       "allVendors": "Todos los fabricantes",
       "floorLabel": "Piso",
       "allFloors": "Todos los pisos",
-      "zoneLabel": "Zona",
-      "allZones": "Todas las zonas",
       "featuresLabel": "Funciones",
       "ptzOnly": "Solo PTZ",
       "audioOnly": "Solo audio",
@@ -557,7 +566,7 @@
       "camerasDeleted_other": "{{count}} cámaras eliminadas",
       "camerasDeletedPartial": "{{succeeded}} de {{total}} eliminadas, {{failed}} fallaron",
       "deleteCamerasFailed": "No se pudieron eliminar las cámaras",
-      "camerasAddedToGroup": "Cámaras añadidas al grupo",
+      "camerasAddedToGroup": "Cámaras agregadas al grupo",
       "assignGroupFailed": "No se pudieron asignar las cámaras al grupo",
       "templateCreated": "Plantilla \"{{name}}\" creada",
       "createTemplateFailed": "No se pudo crear la plantilla",
@@ -650,7 +659,7 @@
       "label": "Modo de reproducción",
       "smooth": "Fluido",
       "frames": "Fotogramas",
-      "smoothHint": "Fluido usa vídeo HLS (NVR tipo Hikvision); Fotogramas avanza instantáneas JPEG por segundo y funciona en todos los NVR. Las cámaras que no admiten reproducción fluida vuelven a Fotogramas automáticamente."
+      "smoothHint": "Fluido usa video HLS (NVR tipo Hikvision); Fotogramas avanza instantáneas JPEG por segundo y funciona en todos los NVR. Las cámaras que no admiten reproducción fluida vuelven a Fotogramas automáticamente."
     },
     "evidence": {
       "title": "Exportar evidencia",
@@ -660,7 +669,7 @@
       "watermark": "Marca de agua",
       "holdN": "Retener {{count}} cámaras",
       "holdN_one": "Retener {{count}} cámara",
-      "hint": "Sella la misma ventana de cada cámara de la cuadrícula en almacenamiento a prueba de manipulaciones con un hash SHA-256, un clip por cámara, cadena de custodia válida en tribunales.",
+      "hint": "Copia la misma ventana de cada cámara de la cuadrícula al servidor de FreeSDN, un clip por cámara, con su hash SHA-256, para poder detectar un cambio posterior.",
       "held": "Retención de evidencia creada para {{count}} cámaras, archivando en segundo plano",
       "held_one": "Retención de evidencia creada para {{count}} cámara, archivando en segundo plano",
       "failed": "No se pudieron crear las retenciones de evidencia",
@@ -739,8 +748,8 @@
       "encKeyRemoved": "Clave de cifrado eliminada",
       "encKeySaveFailed": "Error al guardar la clave de cifrado",
       "searchFailed": "Error en la búsqueda de grabaciones",
-      "redactedUrlCopied": "URL redactada copiada al portapapeles",
-      "redactedUrlCopiedShort": "URL redactada copiada",
+      "redactedUrlCopied": "URL sin credenciales copiada al portapapeles",
+      "redactedUrlCopiedShort": "URL sin credenciales copiada",
       "saveSettingsFailed": "Error al guardar los ajustes del NVR"
     },
     "stats": {
@@ -772,7 +781,6 @@
       "macAddress": "Dirección MAC",
       "channelCapacity": "Canales encontrados",
       "deviceType": "Tipo de dispositivo",
-      "deviceId": "ID de dispositivo",
       "hardwareVer": "Ver. de hardware",
       "encoderVer": "Ver. de codificador",
       "firmwareDate": "Fecha de firmware"
@@ -809,7 +817,7 @@
       "name": "Nombre",
       "source": "Origen",
       "tracks": "Pistas",
-      "kindVideo": "Vídeo",
+      "kindVideo": "Video",
       "kindAudio": "Audio",
       "kindMetadata": "Metadatos",
       "title": "Pistas de grabación ({{n}})",
@@ -852,7 +860,7 @@
       }
     },
     "channels": {
-      "lastSynced": "Esta grabadora no informa del estado de los canales en vivo. Las tarjetas muestran el estado de la última sincronización.",
+      "lastSynced": "Este grabador no informa del estado de los canales en vivo. Las tarjetas muestran el estado de la última sincronización.",
       "empty": "No se encontraron canales. Intenta sincronizar el NVR.",
       "syncNow": "Sincronizar ahora",
       "chShort": "CH {{n}}",
@@ -885,7 +893,7 @@
       "actionOpenDetail": "Abrir detalle del canal"
     },
     "storage": {
-      "notOffered": "Esta grabadora no ofrece información de almacenamiento.",
+      "notOffered": "Este grabador no ofrece información de almacenamiento.",
       "realtimeTitle": "Almacenamiento y salud en tiempo real",
       "disksDetected_one": "{{count}} disco detectado",
       "disksDetected_other": "{{count}} discos detectados",
@@ -1139,6 +1147,7 @@
       "percentOf": "{{pct}}% de {{total}}"
     },
     "actions": {
+      "menuFor": "Acciones para {{name}}",
       "viewDetails": "Ver detalles",
       "syncChannels": "Sincronizar canales",
       "delete": "Eliminar",
@@ -1149,7 +1158,6 @@
       "channel": "{{count}} canal",
       "channels": "{{count}} canales",
       "channels_one": "{{count}} canal",
-      "online": "{{count}} en línea",
       "firmware": "FW {{version}}",
       "unknownVendor": "Fabricante desconocido",
       "synced": "Sincronizado {{date}}",
@@ -1162,7 +1170,7 @@
     },
     "stats": {
       "totalNvrs": "Total de NVR",
-      "configuredRecorders": "Grabadoras configuradas",
+      "configuredRecorders": "Grabadores configurados",
       "online": "En línea",
       "reachable": "{{pct}}% accesibles",
       "noNvrs": "Sin NVR",
@@ -1229,25 +1237,25 @@
   },
   "HLSPlayer": {
     "errors": {
-      "streamFailed": "El vídeo se detuvo y no se pudo reanudar.",
-      "playbackError": "El navegador no pudo reproducir este vídeo.",
-      "notSupported": "Este navegador no puede reproducir este tipo de vídeo.",
-      "networkError": "No se pudo cargar el vídeo. Comprueba la conexión.",
-      "mediaError": "El navegador no pudo leer este vídeo.",
-      "streamError": "El vídeo se detuvo con un error ({{details}})."
+      "streamFailed": "El video se detuvo y no se pudo reanudar.",
+      "playbackError": "El navegador no pudo reproducir este video.",
+      "notSupported": "Este navegador no puede reproducir este tipo de video.",
+      "networkError": "No se pudo cargar el video. Comprueba la conexión.",
+      "mediaError": "El navegador no pudo leer este video.",
+      "streamError": "El video se detuvo con un error ({{details}})."
     }
   },
   "RecordedHlsPlayer": {
     "starting": "Iniciando reproducción…",
     "startFailed": "No se pudo iniciar la reproducción grabada.",
-    "notSupported": "La reproducción de vídeo grabado no está disponible para este dispositivo.",
-    "notDecodable": "Este NVR no puede reproducir grabaciones de esta cámara: su flujo de vídeo grabado no es decodificable. La vista en vivo sigue funcionando.",
-    "relayMissing": "La reproducción grabada necesita el relé de vídeo, que no está en marcha. Se incluye con el perfil cameras.",
+    "notSupported": "La reproducción de video grabado no está disponible para este dispositivo.",
+    "notDecodable": "Este NVR no puede reproducir grabaciones de esta cámara: su flujo de video grabado no es decodificable. La vista en vivo sigue funcionando.",
+    "relayMissing": "La reproducción grabada necesita el relé de video, que no está en marcha. Se incluye con el perfil cameras.",
     "recorderBehind": "El grabador aún no tiene imágenes de esta hora: su propio reloj todavía no llega a ella."
   },
   "CameraEventsPage": {
     "title": "Revisión",
-    "description": "Eventos de cámaras y NVR: movimiento, detecciones inteligentes, sabotaje y pérdida de vídeo.",
+    "description": "Eventos de cámaras y NVR: movimiento, detecciones inteligentes, sabotaje y pérdida de video.",
     "unreviewed": "{{count}} sin revisar",
     "reviewAllShown": "Revisar todo lo mostrado",
     "play": "Reproducir",
@@ -1310,14 +1318,14 @@
   "RegionEditor": {
     "snapshotAlt": "Instantánea de la cámara",
     "lineHint": "{{count}}/2 puntos, haz clic para colocar la línea",
-    "polygonHint": "{{count}}/{{max}} puntos, clic para añadir, arrastrar para mover",
+    "polygonHint": "{{count}}/{{max}} puntos, clic para agregar, arrastrar para mover",
     "removePoint": "Quitar punto",
     "undo": "Deshacer",
     "clear": "Borrar"
   },
   "RegionEditDialog": {
     "lineDesc": "Haz clic en dos puntos de la imagen para colocar la línea.",
-    "polygonDesc": "Haz clic para añadir puntos y arrastra para ajustar. Puntos necesarios: {{n}} o más.",
+    "polygonDesc": "Haz clic para agregar puntos y arrastra para ajustar. Puntos necesarios: {{n}} o más.",
     "loadingSnapshot": "Cargando instantánea de la cámara…",
     "snapshotFailed": "No se pudo cargar la instantánea de la cámara. Aún puedes dibujar la región; se ubica por su posición en la imagen.",
     "cancel": "Cancelar",

@@ -33,7 +33,7 @@ from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.core import Site
 from app.models.devices import Device
-from app.services.config_versions import ConfigVersionService
+from app.services.config_versions import ConfigVersionService, shown_summary
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -149,7 +149,7 @@ async def list_config_versions(
         ConfigVersionListOut(
             id=str(v.id),
             version_number=v.version_number,
-            change_summary=v.change_summary,
+            change_summary=shown_summary(v.change_summary),
             source=v.source,
             created_by=str(v.created_by) if v.created_by else None,
             created_at=v.created_at,
@@ -183,15 +183,15 @@ async def get_config_version(
     site_id = await _device_site_id(session, version.device_id)
     assert_can_access_site(_user, site_id, detail="Config version not found")
 
-    from app.core.redaction import redact_secrets  # redact secret-bearing config
+    from app.core.redaction import mask_shown_config
 
     return ConfigVersionOut(
         id=str(version.id),
         device_id=str(version.device_id),
         organization_id=str(version.organization_id) if version.organization_id else None,
         version_number=version.version_number,
-        config_snapshot=redact_secrets(version.config_snapshot or {}),
-        change_summary=version.change_summary,
+        config_snapshot=mask_shown_config(version.config_snapshot or {}),
+        change_summary=shown_summary(version.change_summary),
         source=version.source,
         created_by=str(version.created_by) if version.created_by else None,
         created_at=version.created_at,

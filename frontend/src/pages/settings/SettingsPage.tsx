@@ -213,7 +213,7 @@ function GeneralSettingsTab() {
       await api.patch(`/organizations/${orgId}`, { name: name.trim(), description: description.trim() || null });
       await queryClient.invalidateQueries({ queryKey: ['organizations', orgId] });
       setEdits({});
-      toast({ title: t('common:success') });
+      toast({ title: t('common:changesSaved') });
     } catch (err) {
       setSaveError(getApiErrorMessage(err, t('messages.saveFailed')));
     } finally {
@@ -458,13 +458,16 @@ interface InfraHealthData {
 
 const CACHE_SERVER_NAMES: Record<string, string> = { valkey: 'Valkey', redis: 'Redis' };
 
-function StatusDot({ status }: { status: string }) {
+/** Without a status (not read) the dot is grey: red says that something failed. */
+function StatusDot({ status }: { status: string | undefined }) {
   const color =
     status === 'healthy'
       ? 'bg-success'
       : status === 'degraded'
         ? 'bg-warning'
-        : 'bg-destructive';
+        : status
+          ? 'bg-destructive'
+          : 'bg-muted-foreground';
   return <span className={cn('inline-block h-2.5 w-2.5 rounded-full shrink-0', color)} />;
 }
 
@@ -530,7 +533,7 @@ function SystemSettingsTab() {
   return (
     <div className="space-y-6">
       {infraError && (
-        <div className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-warning flex items-center gap-2">
+        <div role="alert" className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-warning flex items-center gap-2">
           <AlertCircle className="h-4 w-4 shrink-0" />
           {t('SettingsPage.system.fetchError')}
         </div>
@@ -543,11 +546,14 @@ function SystemSettingsTab() {
             label={t('SettingsPage.system.platform.version')}
             value={<Badge variant="secondary">{infraHealth?.platform?.app_version ?? '-'}</Badge>}
           />
-          <InfoRow label="Python" value={infraHealth?.platform?.python_version ?? '-'} />
-          <InfoRow label="FastAPI" value={infraHealth?.platform?.fastapi_version ?? '-'} />
-          <InfoRow label="SQLAlchemy" value={infraHealth?.platform?.sqlalchemy_version ?? '-'} />
-          <InfoRow label="Pydantic" value={infraHealth?.platform?.pydantic_version ?? '-'} />
-          <InfoRow label="Cryptography" value={infraHealth?.platform?.cryptography_version ?? '-'} />
+          {/* The server keeps these from everybody but a super administrator: no row then, as for PostgreSQL below. */}
+          {([
+            ['Python', infraHealth?.platform?.python_version],
+            ['FastAPI', infraHealth?.platform?.fastapi_version],
+            ['SQLAlchemy', infraHealth?.platform?.sqlalchemy_version],
+            ['Pydantic', infraHealth?.platform?.pydantic_version],
+            ['Cryptography', infraHealth?.platform?.cryptography_version],
+          ] as const).map(([label, version]) => (infraHealth?.platform && !version ? null : <InfoRow key={label} label={label} value={version ?? '-'} />))}
           <InfoRow label={t('SettingsPage.system.platform.license')} value="AGPL-3.0-only" />
           <InfoRow
             label={t('SettingsPage.system.platform.about')}
@@ -565,10 +571,10 @@ function SystemSettingsTab() {
             label="PostgreSQL"
             value={
               <span className="flex items-center gap-2">
-                <StatusDot status={dbComp?.status ?? 'unhealthy'} />
+                <StatusDot status={dbComp?.status} />
                 {dbComp?.status === 'healthy' ? t('SettingsPage.system.status.connected') : dbComp?.status ? statusText(t, dbComp.status) : t('SettingsPage.system.status.unknown')}
                 {dbComp?.latency_ms != null && (
-                  <span className="text-xs text-muted-foreground">({dbComp.latency_ms}ms)</span>
+                  <span className="text-xs text-muted-foreground">({dbComp.latency_ms} ms)</span>
                 )}
               </span>
             }
@@ -613,7 +619,7 @@ function SystemSettingsTab() {
             label={t('SettingsPage.system.cacheQueue.cache')}
             value={
               <span className="flex flex-wrap items-center gap-2">
-                <StatusDot status={redisComp?.status ?? 'unhealthy'} />
+                <StatusDot status={redisComp?.status} />
                 {redisComp?.status === 'healthy' ? t('SettingsPage.system.status.connected') : redisComp?.status ? statusText(t, redisComp.status) : t('SettingsPage.system.status.unknown')}
                 {infraHealth?.platform?.cache_server && (
                   <span className="text-xs text-muted-foreground">
@@ -628,12 +634,15 @@ function SystemSettingsTab() {
             label={t('SettingsPage.system.cacheQueue.celeryWorkers')}
             value={
               <span className="flex items-center gap-2">
-                <StatusDot status={celeryComp?.status ?? 'unhealthy'} />
+                <StatusDot status={celeryComp?.status} />
+                {/* Healthy without a number: they run, but a busy one did not answer the count in time. */}
                 {celeryComp?.details?.workers != null
-                  ? t('SettingsPage.system.cacheQueue.workersActive', { workers: celeryComp.details.workers as number })
-                  : celeryComp?.status === 'degraded'
-                    ? t('SettingsPage.system.cacheQueue.noWorkers')
-                    : t('SettingsPage.system.status.unknown')}
+                  ? t('SettingsPage.system.cacheQueue.workersActive', { workers: celeryComp.details.workers as number, count: celeryComp.details.workers as number })
+                  : celeryComp?.status === 'healthy'
+                    ? t('SettingsPage.system.cacheQueue.running')
+                    : celeryComp?.status === 'degraded'
+                      ? t('SettingsPage.system.cacheQueue.noWorkers')
+                      : t('SettingsPage.system.status.unknown')}
               </span>
             }
           />

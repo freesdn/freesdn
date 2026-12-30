@@ -22,13 +22,14 @@ import { I18nextProvider, initReactI18next } from 'react-i18next';
 import i18n, { type i18n as I18nInstance } from 'i18next';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { keepFailedRead } from '@/lib/keepFailedRead';
 import { countFormatter } from '@/lib/i18nCountFormatter';
 import { ToastProvider } from '@/components/ui/toast';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
 export function makeTestQueryClient(): QueryClient {
-  return new QueryClient({
+  return keepFailedRead(new QueryClient({
     defaultOptions: {
       queries: {
         retry: false,
@@ -39,7 +40,7 @@ export function makeTestQueryClient(): QueryClient {
         retry: false,
       },
     },
-  });
+  }));
 }
 
 let _testI18n: I18nInstance | null = null;

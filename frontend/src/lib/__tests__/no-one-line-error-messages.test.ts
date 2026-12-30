@@ -36,7 +36,7 @@ describe('error and log messages', () => {
       const rel = relative(SRC, file).replace(/\\/g, '/');
       if (ALLOWED.has(rel)) continue;
       readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
-        if (/\btruncate\b/.test(line) && /\{[\w.?]*\.(?:error|error_message|last_error|message)\}/.test(line)) hits.push(`${rel}:${i + 1}`);
+        if (/\btruncate\b/.test(line) && /\{[\w.?]*\.(?:error|error_message|last_error|message)(?: \|\| undefined)?\}/.test(line)) hits.push(`${rel}:${i + 1}`);
       });
     }
     expect(hits).toEqual([]);

@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tls_errors import failure_name
@@ -67,6 +67,40 @@ class ImportSessionNotFoundError(ImportWizardError):
 WIZARD_DECISIONS = frozenset({"import", "adopt_brain", "adopt_limb", "keep_both", "ignore"})
 IMPORT_DECISIONS = frozenset({"import", "adopt_brain"})
 WIZARD_ROLES = frozenset({"brain", "limb"})
+
+
+def _stopped_half_way(
+    decisions: dict[str, str],
+    imported: list[int],
+    issues: list[dict[str, Any]],
+    exc: Exception,
+) -> dict[str, Any]:
+    """The report of an import that an error stopped after some of its VLANs."""
+    named = {issue["vlan_tag"] for issue in issues} | set(imported)
+    chosen = [_decision_tag(key) for key, act in decisions.items() if act in IMPORT_DECISIONS]
+    stopped = {
+        "vlan_tag": None,
+        "type": "stopped",
+        "issue": (
+            f"The import stopped after VLAN {imported[-1]} ({reply_text(failure_name(exc))}). "
+            "Whether that one reached every device is on the VLAN page."
+        ),
+    }
+    not_applied = [
+        {
+            "vlan_tag": tag,
+            "type": "not_applied",
+            "issue": "Not applied: the import stopped before that. Start a new one for it.",
+        }
+        for tag in chosen
+        if tag is not None and tag not in named
+    ]
+    return {
+        "status": "mismatches_found",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "imported": imported,
+        "mismatches": [*issues, stopped, *not_applied],
+    }
 
 
 def _l3(address: Any, prefix: Any) -> tuple[str, str]:
@@ -294,6 +328,9 @@ class ImportService:
         initiated_by: UUID | None = None,
     ) -> ImportSession:
         """Start a new import session — runs Step 1 (Discover)."""
+        from app.modules.gateway.services.canonical_service import refuse_unknown_site
+
+        await refuse_unknown_site(self.db, site_id, org_id)
         session = ImportSession(
             organization_id=org_id,
             site_id=site_id,
@@ -363,7 +400,8 @@ class ImportService:
                 raise ImportWizardError(
                     f"Gateway {a.get('gateway_id')} was not discovered at this site"
                 )
-            if a.get("role") not in WIZARD_ROLES:
+            # An object or a list cannot be looked up in the set: it was an error 500 (E1714).
+            if not isinstance(a.get("role"), str) or a["role"] not in WIZARD_ROLES:
                 raise ImportWizardError(f"Role must be brain or limb, not {a.get('role')!r}")
         if sum(1 for a in assignments if a.get("role") == "brain") != 1:
             raise ImportWizardError("Assign exactly one device as the brain")
@@ -390,8 +428,9 @@ class ImportService:
         """Set the site's role map from the wizard's roles.
 
         The site's other assignments (controllers, gateways the wizard did not
-        discover) are kept, except a brain: the wizard names the brain. A gateway
-        already in the map keeps its priority, DHCP suppression and capabilities.
+        discover) are kept, except a brain: the wizard names the brain; and except a
+        gateway that was removed or moved to another site, which this map takes no more.
+        A gateway already in the map keeps its priority, DHCP suppression and capabilities.
         """
         from app.modules.gateway.models import NetworkRole
         from app.modules.gateway.services.role_map_service import (
@@ -407,9 +446,23 @@ class ImportService:
             for old in (existing.assignments if existing else [])
             if old.gateway_id is not None
         }
+        still_here = set(
+            await self.db.scalars(
+                select(GatewayConnection.id).where(
+                    GatewayConnection.id.in_([old.gateway_id for old in before.values()]),
+                    or_(
+                        GatewayConnection.site_id.is_(None),
+                        GatewayConnection.site_id == session.site_id,
+                    ),
+                    GatewayConnection.deleted_at.is_(None),
+                )
+            )
+        )
         merged: list[dict[str, Any]] = []
         for old in existing.assignments if existing else []:
             if old.gateway_id is not None and str(old.gateway_id) in chosen:
+                continue
+            if old.gateway_id is not None and old.gateway_id not in still_here:
                 continue
             if str(old.role) == NetworkRole.BRAIN:
                 continue
@@ -633,18 +686,26 @@ class ImportService:
         session.current_step = 5
         await self.db.commit()
 
+        distributions: list[UUID] = []
+        issues: list[dict[str, Any]] = []
+        imported: list[int] = []
         try:
             # Step 5: apply via Distribution Engine
-            distributions, issues, imported = await self._apply_decisions(session, decisions)
+            await self._apply_decisions(session, decisions, distributions, issues, imported)
             # Step 6: verify
             verification = await self._verify(session, imported, issues)
-        except Exception:
-            # Back to the step it can be sent again from.
+        except Exception as exc:
             await self.db.rollback()
-            session = await self._get_session(session_id, org_id=org_id, lock=True)
-            session.current_step = 4
-            await self.db.commit()
-            raise
+            if not imported:
+                # Back to the step it can be sent again from.
+                session = await self._get_session(session_id, org_id=org_id, lock=True)
+                session.current_step = 4
+                await self.db.commit()
+                raise
+            # Some VLANs are FreeSDN's by now, and a second try refuses those. So this import
+            # is over, and its report says what was done and what was not (E1543).
+            logger.exception("Import session %s stopped half way", session_id)
+            verification = _stopped_half_way(decisions, imported, issues, exc)
 
         session = await self._get_session(session_id, org_id=org_id, lock=True)
         session.distribution_ids = [str(d) for d in distributions]
@@ -657,12 +718,18 @@ class ImportService:
         return session
 
     async def _apply_decisions(
-        self, session: ImportSession, decisions: dict[str, str]
-    ) -> tuple[list[UUID], list[dict[str, Any]], list[int]]:
+        self,
+        session: ImportSession,
+        decisions: dict[str, str],
+        distribution_ids: list[UUID],
+        issues: list[dict[str, Any]],
+        imported: list[int],
+    ) -> None:
         """Make the chosen brain VLANs FreeSDN VLANs and distribute each to the limbs.
 
-        Returns the distribution ids, the issues (shown on the page as mismatches:
-        ``vlan_tag`` and ``issue``) and the tags imported. A VLAN the engine refuses
+        Fills the distribution ids, the issues (shown on the page as mismatches:
+        ``vlan_tag`` and ``issue``) and the tags imported as it goes: when it stops half
+        way, the caller has what was done so far. A VLAN the engine refuses
         (one with no address on the brain cannot be routed) stays a FreeSDN VLAN with
         the engine's reason; the run used to stop at the first refusal or, with no role
         map, distribute nothing and report the import verified.
@@ -674,9 +741,6 @@ class ImportService:
         )
         from app.modules.gateway.services.role_map_service import RoleMapService
 
-        distribution_ids: list[UUID] = []
-        issues: list[dict[str, Any]] = []
-        imported: list[int] = []
         dist_svc = DistributionService(self.db)
         session_id, org_id, site_id = session.id, session.organization_id, session.site_id
         role_map = await RoleMapService(self.db).get_role_map(site_id, org_id=org_id)
@@ -769,7 +833,6 @@ class ImportService:
             len(distribution_ids),
             session_id,
         )
-        return distribution_ids, issues, imported
 
     async def _verify(
         self, session: ImportSession, imported: list[int], issues: list[dict[str, Any]]

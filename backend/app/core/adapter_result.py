@@ -77,6 +77,11 @@ _HTTP_STATUS: dict[str, int] = {
     "INVALID_CONFIG": 400,
     "MISSING_IDENTIFIER": 400,
     "INVALID_IDENTIFIER": 400,
+    # A Fabric operation called without what it needs: its caller's mistake, where 502
+    # said the other end had failed (E1682).
+    "BAD_PARAMS": 422,
+    "NO_TARGET": 422,
+    "NOTIFY_NO_TARGET": 422,
     "CONFLICT": 409,
     "NO_PARENT_INTERFACE": 400,
     "SERVICE_NOT_ALLOWED": 403,

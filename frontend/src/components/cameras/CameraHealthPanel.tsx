@@ -25,12 +25,15 @@ import {
 import { camerasApi } from "@/lib/api";
 import type { CameraHealthSnapshot } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { NotReportedBadge } from "./NotReportedBadge";
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatMeasure } from '@/lib/number';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
 interface CameraHealthPanelProps {
   cameraId: string;
+  /** Its recorder never says whether it is online (`shownCameraStatus`). */
+  notReported?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -43,11 +46,11 @@ function BitrateSparkline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) 
   const { t } = useTranslation("common");
   const gradientId = useMemo(() => `sparkFill-${++sparklineIdCounter}`, []);
   const maxPoints = 50;
-  const points = snapshots
-    .slice(-maxPoints)
-    .map((s) => s.bitrate_kbps ?? 0);
+  // null: nothing was measured (a poll the recorder missed, a camera without a recorder). A gap, not 0 kbps.
+  const points = snapshots.slice(-maxPoints).map((s) => s.bitrate_kbps);
+  const measured = points.filter((v) => v != null);
 
-  if (points.length < 2) {
+  if (measured.length < 2) {
     return (
       <p className="text-sm text-muted-foreground">
         {t("CameraHealthPanel.chart.notEnoughData")}
@@ -60,15 +63,26 @@ function BitrateSparkline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) 
   const padX = 4;
   const padY = 8;
 
-  const min = Math.min(...points);
-  const max = Math.max(...points);
+  const min = Math.min(...measured);
+  const max = Math.max(...measured);
   const range = max - min || 1;
 
-  const coords = points.map((v, i) => {
+  const stretches: { x: number; y: number }[][] = [[]];
+  points.forEach((v, i) => {
+    if (v == null) {
+      stretches.push([]);
+      return;
+    }
     const x = padX + (i / (points.length - 1)) * (width - padX * 2);
     const y = padY + (1 - (v - min) / range) * (height - padY * 2);
-    return `${x},${y}`;
+    stretches[stretches.length - 1].push({ x, y });
   });
+  const lines = stretches.filter((stretch) => stretch.length > 0).map((stretch) => ({
+    from: stretch[0].x,
+    to: stretch[stretch.length - 1].x,
+    // One reading alone is a dot: the line goes from it to itself.
+    coords: (stretch.length > 1 ? stretch : [stretch[0], stretch[0]]).map(({ x, y }) => `${x},${y}`).join(" "),
+  }));
 
   return (
     <svg
@@ -84,23 +98,22 @@ function BitrateSparkline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) 
         </linearGradient>
       </defs>
 
-      {/* area fill */}
-      <polygon
-        points={`${padX},${height - padY} ${coords.join(" ")} ${
-          padX + ((points.length - 1) / (points.length - 1)) * (width - padX * 2)
-        },${height - padY}`}
-        fill={`url(#${gradientId})`}
-      />
+      {lines.map(({ from, to, coords }) => (
+        <g key={from}>
+          {/* area fill */}
+          <polygon points={`${from},${height - padY} ${coords} ${to},${height - padY}`} fill={`url(#${gradientId})`} />
 
-      {/* line */}
-      <polyline
-        points={coords.join(" ")}
-        fill="none"
-        stroke="hsl(var(--primary))"
-        strokeWidth="2"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      />
+          {/* line */}
+          <polyline
+            points={coords}
+            fill="none"
+            stroke="hsl(var(--primary))"
+            strokeWidth="2"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        </g>
+      ))}
     </svg>
   );
 }
@@ -131,7 +144,7 @@ function StatCard({
         <div className="rounded-md bg-muted/50 p-2">
           <Icon className="h-4 w-4 text-muted-foreground" />
         </div>
-        <div className="space-y-0.5">
+        <div className="min-w-0 space-y-0.5 break-words">
           <p className="text-xs text-muted-foreground">{label}</p>
           <p className="text-sm font-semibold leading-none">{value}</p>
         </div>
@@ -147,7 +160,7 @@ function StatCard({
 function HealthSkeleton() {
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
         {Array.from({ length: 6 }).map((_, i) => (
           <Card key={i} className="bg-card/60 border-border/40">
             <CardContent noOffset className="flex items-center gap-3 p-4">
@@ -286,7 +299,7 @@ function StatusTimeline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) {
 // Main component
 // ---------------------------------------------------------------------------
 
-function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
+function CameraHealthPanel({ cameraId, notReported = false }: CameraHealthPanelProps) {
   const { t } = useTranslation("common");
   const healthRead = useQuery({
     queryKey: ["camera-health", cameraId],
@@ -312,17 +325,21 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
   if (!healthData) return problem;
 
   const health = healthData.data;
+  // The answer falls back to the stored state, which is "online" for a camera nobody reported on.
+  const unsaid = notReported && health.is_online;
 
   return (
     <div className="space-y-6">
       {problem}
       {/* ---- Live metric cards ---- */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
         {/* Status */}
         <Card className="bg-card/60 border-border/40 backdrop-blur-sm">
           <CardContent noOffset className="flex items-center gap-3 p-4">
             <div className="rounded-md bg-muted/50 p-2">
-              {health.is_online ? (
+              {unsaid ? (
+                <Wifi className="h-4 w-4 text-muted-foreground" />
+              ) : health.is_online ? (
                 <Wifi className="h-4 w-4 text-success" />
               ) : (
                 <WifiOff className="h-4 w-4 text-destructive" />
@@ -330,16 +347,18 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
             </div>
             <div className="space-y-0.5">
               <p className="text-xs text-muted-foreground">{t("CameraHealthPanel.stats.status")}</p>
-              <Badge
-                variant={health.is_online ? "default" : "destructive"}
-                className={cn(
-                  "text-xs",
-                  health.is_online &&
-                    "bg-success/15 text-success hover:bg-success/25 border-success/30",
-                )}
-              >
-                {health.is_online ? t("CameraHealthPanel.status.online") : t("CameraHealthPanel.status.offline")}
-              </Badge>
+              {unsaid ? <NotReportedBadge className="shrink whitespace-normal text-xs [&>svg]:hidden" /> : (
+                <Badge
+                  variant={health.is_online ? "default" : "destructive"}
+                  className={cn(
+                    "text-xs",
+                    health.is_online &&
+                      "bg-success/15 text-success hover:bg-success/25 border-success/30",
+                  )}
+                >
+                  {health.is_online ? t("CameraHealthPanel.status.online") : t("CameraHealthPanel.status.offline")}
+                </Badge>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -413,7 +432,7 @@ function CameraHealthPanel({ cameraId }: CameraHealthPanelProps) {
         <CardContent>
           {historyRead.isLoading ? (
             <Skeleton className="h-8 w-full rounded-md" />
-          ) : historyData?.data?.snapshots ? (
+          ) : historyRead.isError && !historyData ? null : historyData?.data?.snapshots ? (
             <StatusTimeline snapshots={historyData.data.snapshots} />
           ) : (
             <p className="text-sm text-muted-foreground">

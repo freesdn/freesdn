@@ -36,6 +36,7 @@ import {
 import { vpnTypeLabel } from '@/lib/vpnType';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 interface UniFiVpnNetwork {
@@ -85,6 +86,7 @@ interface UniFiVpnTabProps {
 
 export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_vpn.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -147,7 +149,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -161,7 +163,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
         <p role="note" className="text-xs text-muted-foreground">{t('UniFiVpnTab.createOnConsole')}</p>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiVpnTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiVpnTab.unknownError'))}
           </div>
@@ -197,7 +199,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button aria-label={t('common:delete')}
+                    <Button {...named(t('common:delete'), label)}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

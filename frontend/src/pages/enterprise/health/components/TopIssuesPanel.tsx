@@ -18,7 +18,7 @@ const COMPONENT_KEYS: Record<string, string> = {
   reachability: 'reachability',
   latency: 'latency',
   drift: 'configDrift',
-  error: 'errorRate',
+  error_rate: 'errorRate',
   utilization: 'utilization',
   firmware: 'firmware',
 };
@@ -80,14 +80,14 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
             {issues.map((issue) => (
               <div
                 key={issue.device_id}
-                className="flex min-w-0 flex-col items-stretch gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
+                className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border p-3"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                <div className="min-w-32 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <Link
                       to={`/devices/${issue.device_id}`}
                       title={issue.device_name}
-                      className="font-medium text-sm hover:underline truncate"
+                      className="min-w-0 break-words font-medium text-sm hover:underline"
                     >
                       {issue.device_name}
                     </Link>
@@ -97,7 +97,7 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
                     <p className="text-xs text-muted-foreground mt-0.5">{issue.site_name}</p>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-3 sm:ml-3 sm:shrink-0">
+                <div className="flex flex-wrap items-center gap-3">
                   <Badge variant="outline" className={componentBadgeColor(issue.worst_component_score, issue.worst_component)}>
                     {issue.worst_component == null || issue.worst_component_score == null
                       ? t('common:Value.notAvailable')

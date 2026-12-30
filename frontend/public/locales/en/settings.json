@@ -246,6 +246,7 @@
         "title": "Cache & queue",
         "celeryWorkers": "Celery workers",
         "workersActive": "{{workers}} active",
+        "workersActive_one": "{{workers}} active",
         "noWorkers": "No workers",
         "celeryBeat": "Celery Beat",
         "running": "Running"
@@ -348,7 +349,7 @@
       },
       "localOnly": {
         "label": "Local only",
-        "description": "Ollama only · data stays on-premise"
+        "description": "Ollama only · nothing goes to OpenAI or Anthropic"
       },
       "cloudApproved": {
         "label": "Cloud approved",
@@ -386,8 +387,8 @@
     "info": {
       "title": "About AI providers",
       "encryption": "API keys are encrypted at rest using Fernet symmetric encryption",
-      "ollamaLocal": "Ollama connects to a locally-running model server · no data leaves your network",
-      "readAccess": "The AI assistant only has read access to your network data unless you explicitly grant write tools"
+      "ollamaLocal": "With an Ollama server on your own network, questions and answers stay there",
+      "readAccess": "The AI assistant looks things up with the rights of the person who asks. It can also propose changes: they wait under Pending Changes until a person applies them"
     },
     "models": {
       "live": "{{count}} models listed by your API key",
@@ -420,7 +421,8 @@
     },
     "scopeCount": {
       "one": "{{count}} scope",
-      "other": "{{count}} scopes"
+      "other": "{{count}} scopes",
+      "all": "All your permissions"
     },
     "lastUsed": "Last used {{date}}",
     "neverUsed": "Never used",
@@ -489,7 +491,7 @@
       "settings": "Settings"
     },
     "badges": {
-      "core": "Core",
+      "core": "Essential",
       "beta": "Beta",
       "premium": "Premium",
       "comingSoon": "Coming soon"
@@ -558,7 +560,7 @@
       "minCoreVersion": "Min core version",
       "documentation": "Documentation",
       "state": "State",
-      "coreModule": "Core module",
+      "coreModule": "Essential module",
       "beta": "Beta",
       "premium": "Premium",
       "enabledAt": "Enabled at",
@@ -734,6 +736,7 @@
       "registerApp": "Register app",
       "rotate": "Rotate",
       "rotateTitle": "Rotate client secret",
+      "rotateNamed": "Rotate the secret of {{name}}",
       "cancel": "Cancel",
       "deleting": "Deleting…",
       "deleteApp": "Delete app",
@@ -849,8 +852,8 @@
       "uiPages": "UI pages",
       "restApi": "REST API",
       "configurable": "Configurable",
-      "dependencies_one": "{{count}} dep",
-      "dependencies_other": "{{count}} deps"
+      "dependencies_one": "{{count}} dependency",
+      "dependencies_other": "{{count}} dependencies"
     },
     "row": {
       "reinstall": "Install v{{version}} again",
@@ -898,7 +901,7 @@
     "confirmBulkUninstall_one": "Uninstall {{count}} plugin?",
     "confirmBulkUninstall_other": "Uninstall {{count}} plugins?",
     "uninstallDialog": {
-      "title": "Uninstall plugin?",
+      "title": "Uninstall {{name}}?",
       "description": "This calls the plugin's uninstall hook and removes its files everywhere. Its stored settings, including any credentials, are kept so a reinstall picks up where you left off.",
       "purgeLabel": "Also delete this plugin's settings and credentials",
       "purgeHint": "For every organization, not just yours. Choose this when you are done with the plugin rather than troubleshooting it."
@@ -988,6 +991,7 @@
       "addProvider": "Add provider",
       "refresh": "Refresh",
       "testConnection": "Test connection",
+      "testNamed": "Test the connection to {{name}}",
       "edit": "Edit",
       "delete": "Delete",
       "cancel": "Cancel",

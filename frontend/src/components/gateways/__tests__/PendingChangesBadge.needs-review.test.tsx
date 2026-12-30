@@ -8,7 +8,7 @@
  * applied and failed rows as pending.
  */
 import { beforeEach, expect, it, vi, type Mock } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 
 import { PendingChangesBadge } from '../PendingChangesBadge';
 import { listChangesForGateway, type PendingChangeResponse } from '@/lib/api';
@@ -54,4 +54,24 @@ it('shows a review count even when nothing is pending', async () => {
     <PendingChangesBadge vendor={'proxmox' as never} gatewayId="g1" open={false} onOpenChange={() => {}} />,
   );
   expect(await screen.findByTestId('pending-needs-review')).toHaveTextContent('1 to review');
+});
+
+// It used to pulse on every opening of the page and then without an end.
+it('pulses when a change is added, not when the page opens, and stops by itself', async () => {
+  mockList.mockResolvedValue([row('c1', 'pending')]);
+  const { queryClient } = renderWithProviders(
+    <PendingChangesBadge vendor={'proxmox' as never} gatewayId="g1" open={false} onOpenChange={() => {}} />,
+  );
+  const pulse = await screen.findByTestId('pending-pulse');
+  expect(pulse).toHaveClass('hidden');
+  expect(pulse).not.toHaveClass('animate-ping');
+
+  mockList.mockResolvedValue([row('c1', 'pending'), row('c2', 'pending')]);
+  await act(async () => { await queryClient.refetchQueries(); });
+  await screen.findByRole('button', { name: /2 staged/ });
+  expect(pulse).toHaveClass('animate-ping');
+  expect(pulse).not.toHaveClass('hidden');
+
+  fireEvent.animationEnd(pulse);
+  expect(pulse).toHaveClass('hidden');
 });

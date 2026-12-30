@@ -67,14 +67,17 @@ export interface NetbirdStatus {
 
 function Facts({ rows }: { rows: [string, string][] }) {
   return (
-    <dl className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-2 text-sm">
-      {rows.map(([label, value]) => (
-        <div key={label} className="flex justify-between gap-3">
-          <dt className="text-muted-foreground">{label}</dt>
-          <dd className="font-medium text-right break-all">{value || '-'}</dd>
-        </div>
-      ))}
-    </dl>
+    // Columns by the width of the card, not of the window: beside the open menu an address broke over two lines.
+    <div className="@container">
+      <dl className="grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-3 gap-x-6 gap-y-2 text-sm">
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex justify-between gap-3">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="font-medium text-right wrap-anywhere">{value || '-'}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 
@@ -171,8 +174,8 @@ export function NetbirdCard({ data, loading, error, onRetry }: { data: NetbirdSt
   return (
     <Card className="border-border/50">
       <CardHeader className="pb-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
             <CardTitle className="flex items-center gap-2"><Network className="h-4 w-4" aria-hidden="true" /> {t('GatewayVpnTab.netbird.title')}</CardTitle>
             <CardDescription>{t('GatewayVpnTab.netbird.description')}</CardDescription>
           </div>

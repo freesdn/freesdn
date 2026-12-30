@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.celery_app import celery_app
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
@@ -65,17 +65,17 @@ def _jitter_seconds(gateway_id: Any, interval: int) -> int:
 
 
 def _due(
-    last_sync_at: datetime | None,
+    last_full_sync: datetime | None,
     interval_seconds: int | None,
     now: datetime,
     gateway_id: Any = None,
 ) -> bool:
     """Is a gateway's own sync interval up? 30 s of slack absorbs beat jitter."""
-    if last_sync_at is None:
+    if last_full_sync is None:
         return True
     interval = _effective_interval(interval_seconds)
     interval += _jitter_seconds(gateway_id, interval)
-    return now - last_sync_at >= timedelta(seconds=interval - 30)
+    return now - last_full_sync >= timedelta(seconds=interval - 30)
 
 
 async def _sync_all_brain_gateways() -> dict[str, Any]:
@@ -94,16 +94,30 @@ async def _sync_all_brain_gateways() -> dict[str, Any]:
     brain is the site's production firewall, the box that most needs a gentle
     neighbour, so it now follows the same interval and floor as any gateway.
     """
-    from app.modules.firewall.models import GatewayConnection
+    from app.modules.firewall.models import GatewayConnection, GatewaySyncLog
     from app.modules.gateway.services.sync_service import SyncService
     from app.modules.poll_gate import module_not_disabled, site_not_deleted
 
     async with AsyncSessionLocal() as session:
         now = datetime.now(UTC)
+        # From the log, not ``last_sync_at``: that is also the time of a Sync by hand, which
+        # reads only the name, model and version, and put the full one off by a whole interval
+        # (E1594). Its log names the host. One with an error did not get through the device.
+        # An interval is a day at most, so older ones need no look.
+        last_full_sync = (
+            select(func.max(GatewaySyncLog.finished_at))
+            .where(
+                GatewaySyncLog.gateway_id == GatewayConnection.id,
+                GatewaySyncLog.started_at > now - timedelta(days=2),
+                GatewaySyncLog.error.is_(None),
+                ~GatewaySyncLog.details.has_key("hostname"),
+            )
+            .scalar_subquery()
+        )
         enabled = await session.execute(
             select(
                 GatewayConnection.id,
-                GatewayConnection.last_sync_at,
+                last_full_sync,
                 GatewayConnection.sync_interval_seconds,
             ).where(
                 GatewayConnection.sync_enabled.is_(True),
@@ -220,15 +234,20 @@ def _breaker_record(gw_id: Any, result: dict[str, Any]) -> None:
 
 
 async def _record_skip(session: Any, gw_id: Any, reason: str) -> None:
-    """Show WHY the gateway was not synced, in one short transaction."""
+    """Show WHY the gateway was not synced, in one short transaction. That rows of an
+    earlier sync are not stored says more, and stays (E1584)."""
     from sqlalchemy import update
 
-    from app.modules.firewall.models import GatewayConnection
+    from app.modules.firewall.models import SYNC_NOT_STORED, GatewayConnection
 
     try:
         await session.execute(
             update(GatewayConnection)
-            .where(GatewayConnection.id == gw_id, GatewayConnection.deleted_at.is_(None))
+            .where(
+                GatewayConnection.id == gw_id,
+                GatewayConnection.deleted_at.is_(None),
+                ~func.coalesce(GatewayConnection.last_sync_error, "").startswith(SYNC_NOT_STORED),
+            )
             .values(last_sync_error=reason[:500])
         )
         await session.commit()

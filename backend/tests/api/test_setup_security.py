@@ -12,6 +12,7 @@ authorization gate allows unauthenticated ``super_admin`` takeover.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -124,6 +125,71 @@ async def test_setup_admin_allowed_on_fresh_db(
     body = response.json()
     assert body.get("success") is True
     assert body.get("email") == "first@admin.com"
+
+
+@pytest.mark.parametrize("named", [{}, {"organization_name": "Depot"}])
+async def test_an_administrator_joins_the_organization_made_before(
+    async_client, db_session: AsyncSession, named: dict[str, str]
+) -> None:
+    """E1737: the organization step came first, and its administrator belonged to none, or
+    was refused with "slug already exists"."""
+    await _purge_super_admins(db_session)
+    await db_session.execute(update(Organization).values(deleted_at=datetime.now(UTC)))
+    step = await async_client.post("/api/v1/setup/organization", json={"name": "Depot"})
+    assert step.status_code == 200, step.text
+
+    made = await async_client.post(
+        "/api/v1/setup/admin",
+        json={
+            "email": "first@admin.com",
+            "username": "firstadmin",
+            "password": "StrongPassword123!",
+            **named,
+        },
+    )
+
+    assert made.status_code == 200, made.text
+    assert made.json()["organization_id"] == step.json()["organization_id"]
+    assert made.json()["default_site_id"] == step.json()["site_id"]
+    admin = await db_session.scalar(select(User).where(User.email == "first@admin.com"))
+    assert str(admin.organization_id) == step.json()["organization_id"]
+
+
+async def test_another_organization_is_made_when_the_administrator_names_one(
+    async_client, db_session: AsyncSession
+) -> None:
+    await _purge_super_admins(db_session)
+    await db_session.execute(update(Organization).values(deleted_at=datetime.now(UTC)))
+    step = await async_client.post("/api/v1/setup/organization", json={"name": "Depot"})
+
+    made = await async_client.post(
+        "/api/v1/setup/admin",
+        json={
+            "email": "first@admin.com",
+            "username": "firstadmin",
+            "password": "StrongPassword123!",
+            "organization_name": "Workshop",
+        },
+    )
+
+    assert made.status_code == 200, made.text
+    assert made.json()["organization_id"] not in (None, step.json()["organization_id"])
+
+
+@pytest.mark.parametrize("username", ["<b>x</b>", "   ", "ad\nmin"])
+async def test_the_first_administrator_gets_a_username_to_type(
+    async_client, db_session: AsyncSession, username: str
+) -> None:
+    """The rule of every other account (E1687)."""
+    await _purge_super_admins(db_session)
+
+    response = await async_client.post(
+        "/api/v1/setup/admin",
+        json={"email": "odd@admin.com", "username": username, "password": "StrongPassword123!"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "a username cannot be blank" in response.text
 
 
 @pytest.mark.asyncio

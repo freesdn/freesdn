@@ -67,6 +67,14 @@ def test_a_default_the_form_sends_is_not_a_move() -> None:
             {"url": "https://x.test/"},
             ["secret"],
         ),
+        *(  # The same server, but another receiver on it.
+            (
+                {"url": "https://hooks.example.test/a", "secret": "hmac"},
+                {"url": f"https://hooks.example.test/{path}"},
+                ["secret"],
+            )
+            for path in ("a/", "A")
+        ),
         (
             {"server": "https://ntfy.sh", "token": "t"},
             {"server": "https://push.attacker.test"},

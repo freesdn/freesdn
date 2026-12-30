@@ -47,13 +47,13 @@ describe('services', () => {
 
   it('acts on the service by its name, not by its place in the list', async () => {
     const onServiceAction = show(PF);
-    await userEvent.click(service('unbound').getByRole('button', { name: 'Start' }));
+    await userEvent.click(service('unbound').getByRole('button', { name: /^Start/ }));
     expect(onServiceAction).toHaveBeenCalledWith('unbound', 'start');
   });
 
   it('asks before it stops one', async () => {
     const onServiceAction = show(PF);
-    await userEvent.click(service('dhcpd').getByRole('button', { name: 'Stop' }));
+    await userEvent.click(service('dhcpd').getByRole('button', { name: /^Stop/ }));
     expect(onServiceAction).not.toHaveBeenCalled();
     const dialog = within(screen.getByRole('alertdialog'));
     expect(dialog.queryByText(/FreeSDN/)).toBeNull();
@@ -64,10 +64,38 @@ describe('services', () => {
   it.each(['openvpn', 'wireguard', 'ipsec', 'strongswan', 'tailscale'])('says FreeSDN may be reached through the VPN when %s is stopped or restarted', async (name) => {
     show([{ id: 4, name, status: true }]);
     for (const action of ['Stop', 'Restart']) {
-      await userEvent.click(service(name).getByRole('button', { name: action }));
+      await userEvent.click(service(name).getByRole('button', { name: `${action}: ${name}` }));
       expect(within(screen.getByRole('alertdialog')).getByText(/FreeSDN itself may reach this gateway through this VPN/)).toBeInTheDocument();
       await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
     }
+  });
+
+  // As the OpenWrt adapter answers (live_reads.services): `firewall` loads its rules and ends, so it keeps no process.
+  const OWRT = [
+    { name: 'dnsmasq', status: 'running', running: true, instances: 1 },
+    { name: 'firewall', status: 'loaded', running: false, instances: 0 },
+    { name: 'sqm', status: 'stopped', running: false, instances: 0 },
+  ];
+
+  it('shows a service that did its work and keeps no process as loaded, not as stopped', () => {
+    show(OWRT);
+    expect(service('firewall').getByText('Loaded')).toBeInTheDocument();
+    expect(service('firewall').queryByText('Stopped')).toBeNull();
+    expect(service('sqm').getByText('Stopped')).toBeInTheDocument();
+  });
+
+  it('offers what the router can do: start a stopped one, stop or restart one that is running or loaded', () => {
+    show(OWRT);
+    const offered = (name: string) => service(name).getAllByRole('button').map((b) => b.getAttribute('aria-label'));
+    expect(offered('sqm')).toEqual(['Start: sqm', 'Restart: sqm']);
+    expect(offered('firewall')).toEqual(['Stop: firewall', 'Restart: firewall']);
+    expect(offered('dnsmasq')).toEqual(['Stop: dnsmasq', 'Restart: dnsmasq']);
+  });
+
+  it('says what a stopped firewall leaves open', async () => {
+    show(OWRT);
+    await userEvent.click(service('firewall').getByRole('button', { name: 'Stop: firewall' }));
+    expect(within(screen.getByRole('alertdialog')).getByText(/nothing is filtered/)).toBeInTheDocument();
   });
 
   it('does not call a service stopped when the gateway sent no state', () => {
@@ -154,11 +182,11 @@ describe('DNS', () => {
       { uuid: 'b', hostname: '', domain: 'lab.invalid', server: '', record_type: 'A', enabled: true, description: 'Mail', raw: { rr: 'MX', mx: 'mail.lab.invalid', mxprio: '10' } },
     ] });
     expect(row('IPv6 host').getByText('AAAA')).toBeInTheDocument();
-    expect(row('IPv6 host').getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+    expect(row('IPv6 host').getByRole('button', { name: /^Edit / })).toBeInTheDocument();
     expect(row('Mail').getByText('MX')).toBeInTheDocument();
     expect(row('Mail').getByText('mail.lab.invalid')).toBeInTheDocument();
-    expect(row('Mail').queryByRole('button', { name: 'Edit' })).toBeNull();
-    expect(row('Mail').getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    expect(row('Mail').queryByRole('button', { name: /^Edit / })).toBeNull();
+    expect(row('Mail').getByRole('button', { name: /^Delete / })).toBeInTheDocument();
   });
 
   it('splits the port from the server of a domain override, on both vendors', () => {

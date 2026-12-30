@@ -124,6 +124,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useSiteStore } from '@/stores/siteStore';
 import { useUIStore } from '@/stores';
 import { hypervisorApi } from '@/lib/api';
+import { formatLocale } from '@/lib/formatLocale';
 // Tab components are lazy-loaded so the 182KB Hypervisor monolith
 // doesn't pull all 14 tabs into the initial bundle. Each tab fetches
 // its own chunk when ``activeTab`` switches to it; un-clicked tabs
@@ -216,6 +217,20 @@ import { useMayOperate } from './useMayOperate';
 
 const HEALTH_VARIANT = { passed: 'default', failed: 'destructive', unknown: 'secondary' } as const;
 const SMART_VARIANT = { passed: 'default', failingNow: 'destructive', failedPast: 'secondary', unknown: 'secondary' } as const;
+
+const TASK_LOG_PAGE = 500;
+const TASK_LOG_PAGES = 10;
+
+/** The server hands out 500 lines at a time at most, and the reason of a failure stands in the last one. */
+async function readTaskLog(controllerId: string, node: string, upid: string) {
+  const lines: { t: string }[] = [];
+  for (let page = 0; page < TASK_LOG_PAGES; page += 1) {
+    const { data } = await hypervisorApi.getTaskLog(controllerId, node, upid, lines.length, TASK_LOG_PAGE);
+    lines.push(...data);
+    if (data.length < TASK_LOG_PAGE) break;
+  }
+  return lines;
+}
 
 interface NodesTabProps {
   nodesLoading: boolean;
@@ -321,7 +336,7 @@ const NodesTab = ({
                         </Badge>
                       )}
                     </div>
-                    <p title={node.cpu_model || t('HypervisorPage.nodes.unknownCpu')} className="text-xs text-muted-foreground truncate">
+                    <p title={node.cpu_model || t('HypervisorPage.nodes.unknownCpu')} className="text-xs text-muted-foreground truncate max-sm:whitespace-normal">
                       {node.cpu_model || t('HypervisorPage.nodes.unknownCpu')}
                     </p>
                   </div>
@@ -339,7 +354,7 @@ const NodesTab = ({
                   {statusBadge(node.status)}
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="sm" className="h-7 w-7 p-0">
+                      <Button aria-label={t('HypervisorPage.actions.menuFor', { name: node.node })} title={t('common:moreActions')} variant="ghost" size="sm" className="h-7 w-7 p-0">
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -560,7 +575,7 @@ const NodesTab = ({
                               <TableCell className="font-mono text-xs">{svc.service || svc.name}</TableCell>
                               <TableCell>
                                 <Badge variant={svc.state === 'running' ? 'default' : 'secondary'} className="text-xs">
-                                  {svc.state || t('HypervisorPage.common.unknownLower')}
+                                  {svc.state ? statusText(t, svc.state) : t('HypervisorPage.common.unknownLower')}
                                 </Badge>
                               </TableCell>
                               <TableCell className="text-xs text-muted-foreground">{svc.desc || svc.description || '-'}</TableCell>
@@ -580,7 +595,7 @@ const NodesTab = ({
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead className="w-[30px]" />
+                            <TableHead className="w-[30px]" aria-label={t('common:details')} />
                             <TableHead>{t('HypervisorPage.nodeDetail.device')}</TableHead>
                             <TableHead>{t('HypervisorPage.tableHeaders.type')}</TableHead>
                             <TableHead>{t('HypervisorPage.tableHeaders.size')}</TableHead>
@@ -942,7 +957,7 @@ const VMTable = ({
             <TableCell>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="sm" className="h-7 px-2">
+                  <Button aria-label={t('HypervisorPage.actions.menuFor', { name: vm.name || vm.vmid })} title={t('common:moreActions')} variant="ghost" size="sm" className="h-7 px-2">
                     <ChevronDown className="h-3.5 w-3.5" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -1345,7 +1360,7 @@ const TasksTab = ({
   return (
     <div className="space-y-4">
       {nodes.length > 1 && (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Label className="text-sm">{t('HypervisorPage.common.nodeLabel')}</Label>
           <Select value={activeTasksNode} onValueChange={setTasksNode}>
             <SelectTrigger aria-label={t('HypervisorPage.common.nodeLabel')} className="w-auto min-w-[200px] max-w-[280px]">
@@ -1357,7 +1372,7 @@ const TasksTab = ({
               ))}
             </SelectContent>
           </Select>
-          <Button variant="outline" size="sm" onClick={() => refetchTasks()}>
+          <Button variant="outline" size="sm" aria-label={t('HypervisorPage.rowAction', { action: t('HypervisorPage.actions.refresh'), name: t('HypervisorPage.tabs.tasks') })} onClick={() => refetchTasks()}>
             <RefreshCw className="h-3.5 w-3.5 mr-1" /> {t('HypervisorPage.actions.refresh')}
           </Button>
         </div>
@@ -1402,7 +1417,7 @@ const TasksTab = ({
                 <TableCell className="text-xs">{formatTimestamp(task.ended_at)}</TableCell>
                 <TableCell>
                   <div className="flex gap-1">
-                    <Button aria-label={t('common:viewLog')} title={t('common:viewLog')}
+                    <Button aria-label={t('HypervisorPage.rowAction', { action: t('common:viewLog'), name: taskText(t, task) })} title={t('common:viewLog')}
                       variant="ghost"
                       size="sm"
                       className="h-7 px-2"
@@ -1411,7 +1426,7 @@ const TasksTab = ({
                       <FileText className="h-3.5 w-3.5" />
                     </Button>
                     {task.is_running && (
-                      <Button disabled={!mayOperate} aria-label={t('common:stop')} title={t('common:stop')}
+                      <Button disabled={!mayOperate} aria-label={t('HypervisorPage.rowAction', { action: t('common:stop'), name: taskText(t, task) })} title={t('common:stop')}
                         variant="ghost"
                         size="sm"
                         className="h-7 px-2 text-destructive"
@@ -1497,7 +1512,7 @@ const BackupTab = ({
                     <Button
                       disabled={!mayOperate}
                       variant="ghost" size="sm" className="h-7 px-2"
-                      aria-label={t('HypervisorPage.actions.edit')} title={t('HypervisorPage.actions.edit')}
+                      aria-label={t('common:editNamed', { name: job.id })} title={t('HypervisorPage.actions.edit')}
                       onClick={() => { setEditBackupJob(job); setBackupJobDialog(true); }}
                     >
                       <FileText className="h-3.5 w-3.5" />
@@ -1505,7 +1520,7 @@ const BackupTab = ({
                     <Button
                       disabled={!mayOperate}
                       variant="ghost" size="sm" className="h-7 px-2 text-destructive"
-                      aria-label={t('HypervisorPage.actions.delete')} title={t('HypervisorPage.actions.delete')}
+                      aria-label={t('common:deleteNamed', { name: job.id })} title={t('HypervisorPage.actions.delete')}
                       onClick={() => setDeleteBackupJob(job)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -2006,10 +2021,11 @@ export function HypervisorPage() {
   });
   const haRules: HypervisorHARule[] = haRuleResp?.data || [];
 
-  // Tabs that read per node have nothing to read when the node list fails: say that, not "no data".
+  // Tabs that read per node have nothing to read when the node list fails: say that, not "no data". A list that was
+  // read once and could not be read again keeps the tab.
   const nodeGated = (tab: React.ReactNode) =>
     nodesLoading ? <Skeleton className="h-64" />
-      : nodesError ? <ErrorState error={nodesError} message={t('HypervisorPage.nodes.loadError')} onRetry={() => refetchNodes()} />
+      : nodesError && !nodesResp ? <ErrorState error={nodesError} message={t('HypervisorPage.nodes.loadError')} onRetry={() => refetchNodes()} />
       : tab;
 
   // ── Resource Pools ────────────────────────────────────────────────────
@@ -2086,7 +2102,7 @@ export function HypervisorPage() {
   const nodeRebootMutation = { mutate: (node: string) => setClusterOperation({ action: 'node.reboot', target: node }) };
 
   // ── Clone mutation ────────────────────────────────────────────────────
-  const [cloneDialog, setCloneDialog] = useState<{ node: string; vmType: string; vmid: number; name: string; requestId: string } | null>(null);
+  const [cloneDialog, setCloneDialog] = useState<{ node: string; vmType: string; vmid: number; name: string; template: boolean; requestId: string } | null>(null);
   const [cloneNewId, setCloneNewId] = useState('');
   const [cloneName, setCloneName] = useState('');
   // Empty keeps Proxmox's default name; anything typed must be a name Proxmox takes.
@@ -2282,13 +2298,12 @@ export function HypervisorPage() {
   // ── Task log dialog ───────────────────────────────────────────────────
   const [taskLogDialog, setTaskLogDialog] = useState<{ node: string; upid: string } | null>(null);
 
-  const { data: taskLogResp, isLoading: taskLogLoading, isError: taskLogError } = useQuery({
+  const { data: taskLogEntries = [], isLoading: taskLogLoading, isError: taskLogError } = useQuery({
     queryKey: ['hypervisor', 'tasklog', controllerId, taskLogDialog?.node, taskLogDialog?.upid],
-    queryFn: () => hypervisorApi.getTaskLog(controllerId, taskLogDialog!.node, taskLogDialog!.upid, 0, 200),
+    queryFn: () => readTaskLog(controllerId, taskLogDialog!.node, taskLogDialog!.upid),
     enabled: !!taskLogDialog,
     refetchInterval: pollUntilFinal(5_000),
   });
-  const taskLogEntries = taskLogResp?.data || [];
 
   const [taskStopTarget, setTaskStopTarget] = useState<{ controllerId: string; node: string; upid: string } | null>(null);
 
@@ -2561,7 +2576,7 @@ export function HypervisorPage() {
   }, [snapRequestIds]);
 
   const handleClone = useCallback((vm: HypervisorVM) => {
-    setCloneDialog({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, name: vm.name, requestId: newHypervisorRequestId() });
+    setCloneDialog({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, name: vm.name, template: !!vm.template, requestId: newHypervisorRequestId() });
     setCloneNewId('');
     setCloneName(`${vm.name}-clone`);
     setCloneFull(true);
@@ -2701,7 +2716,7 @@ export function HypervisorPage() {
             {controllerId && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button size="sm">
+                  <Button disabled={!mayOperate} size="sm">
                     <Plus className="h-4 w-4 mr-1" />
                     {t('HypervisorPage.actions.create')}
                     <ChevronDown className="h-3 w-3 ml-1" />
@@ -2884,7 +2899,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.storage'),
               // Read only when its tab is open: until then there is nothing to count.
               count: storageResp && !storageError ? storagePools.length : undefined,
-              content: (
+              content: nodeGated(
                 <StorageTab
                   key={controllerId}
                   nodes={nodes} activeStorageNode={activeStorageNode} setStorageNode={setStorageNode}
@@ -2899,7 +2914,7 @@ export function HypervisorPage() {
               value: 'tasks',
               label: t('HypervisorPage.tabs.tasks'),
               count: tasks.filter((task) => task.is_running).length || undefined,
-              content: (
+              content: nodeGated(
                 <TasksTab
                   nodes={nodes} activeTasksNode={activeTasksNode} setTasksNode={setTasksNode}
                   tasksLoading={tasksLoading} tasksError={tasksError} tasks={tasks}
@@ -3062,7 +3077,7 @@ export function HypervisorPage() {
             {
               value: 'pbs',
               label: t('HypervisorPage.tabs.pbs'),
-              content: activeTab === 'pbs' ? (
+              content: activeTab === 'pbs' ? nodeGated(
                 <PBSTab key={controllerId} controllerId={controllerId} nodes={nodes} />
               ) : null,
             },
@@ -3160,7 +3175,7 @@ export function HypervisorPage() {
                           variant="ghost"
                           size="sm"
                           className="h-7 px-2"
-                          aria-label={t('HypervisorPage.vmActions.rollback')} title={t('HypervisorPage.vmActions.rollback')}
+                          aria-label={t('HypervisorPage.rowAction', { action: t('HypervisorPage.vmActions.rollback'), name: snap.name })} title={t('HypervisorPage.vmActions.rollback')}
                           onClick={() => {
                             if (!snapListDialog) return;
                             const sd = snapListDialog;
@@ -3183,7 +3198,7 @@ export function HypervisorPage() {
                           variant="ghost"
                           size="sm"
                           className="h-7 px-2"
-                          aria-label={t('HypervisorPage.actions.delete')} title={t('HypervisorPage.actions.delete')}
+                          aria-label={t('common:deleteNamed', { name: snap.name })} title={t('HypervisorPage.actions.delete')}
                           onClick={() => {
                             if (!snapListDialog) return;
                             const sd = snapListDialog;
@@ -3239,14 +3254,18 @@ export function HypervisorPage() {
               <Input aria-label={t('HypervisorPage.tableHeaders.name')} value={cloneName} onChange={(e) => setCloneName(e.target.value)} aria-invalid={!cloneNameOk} />
               {!cloneNameOk && <p className="text-xs text-destructive mt-1">{t('GuestName.invalid')}</p>}
             </div>
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="clone-full"
-                checked={cloneFull}
-                onCheckedChange={(v) => setCloneFull(!!v)}
-              />
-              <Label htmlFor="clone-full">{t('HypervisorPage.cloneDialog.fullClone')}</Label>
-            </div>
+            {cloneDialog?.template ? (
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="clone-full"
+                  checked={cloneFull}
+                  onCheckedChange={(v) => setCloneFull(!!v)}
+                />
+                <Label htmlFor="clone-full">{t('HypervisorPage.cloneDialog.fullClone')}</Label>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t('HypervisorPage.cloneDialog.fullOnly')}</p>
+            )}
           </div>
           {readOnlyNote}
           <DialogFooter>
@@ -3417,7 +3436,7 @@ export function HypervisorPage() {
         <DialogContent className="sm:max-w-2xl max-h-[80vh]">
           <DialogHeader>
             <DialogTitle>{t('HypervisorPage.taskLogDialog.title')}</DialogTitle>
-            <DialogDescription className="font-mono text-[10px] break-all">
+            <DialogDescription className="font-mono text-[10px] wrap-anywhere">
               {taskLogDialog?.upid}
             </DialogDescription>
           </DialogHeader>
@@ -3429,6 +3448,9 @@ export function HypervisorPage() {
               </pre>
             )}
           </div>
+          {!taskLogError && taskLogEntries.length >= TASK_LOG_PAGE * TASK_LOG_PAGES && (
+            <p className="text-xs text-muted-foreground">{t('HypervisorPage.taskLogDialog.cut', { lines: taskLogEntries.length.toLocaleString(formatLocale()) })}</p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setTaskLogDialog(null)}>{t('HypervisorPage.actions.close')}</Button>
           </DialogFooter>
@@ -3627,7 +3649,7 @@ export function HypervisorPage() {
             <div className="space-y-4">
               <div>
                 <Label className="text-xs text-muted-foreground">{t('HypervisorPage.restoreDialog.archive')}</Label>
-                <p className="text-xs font-mono break-all mt-1">{restoreDialog.archive}</p>
+                <p className="text-xs font-mono wrap-anywhere mt-1">{restoreDialog.archive}</p>
               </div>
               <div>
                 <Label className="text-xs">{t('HypervisorPage.restoreDialog.vmidRequired')}</Label>

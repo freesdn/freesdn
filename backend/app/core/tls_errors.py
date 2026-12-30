@@ -101,3 +101,18 @@ def failure_name(exc: BaseException) -> str:
     refused (``app.adapters.io_policy``)."""
     words = tls_verify_failure(exc) or login_limit_words_in(exc)
     return f"{type(exc).__name__}: {words}" if words else type(exc).__name__
+
+
+def failure_in_words(exc: BaseException) -> str:
+    """:func:`failure_name` for a person: what a class name such as FreePBXConnectionError
+    says, in words and without any of the error's own text (E1771)."""
+    if words := tls_verify_failure(exc) or login_limit_words_in(exc):
+        return words
+    kinds = [kind.__name__ for kind in type(exc).__mro__]
+    if any("Timeout" in name for name in kinds):
+        return "the device did not answer in time"
+    if any("Auth" in name for name in kinds):
+        return "the device did not accept the login"
+    if any("Connect" in name for name in kinds):
+        return "the device could not be reached"
+    return type(exc).__name__

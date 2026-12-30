@@ -1,4 +1,11 @@
 {
+  "CheckFirst": {
+    "title": "Check before the delete",
+    "body": "FreeSDN first reads the router and tells you what this delete may cut off. Nothing is changed by this. It can take up to 30 seconds.",
+    "action": "Check on the router",
+    "working": "Checking on the router…",
+    "nothingChanged": "Nothing was changed"
+  },
   "PendingChangesPage": {
     "header": {
       "title": "Pending Changes",
@@ -48,8 +55,12 @@
     },
     "actions": {
       "discardTooltip": "Discard this change",
+      "discardNamed": "Discard this change: {{name}}",
       "applyTooltip": "Apply to live controller",
-      "apply": "Apply"
+      "apply": "Apply",
+      "applyNamed": "Apply {{name}}",
+      "resolveNamed": "Mark as resolved: {{name}}",
+      "notAllowed": "Your access does not let you apply or discard this change."
     },
     "confirmApply": {
       "title": "Apply to live controller?",

@@ -7,7 +7,8 @@
  * All data is fetched from backend APIs; no hardcoded sample data.
  */
 
-import { useCallback, useEffect, useMemo, type ComponentProps } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { flushSync } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -461,6 +462,10 @@ export default function DashboardPage() {
   const reorderWidgets = useDashboardLayoutStore((s) => s.reorderWidgets);
   const resetLayout = useDashboardLayoutStore((s) => s.resetLayout);
   const toggleCustomizing = useDashboardLayoutStore((s) => s.toggleCustomizing);
+  // What the last click on "Add widget" or a widget's X did: the new widget lands below, out of sight.
+  const [layoutNote, setLayoutNote] = useState('');
+  const widgetGrid = useRef<HTMLDivElement>(null);
+  const restoreButton = useRef<HTMLButtonElement>(null);
 
   // dnd-kit sensors · pointer (mouse/touch) + keyboard for a11y
   const sensors = useSensors(
@@ -642,6 +647,16 @@ export default function DashboardPage() {
   const hiddenWidgets = offeredWidgets.filter(
     (w) => !enabledWidgets.includes(w.id),
   );
+  // The button that removed a widget goes with it: the keyboard moves on to the next widget's.
+  const handleRemove = (id: string) => {
+    const at = visibleWidgets.findIndex((w) => w.id === id);
+    flushSync(() => {
+      removeWidget(id);
+      setLayoutNote(t('DashboardPage.customize.removed', { widget: spokenWidget(id) }));
+    });
+    const buttons = widgetGrid.current?.querySelectorAll<HTMLElement>('[data-remove-widget]') ?? [];
+    (buttons[Math.min(at, buttons.length - 1)] ?? restoreButton.current)?.focus();
+  };
   const colSpanClass: Record<number, string> = {
     1: 'lg:col-span-1',
     2: 'lg:col-span-2 md:col-span-2',
@@ -667,14 +682,11 @@ export default function DashboardPage() {
         onRefresh={readAgain}
         refreshing={isLoading}
         actions={
-          isCustomizing ? (
-            <>
+          <>
+            {isCustomizing && (<>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="outline"
-                    disabled={hiddenWidgets.length === 0}
-                  >
+                  <Button variant="outline">
                     <Plus className="h-4 w-4 mr-2" />
                     {t('DashboardPage.actions.addWidget')}
                   </Button>
@@ -697,7 +709,10 @@ export default function DashboardPage() {
                             return (
                               <DropdownMenuItem
                                 key={w.id}
-                                onClick={() => addWidget(w.id)}
+                                onClick={() => {
+                                  addWidget(w.id);
+                                  setLayoutNote(t('DashboardPage.customize.added', { widget: widgetLabel(w) }));
+                                }}
                                 className="flex items-start gap-3 py-2.5"
                               >
                                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
@@ -721,32 +736,32 @@ export default function DashboardPage() {
               </DropdownMenu>
               <Button
                 variant="ghost"
-                onClick={() => resetLayout(DASHBOARD_DEFAULT_ENABLED)}
+                onClick={() => {
+                  setLayoutNote('');
+                  resetLayout(DASHBOARD_DEFAULT_ENABLED);
+                }}
                 title={t('DashboardPage.actions.resetTooltip')}
               >
                 <RotateCcw className="h-4 w-4 mr-2" />
                 {t('DashboardPage.actions.reset')}
               </Button>
-              <Button
-                variant="default"
-                onClick={toggleCustomizing}
-              >
-                <Check className="h-4 w-4 mr-2" />
-                {t('DashboardPage.actions.done')}
-              </Button>
-            </>
-          ) : (
+            </>)}
+            {/* One button for both, so the keyboard stays on it. */}
             <Button
-              variant="outline"
-              onClick={toggleCustomizing}
-              title={t('DashboardPage.actions.customizeTooltip')}
+              variant={isCustomizing ? 'default' : 'outline'}
+              onClick={() => {
+                setLayoutNote('');
+                toggleCustomizing();
+              }}
+              title={isCustomizing ? undefined : t('DashboardPage.actions.customizeTooltip')}
             >
-              <Settings2 className="h-4 w-4 mr-2" />
-              {t('DashboardPage.actions.customize')}
+              {isCustomizing ? <Check className="h-4 w-4 mr-2" /> : <Settings2 className="h-4 w-4 mr-2" />}
+              {t(isCustomizing ? 'DashboardPage.actions.done' : 'DashboardPage.actions.customize')}
             </Button>
-          )
+          </>
         }
       />
+      {isCustomizing && <p role="status" className="text-sm text-muted-foreground empty:sr-only">{layoutNote}</p>}
 
       <DemoStartCard />
 
@@ -864,13 +879,13 @@ export default function DashboardPage() {
                     onClick={() => {
                       useSiteStore.getState().selectSite(site.id);
                     }}
-                    className="text-left p-4 rounded-lg border border-border hover:border-primary/30 hover:bg-muted/30 transition-all group"
+                    className="min-w-0 text-left p-4 rounded-lg border border-border hover:border-primary/30 hover:bg-muted/30 transition-all group"
                   >
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         {/* The dot's colour is the site's health; say it for screen readers and on hover. */}
                         <span
-                          className={cn('w-2.5 h-2.5 rounded-full', dotColor)}
+                          className={cn('w-2.5 h-2.5 shrink-0 rounded-full', dotColor)}
                           title={t(`statusValues.${status}`, { ns: 'common' })}
                         />
                         <span className="sr-only">{t(`statusValues.${status}`, { ns: 'common' })}</span>
@@ -878,7 +893,7 @@ export default function DashboardPage() {
                           {site.name}
                         </span>
                       </div>
-                      <ArrowRight className="h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
                     </div>
                     <div className="space-y-1 text-[12px] text-muted-foreground">
                       <div>
@@ -913,7 +928,7 @@ export default function DashboardPage() {
             items={visibleWidgets.map((w) => w.id)}
             strategy={rectSortingStrategy}
           >
-            <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+            <div ref={widgetGrid} className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
               {visibleWidgets.map((w) => {
                 const renderer = widgetRenderers[w.id];
                 if (!renderer) return null;
@@ -925,7 +940,7 @@ export default function DashboardPage() {
                     icon={w.icon}
                     colSpanClass={colSpanClass[w.colSpan]}
                     editing={isCustomizing}
-                    onRemove={removeWidget}
+                    onRemove={handleRemove}
                   >
                     {renderer()}
                   </DashboardWidgetCard>
@@ -940,9 +955,9 @@ export default function DashboardPage() {
             <LayoutDashboard className="h-12 w-12 text-muted-foreground/40 mb-4" />
             <h3 className="text-lg font-semibold">{t('DashboardPage.empty.title')}</h3>
             <p className="text-sm text-muted-foreground mt-1 mb-6 max-w-sm">
-              {t('DashboardPage.empty.description')}
+              {t(isCustomizing ? 'DashboardPage.empty.descriptionEditing' : 'DashboardPage.empty.description')}
             </p>
-            <Button onClick={() => resetLayout(DASHBOARD_DEFAULT_ENABLED)}>
+            <Button ref={restoreButton} onClick={() => resetLayout(DASHBOARD_DEFAULT_ENABLED)}>
               <RotateCcw className="h-4 w-4 mr-2" />
               {t('DashboardPage.empty.restoreButton')}
             </Button>
@@ -965,7 +980,7 @@ function buildCameraList(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   camerasData: any,
   t: TFunction,
-): { id: string; name: string; status: 'online' | 'offline' | 'recording' | 'error' | 'unknown'; location?: string }[] {
+): { id: string; name: string; status: 'online' | 'offline' | 'recording' | 'error' | 'unknown'; location?: string; nvr?: { reports_camera_status?: boolean | null } | null }[] {
   if (!camerasData) return [];
 
   // camerasApi.getAll may return { items: [...] } or a plain array
@@ -990,6 +1005,7 @@ function buildCameraList(
       name: cam.name ?? cam.camera_name ?? t('DashboardPage.camera.unknown'),
       status,
       location: cam.location ?? cam.site_name,
+      nvr: cam.nvr,
     };
   });
 }

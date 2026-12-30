@@ -70,7 +70,9 @@ class SourceResolver:
         site_id: UUID | None = None,
     ) -> tuple[UUID, UUID] | None:
         """``organization_id`` and ``site_id`` are those of the agent that forwards the
-        record. A record sent straight to this server says nothing of its site."""
+        record: it names a device of that site or none (E1576). Two sites may use the
+        same addresses, so a device of another site is no better guess than none. A
+        record sent straight to this server says nothing of its site."""
         now = time.monotonic()
         key = (source_ip, organization_id, site_id)
         entry = self._cache.get(key)
@@ -127,7 +129,8 @@ class SourceResolver:
             raise _LookupFailed from exc
         if organization_id is not None:
             found = [known for known in found if known[0] == organization_id]
-        found = [known for known in found if known[1] == site_id] or found
+        if site_id is not None:
+            found = [known for known in found if known[1] == site_id]
         if not found:
             return None
         if len({known[1] for known in found}) > 1:

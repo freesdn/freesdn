@@ -11,7 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
-import { renderWithProviders } from '@/test-utils';
+import { fillIn, renderWithProviders } from '@/test-utils';
 import SecurityPage from '../SecurityPage';
 import { actionNames } from '../auditActionNames';
 
@@ -27,7 +27,7 @@ const LOG = {
 
 const oldAdapter = api.defaults.adapter;
 const oldUser = useAuthStore.getState().user;
-let answer: 'data' | 'never' | 'fail';
+let answer: 'data' | 'never' | 'fail' | 'nothing';
 let reads: string[];
 let exports: unknown[];
 
@@ -48,6 +48,7 @@ beforeEach(() => {
       reads.push(api.getUri(config).replace(/^.*(?=\/audit\/)/, ''));
       if (answer === 'never') return new Promise(() => {});
       if (answer === 'fail') throw Object.assign(new Error('down'), { config, response: { status: 403, data: {} } });
+      if (answer === 'nothing') return reply({ items: [], total: 0, page: 1, per_page: 50, pages: 0 });
     }
     if (config.url === '/audit/security-events') return reply({ items: EVENTS, total: 734, page: 1, per_page: 50, pages: 15 });
     if (config.url === '/audit/logs') return reply({ items: [LOG], total: 1, page: 1, per_page: 50, pages: 1 });
@@ -116,6 +117,31 @@ describe('security events', () => {
     await waitFor(() => expect(reads[reads.length - 1]).toMatch(/[?&]page=15(&|$)/));
   });
 
+  it('does not say that nothing was ever recorded when a filter leaves nothing', async () => {
+    const user = userEvent.setup();
+    open();
+    await screen.findByText('734');
+    answer = 'nothing';
+    await choose(user, 'Severity', 'Critical');
+    expect(await screen.findByText('No event has the severity you chose.')).toBeInTheDocument();
+    expect(screen.queryByText(/have been recorded yet/)).toBeNull();
+    answer = 'data';
+    await user.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(await screen.findByText('734')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Severity' })).toHaveTextContent('All severities');
+  });
+
+  it('a search that could not be read has no "No results"', async () => {
+    const user = userEvent.setup();
+    open();
+    await screen.findByText('734');
+    answer = 'fail';
+    await fillIn(user, screen.getByRole('textbox', { name: 'Search events…' }), 'ben');
+    await screen.findByRole('button', { name: /Try again|Retry/ });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(screen.getByTestId('search-results-status')).toBeEmptyDOMElement();
+  });
+
   it('shows no count while it reads, nor after a failed read', async () => {
     answer = 'never';
     const { unmount } = open();
@@ -130,6 +156,19 @@ describe('security events', () => {
 });
 
 describe('audit logs', () => {
+  it('does not say that nothing was ever recorded when a filter leaves nothing', async () => {
+    const user = userEvent.setup();
+    open('audit');
+    await screen.findByText('ben@example.com');
+    answer = 'nothing';
+    await choose(user, 'Action', 'Delete');
+    expect(await screen.findByText('No entry matches the action or the site you chose.')).toBeInTheDocument();
+    expect(screen.queryByText(/have been recorded yet/)).toBeNull();
+    answer = 'data';
+    await user.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(await screen.findByText('ben@example.com')).toBeInTheDocument();
+  });
+
   it('"Create" also finds new users', async () => {
     const user = userEvent.setup();
     open('audit');

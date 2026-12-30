@@ -89,7 +89,6 @@ READS = [
     "get_vpn_status",
     "get_wireguard_servers",
     "get_wireguard_peers",
-    "get_wireguard_handshakes",
     "get_openvpn_status",
     "get_openvpn_sessions",
     "get_shaper_pipes",
@@ -102,6 +101,20 @@ READS = [
 @pytest.mark.parametrize("method", READS)
 async def test_every_read_answers(method: str) -> None:
     await _read(method, method)
+
+
+@pytest.mark.asyncio
+async def test_the_wireguard_handshakes_are_read_or_refused_with_the_reason() -> None:
+    """E1604: the peers of the running tunnels, or, on a router whose rpcd ACL file does not
+    allow ``wg``, that it does not. Never an empty list for "not read"."""
+    with use_cassette("openwrt/get_wireguard_handshakes", verify_ssl=False):
+        async with await _adapter() as adapter:
+            result = await adapter.get_wireguard_handshakes()
+    if result.success:
+        assert result.data["count"] == len(result.data["handshakes"])
+        assert all(row["public_key"] and row["interface"] for row in result.data["handshakes"])
+    else:
+        assert result.error_code == "NOT_SUPPORTED" and "ACL" in str(result.error)
 
 
 @pytest.mark.asyncio

@@ -78,4 +78,17 @@ async def test_others_are_answered_and_no_archive_lies_beside_the_clips(
         clip, manifest = bundle.namelist()
         assert bundle.read(clip) == b"sealed clip"
         assert manifest == "MANIFEST.txt"
-        assert f"{clip}\n  camera : Gate\n" in bundle.read(manifest).decode()
+        said = bundle.read(manifest).decode()
+        assert f"{clip}\n  camera : Gate\n" in said
+        assert "\n  clock  : not recorded\n" in said
+
+
+async def test_the_manifest_says_what_makes_the_hour_of_a_clip_doubtful(held: Any) -> None:
+    """E1747: only a page of FreeSDN had it, and the bundle goes to somebody else."""
+    note = "Its daylight-saving time could not be read"
+    held.hold.recorder_clock = {"recorder_clock_note": note}
+    await held.db.commit()
+    reply = await api.download_evidence_bundle(held.user, held.db, str(held.hold.id))
+    _headers, body = await _sent(reply)
+    with zipfile.ZipFile(io.BytesIO(body)) as bundle:
+        assert f"\n  clock  : {note}\n" in bundle.read("MANIFEST.txt").decode()

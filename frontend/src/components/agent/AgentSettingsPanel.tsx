@@ -112,6 +112,8 @@ export function AgentSettingsPanel({ agent }: Props) {
   // A form, so a number out of range stops the save and keeps its text and message.
   return (
     <form className="space-y-4" noValidate onSubmit={(e) => { e.preventDefault(); saveMutation.mutate(); }}>
+      {/* Without the right to save, a switch that still flipped looked as if the agent had been switched off. */}
+      <fieldset disabled={!mayWrite} className="min-w-0 space-y-4">
       <Card>
         <CardHeader>
           <CardTitle>{t('AgentSettingsPanel.general.title')}</CardTitle>
@@ -215,6 +217,7 @@ export function AgentSettingsPanel({ agent }: Props) {
           </div>
         </CardContent>
       </Card>
+      </fieldset>
 
       {agent.offline_notified_at ? (
         <Card className="border-warning bg-warning/10">

@@ -87,15 +87,15 @@ it('access: a site admin who may only look at this site gives and takes no acces
   const view = open('access');
   await screen.findByText('Riley Okafor', undefined, WAIT);
   expect(screen.getByRole('button', { name: 'Grant access' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Revoke access' })).toBeDisabled();
-  expect(screen.getByRole('combobox', { name: 'Access level' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: /^Revoke the access of / })).toBeDisabled();
+  expect(screen.getByRole('combobox', { name: /^Access level of / })).toBeDisabled();
   expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
   view.unmount();
   asSiteAdmin('write');
   open('access');
   await screen.findByText('Riley Okafor', undefined, WAIT);
   expect(screen.getByRole('button', { name: 'Grant access' })).toBeEnabled();
-  expect(screen.getByRole('button', { name: 'Revoke access' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: /^Revoke the access of / })).toBeEnabled();
 });
 
 it('image: a site admin who may only look at this site moves no level', async () => {

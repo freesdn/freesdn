@@ -35,7 +35,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Input } from '@/components/ui/input';
 import { IntegerInput } from '@/components/ui/integer-input';
 import { CheckedInput } from '@/components/ui/checked-input';
-import { netProblem } from '@/lib/netInput';
+import { netProblem, type NetCheck } from '@/lib/netInput';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -74,6 +74,7 @@ import { networkApi, Vlan, VlanCreate, VlanUpdate } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PageHeader, PageTabs, PageToolbar } from '@/components/layout';
 import { useMayWrite, useMayWriteAt, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { RightsNote } from './RightsNote';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -154,6 +155,11 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
     }
   }, [open, vlan]);
 
+  // As the server judges it: only a value that was changed. A record from before the check can still be renamed.
+  const stored = vlanForm(vlan);
+  const refused = (check: NetCheck, field: 'gateway' | 'subnet_mask' | 'dhcp_start' | 'dhcp_end') =>
+    formData[field] !== stored[field] && netProblem(check, formData[field]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!vlan) {
@@ -226,7 +232,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
             <p role="note" className="text-xs text-muted-foreground">{t('VlansPage.form.recordOnlyNote')}</p>
             <div className="space-y-2">
               <Label htmlFor="gateway">{t('VlansPage.form.gateway')}</Label>
-              <CheckedInput check="address"
+              <CheckedInput check="hostAddress"
                 id="gateway"
                 value={formData.gateway}
                 onChange={(e) => setFormData({ ...formData, gateway: e.target.value })}
@@ -236,7 +242,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
 
             <div className="space-y-2">
               <Label htmlFor="subnet_mask">{t('VlansPage.form.subnetMask')}</Label>
-              <Input
+              <CheckedInput check="netmask"
                 id="subnet_mask"
                 value={formData.subnet_mask}
                 onChange={(e) => setFormData({ ...formData, subnet_mask: e.target.value })}
@@ -261,7 +267,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="dhcp_start">{t('VlansPage.form.dhcpStart')}</Label>
-                  <CheckedInput check="address"
+                  <CheckedInput check="hostAddress"
                     id="dhcp_start"
                     value={formData.dhcp_start}
                     onChange={(e) => setFormData({ ...formData, dhcp_start: e.target.value })}
@@ -270,7 +276,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="dhcp_end">{t('VlansPage.form.dhcpEnd')}</Label>
-                  <CheckedInput check="address"
+                  <CheckedInput check="hostAddress"
                     id="dhcp_end"
                     value={formData.dhcp_end}
                     onChange={(e) => setFormData({ ...formData, dhcp_end: e.target.value })}
@@ -284,7 +290,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {t('VlansPage.form.cancel')}
             </Button>
-            <Button type="submit" disabled={isLoading || (asksSite && !formData.site_id) || netProblem('address', formData.gateway) || (formData.dhcp_enabled && (netProblem('address', formData.dhcp_start) || netProblem('address', formData.dhcp_end)))}>
+            <Button type="submit" disabled={isLoading || (asksSite && !formData.site_id) || refused('hostAddress', 'gateway') || refused('netmask', 'subnet_mask') || (formData.dhcp_enabled && (refused('hostAddress', 'dhcp_start') || refused('hostAddress', 'dhcp_end')))}>
               {isLoading ? (
                 <>
                   <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
@@ -518,7 +524,6 @@ export default function VlansPage() {
         title: t('common:BulkRun.failed', { failed: failed.length, total }),
         description: [...byReason].map(([reason, names]) => `${[...names].join(', ')}: ${reason}`).join('\n'),
         variant: 'destructive',
-        duration: 10_000,
       });
     },
     onSettled: () => {
@@ -616,6 +621,7 @@ export default function VlansPage() {
               <Trash2 className="mr-2 h-4 w-4" />
               {t('VlansPage.actions.delete')}
             </DropdownMenuItem>
+            <RightsNote inMenu show={mayWrite && !mayWriteRow(vlan)} />
           </DropdownMenuContent>
         </DropdownMenu>
       ),

@@ -171,6 +171,8 @@ x-backend-env: &backend-env
   # Days of event history and webhook delivery records kept; the app default
   # (30) applies when unset.
   EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
+  # Days that reports, notifications, runs and resolved alerts are kept.
+  HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-365}
   # NetBird daemon address. In the sidecar topology the daemon runs in the `vpn`
   # container and the api/worker drive it via the `netbird` CLI over the SHARED
   # network namespace — so a tcp address (not the default unix socket, which the
@@ -614,7 +616,8 @@ services:
       # 1536M default; raising WEB_CONCURRENCY without raising API_MEM_LIMIT (below)
       # gets a worker killed in the middle of a request. The entrypoint warns.
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
-      GUNICORN_MAX_REQUESTS: ${GUNICORN_MAX_REQUESTS:-1000}
+      # Empty: the entrypoint chooses, 1000, or none for a single process (Lite).
+      GUNICORN_MAX_REQUESTS: ${GUNICORN_MAX_REQUESTS:-}
       GUNICORN_MAX_REQUESTS_JITTER: ${GUNICORN_MAX_REQUESTS_JITTER:-50}
       GUNICORN_GRACEFUL_TIMEOUT: ${GUNICORN_GRACEFUL_TIMEOUT:-62}
       GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
@@ -706,6 +709,9 @@ services:
       # pooler, so automation runs record their results through it while the API
       # drains. Not required: Lite and Pro run without the pooling profile.
       pgbouncer: {condition: service_healthy, required: false}
+      # The log database is reached through its own pooler there: without it `up --wait api`
+      # after a restore failed, as the API could not find it.
+      pgbouncer-logdb: {condition: service_healthy, required: false}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=5)"]
       interval: 15s
@@ -1023,7 +1029,9 @@ services:
       redis: {condition: service_healthy}
       worker: {condition: service_healthy}
     entrypoint: []
-    command: ["celery", "-A", "app.core.celery_app", "flower", "--port=5555"]
+    # Flower keeps the last tasks in memory, 100,000 of them unless it is told otherwise. At about
+    # 7 kB each that is more than the limit below: it was killed and began anew every day.
+    command: ["celery", "-A", "app.core.celery_app", "flower", "--port=5555", "--max_tasks=10000"]
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; s=socket.socket(); s.settimeout(5); s.connect(('127.0.0.1',5555)); s.close()"]
       interval: 30s

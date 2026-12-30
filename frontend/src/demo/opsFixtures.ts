@@ -71,7 +71,7 @@ export const automationRules: AutomationRule[] = [
   rule(6, 'Sort syslog bursts with the local model', 'Classifies warning-level syslog into hardware, config and security buckets.', 'event', { event_pattern: 'collector.syslog.received' },
     [{ action_type: 'llm.classify', params: { labels: ['hardware', 'config', 'security', 'noise'] } }, { action_type: 'notify.webhook', params: { webhook: 'SIEM: security stream' } }], 'paused', 1_204, 60 * 30),
   rule(7, 'Controller unreachable: Fabric diagnostics', 'Runs the controller health operation and posts the result.', 'event', { event_pattern: 'controller.unreachable' },
-    [{ action_type: 'fabric.operation', params: { operation_id: 'notifications.send' } }], 'disabled', 0, null),
+    [{ action_type: 'fabric.operation', params: { operation_id: 'fabric.notify' } }], 'disabled', 0, null),
 ];
 
 const execOk = (ruleIdx: number, minutesAgo: number, n: number): AutomationExecution => ({
@@ -133,6 +133,9 @@ export const configBackupTargets: S['ConfigBackupTargetResponse'][] = [
 
 const formatFor = (vendor: string) => (vendor === 'opnsense' ? 'opnsense-config-xml' : 'openwrt-sysupgrade');
 
+/** What the list says of a version and what its comparison shows are one count. */
+const DIFF_COUNTS = { added: 3, removed: 1 };
+
 export function configBackupVersions(targetId: string): S['ConfigSnapshotResponse'][] {
   const t = configBackupTargets.find((x) => x.id === targetId);
   if (!t || !t.latest_version) return [];
@@ -145,7 +148,7 @@ export function configBackupVersions(targetId: string): S['ConfigSnapshotRespons
       format: formatFor(t.vendor),
       size_bytes: t.vendor === 'opnsense' ? 182_000 + version * 311 : 41_000 + version * 97,
       trigger: i === 2 ? 'manual' : 'scheduled',
-      summary: version === 1 ? null : { added: 3 + (version % 5), removed: 1 + (version % 3) },
+      summary: version === 1 ? null : DIFF_COUNTS,
     };
   });
 }
@@ -164,10 +167,11 @@ export function configBackupDiff(targetId: string, version: number): S['ConfigDi
     target_id: targetId,
     from_version: version > 1 ? version - 1 : null,
     to_version: version,
-    lines: ['--- a', '+++ b', '@@ -12,4 +12,6 @@', "   option ipaddr '10.10.0.6'", "-  option dns '10.10.0.1'", "+  option dns '10.10.0.1 10.50.0.53'", "+  option ip6assign '60'", '+  # added by the change board, CHG-2291'],
+    lines: configBackupTargets.find((x) => x.id === targetId)?.vendor === 'opnsense'
+      ? ['--- a', '+++ b', '@@ -118,5 +118,7 @@', '       <descr>Voice VLAN</descr>', '-      <dnsserver>10.10.0.1</dnsserver>', '+      <dnsserver>10.10.0.1</dnsserver>', '+      <dnsserver>10.50.0.53</dnsserver>', '+      <!-- added by the change board, CHG-2291 -->']
+      : ['--- a', '+++ b', '@@ -12,4 +12,6 @@', "   option ipaddr '10.10.0.6'", "-  option dns '10.10.0.1'", "+  option dns '10.10.0.1 10.50.0.53'", "+  option ip6assign '60'", '+  # added by the change board, CHG-2291'],
     truncated: false,
-    added: 3,
-    removed: 1,
+    ...DIFF_COUNTS,
     redacted: true,
   };
 }
@@ -209,9 +213,9 @@ export function aiCallLogPage(q: Record<string, unknown>) {
 }
 
 export const aiConversations: S['ConversationSummary'][] = [
-  { id: uuid('a4000000', 1), title: 'Why does HQ-IDF2-SW-02 keep losing its uplink?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_610, message_count: 4, created_at: iso(60 * 3) },
+  { id: uuid('a4000000', 1), title: 'What keeps going on and off at HQ?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_610, message_count: 4, created_at: iso(60 * 3) },
   { id: uuid('a4000000', 2), title: 'Which APs are still on the old firmware?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_940, message_count: 4, created_at: iso(60 * 20) },
-  { id: uuid('a4000000', 3), title: 'Is the PoE budget on HQ-Core-SW-01 still all right?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_380, message_count: 4, created_at: iso(60 * 24 * 2) },
+  { id: uuid('a4000000', 3), title: 'Is HQ-Core-SW-01 still too hot?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_380, message_count: 4, created_at: iso(60 * 24 * 2) },
   { id: uuid('a4000000', 4), title: 'Which VLANs does the HQ site use?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 3_105, message_count: 4, created_at: iso(60 * 24 * 4) },
   { id: uuid('a4000000', 5), title: null, provider: 'ollama', model: 'llama3.1:8b', total_tokens: 410, message_count: 2, created_at: iso(60 * 24 * 6) },
 ];
@@ -219,9 +223,9 @@ export const aiConversations: S['ConversationSummary'][] = [
 /** A question, the tool the assistant called, that tool's answer and the reply; without a tool, question and reply. */
 const aiThreads: Record<string, { ask: string; tool?: string; args?: object; found?: string; reply: string }> = {
   [aiConversations[0].id]: {
-    ask: 'Why does HQ-IDF2-SW-02 keep losing its uplink?', tool: 'get_alerts', args: { status: 'active' },
-    found: 'Uplink flapping on HQ-IDF2-SW-02: port 25 (uplink to HQ-Core-SW-01) changed link state 7 times in 10 minutes.',
-    reply: 'Port 25, the uplink to HQ-Core-SW-01, changed link state 7 times in 10 minutes. That points at the cable, the transceiver or the port, not at the configuration. Check the cable and the transceivers on both ends first.',
+    ask: 'What keeps going on and off at HQ?', tool: 'get_alerts', args: { status: 'active' },
+    found: "[WARNING] Device goes on and off: HQ Campus: 7 events matching 'device.status.changed' (threshold: 6).",
+    reply: 'HQ Campus had 7 status changes, and the rule fires at 6 in ten minutes. The alert does not say which device it was. The event history of the site does. If it is one switch or access point, look at its cable and its power first.',
   },
   [aiConversations[1].id]: {
     ask: 'Which APs are still on the old firmware?', tool: 'get_devices', args: { device_type: 'access_point' },
@@ -229,9 +233,9 @@ const aiThreads: Record<string, { ask: string; tool?: string; args?: object; fou
     reply: 'Six EAP670 access points at HQ are still on 1.0.13: HQ-Lobby-AP-01, HQ-Floor1-AP-01, HQ-Floor1-AP-02, HQ-Floor2-AP-01, HQ-Floor2-AP-02 and HQ-Training-AP-01. Version 1.0.15 is published.',
   },
   [aiConversations[2].id]: {
-    ask: 'Is the PoE budget on HQ-Core-SW-01 still all right?', tool: 'get_alerts', args: { status: 'active' },
-    found: 'PoE budget exhausted on HQ-Core-SW-01: 372 W of a 384 W budget; port 22 was denied power until load dropped.',
-    reply: 'No. The switch reached 372 W of its 384 W budget and denied port 22 power until the load dropped. Move a powered device to another switch before you add one here.',
+    ask: 'Is HQ-Core-SW-01 still too hot?', tool: 'get_alerts', args: { status: 'active' },
+    found: '[CRITICAL] Core switch too hot: HQ-Core-SW-01: device.temperature is 84 (threshold: > 80). Resolved.',
+    reply: 'No, that alert is resolved. The switch reported 84 °C, and the rule fires above 80 °C. If it comes back, look at its fans and at the air in the rack.',
   },
   [aiConversations[3].id]: {
     ask: 'Which VLANs does the HQ site use?', tool: 'get_vlans', args: { site: 'HQ Campus' },
@@ -269,9 +273,9 @@ export function aiConversation(id: string): S['ConversationDetail'] | null {
 
 // ── Fabric connections (operations and events from the demo Fabric catalogue) ─
 export const fabricConnections: FabricConnection[] = [
-  { id: uuid('f1000000', 1), organization_id: demoIds.org, name: 'Motion at the loading dock: snapshot to the security channel', description: 'Loading dock cameras only.', enabled: true, source_event: 'camera.motion.detected', conditions: { all: [{ field: 'camera_name', op: 'contains', value: 'Loading dock' }] }, steps: [{ operation_id: 'cameras.snapshot.capture', params: { camera_id: '{{trigger.camera_id}}' } }, { operation_id: 'notifications.send', params: { title: 'Motion at the loading dock' } }], cooldown_seconds: 120, last_run_at: iso(60 * 9), run_count: 63, created_by: demoUser.id, created_at: iso(60 * 24 * 30), updated_at: iso(60 * 24 * 4) },
-  { id: uuid('f1000000', 2), organization_id: demoIds.org, name: 'Pool above 80%: snapshot before cleanup', description: null, enabled: true, source_event: 'storage.alert.capacity', conditions: { all: [{ field: 'usage_percent', op: 'gte', value: 80 }] }, steps: [{ operation_id: 'storage.backup.snapshot', params: { pool_id: '{{trigger.pool_id}}' } }, { operation_id: 'notifications.send', params: { title: 'Storage pool {{trigger.pool_id}} is filling up' } }], cooldown_seconds: 3_600, last_run_at: iso(60 * 24 * 2), run_count: 4, created_by: demoUser.id, created_at: iso(60 * 24 * 21), updated_at: iso(60 * 24 * 2) },
-  { id: uuid('f1000000', 3), organization_id: demoIds.org, name: 'Access point offline: reboot its switch port', description: 'Disabled after it rebooted a healthy switch during a power test.', enabled: false, source_event: 'device.offline', conditions: { all: [{ field: 'device_type', op: 'eq', value: 'access_point' }] }, steps: [{ operation_id: 'network.device.reboot', params: { device_id: '{{trigger.uplink_switch_id}}' }, continue_on_error: false }], cooldown_seconds: 1_800, last_run_at: iso(60 * 24 * 12), run_count: 9, created_by: demoUser.id, created_at: iso(60 * 24 * 40), updated_at: iso(60 * 24 * 12) },
+  { id: uuid('f1000000', 1), organization_id: demoIds.org, name: 'Intrusion at the loading dock: snapshot to the security channel', description: 'Loading dock cameras only.', enabled: true, source_event: 'camera.alert.intrusion', conditions: { logic: 'and', conditions: [{ field: 'camera_name', operator: 'contains', value: 'Loading dock' }] }, steps: [{ operation_id: 'cameras.snapshot', params: { camera_id: '{{trigger.camera_id}}' } }, { operation_id: 'fabric.notify', params: { channels: { in_app: { enabled: true } }, title: 'Intrusion at the loading dock' } }], cooldown_seconds: 120, last_run_at: iso(60 * 9), run_count: 63, created_by: demoUser.id, created_at: iso(60 * 24 * 30), updated_at: iso(60 * 24 * 4) },
+  { id: uuid('f1000000', 2), organization_id: demoIds.org, name: 'Pool above 80%: message to the storage team', description: null, enabled: true, source_event: 'storage.capacity.warning', conditions: { logic: 'and', conditions: [{ field: 'capacity_pct', operator: 'gte', value: 80 }] }, steps: [{ operation_id: 'fabric.notify', params: { channels: { in_app: { enabled: true } }, title: 'Storage pool {{trigger.pool}} is filling up' } }], cooldown_seconds: 3_600, last_run_at: iso(60 * 24 * 2), run_count: 4, created_by: demoUser.id, created_at: iso(60 * 24 * 21), updated_at: iso(60 * 24 * 2) },
+  { id: uuid('f1000000', 3), organization_id: demoIds.org, name: 'Lobby access point offline: stage a reboot of its switch', description: 'Disabled: it staged a reboot of a healthy switch during a power test.', enabled: false, source_event: 'device.status.changed', conditions: { logic: 'and', conditions: [{ field: 'data.new_status', operator: 'eq', value: 'offline' }, { field: 'device_id', operator: 'eq', value: 'dev-ap-lobby' }] }, steps: [{ operation_id: 'network.device.reboot', params: { controller_id: demoIds.omada, site_id: '{{trigger.site_id}}', macs: ['02:00:00:11:00:05'] }, continue_on_error: false }], cooldown_seconds: 1_800, last_run_at: iso(60 * 24 * 12), run_count: 9, created_by: demoUser.id, created_at: iso(60 * 24 * 40), updated_at: iso(60 * 24 * 12) },
 ];
 
 /** A connection's newest runs, as many as its counter says (the server returns 50 at most). */

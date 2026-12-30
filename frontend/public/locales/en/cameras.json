@@ -242,19 +242,19 @@
       "evidence": {
         "title": "Evidence holds",
         "hold": "Hold as evidence",
-        "holdHint": "Copy this time window off the NVR to tamper-evident storage with a SHA-256 hash (legal hold)",
+        "holdHint": "Copy this time window off the NVR to the FreeSDN server, with its SHA-256 hash, so that a later change can be found (legal hold)",
         "held": "Evidence hold created, archiving in the background",
         "holdFailed": "Could not create evidence hold",
-        "statusReady": "Sealed",
+        "statusReady": "Saved",
         "statusArchiving": "Archiving…",
         "statusFailed": "Failed",
         "watermarked": "watermarked",
-        "download": "Download sealed copy",
+        "download": "Download saved copy",
         "release": "Release hold (delete archive)",
         "confirmRelease": "Release this evidence hold? The archived copy and its hash will be permanently deleted.",
-        "hint": "Holds are durable, server-side copies sealed with a SHA-256 hash for chain-of-custody. They survive NVR retention rollover and are recorded in the audit log.",
+        "hint": "Holds are copies on the FreeSDN server, each with its SHA-256 hash, so that a later change can be found. They stay when the NVR overwrites its footage, and are recorded in the audit log.",
         "confirmReleaseTitle": "Release this evidence hold?",
-        "confirmReleaseBody": "The sealed copy and its SHA-256 hash are permanently deleted. If the NVR has already overwritten this time window, no copy of it remains.",
+        "confirmReleaseBody": "The saved copy and its SHA-256 hash are permanently deleted. If the NVR has already overwritten this time window, no copy of it remains.",
         "releaseAction": "Release hold",
         "releaseFailed": "Could not release the evidence hold"
       },
@@ -312,6 +312,15 @@
       "autoFill": "Auto-fill with online cameras"
     }
   },
+  "rowAction": "{{action}}: {{row}}",
+  "WallCell": {
+    "enlarge": "Enlarge {{name}}",
+    "remove": "Remove {{name}} from the wall"
+  },
+  "CameraAccessPanel": {
+    "accessLevelOf": "Access level of {{name}}",
+    "revokeAccessOf": "Revoke the access of {{name}}"
+  },
   "CamerasPage": {
     "title": "Cameras",
     "headerDescription": "{{total}} cameras · {{online}} online",
@@ -338,6 +347,7 @@
       "healthTitle": "{{fps}} fps · {{kbps}} kbps"
     },
     "actions": {
+      "menuFor": "Actions for {{name}}",
       "liveView": "Live view",
       "cancel": "Cancel",
       "saving": "Saving…",
@@ -372,6 +382,7 @@
       "deselectAll": "Deselect all",
       "selectAll": "Select all ({{count}})",
       "clearSelection": "Clear selection",
+      "viewOnlyStay": "Cameras of a site that you can only view stay in the group.",
       "noMatchTitle": "No cameras match filters",
       "noMatchDescription": "Try adjusting your search or filter criteria.",
       "selectColor": "Select color {{color}}",
@@ -404,8 +415,6 @@
       "allVendors": "All vendors",
       "floorLabel": "Floor",
       "allFloors": "All floors",
-      "zoneLabel": "Zone",
-      "allZones": "All zones",
       "featuresLabel": "Features",
       "ptzOnly": "PTZ only",
       "audioOnly": "Audio only",
@@ -660,7 +669,7 @@
       "watermark": "Watermark",
       "holdN": "Hold {{count}} cameras",
       "holdN_one": "Hold {{count}} camera",
-      "hint": "Seals the same window from every camera in the grid to tamper-evident storage with a SHA-256 hash, one clip each, court-grade chain-of-custody.",
+      "hint": "Copies the same window from every camera in the grid to the FreeSDN server, one clip each, with its SHA-256 hash, so that a later change can be found.",
       "held": "Evidence hold created for {{count}} cameras, archiving in the background",
       "held_one": "Evidence hold created for {{count}} camera, archiving in the background",
       "failed": "Could not create evidence holds",
@@ -772,7 +781,6 @@
       "macAddress": "MAC address",
       "channelCapacity": "Channels found",
       "deviceType": "Device type",
-      "deviceId": "Device ID",
       "hardwareVer": "Hardware ver.",
       "encoderVer": "Encoder ver.",
       "firmwareDate": "Firmware date"
@@ -1139,6 +1147,7 @@
       "percentOf": "{{pct}}% of {{total}}"
     },
     "actions": {
+      "menuFor": "Actions for {{name}}",
       "viewDetails": "View details",
       "syncChannels": "Sync channels",
       "delete": "Delete",
@@ -1149,7 +1158,6 @@
       "channel": "{{count}} channel",
       "channels": "{{count}} channels",
       "channels_one": "{{count}} channel",
-      "online": "{{count}} online",
       "firmware": "FW {{version}}",
       "unknownVendor": "Unknown vendor",
       "synced": "Synced {{date}}",

@@ -36,6 +36,12 @@ export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {
   asChild?: boolean;
+  /**
+   * A read is running, so another press does nothing. Unlike `disabled` the button keeps the keyboard focus: the
+   * browser takes it from a button that is switched off, so the focus ring was gone, Enter did nothing and a screen
+   * reader lost the button (every five seconds in a panel that reads by itself). A change takes `disabled`.
+   */
+  busy?: boolean;
 }
 
 /**
@@ -43,13 +49,15 @@ export interface ButtonProps
  * sent the form. Button is `type="button"` unless told otherwise: a form's submit button says `type="submit"`.
  */
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, type, ...props }, ref) => {
+  ({ className, variant, size, asChild = false, type, busy = false, onClick, ...props }, ref) => {
     const Comp = asChild ? Slot : 'button';
     return (
       <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
+        className={cn(buttonVariants({ variant, size, className }), busy && 'cursor-default opacity-50')}
         ref={ref}
         type={asChild ? type : (type ?? 'button')}
+        aria-busy={busy || undefined}
+        onClick={busy ? (e: React.MouseEvent<HTMLButtonElement>) => e.preventDefault() : onClick}
         {...props}
       />
     );

@@ -273,7 +273,7 @@ class PBXDashboard(BaseModel):
     active_calls: int = 0
     calls_today: int = 0
     voicemail_boxes: int = 0
-    unread_voicemails: int = 0
+    unread_voicemails: int | None = None
     ring_groups: int = 0
     queues: int = 0
     ivrs: int = 0
@@ -281,6 +281,7 @@ class PBXDashboard(BaseModel):
     ari_connected: bool = False
     rest_available: bool = False
     last_sync: datetime | None = None
+    last_seen: datetime | None = None
 
 
 class PBXSystemInfo(BaseModel):

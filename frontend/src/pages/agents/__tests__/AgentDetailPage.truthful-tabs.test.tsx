@@ -48,6 +48,13 @@ const run = (i: number, minutesAgo: number, status = 'completed') => ({
   started_at: new Date(Date.now() - minutesAgo * 60_000).toISOString(), completed_at: null,
 });
 
+it.each([[500, 'This page could not be loaded'], [404, 'Agent not found.']])('an agent page that answers %s has a heading and a way back', async (status, heading) => {
+  answers = [[/\/agents\/agent-hq$/, status]];
+  open();
+  expect(await screen.findByRole('heading', { level: 1, name: heading }, { timeout: 8000 })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to agents' })).toHaveAttribute('href', '/agents');
+}, 15_000);
+
 it('saving the offline alerts keeps the webhook', async () => {
   const webhook = { url: '********' };
   answers = [[/\/agents\/agent-hq$/, (agent: object) => ({ ...agent, notification_channels: { email: { to: ['ops@example.com'] }, webhook } })]];

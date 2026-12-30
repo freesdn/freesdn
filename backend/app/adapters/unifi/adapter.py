@@ -89,7 +89,7 @@ from app.adapters.base import (
 from app.adapters.capabilities import Capability
 from app.adapters.exceptions import AdapterError, AdapterRefusedError
 from app.adapters.unifi.client import UniFiClient
-from app.adapters.unifi.exceptions import AdapterReadOnlyError
+from app.adapters.unifi.exceptions import AdapterReadOnlyError, UniFiAPIError, UniFiInputError
 from app.adapters.unifi.validators import (
     is_wan_or_vpn,
     validate_controller_host,
@@ -770,8 +770,6 @@ class UniFiAdapter(BaseAdapter):
         400. Catch that one specific error and return None so the
         endpoint layer can surface a clean 404.
         """
-        from app.adapters.unifi.exceptions import UniFiAPIError
-
         site = validate_site(site)
         mac = validate_mac(mac)
         await self._verify_site_owned(site)
@@ -802,8 +800,6 @@ class UniFiAdapter(BaseAdapter):
         MAC raises ``api.err.UnknownUser`` as HTTP 400 rather than the
         legacy empty-data envelope. Catch and return None.
         """
-        from app.adapters.unifi.exceptions import UniFiAPIError
-
         site = validate_site(site)
         mac = validate_mac(mac)
         await self._verify_site_owned(site)
@@ -1634,12 +1630,22 @@ class UniFiAdapter(BaseAdapter):
     async def create_wlan(
         self, site: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
-        return await self._do_write(
-            site=site,
-            action="create_wlan",
-            client_call=lambda c: c.create_wlan(payload),
-            force=force,
-        )
+        """Without ``ap_group_ids`` the console's own group of all access points is named, as
+        its page does: Network 11 refuses a network without one (ApGroupMissing), and
+        nothing in FreeSDN shows these ids (E1631)."""
+
+        async def _post(c: UniFiClient) -> dict[str, Any]:
+            if payload.get("ap_group_ids"):
+                return await c.create_wlan(payload)
+            try:
+                groups = (await c.get_ap_groups()).get("data") or []
+            except UniFiAPIError as exc:  # an older console has no such list, and asks for none
+                logger.debug("No access point groups on this console: %s", exc)
+                groups = []
+            every = [g["_id"] for g in groups if g.get("attr_hidden_id") == "default"]
+            return await c.create_wlan({**payload, "ap_group_ids": every} if every else payload)
+
+        return await self._do_write(site=site, action="create_wlan", client_call=_post, force=force)
 
     async def delete_ssid_on_site(
         self, site: str, wlan_id: str, *, force: bool = False
@@ -2215,6 +2221,12 @@ class UniFiAdapter(BaseAdapter):
         """Tune one radio on an AP (``radio`` ∈ ng | na | 6e). UniFi keeps radio
         config in the device ``radio_table``; merge by radio name + PUT."""
         _enforce_read_only(force=force, action=f"update_radio({device_mac}/{radio})")
+        if all(value is None for value in (channel, tx_power_mode, tx_power, ht)):
+            raise AdapterRefusedError(
+                "The change names nothing to set: channel, tx_power_mode, tx_power or ht. "
+                "Nothing was sent",
+                adapter_id="unifi",
+            )
         site = validate_site(site)
         mac = validate_mac(device_mac)
         await self._verify_site_owned(site)
@@ -2227,8 +2239,13 @@ class UniFiAdapter(BaseAdapter):
             table = list(device.get("radio_table", []) or [])
             entry = next((r for r in table if r.get("radio") == radio), None)
             if entry is None:
-                entry = {"radio": radio}
-                table.append(entry)
+                # It was made up and sent, and the controller drops what the device lacks:
+                # that read as a change (E1628).
+                has = ", ".join(str(r.get("radio")) for r in table) or "none"
+                raise AdapterRefusedError(
+                    f"This device has no radio {radio}; it has: {has}. Nothing was sent",
+                    adapter_id="unifi",
+                )
             if channel is not None:
                 entry["channel"] = channel
             if tx_power_mode is not None:
@@ -2340,9 +2357,27 @@ class UniFiAdapter(BaseAdapter):
             return [n for n in nets if n.get("purpose") in self._VPN_PURPOSES]
         return nets
 
+    def _vpn_purpose(self, payload: dict[str, Any]) -> None:
+        """A LAN is stored beside the VPNs, and the VPN change made one (E1731)."""
+        if payload.get("purpose") not in self._VPN_PURPOSES:
+            raise UniFiInputError(
+                f"purpose must be one of {', '.join(self._VPN_PURPOSES)}; nothing was sent"
+            )
+
+    async def _held_vpn(self, client: UniFiClient, network_id: str) -> None:
+        """Refuse the id of anything but a VPN: the change of a VPN renamed and deleted
+        ordinary networks of the site as well (lab, Network 11.1.61, E1731)."""
+        rows = (await client.get_networks()).get("data", []) or []
+        if not any(
+            row.get("_id") == network_id and row.get("purpose") in self._VPN_PURPOSES
+            for row in rows
+        ):
+            raise UniFiInputError("The console has no VPN with this id; nothing was changed.")
+
     async def create_vpn(
         self, site: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        self._vpn_purpose(payload)
         return await self._do_write(
             site=site,
             action="create_vpn",
@@ -2354,10 +2389,17 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, network_id: str, payload: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         network_id = validate_object_id(network_id, label="network_id")
+        if "purpose" in payload:
+            self._vpn_purpose(payload)
+
+        async def _put(c: UniFiClient) -> dict[str, Any]:
+            await self._held_vpn(c, network_id)
+            return await c.update_network(network_id, payload)
+
         return await self._do_write(
             site=site,
             action=f"update_vpn({network_id})",
-            client_call=lambda c: c.update_network(network_id, payload),
+            client_call=_put,
             force=force,
             audit_extra={"network_id": network_id},
         )
@@ -2366,10 +2408,15 @@ class UniFiAdapter(BaseAdapter):
         self, site: str, network_id: str, *, force: bool = False
     ) -> dict[str, Any]:
         network_id = validate_object_id(network_id, label="network_id")
+
+        async def _remove(c: UniFiClient) -> dict[str, Any]:
+            await self._held_vpn(c, network_id)
+            return await c.delete_network(network_id)
+
         return await self._do_write(
             site=site,
             action=f"delete_vpn({network_id})",
-            client_call=lambda c: c.delete_network(network_id),
+            client_call=_remove,
             force=force,
             audit_extra={"network_id": network_id},
         )
@@ -2795,8 +2842,11 @@ class UniFiAdapter(BaseAdapter):
                         "ap_mac": cli.get("ap_mac"),
                         "sw_mac": cli.get("sw_mac"),
                         "sw_port": cli.get("sw_port"),
-                        "rx_bytes": cli.get("rx_bytes", 0),
-                        "tx_bytes": cli.get("tx_bytes", 0),
+                        # Counted by the access point or the switch: what it sent is the
+                        # client's download, wired or not. The controller's own page
+                        # (Network 10.6.109, 11.1.61) labels them so (E868).
+                        "download": cli.get("tx_bytes", 0),
+                        "upload": cli.get("rx_bytes", 0),
                         "uptime": cli.get("uptime"),
                         "satisfaction": cli.get("satisfaction"),
                     }

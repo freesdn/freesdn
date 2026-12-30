@@ -60,7 +60,7 @@ it('says that the tunnel is not checked, and what to enter to have it checked', 
   expect(c.getByText(/Enter its remote IP, an address inside the tunnel/)).toBeInTheDocument();
   expect(c.queryByText('Not connected')).not.toBeInTheDocument();
   // The round trip is the public address's, not the tunnel's.
-  expect(c.queryByText('12ms')).not.toBeInTheDocument();
+  expect(c.queryByText('12 ms')).not.toBeInTheDocument();
 });
 
 it('leaves "Not connected" to a tunnel FreeSDN itself brings up', async () => {
@@ -80,7 +80,7 @@ it('works the uptime out from the checks that looked at the tunnel', async () =>
   const c = await card();
   await user.click(c.getByRole('button', { name: /Show health history|health/i }));
   expect(await c.findByText('100%')).toBeInTheDocument();
-  expect(c.getByText('Max: 10ms')).toBeInTheDocument();
+  expect(c.getByText('Max: 10 ms')).toBeInTheDocument();
 });
 
 it('gives no uptime when no check looked at the tunnel', async () => {

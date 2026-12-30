@@ -10,8 +10,13 @@ OPNsense does not say that an alias waits. What is saved is compared with the ta
 uses, and only where the two must be equal: an enabled alias of plain addresses, networks and
 ranges, and one that is switched off, whose table a load empties. Left out are host names,
 lists, GeoIP, ports, exclusions, aliases of aliases and those OPNsense or a rule fills, as their
-tables differ from what is saved or change by themselves. What cannot be read is not asked
-about.
+tables differ from what is saved or change by themselves. An alias that may wait and whose table
+was not looked at is named as that (``AliasScan.unread``), never taken for one that is loaded
+(E1037).
+
+The rules hold a part of the aliases themselves: the ports of a port alias, which has no table, and
+the name of any other. That part starts with every load of the rules, one that leaves the tables as
+they are too, and two entries of the history show whether it was changed (``in_the_rules``).
 """
 
 from __future__ import annotations
@@ -19,10 +24,15 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
-from app.adapters.opnsense.client import ConfigHistoryEntry, OPNsenseAPIError, api_action
+from app.adapters.opnsense.client import (
+    _TABLES_MAX,
+    ConfigHistoryEntry,
+    OPNsenseAPIError,
+    api_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,43 +46,141 @@ _NAME = re.compile(r"[A-Za-z0-9_]{1,64}")
 _CHANGED_ONE = re.compile(
     api_action("/api/firewall/alias/") + r"(?:setitem|toggleitem)/([0-9a-fA-F-]{36})(?:/.*)?"
 )
+_ALIASES = api_action("/api/firewall/alias/")
 _ADDED_ONE = api_action("/api/firewall/alias/add_item")
-_CHANGED_ANY = (
-    api_action("/api/firewall/alias/import"),
+_IMPORTED = api_action("/api/firewall/alias/import")
+_PUT_BACK = (
     api_action("/api/core/backup/revert_backup/"),
     "/diag_backup.php",
+    "/diag_confbak.php",  # the history page of older versions
 )
 # That page describes most of what it restores in words of its own (26.7).
 _RESTORED = ("Restored sections (", "System restore flushed local history")
-# A table is a request of its own: no more than this for one load, one after another.
-_TABLES_MAX = 20
 # What ``alias_entries`` lists at most.
 _ENTRIES_MAX = 9999
 
 
-async def saved_and_not_loaded(
-    client: Any, entries: Sequence[ConfigHistoryEntry], own: set[str]
+class AliasScan(list[str]):
+    """The names of the aliases that are saved and not loaded. ``unread``: those that may be,
+    and whose tables were not looked at. ``refused``: because this API key may not; ``most``:
+    or because there are more than that many. ``listed``: how each of them was listed, which
+    changes when OPNsense fills its table with something else (26.7: the number of its entries,
+    and when they last changed)."""
+
+    def __init__(
+        self,
+        names: Iterable[str] = (),
+        unread: Iterable[str] = (),
+        *,
+        refused: bool = False,
+        most: int | None = None,
+        listed: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(names)
+        self.unread = list(unread)
+        self.refused = refused
+        self.most = most
+        self.listed = listed or {}
+
+
+def is_restore(entry: ConfigHistoryEntry) -> bool:
+    """Whether somebody made an earlier configuration, or a part of one, the saved one."""
+    return entry.action.startswith(_PUT_BACK) or entry.description.startswith(_RESTORED)
+
+
+def may_change_an_alias(entry: ConfigHistoryEntry) -> bool:
+    """Whether this save can have changed what an alias holds."""
+    return entry.action.startswith(_ALIASES) or is_restore(entry)
+
+
+def may_change_the_rules(entry: ConfigHistoryEntry) -> bool:
+    """Whether this save can have changed what the rules hold of an alias (``in_the_rules``):
+    OPNsense deletes none that a rule uses, and a new one is in no rule yet."""
+    action = entry.action
+    return bool(_CHANGED_ONE.fullmatch(action.rstrip("/"))) or action.startswith(_IMPORTED)
+
+
+def in_the_rules(
+    ran: Sequence[dict[str, Any]],
+    saved: Sequence[dict[str, Any]],
+    saves: Sequence[ConfigHistoryEntry],
+    own: set[str],
 ) -> list[str]:
+    """The aliases of which the rules hold something else once they are loaded: an alias of
+    ports that was changed or switched on or off, and any other under a new name, whose table is
+    empty until it is filled. ``ran``: the aliases of the configuration that was loaded last;
+    ``saved``: those of the one to be loaded; ``saves``: what may have changed them
+    (``may_change_the_rules``); ``own``: as in ``saved_and_not_loaded``."""
+    changed = {
+        found[1].lower()
+        for entry in saves
+        if (found := _CHANGED_ONE.fullmatch(entry.action.rstrip("/")))
+    }
+    imported = any(entry.action.startswith(_IMPORTED) for entry in saves)
+    by_id = {str(row.get("uuid")).lower(): row for row in ran}
+    by_name = {row.get("name"): row for row in ran}
+    differ: list[str] = []
+    for row in saved:
+        item, name = str(row.get("uuid")), row.get("name")
+        if item in own or not (imported or item.lower() in changed):
+            continue
+        before = by_id.get(item.lower()) or by_name.get(name)
+        if before is None or _held_by_rules(before) == _held_by_rules(row):
+            continue
+        if _of_ports(before) or _of_ports(row):
+            differ.append(f"port alias {name}")
+        else:
+            differ.append(f"alias {name} (renamed from {before.get('name')})")
+    return differ
+
+
+def _of_ports(row: dict[str, Any]) -> bool:
+    return str(row.get("type") or "").lower().startswith("port")
+
+
+def _held_by_rules(row: dict[str, Any]) -> tuple[Any, ...]:
+    if not _of_ports(row):
+        return (row.get("name"),)
+    ports = {port for port in re.split(r"[\s,]+", str(row.get("content") or "")) if port}
+    return (row.get("name"), row.get("enabled"), ports)
+
+
+async def saved_and_not_loaded(
+    client: Any,
+    entries: Sequence[ConfigHistoryEntry],
+    own: set[str],
+    *,
+    rows: Sequence[Any] | None = None,
+    only: Collection[str] | None = None,
+    most: int | None = _TABLES_MAX,
+    since_a_load: bool = False,
+) -> AliasScan:
     """The names of the aliases whose table lacks an address that is saved, or has one that
     the saved alias has no more. The second only where the history (``entries``) shows a save
     of it, or more was loaded than is saved: an address can be put into a table alone.
     ``own``: the ids of FreeSDN's own changes that wait, which the load goes back to before.
+    ``rows``: the aliases of an earlier configuration, in place of the saved ones; ``only``:
+    those of these names; ``most``: how many tables are read, None: all of them.
+    ``since_a_load``: the ``entries`` are all the saves since the tables were last filled, so
+    only an alias that was saved then can wait.
 
     26.7 lists with each alias how many entries were loaded last. pf can hold fewer, as it
     merges two spellings of one address: that number only says whose table to read, and the
     table decides. Read are those where it differs from what is saved, and those saved
     lately, as one address can take another's place. The history holds the last saves only
     (100, or fewer as set), and a restore can leave no entry: the number tells then too."""
-    listed = await client.get_aliases()
-    rows = listed.get("rows") if isinstance(listed, dict) else None
+    if rows is None:
+        listed = await client.get_aliases()
+        rows = listed.get("rows") if isinstance(listed, dict) else None
     # OPNsense's own page adds one at ``add_item/``.
     actions = [entry.action.rstrip("/") for entry in entries]
     changed = {found[1].lower() for made in actions if (found := _CHANGED_ONE.fullmatch(made))}
-    any_of_them = any(made.startswith(_CHANGED_ANY) for made in actions) or any(
-        entry.description.startswith(_RESTORED) for entry in entries
-    )
+    any_of_them = any(entry.action.startswith(_IMPORTED) or is_restore(entry) for entry in entries)
     differs: list[tuple[str, set[Any], bool]] = []
     perhaps: list[tuple[str, set[Any], bool]] = []
+    # Those of them that may wait, whatever becomes of the read of their table.
+    may_wait: set[str] = set()
+    shown: dict[str, str] = {}
     for row in rows or []:
         if not isinstance(row, dict) or str(row.get("uuid")) in own:
             continue
@@ -80,6 +188,9 @@ async def saved_and_not_loaded(
         name, saved = str(row.get("name") or ""), _saved(row)
         if saved is None or len(saved) >= _ENTRIES_MAX or not _NAME.fullmatch(name):
             continue
+        if only is not None and name not in only:
+            continue
+        shown[name] = f"{row.get('current_items')} {row.get('last_updated')}"
         size = _number(row.get("current_items"))
         # Whether what only the table has is a change that waits.
         gone = lately or (size is not None and size > len(saved))
@@ -89,15 +200,24 @@ async def saved_and_not_loaded(
             differs.append((name, saved, gone))
         elif lately or (size is None and _ADDED_ONE in actions):
             perhaps.append((name, saved, gone))
-    waits = []
-    for name, saved, gone in [*differs, *perhaps][:_TABLES_MAX]:
+        else:
+            continue
+        if lately or not since_a_load or (_ADDED_ONE in actions and size in (None, 0)):
+            may_wait.add(name)
+    waits: list[str] = []
+    unread: list[str] = []
+    refused = False
+    for number, (name, saved, gone) in enumerate([*differs, *perhaps]):
+        if refused or (most is not None and number >= most):
+            unread.append(name)
+            continue
         try:
             table = await client.alias_entries(name)
         except OPNsenseAPIError as exc:
             # The others are named all the same.
             logger.info("OPNsense: the table of an alias was not read (%s)", exc.status_code)
-            if exc.status_code == 403:
-                break  # this key may read none of them
+            unread.append(name)
+            refused = exc.status_code == 403  # this key may read none of them
             continue
         if not saved:
             # Switched off, or with no address left.
@@ -109,7 +229,12 @@ async def saved_and_not_loaded(
             continue
         if not _within(saved, runs) or (gone and not _within(runs, saved)):
             waits.append(name)
-    return waits
+    unread = [name for name in unread if name in may_wait]
+    listed_as = {name: shown[name] for name in (*waits, *unread)}
+    left_out = most is not None and len(differs) + len(perhaps) > most
+    return AliasScan(
+        waits, unread, refused=refused, most=most if left_out else None, listed=listed_as
+    )
 
 
 def _number(listed: Any) -> int | None:

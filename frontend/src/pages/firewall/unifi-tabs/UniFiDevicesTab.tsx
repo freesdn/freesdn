@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 interface UniFiDevice {
@@ -100,6 +101,7 @@ export function UniFiDevicesTab({
   isActive,
 }: UniFiDevicesTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_devices.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -186,7 +188,7 @@ export function UniFiDevicesTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -215,8 +217,8 @@ export function UniFiDevicesTab({
               onClick={() =>
                 setConfirm({
                   kind: 'restart',
-                  mac: manualMac,
-                  label: manualMac,
+                  mac: manualMac.trim(),
+                  label: manualMac.trim(),
                 })
               }
               disabled={!mayWrite || !manualMac.trim() || netProblem('mac', manualMac)}
@@ -229,8 +231,8 @@ export function UniFiDevicesTab({
               onClick={() =>
                 setConfirm({
                   kind: 'disable',
-                  mac: manualMac,
-                  label: manualMac,
+                  mac: manualMac.trim(),
+                  label: manualMac.trim(),
                   disabled: true,
                 })
               }
@@ -257,11 +259,11 @@ export function UniFiDevicesTab({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="auto">auto</SelectItem>
-                  <SelectItem value="off">off</SelectItem>
+                  <SelectItem value="auto">{t('UniFiSwitchTab.poe.auto')}</SelectItem>
+                  <SelectItem value="off">{t('UniFiSwitchTab.poe.off')}</SelectItem>
                   <SelectItem value="passive24">passive24</SelectItem>
                   <SelectItem value="pasv24">pasv24</SelectItem>
-                  <SelectItem value="passthrough">passthrough</SelectItem>
+                  <SelectItem value="passthrough">{t('UniFiSwitchTab.poe.passthrough')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -271,8 +273,8 @@ export function UniFiDevicesTab({
               onClick={() =>
                 setConfirm({
                   kind: 'set_poe',
-                  mac: manualMac,
-                  label: manualMac,
+                  mac: manualMac.trim(),
+                  label: manualMac.trim(),
                   port_idx: poePortIdx,
                   mode: poeMode,
                 })
@@ -285,7 +287,7 @@ export function UniFiDevicesTab({
         </div>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiDevicesTab.errors.loadFailed')}{' '}
             {getApiErrorMessage(query.error, t('UniFiDevicesTab.errors.unknown'))}
           </div>
@@ -319,6 +321,7 @@ export function UniFiDevicesTab({
                   </div>
                   <div className="flex items-center gap-1">
                     <Button
+                      {...named(t('UniFiDevicesTab.actions.restart'), label)}
                       size="sm"
                       variant="outline"
                       onClick={() =>
@@ -333,6 +336,7 @@ export function UniFiDevicesTab({
                       <RotateCcw className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.restart')}
                     </Button>
                     <Button
+                      {...named(d.disabled ? t('UniFiDevicesTab.actions.enable') : t('UniFiDevicesTab.actions.disable'), label)}
                       size="sm"
                       variant="outline"
                       onClick={() =>
@@ -377,7 +381,9 @@ export function UniFiDevicesTab({
               })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiDevicesTab.dialog.body', { name: confirm?.label })}
+              {confirm?.kind === 'set_poe'
+                ? t('UniFiSwitchTab.dialog.body', { name: confirm.label, port: confirm.port_idx })
+                : t('UniFiDevicesTab.dialog.body', { name: confirm?.label })}
               {(confirm?.kind === 'restart' || confirm?.kind === 'disable') && <> {t('UniFiDevicesTab.dialog.typed')}</>}
             </AlertDialogDescription>
           </AlertDialogHeader>

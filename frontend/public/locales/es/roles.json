@@ -115,7 +115,7 @@
       "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "Describe para qué sirve este rol…",
       "levelLabel": "Nivel (1-100)",
-      "levelHelp": "Mayor nivel = más autoridad",
+      "levelHelp": "Un nivel más alto tiene más permisos",
       "optionsLabel": "Opciones",
       "defaultRoleLabel": "Rol predeterminado para usuarios nuevos",
       "defaultRoleNote": "Todavía no se aplica a los usuarios nuevos.",

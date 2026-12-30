@@ -193,3 +193,56 @@ describe('an account that is no administrator', () => {
     expect(screen.queryByRole('link', { name: 'Add provider' })).not.toBeInTheDocument();
   });
 });
+
+describe('the custom headers of a webhook', { timeout: 20_000 }, () => {
+  // The dialog said "Invalid JSON", saved the headers from before the change, and closed.
+  it('are not saved while they are not valid', async () => {
+    vi.mocked(notificationApi.updateProvider).mockResolvedValue({ data: provider({}) } as never);
+    vi.mocked(notificationApi.getProviders).mockResolvedValue({
+      data: [provider({ name: 'Hook', provider_type: 'generic_webhook', channel: 'webhook', config_summary: { headers: { 'X-Team': 'net' } } })],
+    } as never);
+    vi.mocked(notificationApi.getProviderTypes).mockResolvedValue({
+      data: [{ type: 'generic_webhook', name: 'Webhook', channel: 'webhook', config_schema: { headers: { type: 'json', label: 'Custom Headers' } } }],
+    } as never);
+    const user = renderTab('providers');
+    await user.click(await screen.findByRole('button', { name: /^More actions/ }));
+    await user.click(await screen.findByRole('menuitem', { name: /Edit/ }));
+    const dialog = await screen.findByRole('dialog');
+    const headers = await within(dialog).findByRole('textbox', { name: /headers/i });
+    await user.clear(headers);
+    await user.type(headers, '{{"X-Team": ');
+    expect(within(dialog).getByText(/^Invalid JSON/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(headers).toHaveAttribute('aria-invalid', 'true'));
+    expect(within(dialog).getAllByText(/^Invalid JSON/)).toHaveLength(1);
+    expect(notificationApi.updateProvider).not.toHaveBeenCalled();
+    // A list is JSON and still no set of headers.
+    await user.clear(headers);
+    await user.type(headers, '[[1]');
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    expect(notificationApi.updateProvider).not.toHaveBeenCalled();
+    await user.clear(headers);
+    await user.type(headers, '{{"X-Team": "ops"}');
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(notificationApi.updateProvider).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(notificationApi.updateProvider).mock.calls[0][1]).toMatchObject({ config: { headers: { 'X-Team': 'ops' } } });
+  });
+});
+
+it('says that the provider types could not be read, instead of an empty form', async () => {
+  vi.mocked(notificationApi.getProviderTypes).mockRejectedValue(new Error('503'));
+  const user = renderTab('providers');
+  await screen.findByText('Ops mail');
+  await user.click(screen.getByRole('button', { name: 'Add provider' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText('The provider types could not be loaded.')).toBeInTheDocument();
+  expect(within(dialog).getByRole('button', { name: /Try again|Retry/ })).toBeInTheDocument();
+});
+
+it('names the provider on its checkbox and its configuration button', async () => {
+  renderTab('providers');
+  expect(await screen.findByRole('checkbox', { name: 'Select Ops mail' })).toBeInTheDocument();
+  renderTab('health');
+  const view = await screen.findByRole('button', { name: /^View config.*Ops mail/ });
+  expect(view).toHaveAttribute('aria-expanded', 'false');
+});

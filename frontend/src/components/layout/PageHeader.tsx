@@ -31,13 +31,14 @@
  *   [Refresh] → [actions slot / secondaryActions] → [primaryAction]
  */
 
-import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ReactNode, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LucideIcon, MapPin, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { useSiteStore } from '@/stores/siteStore';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { useMounted } from '@/hooks/use-mounted';
 
 
 interface PageHeaderAction {
@@ -119,13 +120,7 @@ export function PageHeader({
   // on the first load. A refetch of cached data never set it, so the refresh
   // button looked dead on every list page. Track the handler's own promise.
   const [refreshPending, setRefreshPending] = useState(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useMounted();
   const handleRefresh = useCallback(() => {
     const result = onRefresh?.();
     if (!result || typeof (result as Promise<unknown>).then !== 'function') return;
@@ -135,15 +130,17 @@ export function PageHeader({
     Promise.allSettled([result, minimum]).then(() => {
       if (mounted.current) setRefreshPending(false);
     });
-  }, [onRefresh]);
+  }, [onRefresh, mounted]);
   const isRefreshing = refreshing || refreshPending;
 
   return (
-    <div className={cn('flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4', className)}>
-      {/* The title keeps at least 16rem and the action rows wrap instead: a PBX header with five actions squeezed
-          the title to "FreePBX…" and its breadcrumb to one word per line. */}
+    <div className={cn('flex flex-col sm:flex-row sm:flex-wrap sm:items-start sm:justify-between gap-4', className)}>
+      {/* The title keeps at least 16rem: a PBX header with five actions squeezed it to "FreePBX…" and its breadcrumb to
+          one word per line. Actions that do not fit beside it go below it as one row; next to it they took two rows
+          and still cut the name ("HQ Edge (OPNsense CARP…" on a tablet). */}
       <div className="space-y-1 min-w-0 sm:flex-1 sm:min-w-64">
-        {breadcrumbs && <div className="mb-2">{breadcrumbs}</div>}
+        {/* A lone Back link is one line of text, 20px high; a finger needs 24. */}
+        {breadcrumbs && <div className="mb-2 [&>a]:min-h-6 [&>button]:min-h-6">{breadcrumbs}</div>}
         {currentSite && (
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <MapPin className="h-3 w-3" aria-hidden="true" />
@@ -181,8 +178,7 @@ export function PageHeader({
               variant="outline"
               size="icon"
               onClick={handleRefresh}
-              disabled={isRefreshing}
-              aria-busy={isRefreshing}
+              busy={isRefreshing}
               title={t('PageHeader.actions.refresh')}
               aria-label={t('PageHeader.actions.refresh')}
             >

@@ -162,6 +162,8 @@ export default function AdoptDeviceDialog({
   // Per-instance ref bridging children render-prop (where form state lives)
   // with footerExtra (rendered in FormDialog's outer scope).
   const canProceedRef = useRef<() => boolean>(() => false);
+  // Says what is missing, at its field.
+  const sayMissingRef = useRef<() => void>(() => {});
   // The new credential is saved before the device is adopted. A second try after a refusal uses it again.
   const savedCredentialRef = useRef<{ of: string; id: string } | null>(null);
 
@@ -283,6 +285,7 @@ export default function AdoptDeviceDialog({
               type="button"
               onClick={() => {
                 if (canProceedRef.current()) setStep((s) => s + 1);
+                else sayMissingRef.current();
               }}
               className="gap-1.5 ml-auto"
             >
@@ -315,6 +318,9 @@ export default function AdoptDeviceDialog({
           }
           return true;
         };
+        sayMissingRef.current = () => void form.trigger(
+          step === 0 ? ['driverId'] : credentialMode === 'existing' ? ['selectedCredentialId'] : ['newCredUsername', 'newCredPassword'],
+        );
 
         return (
           <>

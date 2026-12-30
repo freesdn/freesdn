@@ -553,6 +553,11 @@ class Settings(BaseSettings):
     # install where that policy exists a value above 180 keeps events for 180.
     EVENT_RETENTION_DAYS: int = 30
 
+    # Reports, notifications, runs and resolved alerts: a daily task deletes what is older
+    # than this many days (1-36500). Owner decision 2026-12-26: one year. Never incidents,
+    # the audit log or evidence. See app/services/history_retention.py.
+    HISTORY_RETENTION_DAYS: int = 365
+
     # Evidence archive (legal hold): durable on-disk store for exported clips kept
     # off the NVR with a SHA-256 integrity hash. Mount a persistent volume here.
     EVIDENCE_DIR: str = "/data/evidence"

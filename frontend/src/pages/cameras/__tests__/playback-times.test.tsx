@@ -14,7 +14,7 @@ import { RecordingCalendar } from '@/components/cameras/RecordingCalendar';
 import { RecordingTimeline } from '@/components/cameras/RecordingTimeline';
 import MultiPlaybackPage from '../MultiPlaybackPage';
 import NVRDetailPage from '../NVRDetailPage';
-import { settle, signIn, stubApi } from './camerasApiStub';
+import { settle, signIn, Status, stubApi } from './camerasApiStub';
 
 const players: { startTime: string; paused?: boolean; cameraId: string; onPlayheadTime?: (ms: number) => void }[] = [];
 vi.mock('@/components/cameras/RecordedHlsPlayer', () => ({
@@ -47,6 +47,17 @@ async function choose(combobox: HTMLElement, option: string | RegExp) {
 }
 
 describe('multi-camera playback', () => {
+  // Walk of 2026-12-29: one failed refresh of the camera list replaced the picker and the running playback.
+  it('keeps the playback on screen when a refresh of the camera list fails', async () => {
+    const { queryClient } = multi();
+    await screen.findByText('Gate', { selector: 'span.text-white' });
+    stub.answers['/cameras/'] = stub.answers['/cameras'] = new Status(503);
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['cameras', 'multi-playback'] }).catch(() => {}); });
+    await waitFor(() => expect(queryClient.getQueryCache().findAll({ queryKey: ['cameras', 'multi-playback'] })[0].state.status).toBe('error'));
+    expect(screen.getByText('Gate', { selector: 'span.text-white' })).toBeInTheDocument();
+    expect(screen.queryByText('Failed to load cameras.')).not.toBeInTheDocument();
+  });
+
   it('shows the chosen time range on the timelines', async () => {
     multi();
     await waitFor(() => expect(asked().length).toBeGreaterThan(0));

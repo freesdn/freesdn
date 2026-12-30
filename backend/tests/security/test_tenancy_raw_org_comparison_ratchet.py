@@ -139,7 +139,7 @@ BASELINE: dict[str, int] = {
     "app/modules/poll_gate.py": 1,
     "app/modules/service.py": 5,
     "app/modules/storage/module.py": 1,
-    "app/modules/voip/api.py": 3,
+    "app/modules/voip/api.py": 1,
     "app/modules/voip/backup.py": 3,
     "app/modules/voip/provisioning.py": 1,
     "app/modules/voip/service.py": 2,

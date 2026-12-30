@@ -38,17 +38,22 @@ const TEMPLATES = [
 const oldAdapter = api.defaults.adapter;
 let testStatus: string;
 let applied: unknown;
+let holdApply: Promise<void> | undefined;
 let lastDelivery: Record<string, unknown>;
 
 beforeEach(() => {
   testStatus = 'delivered';
   applied = undefined;
+  holdApply = undefined;
   lastDelivery = {};
   api.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
     const path = (config.url ?? '').replace(/\/$/, '');
     const reply = (data: unknown) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
     if (path.endsWith('/test')) return reply({ status: testStatus, error: 'refused', response_code: 200, response_time_ms: 143.28399999882095 });
-    if (path.endsWith('/apply')) applied = JSON.parse(String(config.data));
+    if (path.endsWith('/apply')) {
+      applied = JSON.parse(String(config.data));
+      await holdApply;
+    }
     if (path === '/integrations') return reply({ items: [{ ...row('a', 'On-call flow'), ...lastDelivery }, row('b', 'Change board')], total: 2 });
     if (path === '/integrations/types') return reply({ types: TYPES });
     if (path === '/integrations/event-categories') return reply({ categories: [{ name: 'Alert Events', events: ['alert.fired'] }] });
@@ -78,6 +83,21 @@ const toEvents = async (type: RegExp) => {
 };
 
 describe('wizard', () => {
+  it('the prefilled name follows the type, one that was typed stays', async () => {
+    const { user, dialog } = await openWizard();
+    await user.click(await within(dialog).findByRole('button', { name: /^n8n/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Newer type/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }));
+    const name = await within(dialog).findByRole('textbox', { name: /name/i });
+    expect(name).toHaveValue('Newer type');
+    await user.clear(name);
+    await fillIn(user, name, 'My flow');
+    await user.click(within(dialog).getByRole('button', { name: /back|previous/i }));
+    await user.click(await within(dialog).findByRole('button', { name: /^n8n/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }));
+    expect(await within(dialog).findByRole('textbox', { name: /name/i })).toHaveValue('My flow');
+  }, 30_000);
+
   it('names the header FreeSDN really sends, and when', async () => {
     const { user, dialog } = await openWizard();
     await user.click(await within(dialog).findByRole('button', { name: /^n8n/ }));
@@ -110,7 +130,7 @@ describe('wizard', () => {
     await screen.findByText('On-call flow');
     await user.click(screen.getByRole('button', { name: 'Agregar integración' }));
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText(/Slack rechaza/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Slack los rechaza/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/Server text/)).toBeNull();
     expect(within(dialog).getByText('Only the server knows it.')).toBeInTheDocument();
   });
@@ -130,8 +150,25 @@ it('a template that cannot work is not offered, and one without events says it s
   // The server calls it "Security Event Stream", but a webhook without events receives all of them.
   await user.click(within(dialog).getByRole('button', { name: /All events.*Sends every event except progress updates and personal notifications/ }));
   await fillIn(user, within(dialog).getByRole('textbox', { name: 'Webhook URL' }), 'https://x.example.invalid/h');
-  await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
+  await user.click(within(dialog).getByRole('button', { name: 'Create' }));
   await waitFor(() => expect(applied).toMatchObject({ name: 'All events', url: 'https://x.example.invalid/h' }));
+});
+
+it('a template whose window was closed before the answer came is still reported as created', async () => {
+  let answer = () => {};
+  holdApply = new Promise((resolve) => { answer = resolve; });
+  const user = userEvent.setup();
+  renderWithProviders(<IntegrationsPage />);
+  await user.click(await screen.findByRole('button', { name: 'Use a template' }));
+  const dialog = await screen.findByRole('dialog', { name: 'New integration from a template' });
+  await user.click(await within(dialog).findByRole('button', { name: /n8n device monitor/ }));
+  await fillIn(user, within(dialog).getByRole('textbox', { name: 'Webhook URL' }), 'https://x.example.invalid/h');
+  await user.click(within(dialog).getByRole('button', { name: 'Create' }));
+  await waitFor(() => expect(applied).toBeDefined());
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  answer();
+  expect(await screen.findByText('"n8n device monitor" created')).toBeInTheDocument();
+  expect(screen.queryByText(/Cannot read properties/)).toBeNull();
 });
 
 it('a test says how long it took in whole milliseconds', async () => {
@@ -160,13 +197,16 @@ it('a bulk test counts a delivery that failed as failed', async () => {
   const bar = screen.getByText(/^2 selected$/).closest('.fixed') as HTMLElement;
   await user.click(within(bar).getByRole('button', { name: 'Test' }));
   expect(await screen.findByText('2 of 2 failed')).toBeInTheDocument();
+  // One message that names them, not one for each without a name.
+  expect(screen.getByText('On-call flow, Change board: refused')).toBeInTheDocument();
+  expect(screen.queryByText('Test failed')).toBeNull();
   expect(screen.queryByText('Success')).toBeNull();
 });
 
-it('writes the type as n8n does', async () => {
+it('writes the type as n8n does, and which events it gets', async () => {
   renderWithProviders(<IntegrationsPage />);
   const cell = (await screen.findByText('On-call flow')).closest('td') as HTMLElement;
-  expect(within(cell).getByText('n8n')).toBeInTheDocument();
+  expect(within(cell).getByText(/^n8n · (All events|\d+ event types?)$/)).toBeInTheDocument();
 });
 
 it.each(['failed', 'retrying'])('marks an integration whose newest delivery is %s', async (last_delivery_status) => {
@@ -185,4 +225,11 @@ it('shares the list of events with the automation rule form', async () => {
   await userEvent.setup().click(screen.getByRole('button', { name: 'Add integration' }));
   // The rule form maps over what is stored under this key.
   await waitFor(() => expect(queryClient.getQueryData(['event-categories'])).toEqual([{ name: 'Alert Events', events: ['alert.fired'] }]));
+});
+
+it('writes a large number of deliveries like the tile above the table', async () => {
+  lastDelivery = { delivery_count_7d: 2904, success_count_7d: 2904 };
+  renderWithProviders(<IntegrationsPage />);
+  const cells = (await screen.findByText('On-call flow')).closest('tr') as HTMLElement;
+  expect(within(cells).getByText('2,904')).toBeInTheDocument();
 });

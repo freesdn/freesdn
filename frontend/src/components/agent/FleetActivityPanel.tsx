@@ -46,7 +46,7 @@ function _formatRelative(
 }
 
 export function FleetActivityPanel() {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'agents']);
   const read = useQuery({
     queryKey: ['fleet-runs'],
     queryFn: async () => {
@@ -70,7 +70,7 @@ export function FleetActivityPanel() {
               </Badge>
             ) : null}
           </CardTitle>
-          <Button aria-label={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
+          <Button aria-label={t('agents:rowAction', { action: t('common:refresh'), name: t('FleetActivityPanel.title') })} title={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
             <RefreshCw className="h-4 w-4" />
           </Button>
         </div>
@@ -144,7 +144,7 @@ export function FleetActivityPanel() {
                   <TableCell className="text-xs tabular-nums">
                     {r.device_count}
                   </TableCell>
-                  <TableCell className="text-xs text-destructive max-w-[200px] truncate">
+                  <TableCell title={r.error_message || undefined} className="min-w-40 max-w-72 text-xs text-destructive whitespace-normal [overflow-wrap:anywhere]">
                     {r.error_message || ''}
                   </TableCell>
                 </TableRow>

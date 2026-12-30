@@ -98,8 +98,8 @@ describe('WebhooksPage delete confirmation', () => {
     await screen.findByText('Ops pager');
 
     // Re-query after each click: selecting a row re-renders the table.
-    await user.click(screen.getAllByRole('checkbox', { name: 'Select row' })[0]);
-    await user.click(screen.getAllByRole('checkbox', { name: 'Select row' })[2]);
+    await user.click(screen.getByRole('checkbox', { name: 'Select Ops pager' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Chat relay' }));
 
     const bar = screen.getByText(/^2 selected$/).closest('.fixed') as HTMLElement;
     await user.click(within(bar).getByRole('button', { name: 'Delete' }));

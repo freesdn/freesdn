@@ -264,7 +264,8 @@ async def _run() -> None:
         except NotImplementedError:  # pragma: no cover — non-POSIX fallback
             pass
 
-    current_key: tuple = ()
+    # The profile that is applied whole; None while one is applied in part.
+    current_key: tuple[Any, ...] | None = ()
     tried_key: tuple[Any, ...] = ()
     started = False
 
@@ -274,6 +275,11 @@ async def _run() -> None:
                 merged = await _load_merged_config(db)
             new_key = _profile_key(merged)
             if new_key != current_key:
+                # From here on the profile before is no longer the one that runs. It stayed
+                # noted as such after a partial bind, so switching the receivers off, or
+                # back to that profile, was taken for no change and what had bound went on
+                # listening (E1577).
+                current_key = None
                 if merged is None:
                     if started:
                         await manager.stop()
@@ -287,11 +293,12 @@ async def _run() -> None:
                     if started and new_key != tried_key:
                         await manager.reload_config(merged)
                     else:
+                        # Noted first: a start that fails half way may have bound one.
+                        started = True
                         await manager.start(merged)
-                    started = True
                     tried_key = new_key
                     # Commit the new profile only if every enabled receiver
-                    # actually bound; otherwise leave current_key unchanged so the
+                    # actually bound; otherwise current_key stays None so the
                     # next poll retries. A transient bind failure (a UDP rebind
                     # racing the still-closing previous socket, or a momentary port
                     # conflict) then self-heals instead of silently dropping ingest

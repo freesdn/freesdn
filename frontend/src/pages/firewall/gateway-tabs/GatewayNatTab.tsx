@@ -10,7 +10,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { hostPort } from '@/lib/hostUrl';
 import { useTranslation } from 'react-i18next';
-import { CheckCircle, Pencil, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,8 @@ import { useGatewayTableEmpty } from './useGatewayNotSupported';
 import { flagOn } from '@/lib/vendorFlag';
 import { vendorWord } from './vendorWords';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { YesNoIcon } from './YesNoIcon';
+import { natRuleName, portForwardName } from './gatewayRowNames';
 import { rowWriteId } from './gatewayRowForms';
 
 export interface GatewayNatTabProps {
@@ -70,8 +72,8 @@ export function GatewayNatTab({
       const vid = isReadOnlyGatewayRow(r) ? null : rowWriteId(r);
       return vid ? (
         <div className="flex justify-end">
-          {onEditNatRule && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditNatRule(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          {onDeleteNatRule && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteNatRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          {onEditNatRule && <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: natRuleName(t, r) })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditNatRule(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          {onDeleteNatRule && <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: natRuleName(t, r) })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteNatRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       ) : null;
     }},
@@ -91,7 +93,7 @@ export function GatewayNatTab({
     { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayNatTab.columns.description'), accessorFn: (r: any) => r.description || '-' },
     { id: 'enabled', header: t('GatewayNatTab.columns.enabled'), cell: (r: any) => {
       const enabled = flagOn(r.enabled, true) && !flagOn(r.disabled);
-      return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      return <YesNoIcon yes={enabled} />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
       // OPNsense's anti-lockout port forwards (lockout_0..): it makes them itself and its API cannot change them.
@@ -105,8 +107,8 @@ export function GatewayNatTab({
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditPortForward(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeletePortForward(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: portForwardName(t, r) })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditPortForward(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: portForwardName(t, r) })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeletePortForward(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -116,8 +118,8 @@ export function GatewayNatTab({
     <>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('GatewayNatTab.natRules.title')}</CardTitle>
               <CardDescription>{t('GatewayNatTab.natRules.description')}</CardDescription>
             </div>
@@ -132,8 +134,8 @@ export function GatewayNatTab({
       </Card>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('GatewayNatTab.portForwards.title')}</CardTitle>
               <CardDescription>{t('GatewayNatTab.portForwards.description')}</CardDescription>
             </div>

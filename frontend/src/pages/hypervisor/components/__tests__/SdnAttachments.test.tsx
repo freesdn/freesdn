@@ -30,7 +30,7 @@ function respond(data: SdnAttachmentInspection) {
   vi.mocked(hypervisorApi.inspectSdnAttachments).mockResolvedValue({ data } as Awaited<ReturnType<typeof hypervisorApi.inspectSdnAttachments>>);
 }
 async function inspect() {
-  await userEvent.click(screen.getByRole('button', { name: 'Inspect guest and host attachments' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Read interfaces of guests and hosts' }));
 }
 beforeEach(() => { vi.resetAllMocks(); respond(observation()); });
 
@@ -42,12 +42,12 @@ describe('SDN guest and host observations', () => {
     expect(screen.queryByRole('button', { name: /apply|delete|create/i })).not.toBeInTheDocument();
     await inspect(); await screen.findByText('net0 → v1');
     expect(hypervisorApi.inspectSdnAttachments).toHaveBeenCalledExactlyOnceWith('controller');
-    expect(screen.getByText('Configured VNet name: Name visible; connectivity unverified')).toBeInTheDocument();
-    expect(screen.getByText(/Running VNet name: Name not visible/)).toBeInTheDocument();
+    expect(screen.getByText('Configured VNet name: Name found; connection not tested')).toBeInTheDocument();
+    expect(screen.getByText(/Running VNet name: Name not found/)).toBeInTheDocument();
     expect(screen.getByText(/Interface name on the guest node: Target could not be read/)).toBeInTheDocument();
-    expect(screen.getByText('Configured firewall flag: No')).toBeInTheDocument();
-    expect(screen.getByText('Native active flag: No')).toBeInTheDocument();
-    expect(screen.getByText(/Host pending diffs and result metadata are not inspected/)).toBeInTheDocument();
+    expect(screen.getByText('Firewall switched on: No')).toBeInTheDocument();
+    expect(screen.getByText('Active: No')).toBeInTheDocument();
+    expect(screen.getByText(/Pending changes of the host are not read separately/)).toBeInTheDocument();
   });
   it('keeps pending NIC deletion separate from current configuration without refetching', async () => {
     renderWithProviders(<SdnAttachments controllerId="controller" />);
@@ -74,7 +74,7 @@ describe('SDN guest and host observations', () => {
     vi.mocked(hypervisorApi.inspectSdnAttachments).mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
     await userEvent.click(screen.getByRole('button', { name: 'Read interfaces again' }));
     expect(screen.queryByText('net0 → v1')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Read interfaces again' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Read interfaces again' })).toHaveAttribute('aria-busy', 'true');
     reject(new Error('secret native config'));
     await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText('net0 → v1')).not.toBeInTheDocument();
@@ -92,7 +92,7 @@ describe('SDN guest and host observations', () => {
     await inspect(); await screen.findByText('net0 → v1');
     rendered.rerender(<SdnAttachments controllerId="other" />);
     expect(screen.queryByText('net0 → v1')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Inspect guest and host attachments' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Read interfaces of guests and hosts' })).toBeEnabled();
     expect(hypervisorApi.inspectSdnAttachments).toHaveBeenCalledTimes(1);
   });
   it('shows selection, response and presentation limits without claiming complete coverage', async () => {
@@ -102,7 +102,7 @@ describe('SDN guest and host observations', () => {
     data.guests[0] = { ...data.guests[0], status: 'not_observed', reason: 'response_limit', nics: null };
     data.hosts[0].interfaces = Array.from({ length: 51 }, (_, i) => ({ iface: `if${i}`, interface_type: 'eth' }));
     respond(data); renderWithProviders(<SdnAttachments controllerId="controller" />);
-    await inspect(); await screen.findByText(/5 omitted by the selection limit/);
+    await inspect(); await screen.findByText(/5 left out/);
     expect(screen.getByRole('alert')).toHaveTextContent(/do not treat them as empty/);
     expect(screen.getByText(/snapshots, passthrough devices/)).toBeInTheDocument();
     expect(screen.getByText('Showing the first 50 of 51 returned entries.')).toBeInTheDocument();
@@ -117,6 +117,6 @@ describe('SDN guest and host observations', () => {
     await inspect(); await screen.findByText('Permission denied');
     expect(screen.getByLabelText('Selected guest')).toBeDisabled();
     expect(screen.getByLabelText('Selected host')).toBeDisabled();
-    expect(screen.queryByText(/Selected 0 of 0/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 of 0 read/)).not.toBeInTheDocument();
   });
 });

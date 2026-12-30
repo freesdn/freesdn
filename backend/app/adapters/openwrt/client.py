@@ -207,6 +207,10 @@ _NSLOOKUP_COMMAND = "/usr/bin/nslookup"
 #: The running ruleset as LuCI's firewall status page reads it (terse: no set
 #: elements); FreeSDN reads fw4's table handle from it after a firewall restart.
 _FW4_RULESET_COMMAND = ("/usr/sbin/nft", ["--terse", "--json", "list", "ruleset"])
+#: ``wg show all <what>``, all three without a secret. Never ``dump``: it prints the
+#: interfaces' private keys and the preshared ones.
+_WG_COMMAND = "/usr/bin/wg"
+_WG_SHOWN = ("latest-handshakes", "transfer", "endpoints")
 _MAX_PING_COUNT = 10
 
 
@@ -231,6 +235,8 @@ def _is_read_only_exec(params: dict[str, Any] | None) -> bool:
         return True
     if command == _SYSLOG_COMMAND:
         return args == []
+    if command == _WG_COMMAND:
+        return len(args) == 3 and args[:2] == ["show", "all"] and args[2] in _WG_SHOWN
     if command == _NSLOOKUP_COMMAND:
         return len(args) == 1 and is_diagnostic_target(args[0])
     if command == _TRACEROUTE_COMMAND:
@@ -1209,6 +1215,11 @@ class OpenWRTClient:
         """List all registered services and their instances."""
         return await self.call("service", "list")
 
+    async def get_init_scripts(self) -> dict[str, Any]:
+        """The router's init scripts (``/etc/init.d``), a stopped service's too; one that
+        is a service says whether it is ``running``."""
+        return await self.call("rc", "list")
+
     async def get_service(self, name: str) -> dict[str, Any]:
         """Status of a single service."""
         return await self.call("service", "list", {"name": name})
@@ -1247,8 +1258,11 @@ class OpenWRTClient:
         """List installed packages (requires rpcd-mod-rpcsys).
 
         A refusal goes to the caller: it was answered as an empty list, so a router
-        that could not say what it has installed read as one with nothing (E259)."""
-        return await self.call("rpc-sys", "packagelist")
+        that could not say what it has installed read as one with nothing (E259).
+        Without ``all`` rpcd names only what was asked for by name, 152 of the lab
+        router's 205: the rest came as another package's dependency, as WireGuard's tools
+        do with LuCI's WireGuard page, and read as not installed (E1604)."""
+        return await self.call("rpc-sys", "packagelist", {"all": True})
 
     async def create_backup(self) -> bytes:
         """Export a LuCI/sysupgrade archive; this does not save backup history.
@@ -1456,6 +1470,24 @@ class OpenWRTClient:
             raw = await self.call("file", "read", {"path": f"/proc/sys/net/netfilter/{name}"})
             values[key] = _as_int(str(raw.get("data", "")).strip())
         return values
+
+    async def get_conntrack_list(self) -> list[Any]:
+        """The tracked connections, as LuCI's Status page reads them."""
+        rows = (await self.call("luci", "getConntrackList")).get("result")
+        if not isinstance(rows, list):
+            raise AdapterConnectionError("OpenWRT answered luci.getConntrackList without a list")
+        return rows
+
+    async def get_wireguard_shown(self) -> dict[str, str]:
+        """``wg show all`` for the running WireGuard interfaces: the peers' last handshake,
+        traffic and endpoint, by the public key."""
+        shown = {}
+        for what in _WG_SHOWN:
+            out = await self.exec_command(_WG_COMMAND, ["show", "all", what])
+            if out.get("code", 0) != 0:
+                raise OpenWRTAPIError(f"wg show all {what} ended with code {out.get('code')}")
+            shown[what] = str(out.get("stdout", ""))
+        return shown
 
     async def run_ping(self, target: str, count: int = 3) -> dict[str, Any]:
         """``ping -c <count> -W 1 <target>`` on the device (count 1..10)."""

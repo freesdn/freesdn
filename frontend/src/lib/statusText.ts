@@ -16,10 +16,12 @@ const ACRONYMS = new Set([
 
 /**
  * A raw field name as a label, in sentence case: "ip_address" -> "IP address". CSS `capitalize` on the raw key gave
- * "Ip Address", title case and a wrong acronym.
+ * "Ip Address", title case and a wrong acronym. "channelWidth", as Omada writes it, reads like "channel_width"; a name
+ * that begins with a capital ("WireGuard") is left as it is.
  */
 export function keyLabel(key: string): string {
-  const words = key.replace(/[_-]+/g, ' ').trim().split(/\s+/);
+  const parts = /^[a-z]/.test(key) ? key.replace(/([a-z\d])([A-Z])(?=[a-z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`) : key;
+  const words = parts.replace(/[_-]+/g, ' ').trim().split(/\s+/);
   if (!words[0]) return key;
   return words
     .map((w, i) => {
@@ -27,6 +29,12 @@ export function keyLabel(key: string): string {
       return i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w;
     })
     .join(' ');
+}
+
+/** The label of a field of a device's own answer: the usual ones in the reader's language, any other by its name. */
+export function fieldLabel(t: Translate, key: string): string {
+  const id = key.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase();
+  return t(`common:fieldLabels.${id}`, { defaultValue: keyLabel(key) });
 }
 
 export function statusText(t: Translate, value: string | null | undefined): string {

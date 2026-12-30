@@ -43,7 +43,11 @@
       "itemName": "告警",
       "acknowledge": "确认",
       "resolve": "解决",
-      "suppress1h": "抑制（1 小时）"
+      "suppress1h": "抑制（1 小时）",
+      "done": "已更改 {{done}} 个，共选中 {{total}} 个",
+      "leftOut": "其余各项在当前状态下无法执行此操作。",
+      "noneTakes": "所选行均无法执行其中的某些操作。",
+      "notAll": "您的权限未涵盖所有选中的行。"
     },
     "tabs": {
       "all": "全部",
@@ -78,6 +82,10 @@
     },
     "detail": {
       "stillToSettle": "此告警由自动化或无权更改该防火墙的人员解决。FreeSDN 仍会考虑它所指的问题，并可能拒绝对该防火墙的更改。处理完毕后，请在此解决该告警。这需要该防火墙的写入权限。",
+      "device": "设备",
+      "site": "站点",
+      "goneFromFreeSDN": "已不在 FreeSDN 中",
+      "nameUnread": "无法读取名称",
       "status": "状态",
       "source": "来源",
       "description": "描述",
@@ -85,7 +93,8 @@
       "investigate": "调查",
       "acknowledge": "确认",
       "resolve": "解决",
-      "close": "关闭"
+      "close": "关闭",
+      "noAccess": "您的权限不允许更改此项。"
     },
     "suppress": {
       "title": "抑制告警",

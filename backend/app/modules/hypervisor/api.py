@@ -171,6 +171,17 @@ class GuestAgentError(HTTPException):
         self.error_type = code.lower() if code and code in GUEST_AGENT_REFUSED else None
 
 
+def _host_failed(result: AdapterResult, what: str) -> HTTPException:
+    """The reply to a read that Proxmox did not answer: its failure, not the caller's
+    (E1443, E1771), without the bare name of an error class, which tells nobody anything."""
+    status_code = 404 if result.error_code == "NOT_FOUND" else 502
+    name, _, words = str(result.error or "").partition(": ")
+    if not re.fullmatch(r"[A-Za-z]+(Error|Exception|Timeout)", name):
+        words = str(result.error or "")
+    silent = f"{what}: Proxmox did not answer, or refused the question"
+    return HTTPException(status_code=status_code, detail=reply_text(words) or silent)
+
+
 async def _get_controller(
     controller_id: UUID,
     session: AsyncSession,
@@ -2424,9 +2435,7 @@ async def get_node_apt_updates(
         svc = HypervisorService(session)
         result = await svc.get_node_apt_updates(ctrl, node)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get APT updates"
-            )
+            raise _host_failed(result, "Failed to get APT updates")
         return result.data
     except HTTPException:
         raise
@@ -2486,9 +2495,7 @@ async def get_node_apt_versions(
         svc = HypervisorService(session)
         result = await svc.get_node_apt_versions(ctrl, node)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get APT versions"
-            )
+            raise _host_failed(result, "Failed to get APT versions")
         return result.data
     except HTTPException:
         raise
@@ -2522,9 +2529,7 @@ async def get_node_certificates(
         svc = HypervisorService(session)
         result = await svc.get_node_certificates(ctrl, node)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get certificates"
-            )
+            raise _host_failed(result, "Failed to get certificates")
         # Cert listings include the certificate body (public) but
         # Proxmox CAN echo private-key fields on custom uploads.
         # redact_secrets covers private_key / tls_key / privkey /
@@ -2617,9 +2622,7 @@ async def get_node_subscription(
         svc = HypervisorService(session)
         result = await svc.get_node_subscription(ctrl, node)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get subscription"
-            )
+            raise _host_failed(result, "Failed to get subscription")
         # Subscription key + signature are sensitive. redact_secrets
         # strips ``key``, ``signature``, plus the standard token /
         # secret family.
@@ -2785,9 +2788,7 @@ async def get_sdn_zones(
         svc = HypervisorService(session)
         result = await svc.get_sdn_zones(ctrl)
         if not result.success:
-            raise HTTPException(  # Proxmox's failure, not the caller's (E1443)
-                status_code=502, detail=reply_text(result.error) or "Failed to get SDN zones"
-            )
+            raise _host_failed(result, "Failed to get SDN zones")
         return result.data
     except HTTPException:
         raise
@@ -2815,9 +2816,7 @@ async def get_sdn_vnets(
         svc = HypervisorService(session)
         result = await svc.get_sdn_vnets(ctrl)
         if not result.success:
-            raise HTTPException(  # Proxmox's failure, not the caller's (E1443)
-                status_code=502, detail=reply_text(result.error) or "Failed to get SDN vnets"
-            )
+            raise _host_failed(result, "Failed to get SDN vnets")
         return result.data
     except HTTPException:
         raise
@@ -2845,9 +2844,7 @@ async def get_sdn_controllers(
         svc = HypervisorService(session)
         result = await svc.get_sdn_controllers(ctrl)
         if not result.success:
-            raise HTTPException(  # Proxmox's failure, not the caller's (E1443)
-                status_code=502, detail=reply_text(result.error) or "Failed to get SDN controllers"
-            )
+            raise _host_failed(result, "Failed to get SDN controllers")
         # a Proxmox SDN controller of type bgp/evpn carries a `password`
         # (BGP MD5 / TCP-AO neighbor auth secret). Redact before returning to a
         # hypervisor:read (viewer) caller — parity with get_node_certificates (:2284).
@@ -3038,9 +3035,7 @@ async def get_vm_pending_config(
         svc = HypervisorService(session)
         result = await svc.get_vm_pending_config(ctrl, node, vmid)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get pending config"
-            )
+            raise _host_failed(result, "Failed to get pending config")
         # Strip sensitive keys from pending config entries
         data = result.data
         if isinstance(data, list):
@@ -3078,9 +3073,7 @@ async def get_container_pending_config(
         svc = HypervisorService(session)
         result = await svc.get_container_pending_config(ctrl, node, vmid)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get pending config"
-            )
+            raise _host_failed(result, "Failed to get pending config")
         # Strip sensitive keys from pending config entries
         data = result.data
         if isinstance(data, list):
@@ -3121,9 +3114,7 @@ async def get_cluster_options(
         svc = HypervisorService(session)
         result = await svc.get_cluster_options(ctrl)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get cluster options"
-            )
+            raise _host_failed(result, "Failed to get cluster options")
         # Cluster options can hold notifications API tokens, mail
         # auth, etc. Apply central redact_secrets defense.
         return redact_secrets(result.data) if isinstance(result.data, dict) else result.data
@@ -3154,9 +3145,7 @@ async def get_cluster_log(
         svc = HypervisorService(session)
         result = await svc.get_cluster_log(ctrl, max_entries)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get cluster log"
-            )
+            raise _host_failed(result, "Failed to get cluster log")
         return result.data
     except HTTPException:
         raise
@@ -3184,9 +3173,7 @@ async def get_cluster_config_nodes(
         svc = HypervisorService(session)
         result = await svc.get_cluster_config_nodes(ctrl)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get config nodes"
-            )
+            raise _host_failed(result, "Failed to get config nodes")
         return result.data
     except HTTPException:
         raise
@@ -3214,9 +3201,7 @@ async def get_cluster_replication(
         svc = HypervisorService(session)
         result = await svc.get_cluster_replication(ctrl)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get replication jobs"
-            )
+            raise _host_failed(result, "Failed to get replication jobs")
         return result.data
     except HTTPException:
         raise
@@ -3245,9 +3230,7 @@ async def get_replication_log(
         svc = HypervisorService(session)
         result = await svc.get_replication_log(ctrl, replication_id)
         if not result.success:
-            raise HTTPException(
-                status_code=400, detail=reply_text(result.error) or "Failed to get replication log"
-            )
+            raise _host_failed(result, "Failed to get replication log")
         return result.data
     except HTTPException:
         raise

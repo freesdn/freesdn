@@ -150,7 +150,11 @@ export default function CameraEventsPage() {
     onSuccess: (res, ids) => {
       qc.invalidateQueries({ queryKey: ['camera-events'] });
       qc.invalidateQueries({ queryKey: ['camera-events-unack-count'] });
-      toast({ title: t('CameraEventsPage.toasts.bulkAcked', { count: res.data?.acknowledged_count ?? ids.length }) });
+      const leftOut = res.data?.left_out ?? 0;
+      toast({
+        title: t('CameraEventsPage.toasts.bulkAcked', { count: res.data?.acknowledged_count ?? ids.length }),
+        description: leftOut > 0 ? t('common:CameraEventAlerts.feed.leftOut', { count: leftOut }) : undefined,
+      });
     },
     onError: (err: unknown) =>
       toast({ title: t('CameraEventsPage.toasts.ackFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
@@ -224,7 +228,7 @@ export default function CameraEventsPage() {
           : t('CameraEventsPage.newestOnly', { count: total, n: read.length, total })}
       </p>
       {limit < MAX_EVENT_LIMIT && (
-        <Button variant="outline" size="sm" disabled={isFetching} onClick={() => setLimit((l) => Math.min(l + 100, MAX_EVENT_LIMIT))}>
+        <Button variant="outline" size="sm" busy={isFetching} onClick={() => setLimit((l) => Math.min(l + 100, MAX_EVENT_LIMIT))}>
           {t('CameraEventsPage.loadMore')}
         </Button>
       )}
@@ -380,6 +384,7 @@ export default function CameraEventsPage() {
             const isAlert = ALERT_TYPES.has(cameraEventKind(ev.event_type));
             const typeLabel = cameraEventLabel(t, ev.event_type);
             const name = cameraName(ev.camera_id);
+            const row = `${typeLabel}, ${name}, ${formatDateTime(new Date(ev.timestamp))}`;
             return (
               <Card key={ev.id} className={cn(!ev.is_acknowledged && 'border-l-2 border-l-primary')}>
                 <CardContent noOffset className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
@@ -410,7 +415,7 @@ export default function CameraEventsPage() {
                       variant="ghost"
                       title={t('CameraEventsPage.playAtTime')}
 
-                    ><Link to={`/cameras/playback?cameras=${encodeURIComponent(ev.camera_id)}&time=${encodeURIComponent(ev.timestamp)}`}>
+                    ><Link aria-label={t('rowAction', { action: t('CameraEventsPage.play'), row })} to={`/cameras/playback?cameras=${encodeURIComponent(ev.camera_id)}&time=${encodeURIComponent(ev.timestamp)}`}>
                       <PlayCircle className="h-4 w-4 mr-1" /> {t('CameraEventsPage.play')}
                     </Link></Button>
                     {ev.is_acknowledged ? (
@@ -418,7 +423,7 @@ export default function CameraEventsPage() {
                         <Check className="h-3.5 w-3.5" /> {t('CameraEventsPage.reviewed')}
                       </span>
                     ) : (
-                      <Button size="sm" variant="ghost" disabled={!mayReview(ev) || ackMut.isPending} onClick={() => ackMut.mutate(ev.id)}>
+                      <Button size="sm" variant="ghost" aria-label={t('rowAction', { action: t('CameraEventsPage.review'), row })} disabled={!mayReview(ev) || ackMut.isPending} onClick={() => ackMut.mutate(ev.id)}>
                         {ackMut.isPending && ackMut.variables === ev.id ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Check className="h-4 w-4 mr-1" />} {t('CameraEventsPage.review')}
                       </Button>
                     )}

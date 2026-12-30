@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import i18n from 'i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
@@ -46,12 +47,30 @@ describe('gateway health card', () => {
     });
     show();
     expect(await screen.findByText('fw1.example.test')).toBeInTheDocument();
-    expect(screen.getByText('3 days, 01:02:03')).toBeInTheDocument();
+    expect(screen.getByText('3d 1h')).toBeInTheDocument();
     // A known state reads in the UI's language, not OPNsense's own English status_translated.
     expect(screen.getByText('GatewayOverviewTab.wanHealth.states.online')).toBeInTheDocument();
     expect(screen.queryByText('Online')).not.toBeInTheDocument();
     expect(screen.getByText('9.4 ms')).toBeInTheDocument();
-    expect(screen.getByText('0.0 %')).toBeInTheDocument();
+    expect(screen.getByText('0.0%')).toBeInTheDocument();
+  });
+
+  it("writes OPNsense's text measurements in the reader's number format, as the Overview tab does", async () => {
+    // react-i18next is a double here, so the language is set on the instance the number format reads.
+    const before = i18n.resolvedLanguage;
+    i18n.resolvedLanguage = 'es';
+    try {
+      api.getHealthCheck.mockResolvedValue({ data: { healthy: true, health: { reachable: true, gateways: { status: 'ok', items: [
+        { name: 'WAN_DHCP', status: 'online', loss: '0.4 %', delay: '9.4 ms' }, { name: 'LTE', status: 'online', delay: 'pending' },
+      ] } } } });
+      show();
+      expect(await screen.findByText('9,4 ms')).toBeInTheDocument();
+      expect(screen.getByText('0,4%')).toBeInTheDocument();
+      // Anything that is not a plain figure stays as the gateway sent it.
+      expect(screen.getByText('pending')).toBeInTheDocument();
+    } finally {
+      i18n.resolvedLanguage = before;
+    }
   });
 
   it('reads the pfSense adapter rows: numbers in named fields and the monitor IP', async () => {

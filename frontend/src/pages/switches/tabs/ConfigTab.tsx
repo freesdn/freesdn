@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * ConfigTab · STP/RSTP, IGMP snooping, QoS, DHCP snooping,
- * and ACL rules tables for the switch detail view.
+ * ConfigTab · STP/RSTP, QoS, DHCP snooping and ACL rules
+ * tables for the switch detail view. No Omada controller has IGMP
+ * snooping per switch, and no other vendor is asked for it.
  *
  * Extracted from SwitchesPage as part of the monolith breakup. Purely
  * presentational; receives all data via props from the parent's queries.
@@ -28,7 +29,6 @@ import {
 import type {
   STPConfig,
   ACLRule,
-  IGMPConfig,
   QoSConfig,
   DHCPSnoopingConfig,
 } from '@/lib/api';
@@ -40,16 +40,14 @@ import { ReadState, wasRead, type CardRead } from './ReadState';
 export interface ConfigTabProps {
   stp: CardRead;
   acl: CardRead;
-  igmp: CardRead;
   qos: CardRead;
   dhcpSnooping: CardRead;
 }
 
-export function ConfigTab({ stp, acl, igmp, qos, dhcpSnooping }: ConfigTabProps) {
+export function ConfigTab({ stp, acl, qos, dhcpSnooping }: ConfigTabProps) {
   const { t } = useTranslation('switches');
   // An empty answer is one the controller did not fill in: every value below shows "-" then.
   const stpConfig = (stp.data ?? {}) as Partial<STPConfig>;
-  const igmpConfig = (igmp.data ?? {}) as Partial<IGMPConfig>;
   const qosConfig = (qos.data ?? {}) as Partial<QoSConfig>;
   const dhcpSnoopingConfig = (dhcpSnooping.data ?? {}) as Partial<DHCPSnoopingConfig>;
   const aclRules = (acl.data ?? []) as ACLRule[];
@@ -59,8 +57,6 @@ export function ConfigTab({ stp, acl, igmp, qos, dhcpSnooping }: ConfigTabProps)
     on == null
       ? <span className="text-sm font-medium">-</span>
       : <Badge variant={on ? 'default' : 'secondary'}>{on ? yes : no}</Badge>;
-  const enabledText = (on: boolean | undefined) =>
-    on == null ? '-' : on ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled');
   return (
     <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -80,35 +76,6 @@ export function ConfigTab({ stp, acl, igmp, qos, dhcpSnooping }: ConfigTabProps)
                   { label: t('ConfigTab.stp.forwardDelay'), value: seconds(stpConfig.forward_delay) },
                   { label: t('ConfigTab.stp.maxAge'), value: seconds(stpConfig.max_age) },
                   { label: t('ConfigTab.stp.rootBridge'), value: stpConfig.root_bridge || '-' },
-                ].map((row) => (
-                  <div key={row.label} className="flex items-center justify-between text-sm">
-                    <span className="text-muted-foreground">{row.label}</span>
-                    <span className="font-medium">{row.value}</span>
-                  </div>
-                ))}
-              </div>
-            </ReadState>
-          </CardContent>
-        </Card>
-
-        {/* IGMP Snooping */}
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm font-medium">{t('ConfigTab.igmp.title')}</CardTitle>
-            <CardDescription>{t('ConfigTab.igmp.description')}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ReadState read={igmp} loading={t('ConfigTab.igmp.loading')}>
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">{t('ConfigTab.igmp.enabled')}</span>
-                  {flag(igmpConfig.enabled, t('ConfigTab.common.on'), t('ConfigTab.common.off'))}
-                </div>
-                {[
-                  { label: t('ConfigTab.igmp.version'), value: String(igmpConfig.version ?? '-') },
-                  { label: t('ConfigTab.igmp.fastLeave'), value: enabledText(igmpConfig.fast_leave) },
-                  { label: t('ConfigTab.igmp.querier'), value: enabledText(igmpConfig.querier) },
-                  { label: t('ConfigTab.igmp.queryInterval'), value: seconds(igmpConfig.query_interval) },
                 ].map((row) => (
                   <div key={row.label} className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{row.label}</span>
@@ -163,7 +130,7 @@ export function ConfigTab({ stp, acl, igmp, qos, dhcpSnooping }: ConfigTabProps)
                   <span className="text-sm text-muted-foreground">{t('ConfigTab.common.status')}</span>
                   {flag(dhcpSnoopingConfig.enabled, t('ConfigTab.common.enabled'), t('ConfigTab.common.disabled'))}
                 </div>
-                {dhcpSnoopingConfig.verify_mac !== undefined && (
+                {dhcpSnoopingConfig.verify_mac != null && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.dhcp.verifyMac')}</span>
                     <span className="font-medium">{dhcpSnoopingConfig.verify_mac ? t('ConfigTab.common.yes') : t('ConfigTab.common.no')}</span>

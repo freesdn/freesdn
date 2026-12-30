@@ -67,7 +67,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Input } from '@/components/ui/input';
 import { IntegerInput } from '@/components/ui/integer-input';
 import { CheckedInput } from '@/components/ui/checked-input';
-import { addressOk, netProblem } from '@/lib/netInput';
+import { addedEntries, addressOk, netProblem } from '@/lib/netInput';
 import { Label, RequiredMark } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { AgentSchedulesPanel } from '@/components/agent/AgentSchedulesPanel';
@@ -253,7 +253,7 @@ function StatusBadge({ active }: { active: boolean }) {
 
 function DeviceStatusDot({ status }: { status: string }) {
   const color = status === 'online' ? 'bg-success' : status === 'offline' ? 'bg-destructive' : status === 'unknown' ? 'bg-muted-foreground' : 'bg-warning';
-  return <span className={cn('inline-block h-2 w-2 rounded-full', color)} />;
+  return <span className={cn('inline-block h-2 w-2 shrink-0 rounded-full', color)} />;
 }
 
 function formatDate(ts: string | null): string {
@@ -464,6 +464,7 @@ export default function SiteDetailPage() {
         <Badge variant="outline" className={cn('text-xs',
           d.status === 'online' ? 'border-success/30 bg-success/10 text-success' :
           d.status === 'offline' ? 'border-destructive/30 bg-destructive/10 text-destructive' :
+          d.status === 'unknown' ? 'border-muted-foreground/30 bg-muted-foreground/10 text-muted-foreground' :
           'border-warning/30 bg-warning/10 text-warning',
         )}>
           {t(`SiteDetailPage.statuses.${d.status}`, { defaultValue: statusText(t, d.status) })}
@@ -512,11 +513,11 @@ export default function SiteDetailPage() {
   // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
   if (!site || isNotFoundError(error)) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
+      <div role="alert" className="flex flex-col items-center justify-center py-20 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-destructive/10 mb-4">
           <AlertCircle className="h-8 w-8 text-destructive" />
         </div>
-        <h2 className="text-xl font-semibold">{t('SiteDetailPage.errors.loadFailedTitle')}</h2>
+        <h1 className="text-xl font-semibold">{t('SiteDetailPage.errors.loadFailedTitle')}</h1>
         <p className="text-muted-foreground mt-1 max-w-sm">
           {getApiErrorMessage(error, t('SiteDetailPage.errors.loadFailedDesc'))}
         </p>
@@ -524,9 +525,11 @@ export default function SiteDetailPage() {
           <Button asChild variant="outline"><Link to="/sites">
             <ArrowLeft className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.backToSites')}
           </Link></Button>
-          <Button onClick={() => refetch()}>
-            <RefreshCw className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.retry')}
-          </Button>
+          {!isNotFoundError(error) && (
+            <Button onClick={() => refetch()} busy={isFetching}>
+              <RefreshCw className={cn('mr-2 h-4 w-4', isFetching && 'animate-spin')} /> {t('SiteDetailPage.actions.retry')}
+            </Button>
+          )}
         </div>
       </div>
     );
@@ -582,7 +585,7 @@ export default function SiteDetailPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes(siteId) })}
-                disabled={isFetching}
+                busy={isFetching}
               >
                 <RefreshCw className={cn('mr-2 h-4 w-4', isFetching && 'animate-spin')} />
                 {t('common:refresh')}
@@ -783,7 +786,7 @@ export default function SiteDetailPage() {
                         {agents.slice(0, 2).map(agent => (
                           <div key={agent.id} className="flex items-center justify-between">
                             <div className="flex items-center gap-2">
-                              <span className={cn('h-2 w-2 rounded-full',
+                              <span className={cn('h-2 w-2 shrink-0 rounded-full',
                                 agent.status === 'online' ? 'bg-success' : agent.status === 'error' ? 'bg-destructive' : 'bg-muted-foreground'
                               )} />
                               <span className="text-sm font-medium">{agent.name}</span>
@@ -904,8 +907,8 @@ export default function SiteDetailPage() {
           <TabsContent value="devices" className="space-y-4">
             <Card>
               <CardHeader>
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-base">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="min-w-0 wrap-anywhere text-base">
                     {t('SiteDetailPage.devices.titleAt', { name: site.name })}
                     <Badge variant="secondary" className="ml-2 tabular-nums">{site.device_count}</Badge>
                   </CardTitle>
@@ -974,6 +977,8 @@ export default function SiteDetailPage() {
    Network Tab · Subnet management + reachability
    ============================================================ */
 
+const subnetName = (subnet: SubnetEntry) => (subnet.name ? `${subnet.cidr} (${subnet.name})` : subnet.cidr);
+
 function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
   site: Site; siteId: string;
   /** Rejects when the server refuses the change (the page has already shown why). */
@@ -992,8 +997,9 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
   const [gatewayIp, setGatewayIp] = useState(site.gateway_ip ?? '');
   const queryClient = useQueryClient();
 
-  const CIDR_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/;
-  const IP_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
+  // IPv4 or IPv6, as the server takes them; addressOk judges the numbers.
+  const CIDR_RE = /^[\da-f.:]*[.:][\da-f.:]*\/\d{1,3}$/i;
+  const IP_RE = /^[\da-f.:]*[.:][\da-f.:]*$/i;
 
   // Subnet form schema. CIDR validated via regex; vlan_id optional 1-4094.
   const subnetSchema = z
@@ -1031,7 +1037,7 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
 
   const handleSaveGateway = async () => {
     const ip = gatewayIp.trim();
-    if (ip && !IP_RE.test(ip)) {
+    if (ip && !(IP_RE.test(ip) && addressOk(ip))) {
       toast({ title: t('SiteDetailPage.network.invalidIpTitle'), description: t('SiteDetailPage.network.invalidIpDesc'), variant: 'destructive' });
       return;
     }
@@ -1052,7 +1058,8 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
       if (targets.length === 0) throw new Error(t('SiteDetailPage.network.errors.noSubnetsToScan'));
       return agentsApi.createTask(onlineAgent.id, {
         task_type: 'scan_network',
-        task_data: { targets, methods: ['tcp_connect', 'mdns', 'ssdp'] },
+        // The agent reads the kind of scan here; it never read a list of methods.
+        task_data: { scan_type: 'quick', targets },
         priority: 3,
       });
     },
@@ -1156,13 +1163,13 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
                     </div>
                   </div>
                   <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive/80 hover:text-destructive"
-                    aria-label={t('SiteDetailPage.network.removeSubnetAction')}
+                    aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.network.removeSubnetAction'), name: subnetName(subnet) })}
                     disabled={!mayChangeSite}
                     onClick={async () => {
                       const ok = await confirmAction({
                         title: t('SiteDetailPage.network.confirmRemoveSubnet'),
                         description: t('SiteDetailPage.network.removeSubnetBody'),
-                        items: [subnet.name ? `${subnet.cidr} (${subnet.name})` : subnet.cidr],
+                        items: [subnetName(subnet)],
                         confirmLabel: t('SiteDetailPage.network.removeSubnetAction'),
                         destructive: true,
                       });
@@ -1270,6 +1277,10 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
    ============================================================ */
 
 const BRAIN_TYPES = new Set(['opnsense', 'pfsense', 'mikrotik', 'openwrt']);
+
+const vpnConfigName = (cfg: SiteVPNConfig) =>
+  [vpnTypeLabel(cfg.vpn_type), cfg.vpn_endpoint || cfg.tailscale_hostname || cfg.netbird_peer_id || cfg.zerotier_network_id]
+    .filter(Boolean).join(' \u00b7 ');
 
 /**
  * The plain text fields of the VPN form, with their label. Emptied, they go out as null ("clear it"); leaving them out
@@ -1629,21 +1640,12 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
             </Badge>
           </div>
         ) : preflightData ? (
-          <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-destructive/30 bg-destructive/5">
-            <WifiOff className="h-4 w-4 text-destructive" />
-            <span className="text-sm font-medium text-destructive">
-              {t('SiteDetailPage.vpn.preflight.unreachable')}
-            </span>
-            {preflightData.error && (
-              <TooltipProvider delayDuration={200}>
-                <Tooltip>
-                  <TooltipTrigger>
-                    <AlertCircle className="h-3.5 w-3.5 text-destructive" />
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom"><p className="text-xs max-w-xs">{preflightData.error}</p></TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            )}
+          <div className="flex items-start gap-2 px-4 py-2.5 rounded-lg border border-destructive/30 bg-destructive/5">
+            <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-destructive">{t('SiteDetailPage.vpn.preflight.unreachable')}</p>
+              {preflightData.error && <p className="break-words text-xs text-muted-foreground">{preflightData.error}</p>}
+            </div>
             <Badge variant="outline" className="ml-auto text-xs border-destructive/30 bg-destructive/10 text-destructive">{t('SiteDetailPage.vpn.preflight.unreachableBadge')}</Badge>
           </div>
         ) : null}
@@ -1715,6 +1717,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                       <Button
                         variant="ghost"
                         size="sm"
+                        aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.vpn.setPrimary'), name: vpnConfigName(cfg) })}
                         onClick={() => cfg.id && setPrimaryConfig.mutate(cfg.id)}
                         disabled={!mayWriteVpn || setPrimaryConfig.isPending}
                       >
@@ -1724,14 +1727,13 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                         variant="ghost"
                         size="sm"
                         className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                        aria-label={t('SiteDetailPage.vpn.removeConfigAction')}
+                        aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.vpn.removeConfigAction'), name: vpnConfigName(cfg) })}
                         onClick={async () => {
                           if (!cfg.id) return;
-                          const endpoint = cfg.vpn_endpoint || cfg.tailscale_hostname || cfg.netbird_peer_id || cfg.zerotier_network_id;
                           const ok = await confirmAction({
                             title: t('SiteDetailPage.vpn.confirmRemoveConfig'),
                             description: t('SiteDetailPage.vpn.removeConfigBody'),
-                            items: [endpoint ? `${vpnTypeLabel(cfg.vpn_type)} \u00b7 ${endpoint}` : vpnTypeLabel(cfg.vpn_type)],
+                            items: [vpnConfigName(cfg)],
                             confirmLabel: t('SiteDetailPage.vpn.removeConfigAction'),
                             destructive: true,
                           });
@@ -1763,7 +1765,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
               <div className="grid gap-2">
                 <Label>{t('SiteDetailPage.vpn.provider')}</Label>
                 <Select value={addConfigForm.vpn_type} onValueChange={(v) => setAddConfigForm({ ...addConfigForm, vpn_type: v })}>
-                  <SelectTrigger aria-label={t('SiteDetailPage.vpn.provider')}><SelectValue /></SelectTrigger>
+                  <SelectTrigger autoFocus aria-label={t('SiteDetailPage.vpn.provider')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="tailscale">Tailscale</SelectItem>
                     <SelectItem value="wireguard">WireGuard</SelectItem>
@@ -1828,11 +1830,12 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                     </div>
                     <div>
                       <p className="text-sm font-medium">{ctrl.name}</p>
-                      <p className="text-xs text-muted-foreground break-all">{vendorLabel(ctrl.controller_type)} &middot; {ctrl.host}</p>
+                      <p className="text-xs text-muted-foreground wrap-anywhere">{vendorLabel(ctrl.controller_type)} &middot; {ctrl.host}</p>
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Button variant="outline" size="sm" onClick={() => handleSyncBrainSubnets(ctrl.id)}
+                      aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.vpn.brain.syncSubnets'), name: ctrl.name })}
                       disabled={!mayWriteVpn || syncingController === ctrl.id}>
                       {syncingController === ctrl.id
                         ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -1840,6 +1843,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                       {t('SiteDetailPage.vpn.brain.syncSubnets')}
                     </Button>
                     <Button size="sm" onClick={() => handleDiscoverBrain(ctrl.id)}
+                      aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.vpn.brain.discoverVpn'), name: ctrl.name })}
                       disabled={discoveringBrain === ctrl.id}>
                       {discoveringBrain === ctrl.id
                         ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -1869,6 +1873,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                         <p className="text-xs text-muted-foreground">{t('SiteDetailPage.vpn.brain.protocolPort', { protocol: srv.protocol?.toUpperCase(), port: srv.port })}</p>
                       </div>
                       <Button size="sm" variant="outline" disabled={!mayWriteVpn || importingServer === srv.id}
+                        aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.vpn.brain.import'), name: srv.description })}
                         onClick={() => handleImportBrainVPN(brainDiscovery.controller_id, 'openvpn', srv)}>
                         {importingServer === srv.id ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Download className="mr-1.5 h-3 w-3" />} {t('SiteDetailPage.vpn.brain.import')}
                       </Button>
@@ -1881,6 +1886,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                         <p className="text-xs text-muted-foreground">{t('SiteDetailPage.vpn.brain.port', { port: srv.listen_port })}</p>
                       </div>
                       <Button size="sm" variant="outline" disabled={!mayWriteVpn || importingServer === srv.id}
+                        aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.vpn.brain.import'), name: srv.name })}
                         onClick={() => handleImportBrainVPN(brainDiscovery.controller_id, 'wireguard', srv)}>
                         {importingServer === srv.id ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Download className="mr-1.5 h-3 w-3" />} {t('SiteDetailPage.vpn.brain.import')}
                       </Button>
@@ -1893,6 +1899,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                         <p className="text-xs text-muted-foreground">{srv.remote_gateway}</p>
                       </div>
                       <Button size="sm" variant="outline" disabled={!mayWriteVpn || importingServer === srv.id}
+                        aria-label={t('SiteDetailPage.common.actionOn', { action: t('SiteDetailPage.vpn.brain.import'), name: srv.description })}
                         onClick={() => handleImportBrainVPN(brainDiscovery.controller_id, 'ipsec', srv)}>
                         {importingServer === srv.id ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Download className="mr-1.5 h-3 w-3" />} {t('SiteDetailPage.vpn.brain.import')}
                       </Button>
@@ -2108,12 +2115,12 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="grid gap-2">
                     <Label>{t('SiteDetailPage.vpn.form.remoteSubnets')}</Label>
-                    <Input verbatim aria-label={t('SiteDetailPage.vpn.form.remoteSubnets')} value={form.remote_subnets} onChange={(e) => setForm({ ...form, remote_subnets: e.target.value })}
+                    <CheckedInput check="networkList" aria-label={t('SiteDetailPage.vpn.form.remoteSubnets')} value={form.remote_subnets} onChange={(e) => setForm({ ...form, remote_subnets: e.target.value })}
                       placeholder="192.168.1.0/24, 192.168.2.0/24" className="font-mono text-xs" />
                   </div>
                   <div className="grid gap-2">
                     <Label>{t('SiteDetailPage.vpn.form.localSubnets')}</Label>
-                    <CheckedInput check="addressList" aria-label={t('SiteDetailPage.vpn.form.localSubnets')} value={form.local_subnets} onChange={(e) => setForm({ ...form, local_subnets: e.target.value })}
+                    <CheckedInput check="networkList" aria-label={t('SiteDetailPage.vpn.form.localSubnets')} value={form.local_subnets} onChange={(e) => setForm({ ...form, local_subnets: e.target.value })}
                       placeholder="10.0.0.0/8" className="font-mono text-xs" />
                   </div>
                 </div>
@@ -2130,7 +2137,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
 
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="outline" onClick={() => setEditing(false)}>{t('SiteDetailPage.common.cancel')}</Button>
-                <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || netProblem('address', form.health_check_ip) || netProblem('addressList', form.local_subnets) || netProblem('address', form.tailscale_hostname)}>
+                <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || netProblem('address', form.health_check_ip) || netProblem('networkList', addedEntries(form.remote_subnets, vpnConfig?.remote_subnets)) || netProblem('networkList', addedEntries(form.local_subnets, vpnConfig?.local_subnets)) || netProblem('address', form.tailscale_hostname)}>
                   {saveMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                   {t('SiteDetailPage.vpn.saveVpnConfig')}
                 </Button>
@@ -2188,6 +2195,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
               <FormItem>
                 <FormControl>
                   <textarea spellCheck={false}
+                    aria-label={t('SiteDetailPage.vpn.ovpnDialog.contentLabel')}
                     maxLength={102400}
                     placeholder="client&#10;dev tun&#10;proto udp&#10;remote vpn.example.com 1194&#10;..."
                     className="w-full h-64 font-mono text-xs p-3 rounded-lg border bg-muted resize-none"
@@ -2266,7 +2274,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
               onClick={() => setReachabilityOpen(!reachabilityOpen)}
             >
               <span className="flex items-center gap-2">
-                <span className="text-base font-semibold leading-none tracking-tight flex items-center gap-2">
+                <span className="text-base font-semibold leading-tight tracking-tight flex items-center gap-2">
                   <Signal className="h-4 w-4 text-primary" /> {t('SiteDetailPage.reachability.title')}
                 </span>
                 {reachabilityData?.devices && (
@@ -2292,7 +2300,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                   variant="outline"
                   size="sm"
                   onClick={() => refetchReachability()}
-                  disabled={reachabilityLoading || reachabilityFetching}
+                  busy={reachabilityLoading || reachabilityFetching}
                 >
                   {reachabilityFetching
                     ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -2451,11 +2459,11 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, agentsError, on
       {/* Agent List */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="text-base flex items-center gap-2">
                 <Bot className="h-4 w-4 text-primary" /> {t('SiteDetailPage.agent.siteAgents')}
-                <Badge variant="secondary" className="tabular-nums">{agents.length}</Badge>
+                {!agentsError && <Badge variant="secondary" className="tabular-nums">{agents.length}</Badge>}
               </CardTitle>
               <CardDescription>{t('SiteDetailPage.agent.siteAgentsDesc')}</CardDescription>
             </div>
@@ -2612,7 +2620,7 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, agentsError, on
                         <Copy className="mr-1.5 h-3 w-3" /> {t('SiteDetailPage.actions.copy')}
                       </Button>
                     </div>
-                    <pre className="text-xs bg-muted p-3 rounded font-mono whitespace-pre-wrap break-all">{regResult.wg_config}</pre>
+                    <pre className="text-xs bg-muted p-3 rounded font-mono whitespace-pre-wrap wrap-anywhere">{regResult.wg_config}</pre>
                   </div>
                 )}
                 {regResult.wg_server_peer && (
@@ -2624,7 +2632,7 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, agentsError, on
                         <Copy className="mr-1.5 h-3 w-3" /> {t('SiteDetailPage.actions.copy')}
                       </Button>
                     </div>
-                    <pre className="text-xs bg-muted p-3 rounded font-mono whitespace-pre-wrap break-all">{regResult.wg_server_peer}</pre>
+                    <pre className="text-xs bg-muted p-3 rounded font-mono whitespace-pre-wrap wrap-anywhere">{regResult.wg_server_peer}</pre>
                   </div>
                 )}
               </div>

@@ -8,6 +8,7 @@
  */
 
 import { hostPort } from '@/lib/hostUrl';
+import { connectionReason } from '@/lib/connectionReason';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { gatewayHostValid } from './gatewayAddress';
@@ -277,7 +278,7 @@ export default function AddGatewayPage() {
     return (
       <div className="flex items-center justify-center gap-1 mb-8">
         {labels.map((label, i) => (
-          <div key={label} className="flex items-center">
+          <div key={label} className="flex items-center" aria-current={i === stepIndex ? 'step' : undefined}>
             <div className={cn(
               'flex items-center justify-center w-8 h-8 rounded-full text-sm font-medium transition-colors',
               i < stepIndex ? 'bg-primary text-primary-foreground' :
@@ -290,6 +291,7 @@ export default function AddGatewayPage() {
               'ml-2 text-sm hidden sm:inline',
               i === stepIndex ? 'font-medium text-foreground' : 'text-muted-foreground',
             )}>{label}</span>
+            <span className="sr-only sm:hidden">{label}</span>
             {i < labels.length - 1 && (
               <div className={cn(
                 'w-8 sm:w-12 h-px mx-2',
@@ -368,8 +370,10 @@ export default function AddGatewayPage() {
                   value={host}
                   onChange={(e) => setHost(e.target.value.trim())}
                   className={cn(host && !hostValid && 'border-destructive')}
+                  aria-invalid={!!getHostError()}
+                  aria-describedby={getHostError() ? 'host-error' : undefined}
                 />
-                {getHostError() && <p className="text-xs text-destructive">{getHostError()}</p>}
+                {getHostError() && <p id="host-error" className="text-xs text-destructive">{getHostError()}</p>}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="port">{t('AddGatewayPage.credentials.portLabel')}</Label>
@@ -532,70 +536,72 @@ export default function AddGatewayPage() {
               </div>
             )}
 
-            {testMutation.isPending && (
-              <div className="text-center py-8 space-y-4">
-                <Loader2 className="h-12 w-12 mx-auto animate-spin text-primary" />
-                <p className="text-muted-foreground">{t('AddGatewayPage.test.connecting', { host })}</p>
-              </div>
-            )}
+            <div role="status">
+              {testMutation.isPending && (
+                <div className="text-center py-8 space-y-4">
+                  <Loader2 className="h-12 w-12 mx-auto animate-spin text-primary" />
+                  <p className="text-muted-foreground">{t('AddGatewayPage.test.connecting', { host })}</p>
+                </div>
+              )}
 
-            {testResult && (
-              <div className={cn(
-                'rounded-lg border p-6 space-y-4',
-                testResult.success ? 'border-success/30 bg-success/5' : 'border-destructive/30 bg-destructive/5',
-              )}>
-                <div className="flex items-center gap-3">
-                  {testResult.success ? (
-                    <CheckCircle className="h-8 w-8 text-success" />
-                  ) : (
-                    <XCircle className="h-8 w-8 text-destructive" />
+              {testResult && (
+                <div className={cn(
+                  'rounded-lg border p-6 space-y-4',
+                  testResult.success ? 'border-success/30 bg-success/5' : 'border-destructive/30 bg-destructive/5',
+                )}>
+                  <div className="flex items-center gap-3">
+                    {testResult.success ? (
+                      <CheckCircle className="h-8 w-8 text-success" />
+                    ) : (
+                      <XCircle className="h-8 w-8 text-destructive" />
+                    )}
+                    <div>
+                      <h3 className="font-semibold text-lg">
+                        {testResult.success ? t('AddGatewayPage.test.resultSuccess') : t('AddGatewayPage.test.resultFailed')}
+                      </h3>
+                      <p className="text-sm text-muted-foreground">{connectionReason(t, testResult.message, selectedVendor?.id)}</p>
+                    </div>
+                  </div>
+
+                  {testResult.success && (
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-2">
+                      {testResult.hostname && (
+                        <div>
+                          <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.hostname')}</p>
+                          <p className="text-sm font-medium">{testResult.hostname}</p>
+                        </div>
+                      )}
+                      {testResult.version && (
+                        <div>
+                          <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.version')}</p>
+                          <p className="text-sm font-medium">{testResult.version}</p>
+                        </div>
+                      )}
+                      {testResult.model && (
+                        <div>
+                          <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.model')}</p>
+                          <p className="text-sm font-medium">{testResult.model}</p>
+                        </div>
+                      )}
+                      {testResult.latency_ms !== undefined && (
+                        <div>
+                          <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.latency')}</p>
+                          <p className="text-sm font-medium">{t('AddGatewayPage.test.details.latencyValue', { ms: testResult.latency_ms })}</p>
+                        </div>
+                      )}
+                    </div>
                   )}
-                  <div>
-                    <h3 className="font-semibold text-lg">
-                      {testResult.success ? t('AddGatewayPage.test.resultSuccess') : t('AddGatewayPage.test.resultFailed')}
-                    </h3>
-                    <p className="text-sm text-muted-foreground">{testResult.message}</p>
+
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <Button variant="outline" size="sm" onClick={handleTest} disabled={!mayWrite || testMutation.isPending}>
+                      {testMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}
+                      {testMutation.isPending ? t('AddGatewayPage.test.testing') : t('AddGatewayPage.test.retest')}
+                    </Button>
                   </div>
                 </div>
-
-                {testResult.success && (
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-2">
-                    {testResult.hostname && (
-                      <div>
-                        <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.hostname')}</p>
-                        <p className="text-sm font-medium">{testResult.hostname}</p>
-                      </div>
-                    )}
-                    {testResult.version && (
-                      <div>
-                        <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.version')}</p>
-                        <p className="text-sm font-medium">{testResult.version}</p>
-                      </div>
-                    )}
-                    {testResult.model && (
-                      <div>
-                        <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.model')}</p>
-                        <p className="text-sm font-medium">{testResult.model}</p>
-                      </div>
-                    )}
-                    {testResult.latency_ms !== undefined && (
-                      <div>
-                        <p className="text-xs text-muted-foreground">{t('AddGatewayPage.test.details.latency')}</p>
-                        <p className="text-sm font-medium">{t('AddGatewayPage.test.details.latencyValue', { ms: testResult.latency_ms })}</p>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button variant="outline" size="sm" onClick={handleTest} disabled={!mayWrite || testMutation.isPending}>
-                    {testMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}
-                    {testMutation.isPending ? t('AddGatewayPage.test.testing') : t('AddGatewayPage.test.retest')}
-                  </Button>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </CardContent>
           <CardFooter className="flex justify-between">
             <Button variant="outline" onClick={goBack}>

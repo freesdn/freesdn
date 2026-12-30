@@ -25,6 +25,7 @@ import pytest
 from app.adapters.exceptions import AdapterAuthenticationError, AdapterError
 from app.adapters.openwrt.adapter import OpenWRTAdapter
 from app.adapters.openwrt.client import OpenWRTAPIError, OpenWRTClient, _permission_denied
+from app.modules.firewall.gateway_live_reads import aggregate_payload
 from app.modules.firewall.gateway_service import GatewayService
 from tests.adapters.test_openwrt_section_identity import FakeUci
 
@@ -241,6 +242,11 @@ async def test_a_tunnel_kind_that_was_not_read_is_named() -> None:
     status = await _fresh(router).get_vpn_status()
     assert status.success and status.data["unread"] == ["openvpn"]
     assert len(status.data["tunnels"]["wireguard"]) == 1
+    # In the live answer the kinds stand one level under "tunnels", as for the other vendors
+    # (E1568: they stood under "tunnels" twice), with the part that was not read beside them.
+    live = aggregate_payload(status, "vpn", vendor="openwrt")
+    assert [t["name"] for t in live["tunnels"]["wireguard"]] == ["wg0"]
+    assert live["tunnels"]["openvpn"] == [] and live["unread"] == ["openvpn"]
 
 
 async def test_the_package_page_says_it_could_not_read(monkeypatch: pytest.MonkeyPatch) -> None:

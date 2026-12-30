@@ -78,6 +78,16 @@ function MetricChart({
         <div className="flex items-center gap-2">
           <Icon className="h-4 w-4 text-muted-foreground" />
           <CardTitle className="text-sm">{title}</CardTitle>
+          {lines.length > 1 && (
+            <ul className="ml-auto flex flex-wrap justify-end gap-x-3 text-xs text-muted-foreground">
+              {lines.map((line) => (
+                <li key={line.key} className="flex items-center gap-1">
+                  <span aria-hidden className="h-2 w-2 rounded-full" style={{ backgroundColor: line.color }} />
+                  {line.name}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </CardHeader>
       <CardContent>

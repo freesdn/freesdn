@@ -40,6 +40,20 @@ it('cloud-init Save waits for a change', async () => {
   expect(save).toBeDisabled();
 });
 
+it('empties the password after a save, so that the next one does not send it again', async () => {
+  vi.mocked(hypervisorApi.getCloudInit).mockResolvedValue({ data: { ciuser: 'ubuntu' } } as never);
+  vi.mocked(hypervisorApi.updateCloudInit).mockReset().mockResolvedValue({ data: {} } as never);
+  const user = userEvent.setup();
+  renderWithProviders(<GuestDetailDrawer vm={vm} controllerId="controller" isOpen onClose={() => {}} onAction={vi.fn()} />);
+  await user.click(screen.getByRole('tab', { name: /cloud-init/i }));
+  await waitFor(() => expect(screen.getByLabelText('User')).toHaveValue('ubuntu'));
+  await user.type(screen.getByLabelText('Password'), 'made-up-value');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.getByLabelText('Password')).toHaveValue(''));
+  expect(vi.mocked(hypervisorApi.updateCloudInit).mock.calls[0][3]).toMatchObject({ cipassword: 'made-up-value' });
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+});
+
 it('the PBX trunk edit waits for a change', () => {
   const src = readFileSync(join(__dirname, '..', '..', '..', 'voip', 'PBXDetailPage.tsx'), 'utf8');
   expect(src).toContain('disabled={updateTrunkMutation.isPending || trunkUnchanged ||');

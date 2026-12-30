@@ -83,6 +83,7 @@ def _make_adapter_with_mock_api() -> tuple[MikroTikAdapter, MagicMock]:
         verify_ssl=False,
     )
     api = MagicMock()
+    api.get_dhcp_servers = AsyncMock(return_value=[])
     a._api = api  # type: ignore[assignment]
     return a, api
 
@@ -177,6 +178,14 @@ class TestVidInSet:
 # delete_dhcp_scope exact interface match
 # ─────────────────────────────────────────────────────────────────────
 
+#: FreeSDN's DHCP server on ether1: only its own is removed (review of 12-29).
+_ETHER1_SCOPE = {
+    ".id": "*S1",
+    "name": "FreeSdn_ether1",
+    "interface": "ether1",
+    "address-pool": "FreeSdn_ether1_pool",
+}
+
 
 class TestDeleteDhcpScopeExactMatch:
     """The previous implementation deleted any DHCP network row whose
@@ -193,6 +202,7 @@ class TestDeleteDhcpScopeExactMatch:
         # touch the ether10 network row.
         ether1_server = {
             ".id": "*S1",
+            "name": "FreeSdn_ether1",
             "interface": "ether1",
             "address-pool": "FreeSdn_ether1_pool",
         }
@@ -201,6 +211,7 @@ class TestDeleteDhcpScopeExactMatch:
                 ether1_server,
                 {
                     ".id": "*S10",
+                    "name": "FreeSdn_ether10",
                     "interface": "ether10",
                     "address-pool": "FreeSdn_ether10_pool",
                 },
@@ -247,20 +258,12 @@ class TestDeleteDhcpScopeExactMatch:
         ambiguous bubble; a scope half removed is a failure, not a
         success (the distribution's undo reported it done)."""
         adapter, api = _make_adapter_with_mock_api()
-        api.get_dhcp_servers = AsyncMock(
-            return_value=[
-                {
-                    ".id": "*S1",
-                    "interface": "ether1",
-                    "address-pool": "p1",
-                },
-            ]
-        )
+        api.get_dhcp_servers = AsyncMock(return_value=[{**_ETHER1_SCOPE}])
         # First network delete fails, but the server + pool succeed.
         api.delete_dhcp_server = AsyncMock(return_value={})
         api.get_ip_pools = AsyncMock(
             return_value=[
-                {".id": "*P1", "name": "p1"},
+                {".id": "*P1", "name": "FreeSdn_ether1_pool"},
             ]
         )
         api.delete_ip_pool = AsyncMock(return_value={})
@@ -994,7 +997,12 @@ class TestDistributionVlanSteps:
             return_value=[{".id": "*1", "name": "ether1"}, {".id": "*7", "name": "Guest"}]
         )
         api.get_vlan_interfaces = AsyncMock(return_value=[self.GUEST])
-        server = {".id": "*S", "interface": "Guest", "address-pool": "FreeSdn_vlan30_pool"}
+        server = {
+            ".id": "*S",
+            "name": "FreeSdn_vlan30",
+            "interface": "Guest",
+            "address-pool": "FreeSdn_vlan30_pool",
+        }
         api.get_dhcp_servers = AsyncMock(return_value=[server])
         api.delete_dhcp_server = AsyncMock(return_value={})
         api.get_ip_pools = AsyncMock(return_value=[{".id": "*P", "name": "FreeSdn_vlan30_pool"}])
@@ -1039,10 +1047,10 @@ async def test_a_dhcp_scope_whose_every_delete_was_refused_is_a_plain_failure() 
     chokepoint keeps for reconciliation."""
     adapter, api = _make_adapter_with_mock_api()
     api.get_dhcp_servers = AsyncMock(
-        return_value=[{".id": "*S1", "interface": "ether1", "address-pool": "p1"}]
+        return_value=[{**_ETHER1_SCOPE}]
     )
     api.delete_dhcp_server = AsyncMock(side_effect=MikroTikAPIError("busy"))
-    api.get_ip_pools = AsyncMock(return_value=[{".id": "*P1", "name": "p1"}])
+    api.get_ip_pools = AsyncMock(return_value=[{".id": "*P1", "name": "FreeSdn_ether1_pool"}])
     api.delete_ip_pool = AsyncMock(side_effect=MikroTikAPIError("busy"))
     api.get_dhcp_networks = AsyncMock(
         return_value=[{".id": "*N1", "comment": "FreeSdn managed – ether1"}]
@@ -1076,7 +1084,7 @@ async def test_a_dhcp_scope_lookup_failing_after_a_delete_is_partial() -> None:
     """The server went, then the pool lookup failed: not a plain failure."""
     adapter, api = _make_adapter_with_mock_api()
     api.get_dhcp_servers = AsyncMock(
-        return_value=[{".id": "*S1", "interface": "ether1", "address-pool": "p1"}]
+        return_value=[{**_ETHER1_SCOPE}]
     )
     api.delete_dhcp_server = AsyncMock(return_value={})
     api.get_ip_pools = AsyncMock(side_effect=MikroTikAPIError("busy"))
@@ -1149,6 +1157,28 @@ async def test_an_interface_undo_by_id_after_it_went_leaves_a_replacement() -> N
     assert result.success and result.data["already_absent"] is True
     api.delete_ip_address.assert_not_awaited()
     api.delete_vlan_interface.assert_not_awaited()
+
+
+async def test_an_interface_somebody_serves_dhcp_on_has_to_stay() -> None:
+    """Review of 12-29: the undo said that a DHCP server made by hand "was left", and then
+    took the VLAN interface it serves. FreeSDN's own server is no reason to stop. The undo
+    asks before its first write (test_gateway_distribution_groups)."""
+    adapter, api = _routeros_interface(MADE)
+    server = {".id": "*S", "name": "office", "interface": "vlan40"}
+    api.get_dhcp_servers = AsyncMock(return_value=[server])
+
+    undo = {"vlan_id": 40, "iface_id": "*B", "parent": "ether1"}
+    said = await adapter.vlan_removal_problem(**undo)
+    assert said and "the DHCP server office on VLAN interface vlan40 is not FreeSDN's" in said
+    assert "then retry this removal" in said
+
+    for other in ({**server, "name": "FreeSdn_vlan40"}, {**server, "interface": "ether3"}):
+        api.get_dhcp_servers.return_value = [other]
+        assert await adapter.vlan_removal_problem(**undo) is None
+    api.get_dhcp_servers.return_value = [server]
+    assert await adapter.vlan_removal_problem(vlan_id=40, iface_id="*C") is None  # gone
+    # A bridge VLAN entry is not what a DHCP server runs on.
+    assert await adapter.vlan_removal_problem(vlan_id=40, entry_id="*1", bridge="b") is None
 
 
 async def test_an_interface_undo_by_id_removes_the_one_it_made() -> None:

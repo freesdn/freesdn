@@ -195,7 +195,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
   return (
     <div className="space-y-4">
       {storageError && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {t('PBSTab.storageError.prefix')}{String(getApiErrorMessage(storageErr, t('PBSTab.storageError.unknown')))}.
           {' '}{t('PBSTab.storageError.suffix')}
         </div>
@@ -250,7 +250,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
           />
         </div>
 
-        <Button variant="outline" size="sm" onClick={() => refetchPrune()}>
+        <Button variant="outline" size="sm" aria-label={t('HypervisorPage.rowAction', { action: t('PBSTab.actions.refresh'), name: t('HypervisorPage.tabs.pbs') })} onClick={() => refetchPrune()}>
           <RefreshCw className="h-3.5 w-3.5 mr-1" /> {t('PBSTab.actions.refresh')}
         </Button>
 

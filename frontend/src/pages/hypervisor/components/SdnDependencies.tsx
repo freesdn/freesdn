@@ -43,7 +43,7 @@ function DependencyPanel({ controllerId }: { controllerId: string }) {
     <CardHeader><CardTitle>{t('SdnDependencies.title')}</CardTitle></CardHeader>
     <CardContent className="space-y-4">
       <p className="text-sm text-muted-foreground">{t('SdnDependencies.boundary')}</p>
-      <Button variant="outline" disabled={!controllerId || query.isFetching} onClick={() => {
+      <Button variant="outline" disabled={!controllerId} busy={query.isFetching} onClick={() => {
         if (requested) void query.refetch(); else setRequested(true);
       }}>{t(requested ? 'SdnDependencies.refresh' : 'SdnDependencies.inspect')}</Button>
       {requested && query.isFetching && <p role="status">{t('SdnInspection.refreshing')}</p>}
@@ -90,7 +90,7 @@ function DependencyPanel({ controllerId }: { controllerId: string }) {
           <p className="text-sm text-muted-foreground">{t('SdnDependencies.referenceBoundary')}</p>
           {references.length === 0 && <p className="text-sm">{t('SdnDependencies.noReferences')}</p>}
           {references.slice(0, 100).map((ref, index) => <div key={index} className="rounded border p-2 text-sm">
-            <p className="break-all">{ref.source_id} · {ref.field} → {ref.target_resource}/{ref.target_id}</p>
+            <p className="wrap-anywhere">{ref.source_id} · {ref.field} → {ref.target_resource}/{ref.target_id}</p>
             <p>{t(`SdnDependencies.referenceStatus.${ref.status}`)} · {t(`SdnInspection.views.${ref.target_view}`)}</p>
           </div>)}
           {references.length > 100 && <p>{t('SdnDependencies.displayLimit', { limit: 100, total: references.length })}</p>}
@@ -122,7 +122,7 @@ function DependencyRow({ row, nested }: { row: Record<string, unknown>; nested: 
   }
   return <div className="space-y-1">
     {(row.details_status === 'unsupported_protocol' || overlay?.details_status === 'unsupported_protocol') && <p className="text-sm text-warning">{t('SdnDependencies.unsupportedFabricProtocol')}</p>}
-    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{JSON.stringify(shown, null, 2)}</pre>
+    <pre className="max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere rounded bg-muted p-2 text-xs">{JSON.stringify(shown, null, 2)}</pre>
     {limits.map(limit => <p key={limit.field} className="text-sm">{t('SdnDependencies.nestedDisplayLimit', { field: limit.field, total: limit.total, limit: 50 })}</p>)}
   </div>;
 }

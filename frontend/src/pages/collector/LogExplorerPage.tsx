@@ -159,7 +159,7 @@ function LogDetailRow({ log }: { log: LogEntry }) {
               {log.message && (
                 <div>
                   <p className="font-medium mb-1">{t('LogExplorerPage.detail.fullMessage')}</p>
-                  <div className="rounded border bg-background p-2 font-mono text-xs whitespace-pre-wrap break-all">
+                  <div className="rounded border bg-background p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
                     {log.message}
                   </div>
                 </div>
@@ -176,9 +176,9 @@ function LogDetailRow({ log }: { log: LogEntry }) {
                   <div className="rounded border bg-background p-2 font-mono text-xs space-y-0.5">
                     {Object.entries(log.varbinds).map(([oid, val]) => (
                       <div key={oid} className="flex gap-2">
-                        <span className="min-w-0 break-all text-muted-foreground">{oid}</span>
+                        <span className="min-w-0 wrap-anywhere text-muted-foreground">{oid}</span>
                         <span>=</span>
-                        <span className="min-w-0 break-all">{val}</span>
+                        <span className="min-w-0 wrap-anywhere">{val}</span>
                       </div>
                     ))}
                   </div>
@@ -188,7 +188,7 @@ function LogDetailRow({ log }: { log: LogEntry }) {
           ) : (
             <div>
               <p className="font-medium mb-1">{t('LogExplorerPage.detail.fullMessage')}</p>
-              <div className="rounded border bg-background p-2 font-mono text-xs whitespace-pre-wrap break-all">
+              <div className="rounded border bg-background p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
                 {log.message}
               </div>
             </div>
@@ -313,7 +313,7 @@ export default function LogExplorerPage() {
       />
 
       {isError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('LogExplorerPage.errors.loadFailed')}</span>
@@ -477,7 +477,7 @@ export default function LogExplorerPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-8" />
+                    <TableHead className="w-8" aria-label={t('common:details')} />
                     <TableHead className="w-40">{t('LogExplorerPage.table.timestamp')}</TableHead>
                     <TableHead className="w-20">{t('LogExplorerPage.table.type')}</TableHead>
                     <TableHead className="w-28">{t('LogExplorerPage.table.severity')}</TableHead>
@@ -503,7 +503,7 @@ export default function LogExplorerPage() {
                             <ChevronRight className="h-4 w-4 text-muted-foreground" />
                           )}
                         </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
+                        <TableCell className="min-w-32 font-mono text-xs text-muted-foreground">
                           {formatDateTime(new Date(log.timestamp))}
                         </TableCell>
                         <TableCell>

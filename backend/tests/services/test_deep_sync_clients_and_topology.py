@@ -9,6 +9,7 @@ E239: a topology read that failed cleared the map.
 E463: Omada's clients were stored as links from a switch to itself.
 E469: a LAG's timeout read "long" though no controller had told it.
 E470: a client's "first seen" was always empty.
+E868: the upload and the download of a UniFi client were swapped.
 E1181, E1182: a LAG or a port profile deleted on the controller stayed in FreeSDN.
 """
 
@@ -22,6 +23,7 @@ import pytest
 from sqlalchemy import select
 
 from app.adapters.base import AdapterResult
+from app.adapters.unifi.adapter import UniFiAdapter
 from app.models.core import Controller, Organization, Site
 from app.models.devices import Device, DeviceClient
 from app.modules.network.models import (
@@ -149,6 +151,37 @@ async def test_a_client_list_that_was_not_read_leaves_the_clients(
     await world.sync(get_clients=answer)
 
     assert (await world.clients())[mac].is_online is True
+
+
+@pytest.mark.parametrize("wired", [False, True], ids=["wireless", "wired"])
+async def test_what_a_unifi_client_downloaded_is_its_download(world: _World, wired: bool) -> None:
+    """E868: the counters are the access point's or the switch's, so what it sent (tx) is what
+    the client received. UniFi's own page labels tx_bytes as the download."""
+    macs = {"down": _mac(), "up": _mac()}
+    at = {"is_wired": wired, "sw_mac" if wired else "ap_mac": world.switch.mac_address}
+    rows = [
+        {"mac": macs["down"], "tx_bytes": 9000, "rx_bytes": 70, **at},
+        {"mac": macs["up"], "tx_bytes": 0, "rx_bytes": 500, **at},
+    ]
+    adapter = UniFiAdapter(host="192.0.2.1", username="u", password="p")
+
+    async def _request(_method: str, path: str, **_kwargs: Any) -> dict[str, Any]:
+        return {"data": rows if path.startswith("/stat/sta") else [{"name": "default"}]}
+
+    adapter._api._request = _request  # type: ignore[method-assign]
+
+    await world.sync(get_clients=await adapter.get_clients())
+
+    stored = await world.db.execute(
+        select(DeviceClient.mac_address, DeviceClient.rx_bytes, DeviceClient.tx_bytes).where(
+            DeviceClient.device_id == world.switch.id
+        )
+    )
+    # The pages show rx_bytes as the download, tx_bytes as the upload.
+    assert {tuple(row) for row in stored.all()} == {
+        (macs["down"], 9000, 70),
+        (macs["up"], 0, 500),
+    }
 
 
 _UPLINK, _NAS = {"lagId": 1, "name": "uplink"}, {"lagId": 2, "name": "nas"}

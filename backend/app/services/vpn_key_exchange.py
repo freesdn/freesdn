@@ -28,6 +28,7 @@ from sqlalchemy.orm import selectinload
 
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterError, leaves_outcome_unknown, outcome_unknown_cause
+from app.core.changed_values import bad_host, refuse_bad_values
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.url_host import url_host
 from app.core.url_secrets import reply_text
@@ -118,6 +119,12 @@ class VPNKeyExchangeService:
         # 1. Load tunnel, held until the caller's transaction ends (a teardown or a
         # push of the same tunnel waits for the new keys, and they for it).
         tunnel = await self._load_tunnel(tunnel_id, org_id, for_update=True)
+        # Each is written on the other side's gateway, where a wrong one only fails to
+        # connect (E1703).
+        refuse_bad_values(
+            {"site_a_endpoint": bad_host, "site_b_endpoint": bad_host},
+            {"site_a_endpoint": site_a_endpoint, "site_b_endpoint": site_b_endpoint},
+        )
 
         template_id = getattr(tunnel, "template_id", None)
         if template_id is not None:

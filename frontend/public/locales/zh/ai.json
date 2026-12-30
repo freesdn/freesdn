@@ -12,6 +12,7 @@
     },
     "conversation": {
       "untitled": "新对话",
+      "deleteNamed": "删除 {{name}}",
       "empty": "暂无对话",
       "loadError": "加载对话失败",
       "gone": "此对话已不存在。",
@@ -49,7 +50,7 @@
       "setUpProvider": "去设置"
     },
     "deleteDialog": {
-      "title": "删除对话？",
+      "title": "删除“{{name}}”？",
       "description": "这将永久删除该对话及其所有消息。",
       "cancel": "取消",
       "confirm": "删除"

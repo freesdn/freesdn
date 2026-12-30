@@ -8,6 +8,7 @@
  */
 
 import { hostUrl } from '@/lib/hostUrl';
+import { connectionReason } from '@/lib/connectionReason';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -324,7 +325,7 @@ export function ControllerDetailsSheet({
                   {testResult.details.latency_ms != null && (
                     <>
                       <span className="flex items-center gap-1"><Zap className="h-3 w-3" /> {t('ControllerDetailsSheet.test.latency')}</span>
-                      <span className="font-medium text-foreground">{testResult.details.latency_ms}ms</span>
+                      <span className="font-medium text-foreground">{testResult.details.latency_ms} ms</span>
                     </>
                   )}
                   {testResult.details.controller_version && (
@@ -446,7 +447,7 @@ export function ControllerDetailsSheet({
                 <Plug className="h-4 w-4" /> {t('ControllerDetailsSheet.poe.title')}
               </h3>
               <div className="rounded-lg border p-3 space-y-2">
-                <div className="flex justify-between text-sm">
+                <div className="flex justify-between gap-2 text-sm">
                   <span className="text-muted-foreground">{t('ControllerDetailsSheet.poe.consumedBudget')}</span>
                   <span className="font-medium">
                     {formatWatts(poe.total_consumed_watts)} / {formatWatts(poe.total_budget_watts)}
@@ -547,7 +548,7 @@ export function ControllerDetailsSheet({
               )}
               {controller.last_error && (
                 <div className="mt-2 rounded-md bg-destructive/10 p-2 text-xs text-destructive">
-                  {controller.last_error}
+                  {connectionReason(t, controller.last_error, controller.controller_type)}
                 </div>
               )}
               {/* Error History */}

@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 // Resource kind ↔ URL segment ↔ singular feature noun.
@@ -119,6 +120,7 @@ export function UniFiTrafficTab({
   isActive,
 }: UniFiTrafficTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_traffic.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -197,7 +199,7 @@ export function UniFiTrafficTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -278,7 +280,7 @@ export function UniFiTrafficTab({
         )}
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiTrafficTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiTrafficTab.unknownError'))}
           </div>
@@ -315,7 +317,7 @@ export function UniFiTrafficTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button aria-label={t('common:delete')}
+                    <Button {...named(t('common:delete'), label)}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

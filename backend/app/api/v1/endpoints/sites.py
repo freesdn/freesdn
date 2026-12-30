@@ -23,6 +23,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
+from app.core.required_fields import refuse_null
 from app.core.security_utils import escape_like
 from app.core.tenancy import tenant_filter
 from app.db import get_session
@@ -431,6 +432,7 @@ async def update_site(
     site = await _check_site_access(session, current_user, site, require_admin=True)
 
     update_data = site_data.model_dump(exclude_unset=True)
+    refuse_null(update_data, Site)
     # Defense in depth: explicit allowlist mirrors SiteUpdate so
     # a future schema change that exposes ``organization_id``/``slug``
     # can't silently move a site across tenants via this setattr loop.

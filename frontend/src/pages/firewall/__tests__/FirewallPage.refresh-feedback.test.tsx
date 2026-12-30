@@ -24,9 +24,6 @@ vi.mock('@/lib/api', async () => {
       getNATRules: vi.fn().mockResolvedValue({ data: [] }),
       getVPNTunnels: vi.fn().mockResolvedValue({ data: [] }),
       getVPNStats: vi.fn().mockResolvedValue({ data: null }),
-      getAlerts: vi.fn().mockResolvedValue({ data: [] }),
-      getAlertStats: vi.fn().mockResolvedValue({ data: null }),
-      getLogs: vi.fn().mockResolvedValue({ data: [] }),
     },
     sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) },
   };
@@ -43,12 +40,16 @@ it('Refresh shows it is working, and cannot be clicked again, until the reload a
   const note = await screen.findByText(/These are FreeSDN's records of rules/);
   const card = note.closest('.border-border\\/50') as HTMLElement;
   const refresh = within(card).getByRole('button', { name: 'Refresh' });
-  await waitFor(() => expect(refresh).toBeEnabled());
+  await waitFor(() => expect(refresh).not.toHaveAttribute('aria-busy'));
   await user.click(refresh);
-  await waitFor(() => expect(refresh).toBeDisabled());
+  await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'true'));
+  const calls = vi.mocked(firewallApi.getRules).mock.calls.length;
+  await user.click(refresh);
+  expect(firewallApi.getRules).toHaveBeenCalledTimes(calls);
+  expect(refresh).toHaveFocus();
   expect(refresh.querySelector('svg')).toHaveClass('animate-spin');
   answer({ data: [] });
-  await waitFor(() => expect(refresh).toBeEnabled());
+  await waitFor(() => expect(refresh).not.toHaveAttribute('aria-busy'));
 });
 
 it('no priority page spins a Refresh icon on a first-load-only flag', () => {

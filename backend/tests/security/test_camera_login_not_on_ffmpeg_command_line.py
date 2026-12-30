@@ -467,6 +467,30 @@ async def test_an_export_that_does_not_end_stops_with_an_error(export, monkeypat
     assert len(export.removed) == 1
 
 
+async def test_an_export_over_a_changed_clock_has_the_time_for_all_it_asks_for(
+    export, monkeypatch
+) -> None:
+    """E1746: the limit came from the window, and the recorder was asked for more."""
+    import asyncio
+
+    from app.adapters.hikvision import adapter as hik
+    from app.adapters.recorder_clock import DaylightRule
+
+    zone = "CST+5:00:00DST01:00:00,M3.2.0/02:00:00,M11.1.0/02:00:00"
+    clock = RecorderClock(utc_offset="-05:00", error_s=0.0, daylight=DaylightRule.read(zone))
+    monkeypatch.setattr(export.adapter, "recorder_clock", AsyncMock(return_value=clock))
+    limits: list[float] = []
+    wait_for = asyncio.wait_for
+
+    async def watched(awaitable: Any, timeout: float) -> Any:
+        limits.append(timeout)
+        return await wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(hik.asyncio, "wait_for", watched)
+    await _export(export.adapter, "2026-11-01T05:50:00Z", "2026-11-01T06:10:00Z")
+    assert max(limits) == 2 * 2 * 3600 + hik.EXPORT_WAIT_EXTRA_S
+
+
 async def test_without_go2rtc_the_export_starts_no_ffmpeg(export) -> None:
     from app.adapters.exceptions import AdapterError
     from app.modules.cameras import restream

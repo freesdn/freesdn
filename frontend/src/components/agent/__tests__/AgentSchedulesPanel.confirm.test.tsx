@@ -39,14 +39,14 @@ describe('AgentSchedulesPanel delete confirmation', () => {
     renderWithProviders(<AgentSchedulesPanel siteId="site-1" />);
     await screen.findByText('nightly');
 
-    await user.click(screen.getByRole('button', { name: 'Delete schedule' }));
+    await user.click(screen.getByRole('button', { name: 'Delete nightly' }));
     let dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('Delete schedule "nightly"?')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(agentSchedulesApi.remove).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole('button', { name: 'Delete schedule' }));
+    await user.click(screen.getByRole('button', { name: 'Delete nightly' }));
     dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Delete schedule' }));
     await waitFor(() => expect(agentSchedulesApi.remove).toHaveBeenCalledWith('sched-1'));
@@ -60,8 +60,9 @@ it('offers no change of a schedule to an account without discovery:write', async
     vi.mocked(agentSchedulesApi.list).mockResolvedValue({ data: [schedule] } as never);
     renderWithProviders(<AgentSchedulesPanel siteId="site-1" />);
     await screen.findByText('nightly');
-    for (const name of ['New schedule', 'Disable', 'Delete schedule']) expect(screen.getByRole('button', { name })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'View run history' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Refresh: Scheduled scans' })).toHaveAttribute('title', 'Refresh');
+    for (const name of ['New schedule', 'Disable: nightly', 'Delete nightly']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'View run history: nightly' })).toBeEnabled();
   } finally {
     useAuthStore.setState({ user: before });
   }

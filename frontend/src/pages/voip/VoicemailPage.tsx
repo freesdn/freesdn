@@ -1,205 +1,136 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * FreeSDN · Voicemail Inbox Page
+ * FreeSDN · Voicemail page: the mailboxes of every PBX, with their new and old messages.
  *
- * Voicemail list with read/unread, play, download, delete.
+ * Until 27.01 this was an inbox over FreeSDN's own list of messages. Nothing fills that list, so it said "0 messages,
+ * 0 unread" about full mailboxes (owner, 2026-12-29: a list that nothing fills must never look like an all clear).
+ * The boxes and their counts come from the PBX itself, at its last sync.
  */
-
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { useSiteStore } from '@/stores/siteStore';
-import {
-  Voicemail, Download, Trash2, CheckCircle, Mail,
-  MailOpen, Clock, AlertTriangle, Info,
-} from 'lucide-react';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import { ListCapNote } from '@/components/ui/list-cap-note';
-import { StatsGrid } from '@/components/ui/stats-grid';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
-import { voipApi } from '@/lib/api';
+import { useNavigate } from 'react-router-dom';
+import { AlertTriangle, Info, Mail, MailOpen, Server, Voicemail } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { useToast } from '@/hooks/use-toast';
-import { useConfirm } from '@/hooks';
-import { formatDuration, formatTimeAgo } from './components';
-import type { VoicemailMessage } from './types';
-import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatDateTime } from '@/lib/formatLocale';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Card, CardContent } from '@/components/ui/card';
+import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { EmptyState } from '@/components/ui/empty-state';
+import { StatsGrid } from '@/components/ui/stats-grid';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { voipApi } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatLocale';
+import { cn } from '@/lib/utils';
+import { useSiteStore } from '@/stores/siteStore';
+import { formatTimeAgo } from './components';
+import { joinLabels } from './pbxSyncGaps';
+import { readEachPbx } from './readEachPbx';
+import type { PBXSystem, VoicemailBox } from './types';
+import { pbxListQuery } from './voipQueries';
 
-import { pollUntilFinal } from '@/lib/api/liveRead';
+type Box = VoicemailBox & { pbx: PBXSystem; read_at?: string | null };
+
+/** What one PBX answered: its boxes, and when they were read or why the last sync could not read them. */
+interface PbxBoxes {
+  pbx_id: string;
+  boxes: VoicemailBox[];
+  read_at?: string | null;
+  read_error?: string | null;
+}
+
+const boxesOf = (box: Box) => `/voip/pbx/${box.pbx.id}/voicemail`;
+
 export default function VoicemailPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('voip');
-  // The server's own rule for every change here (modules/voip/api.py).
-  const mayWrite = useMayWrite('voip.manage_phones');
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { toast } = useToast();
-  const confirm = useConfirm();
-
-  // Site context
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
-  // ── Queries ──
-
-  const { data: vmRes, isLoading, isError: vmError, error: vmLoadError, refetch } = useQuery({
-    queryKey: ['voip-voicemails', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getVoicemails({ limit: 500, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
-    refetchInterval: pollUntilFinal(30_000),
+  const pbxList = useQuery(pbxListQuery(selectedSiteId));
+  const pbxs = pbxList.data?.data.items ?? [];
+  const pbxIds = pbxs.map((p) => p.id);
+  const boxList = useQuery({
+    queryKey: ['pbx-voicemail-boxes', 'every', pbxIds],
+    queryFn: () =>
+      readEachPbx<PbxBoxes>(pbxIds, async (id) => {
+        const { data } = await voipApi.getPBXVoicemailBoxes(id);
+        return { data: [{ pbx_id: id, boxes: data?.items ?? [], read_at: data?.read_at, read_error: data?.read_error }] };
+      }),
+    enabled: pbxIds.length > 0,
   });
 
-  const voicemails: VoicemailMessage[] = Array.isArray(vmRes?.data?.items)
-    ? vmRes.data.items
-    : Array.isArray(vmRes?.data)
-      ? vmRes.data
-      : [];
-
-  const { data: statsRes, isError: statsError } = useQuery({
-    queryKey: ['voip-voicemail-stats', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getVoicemailStats(selectedSiteId ? { site_id: selectedSiteId } : undefined),
-    refetchInterval: pollUntilFinal(30_000),
+  const byId = new Map(pbxs.map((p) => [p.id, p]));
+  const answers = boxList.data?.items ?? [];
+  const boxes: Box[] = answers.flatMap(({ pbx_id, boxes: found, read_at }) => {
+    const pbx = byId.get(pbx_id);
+    return pbx ? found.map((box) => ({ ...box, pbx, read_at })) : [];
   });
+  // These boxes are of an earlier sync: the last one could not read them.
+  const old = answers.filter((answer) => answer.read_error);
+  const unread = (boxList.data?.failed ?? []).map((id) => byId.get(id)?.name ?? id);
 
-  const stats = statsRes?.data ?? {
-    total: voicemails.length,
-    unread: voicemails.filter((v) => !v.is_read).length,
-    urgent: 0,
-  };
-  const noAnswer = !statsRes?.data && vmError;
+  const noPbx = pbxList.isSuccess && pbxs.length === 0;
+  const isLoading = pbxList.isLoading || boxList.isLoading;
+  const loadError = pbxList.error ?? boxList.error;
+  // Nothing read yet, or no answer: "-", not 0 messages.
+  const count = (of: (box: Box) => number): number | string =>
+    (boxList.isSuccess ? boxes.reduce((sum, box) => sum + of(box), 0) : '-');
+  const newMessages = count((box) => box.new_messages ?? 0);
 
-  // ── Mutations ──
+  const refresh = () =>
+    Promise.all([pbxList.refetch(), queryClient.invalidateQueries({ queryKey: ['pbx-voicemail-boxes', 'every'] })]);
 
-  const markReadMutation = useMutation({
-    mutationFn: (id: string) => voipApi.markVoicemailRead(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['voip-voicemails'] });
-      queryClient.invalidateQueries({ queryKey: ['voip-voicemail-stats'] });
-    },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    onError: (err: any) => toast({ title: t('VoIPPage.toasts.markReadFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => voipApi.deleteVoicemail(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['voip-voicemails'] });
-      queryClient.invalidateQueries({ queryKey: ['voip-voicemail-stats'] });
-    },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    onError: (err: any) => toast({ title: t('VoIPPage.toasts.deleteVoicemailFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
-  });
-
-  // NOTE: playable audio is not available yet. The backend only stores the
-  // voicemail's spool PATH on the remote PBX (VoicemailMessage.file_path),
-  // a string on the PBX host's filesystem that FreeSDN can neither read nor
-  // serve. No FreePBX/Asterisk adapter method exposes the recording bytes
-  // over its API. Rather than hand the user a broken filesystem path that
-  // resolves to a same-origin 404, the Download button is disabled with an
-  // explanatory tooltip until a real retrieval path lands (see below). When
-  // an adapter download method + a streaming GET /voicemails/{id}/audio
-  // endpoint exist, re-enable the button and point it at that endpoint.
-
-  // ── Columns ──
-
-  const columns: DataTableColumn<VoicemailMessage>[] = [
-    {
-      id: 'status',
-      header: '',
-      menuLabel: t('PBXDetailPage.columns.status'),
-      cell: (row) => row.is_read
-        ? <MailOpen className="h-4 w-4 text-muted-foreground" />
-        : <Mail className="h-4 w-4 text-info" />,
-    },
-    {
-      id: 'caller',
-      header: t('VoicemailPage.columns.from'),
-      cell: (row) => (
-        <div>
-          <p className={`text-sm ${!row.is_read ? 'font-semibold' : 'font-medium'}`}>
-            {row.caller_name || row.caller_id || t('VoicemailPage.unknown')}
-          </p>
-          {row.caller_name && row.caller_id && (
-            <p className="text-xs text-muted-foreground font-mono">{row.caller_id}</p>
-          )}
-        </div>
-      ),
-    },
+  const columns: DataTableColumn<Box>[] = [
     {
       id: 'mailbox',
       header: t('VoicemailPage.columns.mailbox'),
-      cell: (row) => <span className="text-sm font-mono">{row.extension_number || row.mailbox || row.extension || '-'}</span>,
+      accessorFn: (box) => box.mailbox,
+      sortable: true,
+      phoneLead: true,
+      cell: (box) => <span className="font-mono font-medium">{box.mailbox}</span>,
     },
     {
-      id: 'duration',
-      header: t('VoicemailPage.columns.duration'),
-      cell: (row) => <span className="text-sm font-mono">{formatDuration(row.duration)}</span>,
+      id: 'name',
+      header: t('PBXDetailPage.columns.name'),
+      accessorFn: (box) => box.name ?? '',
+      sortable: true,
+      cell: (box) => <span className="text-sm">{box.name || '-'}</span>,
     },
     {
-      id: 'date',
-      header: t('VoicemailPage.columns.date'),
-      cell: (row) => {
-        const ts = row.message_date || row.created_at;
-        return (
-          <div className="text-xs">
-            <p>{ts ? formatDateTime(new Date(ts), 'date') : '-'}</p>
-            <p className="text-muted-foreground">{formatTimeAgo(ts)}</p>
-          </div>
-        );
-      },
+      id: 'new',
+      header: t('VoicemailPage.columns.new'),
+      accessorFn: (box) => box.new_messages ?? 0,
+      sortable: true,
+      phoneLead: true,
+      cell: (box) => (
+        <span className={cn('font-medium', (box.new_messages ?? 0) > 0 ? 'text-info' : 'text-muted-foreground')}>
+          {box.new_messages ?? '-'}
+        </span>
+      ),
     },
     {
-      id: 'urgent',
-      header: '',
-      menuLabel: t('VoicemailPage.urgent'),
-      cell: (row) => row.is_urgent
-        ? <Badge className="bg-destructive/10 text-destructive border-destructive/30 text-xs">{t('VoicemailPage.urgent')}</Badge>
-        : null,
+      id: 'old',
+      header: t('VoicemailPage.columns.old'),
+      accessorFn: (box) => box.old_messages ?? 0,
+      sortable: true,
+      cell: (box) => <span className="text-sm">{box.old_messages ?? '-'}</span>,
     },
     {
-      id: 'actions',
-      header: '',
-      cell: (row) => (
-        <div className="flex items-center gap-1">
-          {!row.is_read && (
-            <Button disabled={!mayWrite || markReadMutation.isPending} variant="ghost" size="icon" className="h-7 w-7" aria-label={t('VoicemailPage.actions.markRead')} title={t('VoicemailPage.actions.markRead')}
-              onClick={() => markReadMutation.mutate(row.id)}>
-              <CheckCircle className="h-3.5 w-3.5" />
-            </Button>
-          )}
-          {/* Audio retrieval is not yet wired, the recording lives only on
-              the remote PBX spool, which FreeSDN cannot read or serve. Keep
-              the affordance visible but disabled + explained so we never hand
-              the user a broken path. */}
-          <Button variant="ghost" size="icon" className="h-7 w-7" disabled
-            aria-label={t('VoicemailPage.actions.downloadUnavailable')} title={t('VoicemailPage.actions.downloadUnavailable')}>
-            <Download className="h-3.5 w-3.5" />
-          </Button>
-          <Button disabled={!mayWrite || deleteMutation.isPending} variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label={t('VoicemailPage.actions.delete')} title={t('VoicemailPage.actions.delete')}
-            onClick={async () => {
-              const ts = row.message_date || row.created_at;
-              const label = [
-                row.caller_name || row.caller_id,
-                ts ? formatDateTime(new Date(ts)) : '',
-              ].filter(Boolean).join(' · ');
-              const ok = await confirm({
-                title: t('VoIPPage.confirm.deleteVoicemail'),
-                description: t('VoIPPage.confirm.deleteVoicemailBody'),
-                items: label ? [label] : undefined,
-                confirmLabel: t('VoIPPage.confirm.deleteVoicemailAction'),
-                destructive: true,
-              });
-              if (ok) {
-                deleteMutation.mutate(row.id);
-              }
-            }}>
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
-        </div>
+      id: 'pbx',
+      header: t('VoicemailPage.columns.pbx'),
+      accessorFn: (box) => box.pbx.name,
+      sortable: true,
+      cell: (box) => <span className="text-sm">{box.pbx.name}</span>,
+    },
+    {
+      id: 'read',
+      header: t('VoicemailPage.columns.read'),
+      cell: (box) => (
+        <span className="text-sm text-muted-foreground" title={box.read_at ? formatDateTime(new Date(box.read_at)) : undefined}>
+          {box.read_at ? formatTimeAgo(box.read_at) : '-'}
+        </span>
       ),
     },
   ];
@@ -209,64 +140,80 @@ export default function VoicemailPage() {
       <PageHeader
         icon={Voicemail}
         title={t('VoicemailPage.title')}
-        subtitle={t('VoicemailPage.subtitle', isLoading || noAnswer
-          ? { count: '-' as unknown as number, total: '-', unread: '-' }
-          : { count: stats.total, total: stats.total, unread: stats.unread })}
-        onRefresh={() => refetch()}
+        subtitle={boxList.isSuccess
+          ? `${t('VoicemailPage.mailboxCount', { count: boxes.length })} · ${t('VoicemailPage.newCount', { count: Number(newMessages) })}`
+          : t('VoicemailPage.subtitlePending')}
+        onRefresh={refresh}
         refreshing={isLoading}
       />
 
-      <ViewOnlyNote show={!mayWrite} />
-
-      {/* Nothing in the backend writes VoicemailMessage rows (no import task,
-          no sync, no webhook), so this inbox is empty on every real install.
-          Point at what does work instead of implying "no voicemail". */}
       <Alert>
         <Info className="h-4 w-4" />
-        <AlertTitle>{t('VoicemailPage.collectionNotice.title')}</AlertTitle>
-        <AlertDescription>{t('VoicemailPage.collectionNotice.body')}</AlertDescription>
+        <AlertTitle>{t('VoicemailPage.notice.title')}</AlertTitle>
+        <AlertDescription>{t('VoicemailPage.notice.body')}</AlertDescription>
       </Alert>
 
-      {(vmError || statsError) && (
-        <Card className="border-destructive">
+      {unread.length > 0 && (
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
-            <span className="text-sm">{t('VoicemailPage.dataLoadError')}</span>
+            <AlertTriangle className="h-5 w-5 shrink-0 text-destructive" />
+            <span className="text-sm">{t('VoicemailPage.notRead', { names: joinLabels(unread) })}</span>
           </CardContent>
         </Card>
       )}
 
-      {/* Stats */}
-      <StatsGrid
-        columns={3}
-        isLoading={isLoading}
-        stats={[
-          // Neither the stats nor the list answered (both reads failed): "-", not 0 messages.
-          { title: t('VoicemailPage.stats.totalMessages'), value: noAnswer ? '-' : stats.total, icon: Voicemail, variant: 'primary' },
-          { title: t('VoicemailPage.stats.unread'), value: noAnswer ? '-' : stats.unread, icon: Mail, variant: 'info' },
-          { title: t('VoicemailPage.stats.urgent'), value: noAnswer ? '-' : stats.urgent ?? 0, icon: Clock, variant: (stats.urgent ?? 0) > 0 ? 'destructive' : 'default' },
-        ]}
-      />
+      {old.map(({ pbx_id, read_error }) => (
+        <Card key={pbx_id} role="alert" className="border-warning">
+          <CardContent noOffset className="p-4 flex items-center gap-3">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-warning" />
+            <div className="min-w-0 break-words text-sm">
+              <p>{t('VoicemailPage.oldCounts', { name: byId.get(pbx_id)?.name ?? pbx_id })}</p>
+              <p className="text-muted-foreground">{read_error}</p>
+            </div>
+          </CardContent>
+        </Card>
+      ))}
 
-      {/* Table: the newest messages; the server sends at most 500 at once. */}
-      <ListCapNote shown={voicemails.length} total={vmRes?.data?.total} />
-      <DataTable
-        data={voicemails}
-        columns={columns}
-        isLoading={isLoading}
-        error={vmError ? vmLoadError : undefined}
-        onRetry={() => void refetch()}
-        searchable
-        itemName={t('VoicemailPage.itemName')}
-        paginated
-        defaultPageSize={20}
-        emptyState={
-          <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
-            <Voicemail className="h-12 w-12 text-muted-foreground/30" />
-            <p className="text-muted-foreground">{t('VoicemailPage.empty')}</p>
-          </div>
-        }
-      />
+      {noPbx ? (
+        <EmptyState
+          icon={Server}
+          title={t('VoicemailPage.noPbx.title')}
+          description={t('VoicemailPage.noPbx.description')}
+          action={{ label: t('VoicemailPage.noPbx.action'), onClick: () => navigate('/voip/pbx') }}
+        />
+      ) : (
+        <>
+          <StatsGrid
+            columns={3}
+            isLoading={isLoading}
+            stats={[
+              { title: t('VoicemailPage.stats.mailboxes'), value: count(() => 1), icon: Voicemail, variant: 'primary' },
+              { title: t('VoicemailPage.stats.new'), value: newMessages, icon: Mail, variant: 'info' },
+              { title: t('VoicemailPage.stats.old'), value: count((box) => box.old_messages ?? 0), icon: MailOpen, variant: 'default' },
+            ]}
+          />
+
+          <DataTable
+            data={boxes}
+            columns={columns}
+            isLoading={isLoading}
+            error={loadError ?? undefined}
+            onRetry={() => void refresh()}
+            searchable
+            itemName={t('VoicemailPage.itemName')}
+            paginated
+            defaultPageSize={20}
+            onRowClick={(box) => navigate(boxesOf(box))}
+            rowHref={boxesOf}
+            emptyState={
+              <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+                <Voicemail className="h-12 w-12 text-muted-foreground/30" />
+                <p className="text-muted-foreground">{t('VoicemailPage.empty')}</p>
+              </div>
+            }
+          />
+        </>
+      )}
     </div>
   );
 }

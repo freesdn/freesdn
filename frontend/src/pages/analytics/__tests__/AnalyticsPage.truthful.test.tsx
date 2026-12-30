@@ -250,3 +250,27 @@ it('keeps the numbers on the page when a later read fails, and says how old they
   expect(await card('Total traffic')).toBeInTheDocument();
   api.defaults.adapter = working;
 }, 15_000);
+
+it('writes the numbers of the cards as the tiles above them', async () => {
+  reply = { ...reply, ports: { ...enterpriseAnalytics.ports, total_poe_watts: 1284.5, total_errors: 1234567 } };
+  show('traffic');
+  expect(await screen.findByText('1,284.5')).toBeInTheDocument();
+  expect(screen.getByText('1,234,567')).toBeInTheDocument();
+}, 15_000);
+
+it('counts a maker once, says what its health score is made of, and which incidents it counts', async () => {
+  // As the lab answered: two ways into the inventory write the same maker differently.
+  reply = {
+    ...reply,
+    fleet: { ...enterpriseAnalytics.fleet, by_manufacturer: [{ name: 'mikrotik', count: 1 }, { name: 'OPNsense', count: 1 }, { name: 'opnsense', count: 1 }] },
+    incidents: { open: 0, investigating: 0, resolved: 0, total: 0 },
+    controllers: [{ id: 'c1', name: 'edge', type: 'proxmox', host: '192.0.2.4', status: 'connected', device_count: 1 }],
+  };
+  show('overview');
+  expect((await card('Active incidents')).textContent).toMatch(/0 open or ended in this period/);
+  expect(screen.getByText(/The score on the Network Health page counts only whether devices can be reached/)).toBeInTheDocument();
+  expect(screen.getAllByText('OPNsense')).toHaveLength(1);
+  expect(screen.getByText('MikroTik')).toBeInTheDocument();
+  expect(screen.queryByText('opnsense')).not.toBeInTheDocument();
+  expect(screen.getByText('edge').closest('.rounded-lg')!.textContent).toMatch(/1\s*device$/);
+}, 15_000);

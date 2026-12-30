@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 interface UniFiRoute {
@@ -104,6 +105,7 @@ export function UniFiRoutingTab({
   isActive,
 }: UniFiRoutingTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_routing.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -186,7 +188,7 @@ export function UniFiRoutingTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -261,7 +263,7 @@ export function UniFiRoutingTab({
         </div>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiRoutingTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiRoutingTab.unknownError'))}
           </div>
@@ -301,7 +303,7 @@ export function UniFiRoutingTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button aria-label={t('common:delete')}
+                    <Button {...named(t('common:delete'), label)}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

@@ -119,7 +119,7 @@ describe('Apply', () => {
     firmware.mockResolvedValue(list(row('f1', 'firmware.upgrade', { target_id: 'AA-BB-CC-00-11-22', payload: { url: 'x' } })));
     open();
 
-    await user.click(await screen.findByRole('button', { name: 'Apply' }));
+    await user.click(await screen.findByRole('button', { name: /^Apply / }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('firmware.upgrade')).toBeInTheDocument();
     expect(within(dialog).getByText('AA-BB-CC-00-11-22')).toBeInTheDocument();
@@ -140,7 +140,7 @@ describe('Apply', () => {
     vpn.mockResolvedValue(list(row('v1', 'vpn.site_to_site', { operation: 'update', target_id: 'tunnel-7' })));
     open();
 
-    await user.click(await screen.findByRole('button', { name: 'Apply' }));
+    await user.click(await screen.findByRole('button', { name: /^Apply / }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('vpn.site_to_site')).toBeInTheDocument();
     expect(within(dialog).getByText('tunnel-7')).toBeInTheDocument();
@@ -166,8 +166,8 @@ describe('a change whose outcome is unknown', () => {
     await user.click(await screen.findByRole('option', { name: 'Needs verification' }));
 
     expect(await screen.findByText('The outcome is unknown.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Mark as resolved' }));
+    expect(screen.queryByRole('button', { name: /^Apply / })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Mark as resolved: / }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('does not undo anything');
     expect(forceDiscard).not.toHaveBeenCalled();
@@ -205,7 +205,7 @@ describe('a change the server asks about', () => {
     }));
     open();
 
-    await user.click(await screen.findByRole('button', { name: 'Apply' }));
+    await user.click(await screen.findByRole('button', { name: /^Apply / }));
     const dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
     expect(await within(dialog).findByText('This ends the tunnel FreeSDN comes in through.')).toBeInTheDocument();
@@ -226,7 +226,7 @@ describe('a change the server asks about', () => {
     let refuse: (reason: unknown) => void = () => {};
     apply.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
     open();
-    await user.click((await screen.findAllByRole('button', { name: 'Apply' }))[0]);
+    await user.click((await screen.findAllByRole('button', { name: /^Apply / }))[0]);
     const dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
 
@@ -248,7 +248,7 @@ describe('a change the server asks about', () => {
     let refuse: (reason: unknown) => void = () => {};
     apply.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
     open();
-    const [first, second] = await screen.findAllByRole('button', { name: 'Apply' });
+    const [first, second] = await screen.findAllByRole('button', { name: /^Apply / });
     fireEvent.click(first);
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }));
@@ -278,7 +278,7 @@ describe('a change the server asks about', () => {
     }));
     open();
     for (let time = 1; time <= 2; time += 1) {
-      await user.click(await screen.findByRole('button', { name: 'Apply' }));
+      await user.click(await screen.findByRole('button', { name: /^Apply / }));
       const dialog = await screen.findByRole('alertdialog');
       expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
       await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
@@ -312,7 +312,7 @@ describe('a waiting change of a removed switch setting', () => {
     apply.mockRejectedValue(refusal(data));
     open();
 
-    await user.click(await screen.findByRole('button', { name: 'Apply' }));
+    await user.click(await screen.findByRole('button', { name: /^Apply / }));
     let dialog = await screen.findByRole('alertdialog');
     if (operation === 'delete') await user.type(within(dialog).getByRole('textbox'), 'APPLY');
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
@@ -324,7 +324,7 @@ describe('a waiting change of a removed switch setting', () => {
     const kept = screen.getByText(feature).closest('tr')!;
     expect(within(kept).getByText('Pending')).toBeInTheDocument();
     expect(within(kept).getByText('AA-BB-CC-00-11-22')).toBeInTheDocument();
-    await user.click(within(kept).getByRole('button', { name: 'Discard this change' }));
+    await user.click(within(kept).getByRole('button', { name: /^Discard this change: / }));
     dialog = await screen.findByRole('alertdialog', { name: 'Discard change?' });
     await user.click(within(dialog).getByRole('button', { name: 'Discard' }));
     await waitFor(() => expect(discard).toHaveBeenCalledWith('w1'));
@@ -339,12 +339,12 @@ describe('discarding a change', () => {
     vpn.mockResolvedValue(list(row('v1', 'vpn.site_to_site', { target_id: 'branch' })));
     open();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Discard this change' }));
+    await user.click(await screen.findByRole('button', { name: /^Discard this change: / }));
     let dialog = await screen.findByRole('alertdialog', { name: 'Discard change?' });
     expect(dialog).toHaveTextContent('vpn.site_to_site (branch)');
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(discard).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Discard this change' }));
+    await user.click(screen.getByRole('button', { name: /^Discard this change: / }));
     dialog = await screen.findByRole('alertdialog', { name: 'Discard change?' });
     await user.click(within(dialog).getByRole('button', { name: 'Discard' }));
     await waitFor(() => expect(discard).toHaveBeenCalledWith('v1'));
@@ -366,8 +366,8 @@ describe('an account without the permission of a change', () => {
     vpn.mockResolvedValue(list(row('v1', 'vpn.site_to_site')));
     open();
     expect(await screen.findByText('vpn.site_to_site')).toBeInTheDocument();
-    expect(button('vpn.site_to_site', 'Apply')).toBeDisabled();
-    expect(button('vpn.site_to_site', 'Discard this change')).toBeDisabled();
+    expect(button('vpn.site_to_site', 'Apply vpn.site_to_site')).toBeDisabled();
+    expect(button('vpn.site_to_site', 'Discard this change: vpn.site_to_site')).toBeDisabled();
     expect(screen.getByText(NOTE)).toBeInTheDocument();
   });
 
@@ -377,8 +377,16 @@ describe('an account without the permission of a change', () => {
     firmware.mockResolvedValue(list(row('f1', 'firmware.upgrade')));
     open();
     expect(await screen.findByText('firmware.upgrade')).toBeInTheDocument();
-    expect(button('vpn.site_to_site', 'Apply')).toBeEnabled();
-    expect(button('firmware.upgrade', 'Apply')).toBeDisabled();
+    const allowed = button('vpn.site_to_site', 'Apply vpn.site_to_site');
+    expect(allowed).toBeEnabled();
+    expect(allowed).toHaveAttribute('title', 'Apply to live controller');
+    // The page as a whole can be changed, so no note stands above it: the row says why its buttons are off.
+    const why = 'Your access does not let you apply or discard this change.';
+    for (const name of ['Apply firmware.upgrade', 'Discard this change: firmware.upgrade']) {
+      expect(button('firmware.upgrade', name)).toBeDisabled();
+      expect(button('firmware.upgrade', name)).toHaveAccessibleDescription(why);
+    }
+    expect(within(screen.getByText('firmware.upgrade').closest('tr') as HTMLElement).getByText(why)).toBeInTheDocument();
     expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
   });
 });
@@ -393,7 +401,7 @@ it('takes a change only at a site where the account may write', async () => {
     at('read');
     vpn.mockResolvedValue(list(row('v1', 'vpn.site_to_site')));
     open();
-    const apply = await screen.findByRole('button', { name: 'Apply' });
+    const apply = await screen.findByRole('button', { name: /^Apply / });
     expect(apply).toBeDisabled();
     expect(screen.getByText(note)).toBeInTheDocument();
     at('write');

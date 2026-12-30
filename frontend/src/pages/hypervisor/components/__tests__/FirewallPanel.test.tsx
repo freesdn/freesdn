@@ -23,7 +23,7 @@ describe('firewall scope selection', () => {
   it('deletes a displayed cluster rule at cluster scope, even when nodes exist', async () => {
     renderWithProviders(<FirewallPanel controllerId="controller" nodes={[{ node: 'pve1' }]} />);
     await screen.findByText('scope-rule');
-    await userEvent.click(screen.getByRole('button', { name: 'Review delete' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Review delete: rule 0' }));
     expect(JSON.parse(screen.getByLabelText('selected intent').textContent!)).toMatchObject({ target: { scope: 'cluster' }, action: 'delete', pos: 0 });
     expect(hypervisorApi.getNodeFirewallRules).not.toHaveBeenCalled();
   });
@@ -32,13 +32,13 @@ describe('firewall scope selection', () => {
     await userEvent.selectOptions(screen.getByLabelText('Firewall scope'), 'pve1');
     await waitFor(() => expect(hypervisorApi.getNodeFirewallRules).toHaveBeenCalledWith('controller', 'pve1'));
     await screen.findByText('scope-rule');
-    await userEvent.click(screen.getByRole('button', { name: 'Review delete' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Review delete: rule 0' }));
     expect(JSON.parse(screen.getByLabelText('selected intent').textContent!)).toMatchObject({ target: { scope: 'node', node: 'pve1' }, action: 'delete', pos: 0 });
   });
   it('keeps container identity in guest queries and intents', async () => {
     renderWithProviders(<FirewallPanel controllerId="controller" guest={{ node: 'pve2', vm_type: 'lxc', vmid: 120 }} />);
     await screen.findByText('scope-rule');
-    await userEvent.click(screen.getByRole('button', { name: 'Review delete' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Review delete: rule 0' }));
     expect(hypervisorApi.getGuestFirewallRules).toHaveBeenCalledWith('controller', 'pve2', 'lxc', 120);
     expect(JSON.parse(screen.getByLabelText('selected intent').textContent!)).toMatchObject({ target: { scope: 'guest', node: 'pve2', vm_type: 'lxc', vmid: 120 } });
   });
@@ -47,9 +47,19 @@ describe('firewall scope selection', () => {
     renderWithProviders(<FirewallPanel controllerId="controller" guest={{ node: 'pve2', vm_type: 'qemu', vmid: 120 }} />);
     await screen.findByText('scope-rule');
     for (const name of ['Review toggle', 'Review delete']) {
-      const button = screen.getByRole('button', { name });
+      const button = screen.getByRole('button', { name: `${name}: rule 0` });
       expect(button).toHaveTextContent('');
       expect(button).toHaveAttribute('title', name);
+    }
+  });
+  // Worded, the three buttons took 433 px of the pinned column: at 1440 px the destination port of every rule was behind them.
+  it('words the row buttons only on a screen with room for the whole rule beside them', async () => {
+    renderWithProviders(<FirewallPanel controllerId="controller" nodes={[{ node: 'pve1' }]} />);
+    await screen.findByText('scope-rule');
+    for (const name of ['Review toggle', 'Review delete']) {
+      const button = screen.getByRole('button', { name: `${name}: rule 0` });
+      expect(button).toHaveAttribute('title', name);
+      expect(within(button).getByText(name)).toHaveClass('hidden', 'min-[144rem]:inline');
     }
   });
   it('refuses an unknown guest type instead of selecting QEMU implicitly', async () => {

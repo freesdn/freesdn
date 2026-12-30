@@ -57,7 +57,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DisabledReason } from '@/components/ui/disabled-reason';
 import { EmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { isNotFoundError, withJsonErrorBody } from '@/lib/api/errors';
-import { recorderClockWindow } from '@/lib/recorderClockNote';
+import { RecorderClockLines } from '@/components/cameras/RecorderClockLines';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { IntegerInput } from '@/components/ui/integer-input';
@@ -97,6 +97,8 @@ import { formatSpan } from '@/lib/duration';
 import { formatBytes } from '@/lib/bytes';
 import { formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
+import { NotReportedBadge } from '@/components/cameras/NotReportedBadge';
+import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { humanizeValue } from '@/lib/statusText';
 import { Checkbox } from '@/components/ui/checkbox';
 import type { ImageSettingsResponse } from '@/lib/api/cameras';
@@ -132,6 +134,7 @@ interface CameraDetail {
   floor?: string;
   channel_id?: number;
   nvr_id?: string;
+  nvr?: { reports_camera_status?: boolean | null } | null;
   // The web API port (ISAPI, ONVIF) of a standalone camera; null: not known, the backend's default applies.
   web_port?: number | null;
   site_id: string;
@@ -157,7 +160,9 @@ interface PTZPreset {
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
-const VALID_TABS = new Set(['overview', 'stream', 'ptz', 'image', 'recordings', 'events', 'detection', 'schedule', 'health', 'holidays', 'access']);
+const VALID_TABS = new Set(['overview', 'stream', 'ptz', 'image', 'recordings', 'events', 'detection', 'schedule', 'health', 'access']);
+/** Tabs only a Hikvision camera has. */
+const HIKVISION_TABS = new Set(['image', 'detection', 'schedule']);
 const DEFAULT_TAB = 'overview';
 /** Tabs where every change takes cameras.manage: who may only move the camera can change nothing there. */
 const MANAGE_TABS = new Set(['image', 'recordings', 'events', 'detection', 'schedule']);
@@ -180,7 +185,7 @@ export default function CameraDetailPage() {
   // The same for the picture settings: reading them is cameras.manage.
   const mayReadImage = useMayRead('cameras.manage');
   const mayGrant = useMayWrite('cameras.access');
-  const activeTab =
+  const openTab =
     tab && VALID_TABS.has(tab) && (tab !== 'access' || canManageAccess) && (tab !== 'image' || mayReadImage) ? tab : DEFAULT_TAB;
 
   // This route is the '/cameras/:id' CATCH-ALL (see modules/cameras/manifest),
@@ -211,6 +216,9 @@ export default function CameraDetailPage() {
 
   const camera: CameraDetail | undefined = cameraRes?.data;
   usePageSite(camera?.site_id);
+  // An address of a tab that this camera does not have opens the overview, not an empty page.
+  const lacksTab = !!camera && ((openTab === 'ptz' && !camera.has_ptz) || (HIKVISION_TABS.has(openTab) && camera.device_type !== 'hikvision'));
+  const activeTab = lacksTab ? DEFAULT_TAB : openTab;
 
   // ── Tab change via URL ──────────────────────────────────
   const handleTabChange = useCallback(
@@ -265,6 +273,7 @@ export default function CameraDetailPage() {
     return (
       <EmptyState
         icon={VideoOff}
+        headingLevel={1}
         title={t('CameraDetailPage.invalidLink.title')}
         description={t('CameraDetailPage.invalidLink.description')}
         action={{
@@ -279,7 +288,7 @@ export default function CameraDetailPage() {
   // ── Error / Not Found ──────────────────────────────────
   // Only a 404 means it does not exist; any other failure is a load error with a retry.
   if (isError && !camera && !isNotFoundError(error)) {
-    return <ErrorState error={error} onRetry={() => void refetch()} />;
+    return <ErrorState error={error} onRetry={() => void refetch()} back={{ label: t('CameraDetailPage.notFound.backToCameras'), to: '/cameras' }} />;
   }
 
   // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
@@ -287,6 +296,7 @@ export default function CameraDetailPage() {
     return (
       <EmptyState
         icon={VideoOff}
+        headingLevel={1}
         title={t('CameraDetailPage.notFound.title')}
         description={t('CameraDetailPage.notFound.description')}
         action={{
@@ -318,7 +328,7 @@ export default function CameraDetailPage() {
         onRefresh={() => refetch()}
         actions={
           <div className="flex items-center gap-2">
-            <StatusBadge status={camera.status} />
+            <StatusBadge camera={camera} />
             <Button asChild variant="outline"><Link to="/cameras">
               <ArrowLeft className="h-4 w-4 mr-2" />
               {t('CameraDetailPage.header.back')}
@@ -326,6 +336,10 @@ export default function CameraDetailPage() {
           </div>
         }
       />
+      {/* The badge says it on hover only, which a phone has not. */}
+      {shownCameraStatus(camera) === NOT_REPORTED && (
+        <p className="text-sm text-muted-foreground">{t('common:NotReportedBadge.why')}</p>
+      )}
       <ViewOnlyNote show={!mayManage && (MANAGE_TABS.has(activeTab) || (!mayMove && !mayGrant))} />
       <StaleReadBanner show={isError} updatedAt={cameraUpdatedAt} onRetry={() => void refetch()} />
 
@@ -429,7 +443,7 @@ export default function CameraDetailPage() {
 
         <TabsContent value="health" className="mt-4">
           <div className="space-y-6">
-            <CameraHealthPanel cameraId={camera.id} />
+            <CameraHealthPanel cameraId={camera.id} notReported={shownCameraStatus(camera) === NOT_REPORTED} />
             {isHikvision && <CameraClockCard cameraId={camera.id} />}
           </div>
         </TabsContent>
@@ -446,8 +460,9 @@ export default function CameraDetailPage() {
 
 // ─── Status Badge ───────────────────────────────────────────────────────────
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({ camera, onMedia = false }: { camera: CameraDetail; onMedia?: boolean }) {
   const { t } = useTranslation('cameras');
+  const status = shownCameraStatus(camera);
   const cfg: Record<string, { icon: typeof Wifi; label: string; cls: string }> = {
     online: { icon: Wifi, label: t('CameraDetailPage.status.online'), cls: 'bg-success/10 text-success border-success/20' },
     offline: { icon: WifiOff, label: t('CameraDetailPage.status.offline'), cls: 'bg-destructive/10 text-destructive border-destructive/20' },
@@ -456,6 +471,7 @@ function StatusBadge({ status }: { status: string }) {
     maintenance: { icon: Wrench, label: t('common:statusValues.maintenance'), cls: 'bg-warning/10 text-warning border-warning/20' },
     unknown: { icon: WifiOff, label: t('CameraDetailPage.status.unknown'), cls: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
+  if (status === NOT_REPORTED) return <NotReportedBadge className={cn(onMedia && 'bg-card')} />;
   const c = cfg[status] || cfg.unknown;
   const Icon = c.icon;
   return (
@@ -566,9 +582,9 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.infrared')} enabled={camera.has_ir} />
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.motionDetection')} enabled={camera.motion_detection_enabled} />
             {/* No sync sets a camera's recording state yet, so "No" here would be a guess. */}
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-sm">{t('CameraDetailPage.overview.capabilities.recording')}</span>
-              <span className="text-xs text-muted-foreground">{t('CamerasPage.stats.recordingNotTracked')}</span>
+              <span className="text-right text-xs text-muted-foreground">{t('CamerasPage.stats.recordingNotTracked')}</span>
             </div>
           </CardContent>
         </Card>
@@ -651,7 +667,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                   </div>
                 </div>
               </form>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <DisabledReason reason={mayManage ? undefined : t('common:CameraClockCard.needsManage')}>
                   <Button
                     size="sm"
@@ -686,7 +702,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                   </Button>
                 )}
                 {encKeyMut.isSuccess && encKeyMut.variables && !keyChanged && (
-                  <span className="text-xs text-success">{t('CameraDetailPage.overview.encryption.saved')}</span>
+                  <span role="status" className="text-xs text-success">{t('CameraDetailPage.overview.encryption.saved')}</span>
                 )}
               </div>
               {keyConfigured && (
@@ -763,7 +779,7 @@ function InfoRow({ label, value, mono }: { label: string; value?: string | null;
   return (
     <div>
       <span className="text-muted-foreground">{label}</span>
-      <div className={cn('font-medium break-words', mono && 'font-mono text-xs break-all', !value && 'text-muted-foreground')}>
+      <div className={cn('font-medium wrap-anywhere', mono && 'font-mono text-xs', !value && 'text-muted-foreground')}>
         {value || '-'}
       </div>
     </div>
@@ -955,7 +971,7 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
           <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <StatusBadge status={camera.status} />
+                <StatusBadge camera={camera} onMedia />
                 {camera.has_ptz && (
                   <Badge variant="outline" className="text-white border-white/30 text-xs">
                     <Move className="h-3 w-3 mr-1" />
@@ -1187,18 +1203,18 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
           </CardHeader>
           <CardContent>
             {presets.length > 0 ? (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-2">
                 {presets.map((p) => (
                   <Button
                     key={p.id}
                     variant="outline"
                     size="sm"
-                    className="text-xs h-9 justify-start"
+                    className="text-xs h-auto min-h-9 min-w-0 justify-start whitespace-normal text-left"
                     disabled={!canMove}
                     onClick={() => goToPreset(p.id)}
                   >
                     <span className="font-mono text-muted-foreground mr-1.5">{p.id}.</span>
-                    {p.name || t('CameraDetailPage.ptz.presetName', { id: p.id })}
+                    <span className="min-w-0 break-words">{p.name || t('CameraDetailPage.ptz.presetName', { id: p.id })}</span>
                   </Button>
                 ))}
               </div>
@@ -1424,7 +1440,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
           <Separator />
 
           {/* Action buttons */}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
               className="flex-1"
@@ -1449,12 +1465,12 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
           </div>
 
           {saveMutation.isError && (
-            <p className="text-xs text-destructive text-center">
+            <p role="alert" className="text-xs text-destructive text-center">
               {t('CameraDetailPage.image.saveError')}
             </p>
           )}
           {saveMutation.isSuccess && !isDirty && (
-            <p className="text-xs text-success text-center">
+            <p role="status" className="text-xs text-success text-center">
               {t('CameraDetailPage.image.saveSuccess')}
             </p>
           )}
@@ -1755,10 +1771,10 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
             {t('CameraDetailPage.recordings.exportClip.custodyHint')}
           </p>
           {exportError && (
-            <p className="text-xs text-destructive mt-2">{exportError}</p>
+            <p role="alert" className="text-xs text-destructive mt-2">{exportError}</p>
           )}
           {exportSuccess && (
-            <p className="text-xs text-success mt-2">{t('CameraDetailPage.recordings.exportClip.downloadSuccess')}</p>
+            <p role="status" className="text-xs text-success mt-2">{t('CameraDetailPage.recordings.exportClip.downloadSuccess')}</p>
           )}
           {exportStart && exportEnd && !exportError && (
             <p className="text-xs text-muted-foreground mt-2">
@@ -1833,7 +1849,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8"
-                        aria-label={t('CameraDetailPage.recordings.list.exportThisClip')} title={t('CameraDetailPage.recordings.list.exportThisClip')}
+                        aria-label={t('rowAction', { action: t('CameraDetailPage.recordings.list.exportThisClip'), row: rec.start_time ? formatDateTime(new Date(rec.start_time)) : t('CameraDetailPage.recordings.list.unknown') })} title={t('CameraDetailPage.recordings.list.exportThisClip')}
                         onClick={() => prefillExport(rec)}
                       >
                         <Download className="h-4 w-4" />
@@ -1889,9 +1905,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                     <div className="text-sm font-medium">
                       {formatDateTime(new Date(h.start_time))} → {formatDateTime(new Date(h.end_time), 'time')}
                     </div>
-                    {recorderClockWindow(h.recorder_clock, t) && (
-                      <div className="text-xs text-muted-foreground">{recorderClockWindow(h.recorder_clock, t)}</div>
-                    )}
+                    <RecorderClockLines clock={h.recorder_clock} />
                     <div className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap mt-0.5">
                       {h.status === 'ready' ? (
                         <span className="inline-flex items-center gap-1 text-success">
@@ -1924,7 +1938,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                         <a
                           href={evidenceApi.downloadUrl(h.id)}
                           title={t('CameraDetailPage.recordings.evidence.download')}
-                          aria-label={t('CameraDetailPage.recordings.evidence.download')}
+                          aria-label={t('rowAction', { action: t('CameraDetailPage.recordings.evidence.download'), row: `${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}` })}
                         >
                           <Download className="h-4 w-4" />
                         </a>
@@ -1934,7 +1948,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-destructive"
-                      aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
+                      aria-label={t('rowAction', { action: t('CameraDetailPage.recordings.evidence.release'), row: `${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}` })} title={t('CameraDetailPage.recordings.evidence.release')}
                       disabled={!mayChangeEvidence('admin', camera.site_id) || deleteHoldMut.isPending}
                       onClick={async () => {
                         const ok = await confirm({

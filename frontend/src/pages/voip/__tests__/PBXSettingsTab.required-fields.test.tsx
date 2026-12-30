@@ -22,7 +22,7 @@ it('will not save the PBX without a name or a valid address', async () => {
   renderWithProviders(<PBXSettingsTab pbx={pbx} pbxName="Main PBX" updatePBXMutation={mutation(mutate)} connectMutation={mutation()} deletePBXMutation={mutation()} />);
   const save = await screen.findByRole('button', { name: 'Save settings' });
   const name = screen.getByLabelText('Display name');
-  const address = screen.getByLabelText('IP address / hostname');
+  const address = screen.getByLabelText('IP address or name');
 
   await user.clear(name);
   expect(save).toBeDisabled();
@@ -50,7 +50,7 @@ it('holds Test connection while the address or login is unsaved', async () => {
   // The button is wrapped for its reason tooltip while held, so look it up again after each change.
   const test = () => screen.getByRole('button', { name: 'Test connection' });
   expect(await screen.findByRole('button', { name: 'Test connection' })).toBeEnabled();
-  const address = screen.getByLabelText('IP address / hostname');
+  const address = screen.getByLabelText('IP address or name');
   await user.clear(address);
   await user.type(address, '198.51.100.31');
   expect(test()).toBeDisabled();

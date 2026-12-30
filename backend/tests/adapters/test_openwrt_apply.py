@@ -223,7 +223,7 @@ class TestIdorGuard:
         with pytest.raises(HTTPException) as exc:
             await applier(change)
         assert exc.value.status_code == 404
-        assert "not found on this controller" in exc.value.detail
+        assert "was changed or deleted on the router" in exc.value.detail
         # The adapter's update method must NOT have been called.
         client.update_firewall_rule.assert_not_awaited()
 
@@ -376,7 +376,7 @@ class TestVerifyListFailureIsClosed:
         with pytest.raises(HTTPException) as exc:
             await applier(change)
         assert exc.value.status_code == 502
-        assert "could not fetch" in exc.value.detail
+        assert "could not be read, so nothing was changed" in exc.value.detail
         client.update_firewall_rule.assert_not_awaited()
 
     @pytest.mark.asyncio

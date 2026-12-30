@@ -45,17 +45,20 @@ export default function ChangePasswordPage() {
 /** An account that signs in only through SSO has no password to change here. */
 function ChangePassword() {
   const { t } = useTranslation('common');
+  const { t: tAuth } = useTranslation('auth');
+  useDocumentTitle(tAuth('ChangePasswordPage.heading'));
   const here = useAuthStore((state) => state.user?.has_local_password !== false);
   if (here) return <ChangePasswordForm />;
   return (
-    <div className="min-h-screen flex items-center justify-center p-4">
+    <main className="min-h-screen flex items-center justify-center p-4">
       <Card className="w-full max-w-md">
         <CardContent noOffset className="space-y-6">
+          <h1 className="text-xl font-semibold">{tAuth('ChangePasswordPage.heading')}</h1>
           <p className="text-sm">{t('UserProfile.password.elsewhere')}</p>
           <Button asChild className="w-full"><Link to="/">{t('Sidebar.dashboard')}</Link></Button>
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }
 
@@ -82,6 +85,7 @@ function ChangePasswordForm() {
   if (newPassword.length > 0 && !/[0-9]/.test(newPassword)) passwordErrors.push(t('ChangePasswordPage.requirements.number'));
   if (newPassword.length > 0 && !PASSWORD_SPECIAL.test(newPassword))
     passwordErrors.push(t('ChangePasswordPage.requirements.specialChar'));
+  const mismatch = confirmPassword !== '' && newPassword !== confirmPassword;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,7 +116,7 @@ function ChangePasswordForm() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
+    <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
       <div className="w-full max-w-md space-y-8">
         <div className="flex flex-col items-center gap-2">
           <div className="flex items-center gap-2">
@@ -163,6 +167,7 @@ function ChangePasswordForm() {
                   <div className="relative">
                     <Input className="pr-10"
                       id="newPassword"
+                      aria-describedby={passwordErrors.length > 0 ? 'passwordRules' : undefined}
                       type={showPassword ? 'text' : 'password'}
                       placeholder="••••••••"
                       value={newPassword}
@@ -182,7 +187,7 @@ function ChangePasswordForm() {
                     </button>
                   </div>
                   {passwordErrors.length > 0 && (
-                    <ul className="text-xs text-muted-foreground list-disc pl-4">
+                    <ul id="passwordRules" className="text-xs text-muted-foreground list-disc pl-4">
                       {passwordErrors.map((err) => (
                         <li key={err} className="text-destructive">{err}</li>
                       ))}
@@ -194,6 +199,8 @@ function ChangePasswordForm() {
                   <Label htmlFor="confirmNewPassword">{t('ChangePasswordPage.fields.confirmNewPassword')}</Label>
                   <Input
                     id="confirmNewPassword"
+                    aria-invalid={mismatch || undefined}
+                    aria-describedby={mismatch ? 'passwordMismatch' : undefined}
                     type={showPassword ? 'text' : 'password'}
                     placeholder="••••••••"
                     value={confirmPassword}
@@ -202,8 +209,8 @@ function ChangePasswordForm() {
                     required
                     minLength={12}
                   />
-                  {confirmPassword && newPassword !== confirmPassword && (
-                    <p className="text-xs text-destructive">{t('ChangePasswordPage.errors.mismatch')}</p>
+                  {mismatch && (
+                    <p id="passwordMismatch" className="text-xs text-destructive">{t('ChangePasswordPage.errors.mismatch')}</p>
                   )}
                 </div>
               </div>
@@ -226,6 +233,6 @@ function ChangePasswordForm() {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </main>
   );
 }

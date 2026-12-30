@@ -204,3 +204,32 @@ async def test_a_job_for_a_planned_time_is_not_run_at_once(
     assert "planned time" in caught.value.detail
     created.assert_not_awaited()
     ran.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_state_that_is_named_is_the_one_it_gets(
+    world: SimpleNamespace, stored: bool
+) -> None:
+    """E1738: the body was not read, and "off" for a schedule that was off turned it on."""
+    world.stored.is_enabled = stored
+    off = routes.ScheduleToggleIn(is_enabled=False)
+
+    answer = await routes.toggle_schedule(
+        world.stored.id, off, session=world.session, user=world.user
+    )
+
+    assert answer["is_enabled"] is False
+    assert len(world.calls["toggle"]) == int(stored)
+
+
+def test_a_switch_that_names_no_state_or_another_field_is_refused() -> None:
+    from pydantic import ValidationError
+
+    from app.api.v1.endpoints.backups import ToggleBody
+
+    for body in ({}, {"enabled": False}):
+        with pytest.raises(ValidationError):
+            ToggleBody.model_validate(body)
+    with pytest.raises(ValidationError):
+        routes.ScheduleToggleIn.model_validate({"enabled": False})
+    assert ToggleBody(is_enabled=False).is_enabled is False

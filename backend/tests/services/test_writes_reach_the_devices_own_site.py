@@ -22,9 +22,9 @@ from app.core.device_slot import device_slots
 from app.models.core import Controller
 from app.models.devices import Device
 from app.services import device_live_read, device_writes
-from app.services.adapter_factory import build_adapter_for_controller
+from app.services.adapter_factory import build_adapter_for_controller, choose_site_to_adopt
 from app.services.device_control import DeviceControlService
-from app.services.ztp import AdoptionOrchestrator
+from app.services.ztp import SITE_ASSIGNED, AdoptionOrchestrator
 from app.tasks import bulk_operations
 from app.tasks import poe as poe_tasks
 
@@ -354,6 +354,112 @@ async def test_a_device_in_another_sites_part_of_the_controller_is_refused(name:
 
     assert controller.written == []
     assert device.device_metadata == {"_omada_site_id": "site-1"}
+
+
+def _mapped_anew(device: Device) -> None:
+    """site-1, which the device was read from, is another FreeSDN site's since, and site-2
+    is this one's. No sync ran yet."""
+    device.controller.site_mappings = {"site-1": str(uuid4()), "site-2": str(device.site_id)}
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("name", [*_WRITES, *_ACTIONS])
+async def test_a_device_of_a_site_that_is_mapped_elsewhere_now_waits_for_a_sync(
+    name: str, listed: bool
+) -> None:
+    """E1618: the device was written to in the site it was read from, whoever that one
+    belongs to now. So was one that the controller did not list there."""
+    if name in _ACTIONS and not listed:
+        return  # these write to nothing that is not listed
+    device = _device("site-1")
+    _mapped_anew(device)
+    adapter, controller = _omada(device, site_1=[MAC] if listed else [], site_2=[])
+
+    for _again in range(2):
+        refused = await {**_WRITES, **_ACTIONS}[name](adapter)
+        assert refused.error_code == "CONFLICT"
+        assert "belongs to another site in FreeSDN now. Nothing was sent" in refused.error
+        assert "Run a sync" in refused.error
+
+    assert controller.written == []
+
+
+@pytest.mark.parametrize("named", [{}, {"site-2": str(uuid4())}, {"site-1": "branch"}])
+async def test_a_device_whose_sites_mapping_was_taken_away_waits_for_a_sync(
+    named: dict[str, str],
+) -> None:
+    """Review of 2026-12-29: the next sync puts it in the controller's own site. Until then
+    whoever may use the site it was in before still restarted it."""
+    device = _device("site-1")
+    device.site_id, device.controller.site_mappings = uuid4(), named
+    adapter, controller = _omada(device, site_1=[MAC], site_2=[])
+
+    refused = await adapter.reboot_device(MAC)
+
+    assert refused.error_code == "CONFLICT" and "Run a sync" in refused.error
+    assert controller.written == []
+
+
+@pytest.mark.parametrize("why", ["a rule put it there", "not mapped", "names no site"])
+async def test_a_device_that_no_sync_would_move_is_not_refused(why: str) -> None:
+    """E1618: it would wait for good."""
+    device = _device("site-1")
+    _mapped_anew(device)
+    here = {"site-2": str(device.site_id)}
+    if why == "a rule put it there":
+        device.discovery_data = {SITE_ASSIGNED: True}
+    else:
+        named = {} if why == "not mapped" else {"site-1": "branch"}
+        device.controller.site_mappings = {**here, **named}
+    adapter, controller = _omada(device, site_1=[MAC], site_2=[])
+
+    assert (await adapter.update_ap_name(MAC, "hall")).success
+    assert controller.written == [("update_ap", "site-1", MAC)]
+
+
+async def test_an_adoption_goes_where_the_mapping_of_now_says() -> None:
+    """E1618: an adoption names its site by the mapping, and not by the record."""
+    device, said = _device("site-1"), uuid4()
+    device.controller.site_mappings = {"site-1": str(said), "site-2": str(device.site_id)}
+    adapter, controller = _omada(device, site_1=[MAC], site_2=[MAC])
+    controller.pending = ("site-1", "site-2")
+    choose_site_to_adopt(adapter, device.controller, device, said)
+
+    assert (await adapter.adopt_device(MAC)).success
+    assert controller.written == [("adopt_device", "site-1", MAC)]
+
+
+async def test_each_device_of_a_batch_is_looked_at_for_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1618: a batch has one login, which knew the mapping of its first device only."""
+    first, second = _device("site-2"), _device("site-1")
+    second.mac_address, second.site_id = "AA:BB:CC:00:00:02", first.site_id
+    second.controller, second.controller_id = first.controller, first.controller_id
+    _mapped_anew(first)
+    adapter, controller = _omada(first, site_1=[second.mac_address], site_2=[MAC])
+    rows = MagicMock()
+    rows.scalars.return_value.all.return_value = [first, second]
+
+    async def write(_s: Any, one: Device, *_more: Any) -> AdapterResult:
+        return await adapter.reboot_device(one.mac_address)
+
+    monkeypatch.setattr(OmadaAdapter, "connect", AsyncMock(return_value=True))
+    monkeypatch.setattr(OmadaAdapter, "disconnect", AsyncMock())
+    monkeypatch.setattr(devices, "_get_adapter_for_device", AsyncMock(return_value=adapter))
+    monkeypatch.setattr(devices, "_batch_device_write", write)
+    monkeypatch.setattr(devices, "is_unscoped_superuser", lambda _user: True)
+
+    answer = await devices._batch_action(
+        [first.id, second.id],
+        "reboot_device",
+        MagicMock(id=uuid4()),
+        SimpleNamespace(execute=AsyncMock(return_value=rows)),  # type: ignore[arg-type]
+        permission="device:admin",
+    )
+
+    assert controller.written == [("reboot_device", "site-2", MAC)]
+    assert [r["outcome"] for r in answer["results"]] == ["accepted", "rejected"]
 
 
 async def test_a_site_of_the_same_freesdn_site_is_not_refused() -> None:

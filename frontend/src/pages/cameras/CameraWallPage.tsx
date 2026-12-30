@@ -17,7 +17,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, LayoutGrid, AlertCircle, Monitor } from 'lucide-react';
 import { useSiteStore } from '@/stores/siteStore';
 import { CameraWall } from '@/components/cameras/wall/CameraWall';
-import type { WallLayout } from '@/components/cameras/wall/types';
+import { putWallLayout, wallLayoutFrom, type WallLayout } from '@/components/cameras/wall/types';
 import { mapToWallCameras } from '@/components/cameras/wall/mapToWallCamera';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
@@ -25,7 +25,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { readAllCameras } from './readAllCameras';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
-const VALID_LAYOUTS = new Set(['1x1', '1+5', '2x2', '3x3', '4x4', '5x5', '6x6', '8x8']);
 
 export default function CameraWallPage() {
   const { t } = useTranslation('cameras');
@@ -34,10 +33,7 @@ export default function CameraWallPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // Parse URL params
-  const layout = useMemo((): WallLayout => {
-    const l = searchParams.get('layout') || '4x4';
-    return VALID_LAYOUTS.has(l) ? (l as WallLayout) : '4x4';
-  }, [searchParams]);
+  const layout = useMemo(() => wallLayoutFrom(searchParams), [searchParams]);
 
   const initialCameraIds = useMemo(() => {
     const c = searchParams.get('cameras');
@@ -53,7 +49,7 @@ export default function CameraWallPage() {
   const handleLayoutChange = useCallback((newLayout: WallLayout) => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
-      if (newLayout === '4x4') next.delete('layout'); else next.set('layout', newLayout);
+      putWallLayout(next, newLayout);
       return next;
     }, { replace: true });
   }, [setSearchParams]);
@@ -82,7 +78,7 @@ export default function CameraWallPage() {
       <PageHeader
         icon={LayoutGrid}
         title={t('CameraWallPage.title')}
-        description={t('CameraWallPage.description', { count: isLoading ? ('-' as unknown as number) : cameras.length })}
+        description={t('CameraWallPage.description', { count: !camerasData ? ('-' as unknown as number) : cameras.length })}
         actions={
           <div className="flex items-center gap-2">
             <Button asChild variant="outline" size="sm"><Link to="/cameras/display?fill=true&mode=live">
@@ -106,7 +102,7 @@ export default function CameraWallPage() {
       )}
 
       {isError && !camerasData && (
-        <div className="rounded-md bg-destructive/10 border border-destructive/20 px-4 py-3 flex items-center gap-2">
+        <div role="alert" className="rounded-md bg-destructive/10 border border-destructive/20 px-4 py-3 flex items-center gap-2">
           <AlertCircle className="h-4 w-4 text-destructive" />
           <span className="text-sm text-destructive">{t('CameraWallPage.errors.loadFailed')}</span>
         </div>

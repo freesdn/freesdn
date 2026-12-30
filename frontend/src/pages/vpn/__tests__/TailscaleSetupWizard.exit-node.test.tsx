@@ -79,7 +79,7 @@ it.each([
   status({ ...loggedOut, ...extra });
   const user = userEvent.setup();
   renderWithProviders(<TailscaleSetupWizard />);
-  await user.click(await screen.findByRole('button', { name: /Advanced options/ }));
+  await user.click(await screen.findByRole('button', { name: /advanced options/ }));
   expect(await screen.findByRole('switch', { name: 'Shields Up' })).toBeInTheDocument();
   expect(screen.queryAllByText(/off keeps what this node has now/)).toHaveLength(said ? 1 : 0);
 });

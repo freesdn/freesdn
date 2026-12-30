@@ -43,7 +43,7 @@
       "createFailed": "Failed to create webhook: {{detail}}",
       "updateFailed": "Failed to update webhook: {{detail}}",
       "deleteFailed": "Failed to delete webhook: {{detail}}",
-      "testDelivered": "Test webhook delivered! Response: {{status}}, Time: {{time}}ms",
+      "testDelivered": "Test webhook delivered! Response: {{status}}, Time: {{time}} ms",
       "testFailed": "The test webhook was not delivered: {{error}}",
       "testRequestFailed": "Failed to test webhook: {{detail}}"
     },
@@ -115,25 +115,21 @@
     "bulk": {
       "test": {
         "label": "Test",
-        "title": "Bulk test",
-        "description": "Bulk test: not yet implemented."
+        "title": "Bulk test"
       },
       "disable": {
         "label": "Disable",
-        "title": "Bulk disable",
-        "description": "Bulk disable: not yet implemented."
+        "title": "Bulk disable"
       },
       "delete": {
         "label": "Delete",
         "title": "Bulk delete",
-        "description": "Please delete webhooks individually for safety.",
         "confirmTitle_one": "Delete {{count}} webhook?",
         "confirmTitle_other": "Delete {{count}} webhooks?",
         "confirmBody": "FreeSDN stops sending events to them, and their delivery history is deleted. This cannot be undone.",
         "confirmAction": "Delete webhooks"
       },
       "allDone": "{{total}} of {{total}} done",
-      "someFailed": "{{failed}} of {{total}} failed",
       "noneEnabled": "None of the selected webhooks is enabled."
     },
     "integration": {

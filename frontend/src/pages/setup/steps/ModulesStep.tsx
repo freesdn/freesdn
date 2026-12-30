@@ -53,7 +53,9 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
   const { organizationId, enabledModules, setEnabledModules, setAvailableModules, availableModules } = useSetupStore();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [modules, setModules] = useState<ModuleOption[]>([]);
+  const [offered, setModules] = useState<ModuleOption[]>([]);
+  // The server sends the names in English; an unknown module keeps the name it sends.
+  const modules = offered.map((m) => ({ ...m, name: t(`common:moduleNames.${m.id}`, { defaultValue: m.name }) }));
   // Restore from store if user already selected modules (e.g. after refresh)
   const [selected, setSelected] = useState<Set<string>>(
     () => enabledModules.length > 0 ? new Set(enabledModules) : new Set(['network', 'backup', 'ai'])
@@ -175,7 +177,7 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-lg">
               <Puzzle className="h-5 w-5" />
-              {category}
+              {t(`ModulesStep.categories.${category.toLowerCase()}`, { defaultValue: category })}
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -222,7 +224,7 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
                       </p>
                       {module.requires && module.requires.length > 0 && (
                         <p className="text-xs text-muted-foreground mt-1">
-                          {t('ModulesStep.requires', { modules: module.requires.join(', ') })}
+                          {t('ModulesStep.requires', { modules: module.requires.map((id) => modules.find((m) => m.id === id)?.name ?? id).join(', ') })}
                         </p>
                       )}
                     </div>
@@ -235,7 +237,7 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
       ))}
 
       {error && (
-        <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
+        <div role="alert" className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
           <p className="text-destructive text-sm">{error}</p>
           {modules.length === 0 && (
             <Button variant="outline" size="sm" className="mt-3" onClick={() => void loadModules()}>

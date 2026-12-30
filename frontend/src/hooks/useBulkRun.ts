@@ -41,7 +41,6 @@ export function useBulkRun() {
         title: t('BulkRun.failed', { failed, total: items.length }),
         description: failureText(items, results, nameOf),
         variant: 'destructive',
-        duration: 10_000,
       });
     } else if (done) {
       toast(done);

@@ -39,7 +39,7 @@ it.each([
   ['Edit config', 'Save changes'],
 ])('%s says why it is off', async (item, submit) => {
   const user = userEvent.setup();
-  await user.click(within(await row('guest-101')).getByRole('button', { name: 'More actions' }));
+  await user.click(within(await row('guest-101')).getByRole('button', { name: /^Actions for/ }));
   await user.click(await screen.findByRole('menuitem', { name: item }));
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByText(WHY)).toBeInTheDocument();
@@ -55,7 +55,7 @@ it.each([
 
 it('Start in the row menu sends nothing and says why', async () => {
   const user = userEvent.setup();
-  await user.click(within(await row('guest-102')).getByRole('button', { name: 'More actions' }));
+  await user.click(within(await row('guest-102')).getByRole('button', { name: /^Actions for/ }));
   await user.click(await screen.findByRole('menuitem', { name: 'Start' }));
   expect(await screen.findByText(WHY)).toBeInTheDocument();
   expect(sent('post', /\/action$/)).toHaveLength(0);

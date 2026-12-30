@@ -24,7 +24,7 @@ const signIn = (site_access: SiteAccess) => useAuthStore.setState({
 });
 
 const usablePings = async () =>
-  (await screen.findAllByRole('button', { name: 'Ping' })).filter((b) => !(b as HTMLButtonElement).disabled).length;
+  (await screen.findAllByRole('button', { name: /^Ping: / })).filter((b) => !(b as HTMLButtonElement).disabled).length;
 
 it.each(['tailscale', 'netbird'])('an account with only read sites cannot press Ping on the %s tab', async (tab) => {
   signIn({ 'site-1': 'read' });

@@ -290,7 +290,7 @@ describe('MikroTikFirewallTab edits', () => {
 
   it('sends an emptied match as empty so the server can refuse the clear', async () => {
     const user = await openEdit();
-    await user.clear(await screen.findByLabelText('Dst port'));
+    await user.clear(await screen.findByLabelText('Destination port'));
     await user.click(screen.getByRole('button', { name: /stage update/i }));
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith('c1', '*1', {
         _edit_format: 'changed_fields',

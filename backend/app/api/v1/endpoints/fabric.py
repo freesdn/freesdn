@@ -169,6 +169,12 @@ class StepIn(BaseModel):
     continue_on_error: bool = True
 
 
+def _has_a_name(v: str | None) -> str | None:
+    if v is not None and not v.strip():
+        raise ValueError("a connection needs a name")
+    return v
+
+
 class ConnectionCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     source_event: str = Field(..., min_length=1, max_length=255)
@@ -177,6 +183,8 @@ class ConnectionCreate(BaseModel):
     conditions: dict[str, Any] | None = None
     enabled: bool = True
     cooldown_seconds: int = Field(default=0, ge=0, le=86_400)
+
+    _name = field_validator("name")(_has_a_name)
 
 
 class ConnectionUpdate(BaseModel):
@@ -187,6 +195,8 @@ class ConnectionUpdate(BaseModel):
     conditions: dict[str, Any] | None = None
     enabled: bool | None = None
     cooldown_seconds: int | None = Field(default=None, ge=0, le=86_400)
+
+    _name = field_validator("name")(_has_a_name)
 
     @field_validator("name", "enabled", "cooldown_seconds")
     @classmethod

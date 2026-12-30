@@ -445,6 +445,59 @@ def mask_config(value: Any, mask: str, *, depth: int = 0) -> Any:
     return value
 
 
+def mask_shown_config(value: Any) -> Any:
+    """A device configuration for somebody who reads it and does not edit it: what
+    :func:`redact_secrets` hides, and any text that may hold a credential (E1684: the
+    login in ``https://user:password@host`` was readable, its key names no secret). The
+    name of an entry can be such an address too."""
+    from app.core.url_secrets import mask_url_credentials_in
+
+    shown = mask_config(redact_secrets(value), _REDACTED)
+    return mask_url_credentials_in(shown, lambda _text: _REDACTED, _key_is_sensitive)
+
+
+#: What a comparison shows for a hidden value that is another one than before.
+HIDDEN_CHANGED = f"{_REDACTED} (changed)"
+
+
+def tell_hidden_changes(old: Any, new: Any, shown_old: Any, shown_new: Any) -> Any:
+    """``shown_new`` with :data:`HIDDEN_CHANGED` wherever both versions show the same and
+    the stored values differ (E1684: two versions with another login each compared as
+    "no changes"). ``shown_*`` is what :func:`mask_shown_config` made of ``old`` and
+    ``new``: it keeps the order of the entries, and may show another name for one."""
+    if old == new:
+        return shown_new
+    if isinstance(shown_old, dict) and isinstance(shown_new, dict):
+        before = dict(zip(shown_old, old.items(), strict=True))
+        told = {}
+        for (shown_key, shown), (key, value) in zip(shown_new.items(), new.items(), strict=True):
+            if shown_key not in before:
+                told[shown_key] = shown
+                continue
+            old_key, old_value = before[shown_key]
+            told[shown_key] = (
+                tell_hidden_changes(old_value, value, shown_old[shown_key], shown)
+                if key == old_key
+                else HIDDEN_CHANGED
+            )
+        return told
+    if isinstance(shown_old, list) and isinstance(shown_new, list):
+        told_items = []
+        for index, (item, shown) in enumerate(zip(new, shown_new, strict=True)):
+            # The entry it is compared with: at its place, or in a list that got longer or
+            # shorter the first gone one that looks the same. A moved one did not change.
+            place: int | None = index
+            if len(old) != len(new):
+                gone = (i for i, s in enumerate(shown_old) if s == shown and old[i] not in new)
+                place = next(gone, None)
+            if place is None or (item in old and shown_old != shown_new):
+                told_items.append(shown)
+            else:
+                told_items.append(tell_hidden_changes(old[place], item, shown_old[place], shown))
+        return told_items
+    return HIDDEN_CHANGED if shown_old == shown_new else shown_new
+
+
 def redact_list(items: list[Any]) -> list[Any]:
     """Convenience wrapper for the common list-of-dicts response shape."""
     return [redact_secrets(item) for item in items]

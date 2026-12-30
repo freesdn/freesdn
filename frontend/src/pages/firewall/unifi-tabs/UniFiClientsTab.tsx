@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 interface UniFiClient {
@@ -92,6 +93,7 @@ export function UniFiClientsTab({
   isActive,
 }: UniFiClientsTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_clients.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -158,7 +160,7 @@ export function UniFiClientsTab({
       });
       return;
     }
-    setConfirmAction({ op, mac, label: label || mac });
+    setConfirmAction({ op, mac: mac.trim(), label: (label || mac).trim() });
   }
 
   return (
@@ -179,7 +181,7 @@ export function UniFiClientsTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -235,7 +237,7 @@ export function UniFiClientsTab({
         </div>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiClientsTab.error.loadFailed')}{' '}
             {getApiErrorMessage(query.error, t('UniFiClientsTab.error.unknown'))}
           </div>
@@ -272,6 +274,7 @@ export function UniFiClientsTab({
                   <div className="flex items-center gap-1">
                     {c.blocked ? (
                       <Button
+                        {...named(t('UniFiClientsTab.actions.unblock'), label)}
                         size="sm"
                         variant="outline"
                         onClick={() => openConfirm('unblock', c.mac, label)}
@@ -282,6 +285,7 @@ export function UniFiClientsTab({
                       </Button>
                     ) : (
                       <Button
+                        {...named(t('UniFiClientsTab.actions.block'), label)}
                         size="sm"
                         variant="outline"
                         onClick={() => openConfirm('block', c.mac, label)}
@@ -293,17 +297,17 @@ export function UniFiClientsTab({
                     )}
                     {!c.blocked && (
                       <Button
+                        {...named(t('UniFiClientsTab.actions.reconnect'), label)}
                         size="sm"
                         variant="outline"
                         onClick={() => openConfirm('reconnect', c.mac, label)}
                         disabled={!mayWrite || stageMut.isPending}
-                        title={t('UniFiClientsTab.actions.stageReconnect')}
                       >
                         <RefreshCw className="h-4 w-4 mr-1" />{' '}
                         {t('UniFiClientsTab.actions.reconnect')}
                       </Button>
                     )}
-                    <Button aria-label={t('UniFiClientsTab.actions.forget')}
+                    <Button {...named(t('UniFiClientsTab.actions.forget'), label)}
                       size="sm"
                       variant="ghost"
                       onClick={() => openConfirm('forget', c.mac, label)}

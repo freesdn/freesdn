@@ -32,13 +32,15 @@ Endpoints:
 """
 
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, changes_nothing, require_permissions
@@ -402,6 +404,8 @@ async def get_sites_comparison(
                 "devices": {
                     "total": total_devices,
                     "online": online_devices,
+                    # Neither online nor offline: without it the rest read as offline (E1544).
+                    "unknown": total_devices - rated,
                     "online_pct": online_pct,
                     "switches": (dev.switches if dev else 0) or 0,
                     "access_points": (dev.aps if dev else 0) or 0,
@@ -570,6 +574,27 @@ async def update_metric_definition(
 # =============================================================================
 
 
+#: For each of the two queries of a chart: the web server gives up after 60 seconds, and the
+#: database went on for nobody, once for every time the page was asked again (E1566).
+_QUERY_TIMEOUT = "25s"
+
+
+@asynccontextmanager
+async def _in_time(logdb: AsyncSession) -> AsyncGenerator[None]:
+    """End a query that takes longer than :data:`_QUERY_TIMEOUT`, and say what helps."""
+    await logdb.execute(text(f"SET LOCAL statement_timeout = '{_QUERY_TIMEOUT}'"))
+    try:
+        yield
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "57014":  # query_canceled
+            raise
+        await logdb.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail="Reading this time range takes too long; choose a shorter one",
+        ) from None
+
+
 @router.post(
     "/metrics/query", response_model=MetricQueryResponse, dependencies=[Depends(changes_nothing)]
 )
@@ -600,24 +625,25 @@ async def query_metrics(
         else:
             filters["site_id_in"] = [str(s) for s in granted]
 
-    data_points = await svc.query_metrics(
-        logdb,
-        metric_name=request.metric_name,
-        start_time=request.start_time,
-        end_time=request.end_time,
-        granularity=request.granularity or "5m",
-        aggregation=request.aggregation or "avg",
-        filters=filters,
-        limit=request.limit or 1000,
-    )
+    async with _in_time(logdb):
+        data_points = await svc.query_metrics(
+            logdb,
+            metric_name=request.metric_name,
+            start_time=request.start_time,
+            end_time=request.end_time,
+            granularity=request.granularity or "5m",
+            aggregation=request.aggregation or "avg",
+            filters=filters,
+            limit=request.limit or 1000,
+        )
 
-    aggregations = await svc.metric_window_totals(
-        logdb,
-        metric_name=request.metric_name,
-        start_time=request.start_time,
-        end_time=request.end_time,
-        filters=filters,
-    )
+        aggregations = await svc.metric_window_totals(
+            logdb,
+            metric_name=request.metric_name,
+            start_time=request.start_time,
+            end_time=request.end_time,
+            filters=filters,
+        )
 
     return MetricQueryResponse(
         metric_name=request.metric_name,

@@ -4,7 +4,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { statusText, keyLabel } from '@/lib/statusText';
+import { fieldLabel, statusText, statusTone, keyLabel } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { useMayWrite, useMayWriteAt, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { RightsNote } from '@/pages/network/RightsNote';
 import { EmptyState, ErrorState, InlineErrorBanner, NoResultsState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -114,6 +115,7 @@ import { useRememberedState } from '@/hooks/useRememberedState';
 import { formatMeasure, formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
 import { readAllPages } from '@/lib/api/readAllPages';
+import { useMounted } from '@/hooks/use-mounted';
 
 // ─── Helper Functions ────────────────────────────────────────────────────────
 
@@ -137,14 +139,6 @@ const getStatusColor = (status: string) => {
     case 'provisioning': return 'bg-info';
     case 'degraded': return 'bg-degraded';
     default: return 'bg-muted-foreground';
-  }
-};
-
-const getStatusBadgeVariant = (status: string): 'default' | 'secondary' | 'destructive' | 'outline' => {
-  switch (status?.toLowerCase()) {
-    case 'online': return 'default';
-    case 'offline': return 'destructive';
-    default: return 'secondary';
   }
 };
 
@@ -241,6 +235,17 @@ function BandIcon({ band, className }: { band: string; className?: string }) {
 }
 
 /** A read of the controller that failed. One it does not offer (HTTP 501) is no failure: no retry, it answers the same. */
+/** The values the radios reported. One that a controller did not report is null, and that is not 0. */
+const reported = (rows: any[], key: string) => rows.map((d) => d[key]).filter((v): v is number => typeof v === 'number');
+const reportedMean = (rows: any[], key: string) => {
+  const seen = reported(rows, key);
+  return seen.length > 0 ? Math.round(seen.reduce((sum, v) => sum + v, 0) / seen.length) : null;
+};
+const percentOrDash = (value: number | null | undefined) => (value == null ? '-' : formatPercent(value));
+/** The colour of a load: above `high` red, above `mid` amber, none for a value nobody reported. */
+const loadTone = (value: number | null | undefined, mid: number, high: number, low = '') =>
+  value == null ? 'text-muted-foreground' : value > high ? 'text-destructive' : value > mid ? 'text-warning' : low;
+
 function ControllerReadError({ error, message, onRetry }: { error: unknown; message: string; onRetry: () => void }) {
   const { t } = useTranslation('accessPoints');
   if (parseApiError(error).status !== 501) return <ErrorState message={refusalOr(error, message)} onRetry={onRetry} />;
@@ -302,6 +307,7 @@ export default function AccessPointsPage() {
   // The detail Refresh only invalidated its queries: nothing on screen moved
   // while they refetched, so it read as a dead button. Track the refetch.
   const [detailRefreshing, setDetailRefreshing] = useState(false);
+  const mounted = useMounted();
 
   // Site context
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -681,21 +687,20 @@ export default function AccessPointsPage() {
           }
           actions={
             <>
-              <Badge variant={getStatusBadgeVariant(selectedAP.status)}>
+              <Badge variant={statusTone(selectedAP.status)}>
                 {statusText(t, selectedAP.status)}
               </Badge>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={detailRefreshing}
-                aria-busy={detailRefreshing}
+                busy={detailRefreshing}
                 onClick={() => {
                   setDetailRefreshing(true);
                   Promise.allSettled([
                     queryClient.invalidateQueries({ queryKey: ['access-point-detail', selectedAP.id] }),
                     queryClient.invalidateQueries({ queryKey: ['access-point-clients', selectedAP.id] }),
                     new Promise((resolve) => setTimeout(resolve, 400)),
-                  ]).then(() => setDetailRefreshing(false));
+                  ]).then(() => { if (mounted.current) setDetailRefreshing(false); });
                 }}
               >
                 <RefreshCw className={cn('mr-2 h-4 w-4', detailRefreshing && 'animate-spin')} />
@@ -737,6 +742,10 @@ export default function AccessPointsPage() {
                     <Trash2 className="mr-2 h-4 w-4" />
                     {t('AccessPointsPage.actions.forgetDevice')}
                   </DropdownMenuItem>
+                  <RightsNote
+                    inMenu
+                    show={(mayWrite || mayUpgrade) && !(mayWrite && mayUpgrade && mayWriteAt('network:write', selectedAP.site_id, 'admin'))}
+                  />
                 </DropdownMenuContent>
               </DropdownMenu>
             </>
@@ -756,7 +765,7 @@ export default function AccessPointsPage() {
         )}
 
         {/* Summary Cards */}
-        <div className="grid gap-4 md:grid-cols-5">
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-5 max-md:[&>*:last-child:nth-child(odd)]:col-span-2">
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-medium">{t('AccessPointsPage.summary.clients')}</CardTitle>
@@ -805,7 +814,7 @@ export default function AccessPointsPage() {
             <CardContent>
               <div className="flex flex-wrap gap-1.5">
                 {radios.map((r) => (
-                  <Badge key={r.band} variant="outline" className="text-xs">
+                  <Badge key={r.band} variant="outline" className="whitespace-nowrap text-xs">
                     <BandIcon band={r.band} />{getBandLabel(r.band)}
                   </Badge>
                 ))}
@@ -998,6 +1007,7 @@ export default function AccessPointsPage() {
                     <Button
                       variant="outline"
                       size="sm"
+                      aria-label={t('AccessPointsPage.radioDialog.title', { band: getBandLabel(radio.band) })}
                       disabled={!mayWrite}
                       onClick={() => {
                         setEditingRadio(radio);
@@ -1157,10 +1167,10 @@ export default function AccessPointsPage() {
                           <TableCell className="font-mono text-xs">{client.mac_address}</TableCell>
                           <TableCell className="font-mono text-xs">{client.ip_address || '-'}</TableCell>
                           <TableCell>{client.ssid || '-'}</TableCell>
-                          <TableCell>
+                          <TableCell className="whitespace-nowrap">
                             {client.band ? <Badge variant="outline" className="text-xs">{getBandLabel(client.band)}</Badge> : '-'}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="whitespace-nowrap">
                             {client.signal == null ? '-' : <div className="flex items-center gap-1">
                               <Signal className="h-3 w-3" />
                               <span className={`text-sm ${
@@ -1171,7 +1181,7 @@ export default function AccessPointsPage() {
                               </span>
                             </div>}
                           </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
+                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                             <div>↓ {formatLinkRate(client.rx_rate)}</div>
                             <div>↑ {formatLinkRate(client.tx_rate)}</div>
                           </TableCell>
@@ -1217,7 +1227,9 @@ export default function AccessPointsPage() {
                   <CardDescription>{t('AccessPointsPage.config.locationDescription')}</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {detail?.location?.latitude != null ? (
+                  {!detail ? (
+                    <div className="flex justify-center py-4 text-sm text-muted-foreground">{live(null)}</div>
+                  ) : detail.location?.latitude != null ? (
                     <dl className="grid grid-cols-2 gap-y-3 text-sm">
                       <dt className="text-muted-foreground">{t('AccessPointsPage.config.latitude')}</dt>
                       <dd className="font-mono">{detail.location.latitude}</dd>
@@ -1344,9 +1356,9 @@ export default function AccessPointsPage() {
                   {['2g', '5g', '6g'].map(band => {
                     const bandData = channelUtilization.filter((d: any) => d.band === band);
                     if (bandData.length === 0) return null;
-                    const avgUtil = Math.round(bandData.reduce((s: number, d: any) => s + (d.utilization_percent || 0), 0) / bandData.length);
-                    const avgInterference = Math.round(bandData.reduce((s: number, d: any) => s + (d.interference_percent || 0), 0) / bandData.length);
-                    const totalClients = bandData.reduce((s: number, d: any) => s + (d.client_count || 0), 0);
+                    const avgUtil = reportedMean(bandData, 'utilization_percent');
+                    const avgInterference = reportedMean(bandData, 'interference_percent');
+                    const clients = reported(bandData, 'client_count');
                     return (
                       <Card key={band}>
                         <CardHeader className="pb-2">
@@ -1358,16 +1370,16 @@ export default function AccessPointsPage() {
                           <div>
                             <div className="flex justify-between text-sm mb-1">
                               <span className="text-muted-foreground">{t('AccessPointsPage.rfHealth.utilization')}</span>
-                              <span className={`font-medium ${avgUtil > 70 ? 'text-destructive' : avgUtil > 40 ? 'text-warning' : 'text-success'}`}>{formatPercent(avgUtil)}</span>
+                              <span className={cn('font-medium', loadTone(avgUtil, 40, 70, 'text-success'))}>{percentOrDash(avgUtil)}</span>
                             </div>
-                            <Progress value={avgUtil} className="h-2" />
+                            {avgUtil != null && <Progress value={avgUtil} className="h-2" />}
                           </div>
                           <div>
                             <div className="flex justify-between text-sm mb-1">
                               <span className="text-muted-foreground">{t('AccessPointsPage.rfHealth.interference')}</span>
-                              <span className={`font-medium ${avgInterference > 30 ? 'text-destructive' : avgInterference > 15 ? 'text-warning' : 'text-success'}`}>{formatPercent(avgInterference)}</span>
+                              <span className={cn('font-medium', loadTone(avgInterference, 15, 30, 'text-success'))}>{percentOrDash(avgInterference)}</span>
                             </div>
-                            <Progress value={avgInterference} className="h-2" />
+                            {avgInterference != null && <Progress value={avgInterference} className="h-2" />}
                           </div>
                           <div className="flex justify-between text-sm">
                             <span className="text-muted-foreground">{t('AccessPointsPage.rfHealth.aps')}</span>
@@ -1375,7 +1387,7 @@ export default function AccessPointsPage() {
                           </div>
                           <div className="flex justify-between text-sm">
                             <span className="text-muted-foreground">{t('AccessPointsPage.rfHealth.clients')}</span>
-                            <span className="font-medium">{totalClients}</span>
+                            <span className="font-medium">{clients.length > 0 ? clients.reduce((sum, n) => sum + n, 0) : '-'}</span>
                           </div>
                         </CardContent>
                       </Card>
@@ -1403,7 +1415,7 @@ export default function AccessPointsPage() {
 
                         // Build lookup: (ap_mac, channel) → utilization
                         const lookup = new Map<string, number>();
-                        bandItems.forEach((d: any) => lookup.set(`${d.ap_mac}:${d.channel}`, d.utilization_percent || 0));
+                        bandItems.forEach((d: any) => { if (d.utilization_percent != null) lookup.set(`${d.ap_mac}:${d.channel}`, d.utilization_percent); });
 
                         return (
                           <div key={band} className="mb-6 last:mb-0">
@@ -1426,9 +1438,9 @@ export default function AccessPointsPage() {
                                       const hasData = util !== undefined;
                                       const bg = !hasData
                                         ? 'bg-muted/30'
-                                        : util > 80 ? 'bg-destructive' : util > 60 ? 'bg-degraded' : util > 40 ? 'bg-warning' : util > 20 ? 'bg-success/60' : 'bg-success';
+                                        : util > 80 ? 'bg-destructive' : util > 60 ? 'bg-degraded' : util > 40 ? 'bg-warning' : util > 20 ? 'bg-success/50' : 'bg-success';
                                       // The text takes each step's own foreground: white on the amber and orange steps was hard to read.
-                                      const text = !hasData ? '' : util > 80 ? 'text-destructive-foreground' : util > 60 ? 'text-degraded-foreground' : util > 40 ? 'text-warning-foreground' : 'text-foreground';
+                                      const text = !hasData ? '' : util > 80 ? 'text-destructive-foreground' : util > 60 ? 'text-degraded-foreground' : util > 40 ? 'text-warning-foreground' : util > 20 ? 'text-foreground' : 'text-success-foreground';
                                       return (
                                         <div
                                           key={`${mac}:${ch}`}
@@ -1447,7 +1459,7 @@ export default function AccessPointsPage() {
                             <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
                               <span>{t('AccessPointsPage.rfHealth.low')}</span>
                               <div className="flex gap-px">
-                                {[{ c: 'bg-success', l: '0-20%' }, { c: 'bg-success/60', l: '20-40%' }, { c: 'bg-warning', l: '40-60%' }, { c: 'bg-degraded', l: '60-80%' }, { c: 'bg-destructive', l: '80%+' }].map(s => (
+                                {[{ c: 'bg-success', l: '0-20%' }, { c: 'bg-success/50', l: '20-40%' }, { c: 'bg-warning', l: '40-60%' }, { c: 'bg-degraded', l: '60-80%' }, { c: 'bg-destructive', l: '80%+' }].map(s => (
                                   <div key={s.l} className={`${s.c} w-8 h-3 rounded-sm`} title={s.l} />
                                 ))}
                               </div>
@@ -1484,31 +1496,31 @@ export default function AccessPointsPage() {
                         {channelUtilization.map((item: any, idx: number) => (
                           <TableRow key={`${item.ap_mac}-${item.band}-${idx}`}>
                             <TableCell className="font-medium">{item.ap_name || item.ap_mac}</TableCell>
-                            <TableCell>
+                            <TableCell className="whitespace-nowrap">
                               <Badge variant="outline" className="text-xs">
                                 <BandIcon band={item.band} />{getBandLabel(item.band)}
                               </Badge>
                             </TableCell>
                             <TableCell>{item.channel}</TableCell>
-                            <TableCell>{item.channel_width ? `${item.channel_width} MHz` : '-'}</TableCell>
+                            <TableCell className="whitespace-nowrap">{item.channel_width ? `${item.channel_width} MHz` : '-'}</TableCell>
                             <TableCell>
-                              <div className="flex items-center gap-2">
-                                <div className="w-16 bg-muted rounded-full h-2">
-                                  <div
-                                    className={`h-2 rounded-full ${(item.utilization_percent || 0) > 70 ? 'bg-destructive' : (item.utilization_percent || 0) > 40 ? 'bg-warning' : 'bg-success'}`}
-                                    style={{ width: `${Math.min(item.utilization_percent || 0, 100)}%` }}
-                                  />
+                              {item.utilization_percent == null ? <span className="text-sm text-muted-foreground">-</span> : (
+                                <div className="flex items-center gap-2">
+                                  <div className="w-16 bg-muted rounded-full h-2">
+                                    <div
+                                      className={`h-2 rounded-full ${item.utilization_percent > 70 ? 'bg-destructive' : item.utilization_percent > 40 ? 'bg-warning' : 'bg-success'}`}
+                                      style={{ width: `${Math.min(item.utilization_percent, 100)}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-sm">{formatPercent(item.utilization_percent)}</span>
                                 </div>
-                                <span className="text-sm">{formatPercent(item.utilization_percent || 0)}</span>
-                              </div>
+                              )}
                             </TableCell>
                             <TableCell>
-                              <span className={`text-sm ${(item.interference_percent || 0) > 30 ? 'text-destructive' : (item.interference_percent || 0) > 15 ? 'text-warning' : ''}`}>
-                                {formatPercent(item.interference_percent || 0)}
-                              </span>
+                              <span className={cn('text-sm', loadTone(item.interference_percent, 15, 30))}>{percentOrDash(item.interference_percent)}</span>
                             </TableCell>
-                            <TableCell className="text-sm">{item.noise_floor_dbm != null ? `${item.noise_floor_dbm} dBm` : '-'}</TableCell>
-                            <TableCell>{item.client_count || 0}</TableCell>
+                            <TableCell className="whitespace-nowrap text-sm">{item.noise_floor_dbm != null ? `${item.noise_floor_dbm} dBm` : '-'}</TableCell>
+                            <TableCell>{item.client_count ?? '-'}</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -1610,17 +1622,17 @@ export default function AccessPointsPage() {
                             <TableCell className="font-mono text-xs">{rogue.mac_address}</TableCell>
                             <TableCell>{rogue.ssid || <span className="text-muted-foreground italic">{t('AccessPointsPage.rogueAps.hidden')}</span>}</TableCell>
                             <TableCell>{rogue.channel || '-'}</TableCell>
-                            <TableCell>
+                            <TableCell className="whitespace-nowrap">
                               {rogue.band && <Badge variant="outline" className="text-xs">{getBandLabel(rogue.band)}</Badge>}
                             </TableCell>
-                            <TableCell>
+                            <TableCell className="whitespace-nowrap">
                               <span className={`font-medium ${(rogue.signal || -100) > -50 ? 'text-success' : (rogue.signal || -100) > -70 ? 'text-warning' : 'text-destructive'}`}>
                                 {rogue.signal != null ? `${rogue.signal} dBm` : '-'}
                               </span>
                             </TableCell>
                             <TableCell className="text-xs">{rogue.security || '-'}</TableCell>
                             <TableCell className="text-xs">{rogue.detecting_ap_name || rogue.detecting_ap_mac || '-'}</TableCell>
-                            <TableCell className="text-xs">{rogue.last_seen ? formatDateTime(new Date(rogue.last_seen)) : '-'}</TableCell>
+                            <TableCell className="min-w-32 text-xs">{rogue.last_seen ? formatDateTime(new Date(rogue.last_seen)) : '-'}</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -1675,7 +1687,7 @@ export default function AccessPointsPage() {
                       <Card key={key}>
                         <CardContent noOffset>
                           <div className="flex justify-between items-center">
-                            <span className="text-sm text-muted-foreground">{keyLabel(key)}</span>
+                            <span className="text-sm text-muted-foreground">{fieldLabel(t, key)}</span>
                             <span className="font-medium">{typeof value === 'boolean' ? (value ? t('AccessPointsPage.common.enabled') : t('AccessPointsPage.common.disabled')) : formatValue(value)}</span>
                           </div>
                         </CardContent>
@@ -1695,7 +1707,7 @@ export default function AccessPointsPage() {
                         <dl className="space-y-2 text-sm">
                           {Object.entries(value).map(([settingKey, settingVal]: [string, any]) => (
                             <div key={settingKey} className="flex justify-between">
-                              <dt className="text-muted-foreground">{keyLabel(settingKey)}</dt>
+                              <dt className="text-muted-foreground">{fieldLabel(t, settingKey)}</dt>
                               <dd className="font-medium">
                                 {typeof settingVal === 'boolean'
                                   ? (settingVal ? <Badge variant="default" className="text-xs">{t('AccessPointsPage.common.enabled')}</Badge> : <Badge variant="secondary" className="text-xs">{t('AccessPointsPage.common.disabled')}</Badge>)
@@ -1934,7 +1946,7 @@ export default function AccessPointsPage() {
               <RotateCw className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.reboot')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!mayUpgrade} onClick={() => openConfirmDialog('upgrade', ap.id, ap.name)}>
+            <DropdownMenuItem disabled={!mayWriteAt('firmware:upgrade', ap.site_id)} onClick={() => openConfirmDialog('upgrade', ap.id, ap.name)}>
               <ArrowUpCircle className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.upgrade')}
             </DropdownMenuItem>
@@ -1943,6 +1955,10 @@ export default function AccessPointsPage() {
               <Trash2 className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.forget')}
             </DropdownMenuItem>
+            <RightsNote
+              inMenu
+              show={(mayWrite || mayUpgrade) && !(mayWriteAt('firmware:upgrade', ap.site_id) && mayWriteAt('network:write', ap.site_id, 'admin'))}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       ),

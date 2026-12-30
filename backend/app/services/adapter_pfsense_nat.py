@@ -42,8 +42,8 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_pfsense_keys import port_forward_key
+from app.services.adapter_pfsense_opened import PfsenseStagedService
 from app.services.adapter_redaction import redact_secrets
 
 # (feature, operation) → bound client method name. The applier
@@ -58,13 +58,14 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
-class GatewayPfsenseNatService(GatewayServiceBase):
+class GatewayPfsenseNatService(PfsenseStagedService):
     """Live reads + staged writes for pfSense NAT config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"pfsense.nat.port_forward"})
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -124,6 +125,11 @@ class GatewayPfsenseNatService(GatewayServiceBase):
             return port_forward_key(target_id, payload), target_id
         return payload, target_id
 
+    async def staged_object(
+        self, client: Any, feature: str, operation: str, target_id: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return dict(await client.get_port_forward(port_forward_key(target_id, payload)))
+
     # ── Apply path ───────────────────────────────────────────────────
 
     def build_applier(self, change: Any) -> Any:
@@ -168,4 +174,4 @@ class GatewayPfsenseNatService(GatewayServiceBase):
                     return await method(port_forward_key(target_id, payload), force=True)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
-        return _apply
+        return self.unless_changed(_apply)

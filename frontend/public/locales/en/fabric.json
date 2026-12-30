@@ -33,7 +33,8 @@
       "edit": "Edit",
       "enable": "Enable",
       "disable": "Disable",
-      "delete": "Delete {{name}}"
+      "delete": "Delete {{name}}",
+      "named": "{{action}}: {{name}}"
     },
     "empty": {
       "title": "No connections yet",
@@ -107,7 +108,7 @@
       "continueOnError": "Continue the chain even if this step fails",
       "paramsHelp": "<clip/> = the source's artifact can be handed to this operation. Params accept templates: <code>{{trigger}}</code> and <code>{{steps}}</code>.",
       "conditions": "Conditions (optional)",
-      "conditionsHelp": "A JSON condition group evaluated against the trigger payload. Leave empty to fire on every matching event.",
+      "conditionsHelp": "A group of conditions in JSON, compared with the data of the trigger. Leave empty to run on every matching event.",
       "cooldown": "Cooldown (seconds)",
       "cooldownHelp": "Minimum seconds between firings; guards against floods and self-amplifying loops. 0 means no cooldown.",
       "enabled": "Enabled",
@@ -160,6 +161,10 @@
       "dataHelp": "The fields this event carries. Fill in the ones the steps use.",
       "invalid": "This must be a valid JSON object.",
       "run": "Run the steps now"
+    },
+    "tiers": {
+      "native": "Built in",
+      "plugin": "plugin"
     }
   }
 }

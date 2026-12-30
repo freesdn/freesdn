@@ -24,7 +24,7 @@ it('says a new address forgets the saved credentials, and not for a name change'
   const name = screen.getByLabelText('Display name');
   await user.type(name, ' 2');
   expect(screen.queryByText(NOTE)).toBeNull();
-  const address = screen.getByLabelText('IP address / hostname');
+  const address = screen.getByLabelText('IP address or name');
   await user.clear(address);
   await user.type(address, '198.51.100.31');
   expect(screen.getByText(NOTE)).toBeInTheDocument();

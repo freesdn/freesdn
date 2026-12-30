@@ -1107,20 +1107,24 @@ class PersistentAnalyticsService:
     ) -> dict[str, float] | None:
         """Lowest, highest, average, number, sum and last of the readings in the window; None
         without one. They were taken of the points of the chart: the average of a step's
-        averages, and the number of steps (E1407)."""
+        averages, and the number of steps (E1407). The last is looked up by itself: gathering
+        all readings for it filled the memory of the database in a long window (E1566)."""
         from sqlalchemy import text
 
         end_time = end_time or datetime.now(UTC)
         extra_where, params = PersistentAnalyticsService._metric_filter(filters)
-        sql = f"""
-            SELECT MIN(value) AS min, MAX(value) AS max, AVG(value) AS avg,
-                   COUNT(value) AS count, SUM(value) AS sum,
-                   (ARRAY_AGG(value ORDER BY time DESC))[1] AS last
+        window = f"""
             FROM analytics.metric_data
             WHERE metric_name = :metric_name
               AND time >= :start_time
               AND time < :end_time
               {extra_where}
+        """
+        sql = f"""
+            SELECT MIN(value) AS min, MAX(value) AS max, AVG(value) AS avg,
+                   COUNT(value) AS count, SUM(value) AS sum,
+                   (SELECT value {window} ORDER BY time DESC LIMIT 1) AS last
+            {window}
         """
         params |= {
             "metric_name": metric_name,

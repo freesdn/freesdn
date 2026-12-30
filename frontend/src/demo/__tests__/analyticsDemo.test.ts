@@ -8,7 +8,7 @@ import type { InternalAxiosRequestConfig } from 'axios';
 import { describe, expect, it } from 'vitest';
 import type { DashboardSummary, EnterpriseAnalytics } from '@/lib/api/types';
 import { firmwareSchedules } from '../firmwareFixtures';
-import { controllers, devices, sites } from '../fixtures';
+import { countedControllers, devices, sites } from '../fixtures';
 import { demoIds } from '../identity';
 import { demoAxiosAdapter } from '../mockApi';
 
@@ -32,7 +32,7 @@ describe('a selected site', () => {
     expect(site.fleet.total).toBe(all(demoIds.dc));
     expect(site.sites.map((s) => s.id)).toEqual([demoIds.dc]);
     expect(Object.values(site.fleet.by_type).reduce((n, t) => n + t.total, 0)).toBe(site.fleet.total);
-    expect(site.controllers.every((c) => controllers.find((x) => x.id === c.id)?.site_id === demoIds.dc)).toBe(true);
+    expect(site.controllers.every((c) => countedControllers.find((x) => x.id === c.id)?.site_id === demoIds.dc)).toBe(true);
     expect(site.audit.total_events).toBeLessThan(org.audit.total_events);
     expect(site.security).toEqual(org.security);
   });
@@ -60,7 +60,7 @@ it('gives the same online count per site on the comparison and in Analytics', as
     expect([row.devices.total, row.devices.online]).toEqual([same?.devices, same?.online]);
     expect(row.devices.online_pct).toBeCloseTo((100 * row.devices.online) / row.devices.total, 0);
     expect(same?.health).toBeCloseTo(row.devices.online_pct, 0);
-    expect(row.controllers.total).toBe(controllers.filter((c) => c.site_id === row.site_id).length);
+    expect(row.controllers.total).toBe(countedControllers.filter((c) => c.site_id === row.site_id).length);
     expect(sites.find((s) => s.id === row.site_id)?.controller_count).toBe(row.controllers.total);
   }
 });

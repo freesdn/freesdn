@@ -142,7 +142,7 @@ const SCREENS: Record<string, Screen> = {
     start: async (user) => {
       renderWithProviders(<FirewallPage />, { initialPath: '/firewall/gateways' });
       const row = (await screen.findAllByText('Edge')).map((el) => el.closest('tr')).find(Boolean) as HTMLElement;
-      await user.click(within(row).getByRole('button', { name: 'More actions' }));
+      await user.click(within(row).getByRole('button', { name: /^(More actions|Actions for)/ }));
       await user.click(await screen.findByRole('menuitem', { name: 'Edit gateway' }));
       await fillIn(user, await screen.findByLabelText(/Host/), HOST);
       await fillIn(user, screen.getByLabelText('API key'), 'made-up');
@@ -158,7 +158,7 @@ const SCREENS: Record<string, Screen> = {
       await user.click((await screen.findAllByRole('button', { name: 'Add PBX' }))[0]);
       const dialog = within(await screen.findByRole('dialog'));
       await fillIn(user, dialog.getByRole('textbox', { name: 'Display name' }), 'Main PBX');
-      await fillIn(user, dialog.getByRole('textbox', { name: 'IP address / hostname' }), HOST);
+      await fillIn(user, dialog.getByRole('textbox', { name: 'IP address or name' }), HOST);
       await press(user, 'Test connection');
     },
     request: 'POST /voip/pbx/test-connection',

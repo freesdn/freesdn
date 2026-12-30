@@ -46,6 +46,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.mikrotik.adapter import _id_key
+from app.adapters.wireguard_link import ROUTEROS_PEER_WORDS
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_mikrotik_interfaces import (
     listed_row,
@@ -407,6 +408,12 @@ class GatewayMikrotikVpnService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"mikrotik.vpn.l2tp_server", "mikrotik.vpn.pptp_server"})
+    WIREGUARD_ROWS = {
+        "mikrotik.vpn.wireguard.peer": "get_wireguard_peers",
+        "mikrotik.vpn.wireguard.interface": "get_wireguard_interfaces",
+    }
+    WIREGUARD_WORDS = {"mikrotik.vpn.wireguard.peer": ROUTEROS_PEER_WORDS}
 
     async def _management_address(self, client: Any) -> str | None:
         return await management_address(str(getattr(client, "host", "") or ""))

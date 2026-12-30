@@ -182,7 +182,7 @@ function splitStorageValues(
 
 const buildStorageFormSchema = (t: TFunction) =>
   z.object({
-    name: z.string().min(1, t('StorageLocationsPage.validation.nameRequired')),
+    name: z.string().trim().min(1, t('StorageLocationsPage.validation.nameRequired')),
     description: z.string(),
     storage_type: z.string().min(1, t('StorageLocationsPage.validation.storageTypeRequired')),
     is_default: z.boolean(),
@@ -649,7 +649,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
+                        <Button aria-label={t('BackupsPage.actions.menuFor', { name: loc.name })} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
                           <MoreHorizontal className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -673,7 +673,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
 
                   {/* Description */}
                   {loc.description && (
-                    <p className="text-sm text-muted-foreground mb-3 line-clamp-2">{loc.description}</p>
+                    <p title={loc.description} className="text-sm text-muted-foreground mb-3 line-clamp-2">{loc.description}</p>
                   )}
 
                   {/* Status badges */}
@@ -1107,11 +1107,11 @@ function StorageLocationFormDialog({
               <div className="space-y-3 pt-2 border-t">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h4 className="text-sm font-medium">
+                    <h3 className="text-sm font-medium">
                       {mode === 'create'
                         ? t('StorageLocationsPage.form.connectionSettings')
                         : t('StorageLocationsPage.form.updateConnectionSettings')}
-                    </h4>
+                    </h3>
                     {mode === 'edit' && (
                       <p className="text-xs text-muted-foreground">{t('StorageLocationsPage.form.leaveEmptyHint')}</p>
                     )}

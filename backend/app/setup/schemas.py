@@ -14,6 +14,7 @@ from uuid import UUID
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.core.security import validate_password as _validate_password
+from app.schemas.core import username_to_type
 
 # ============================================================================
 # Enums
@@ -149,6 +150,8 @@ class AdminCreateRequest(BaseModel):
     )
     organization_timezone: str = "UTC"
     organization_locale: str = "en-US"
+
+    _username = field_validator("username")(username_to_type)
 
     @field_validator("password")
     @classmethod

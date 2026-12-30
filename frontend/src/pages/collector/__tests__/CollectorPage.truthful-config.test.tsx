@@ -178,6 +178,12 @@ it('says that traps were refused for their community', async () => {
   expect(screen.queryByText(/packets refused/)).not.toBeInTheDocument();
 });
 
+it('a day without events: the severity and source cards say so, they stood empty', async () => {
+  answers.push([/\/collector\/logs\/stats/, { total: 0, by_type: [], by_severity: [], top_sources: [] }]);
+  renderWithProviders(<CollectorPage />);
+  expect(await screen.findAllByText('No events')).toHaveLength(2);
+});
+
 it('counts every severity, also the rare emergencies', async () => {
   const names = ['info', 'notice', 'debug', 'warning', 'error', 'critical', 'alert', 'emergency'];
   answers.push([/\/collector\/logs\/stats/, {

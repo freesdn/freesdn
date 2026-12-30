@@ -57,6 +57,13 @@ describe('the sidebar as a drawer', () => {
     expect(menu).toHaveFocus();
   });
 
+  it('is as high as what a phone shows, not as the screen without the bars of the browser', () => {
+    // With 100vh its last entries, Settings among them, lay under the address bar.
+    renderWithProviders(<MainLayout><p>Page</p></MainLayout>);
+    expect(drawer()).toHaveClass('h-dvh');
+    expect(drawer()).not.toHaveClass('h-screen');
+  });
+
   it('stays a plain part of the page on a wide screen', () => {
     wide = true;
     renderWithProviders(<MainLayout><p>Page</p></MainLayout>);

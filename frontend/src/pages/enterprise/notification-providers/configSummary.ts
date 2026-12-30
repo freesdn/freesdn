@@ -6,7 +6,7 @@
  * ("gAAAAAB…"), meaningless to the reader (item 31). Such a value is shown as the mask the backend uses for
  * secrets, "••••••••", which an edit may send back unchanged: the backend keeps the stored value for either mask.
  */
-const MASK = '••••••••';
+export const MASK = '••••••••';
 // Every Fernet token starts with its version byte 0x80 and a timestamp, "gAAAAA" in base64url.
 const FERNET_START = /^gAAAAA[A-Za-z0-9_=-]*…?$/;
 

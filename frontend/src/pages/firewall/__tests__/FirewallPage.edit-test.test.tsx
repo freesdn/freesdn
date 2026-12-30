@@ -30,9 +30,6 @@ vi.mock('@/lib/api', async () => {
       getNATRules: vi.fn().mockResolvedValue({ data: [] }),
       getVPNTunnels: vi.fn().mockResolvedValue({ data: [] }),
       getVPNStats: vi.fn().mockResolvedValue({ data: {} }),
-      getAlerts: vi.fn().mockResolvedValue({ data: [] }),
-      getAlertStats: vi.fn().mockResolvedValue({ data: {} }),
-      getLogs: vi.fn().mockResolvedValue({ data: [] }),
     },
     sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) },
     systemApi: { getSyncIntervals: vi.fn() },
@@ -67,7 +64,7 @@ async function rowAction(user: ReturnType<typeof userEvent.setup>, name: string,
     expect(found).toBeTruthy();
     return found!;
   });
-  await user.click(within(cell.closest('tr') as HTMLElement).getByRole('button', { name: 'More actions' }));
+  await user.click(within(cell.closest('tr') as HTMLElement).getByRole('button', { name: /^Actions for/ }));
   await user.click(await screen.findByRole('menuitem', { name: action }));
 }
 

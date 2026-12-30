@@ -170,7 +170,7 @@ describe('inbound routes', () => {
     open('dids');
     const row = (await screen.findByText('15550100')).closest('tr')!;
     expect(within(row).getAllByText('Not read')).toHaveLength(2);
-    expect(within(row).getByRole('button', { name: 'Delete' })).toBeEnabled();
+    expect(within(row).getByRole('button', { name: 'Delete 15550100' })).toBeEnabled();
   });
 
   it.each([
@@ -187,7 +187,7 @@ describe('inbound routes', () => {
     replies.dids = items({ extension: '', cidnum: '15550123', description: 'Catch-all', destination: 'x', grppre: '' });
     const user = userEvent.setup();
     open('dids');
-    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete Catch-all' }));
     await user.click(await screen.findByRole('button', { name: 'Stage delete' }));
     await waitFor(() => expect(writes()).toHaveLength(1));
     expect(writes()[0].path).toMatch(/^\/gateway-freepbx-inbound-routes\/.*\/changes\/pbx\.inbound_route\.delete/);

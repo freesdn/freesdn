@@ -348,7 +348,7 @@
       },
       "localOnly": {
         "label": "仅本地",
-        "description": "仅 Ollama · 数据保留在本地"
+        "description": "仅 Ollama · 不会向 OpenAI 或 Anthropic 发送任何内容"
       },
       "cloudApproved": {
         "label": "已批准云端",
@@ -386,8 +386,8 @@
     "info": {
       "title": "关于 AI 提供商",
       "encryption": "API 密钥在静态时使用 Fernet 对称加密进行加密",
-      "ollamaLocal": "Ollama 连接到本地运行的模型服务器 · 没有数据离开您的网络",
-      "readAccess": "除非您明确授予写入工具，否则 AI 助手仅对您的网络数据具有读取访问权限"
+      "ollamaLocal": "使用您自己网络中的 Ollama 服务器时，提问和回答都留在该网络内",
+      "readAccess": "AI 助手以提问者的权限查询数据。它也可以提出更改：这些更改会在“待处理更改”中等待，直到有人应用它们"
     },
     "models": {
       "live": "您的 API 密钥可用的 {{count}} 个模型",
@@ -418,7 +418,8 @@
     },
     "scopeCount": {
       "one": "{{count}} 个范围",
-      "other": "{{count}} 个范围"
+      "other": "{{count}} 个范围",
+      "all": "您的全部权限"
     },
     "lastUsed": "上次使用 {{date}}",
     "neverUsed": "从未使用",
@@ -487,7 +488,7 @@
       "settings": "设置"
     },
     "badges": {
-      "core": "核心",
+      "core": "必需",
       "beta": "测试版",
       "premium": "高级版",
       "comingSoon": "即将推出"
@@ -556,7 +557,7 @@
       "minCoreVersion": "最低核心版本",
       "documentation": "文档",
       "state": "状态",
-      "coreModule": "核心模块",
+      "coreModule": "必需模块",
       "beta": "测试版",
       "premium": "高级版",
       "enabledAt": "启用时间",
@@ -731,6 +732,7 @@
       "registerApp": "注册应用",
       "rotate": "轮换",
       "rotateTitle": "轮换客户端密钥",
+      "rotateNamed": "轮换 {{name}} 的密钥",
       "cancel": "取消",
       "deleting": "正在删除…",
       "deleteApp": "删除应用",
@@ -894,7 +896,7 @@
     "itemName": "插件",
     "confirmBulkUninstall": "卸载 {{count}} 个插件？",
     "uninstallDialog": {
-      "title": "卸载插件？",
+      "title": "卸载 {{name}}？",
       "description": "这将调用插件的卸载钩子并删除其所有文件。其已保存的设置（包括任何凭据）会保留，以便重新安装时继续使用。",
       "purgeLabel": "同时删除此插件的设置和凭据",
       "purgeHint": "适用于所有组织，而不仅是您的组织。当您确实不再需要该插件时选择此项，而非排查问题时。"
@@ -982,6 +984,7 @@
       "addProvider": "添加提供商",
       "refresh": "刷新",
       "testConnection": "测试连接",
+      "testNamed": "测试与 {{name}} 的连接",
       "edit": "编辑",
       "delete": "删除",
       "cancel": "取消",

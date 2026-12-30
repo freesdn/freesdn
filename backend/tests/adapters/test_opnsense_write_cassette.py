@@ -1853,7 +1853,7 @@ class _FakeOpnsense:
                     },
                 ]
             )
-        if path == "/api/diagnostics/interface/getInterfaceStatistics":
+        if path == "/api/diagnostics/interface/get_interface_statistics":
             return ok({"statistics": {}})
         if path == "/api/interfaces/vlan_settings/searchItem":
             return ok(self._search({**self.operator_vlans, **self.vlans}, body, "descr"))

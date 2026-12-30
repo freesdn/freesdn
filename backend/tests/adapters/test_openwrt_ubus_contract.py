@@ -146,6 +146,15 @@ async def test_the_last_domain_override_is_deleted_with_its_option(monkeypatch) 
     listed = await adapter.get_dns_domain_overrides()
     [row] = listed.data["domain_overrides"]
 
+    commit = adapter._api.uci_commit
+
+    async def _committed(config: str) -> Any:
+        fake.overrides["uci.get"] = {
+            "values": {"cfg01411c": {".type": "dnsmasq", ".anonymous": True}}
+        }
+        return await commit(config)
+
+    monkeypatch.setattr(adapter._api, "uci_commit", _committed)
     deleted = await adapter.delete_dns_domain_override(row["id"])
     assert deleted.success, deleted.error
     writes = [c for c in fake.calls if c[0] == "uci" and c[1] in ("set", "delete")]
@@ -418,8 +427,9 @@ async def test_ndp_table_comes_from_ip_neigh() -> None:
 async def test_connections_read_conntrack_from_proc() -> None:
     fake = FakeUbus()
     result = await _adapter(fake).get_connections()
-    assert result.data == {"count": 17, "max": 15360}
-    assert [c[2]["path"] for c in fake.calls] == [
+    # The router's own list came with no rows here: its count is then all there is (E1604).
+    assert result.data == {"connections": [], "count": 17, "truncated": True, "max": 15360}
+    assert [c[2]["path"] for c in fake.calls if c[1] == "read"] == [
         "/proc/sys/net/netfilter/nf_conntrack_count",
         "/proc/sys/net/netfilter/nf_conntrack_max",
     ]

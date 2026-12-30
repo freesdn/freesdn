@@ -48,7 +48,7 @@ afterEach(() => {
 it('tells the unresolved write apart from the failed one and retries only the failed limb', async () => {
   const user = userEvent.setup();
   renderWithProviders(<GatewayPage />, { initialPath: '/firewall/orchestration/reconciliation', routePath: '/firewall/orchestration/*' });
-  await user.click(await screen.findByRole('button', { name: /Distribute to Limbs/ }));
+  await user.click(await screen.findByRole('button', { name: /Distribute to limbs/ }));
   expect(await screen.findByText('Distribution incomplete')).toBeInTheDocument();
   expect(screen.getByText(/VLAN writes that landed and stay: 1. Not landed: 1. Reasons: dev-sw-2: refused/)).toBeInTheDocument();
   expect(screen.getByText(/1 write's answer was lost, so its limb may have the VLAN/)).toBeInTheDocument();

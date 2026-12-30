@@ -96,10 +96,7 @@ function NotSupportedBadge() {
 
 /** Inline status indicator after a save attempt. */
 function SaveStatus({ status, error }: { status: 'idle' | 'saving' | 'success' | 'error'; error?: unknown }) {
-  if (status === 'saving')
-    return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />;
-  if (status === 'success')
-    return <CheckCircle2 className="h-4 w-4 text-success" />;
+  const { t } = useTranslation('common');
   // The reason stays until the next save: a red mark that vanished after 3 s said nothing.
   if (status === 'error')
     return (
@@ -107,7 +104,13 @@ function SaveStatus({ status, error }: { status: 'idle' | 'saving' | 'success' |
         <XCircle className="h-4 w-4 shrink-0" /> {getApiErrorMessage(error)}
       </span>
     );
-  return null;
+  // Always there, so that a screen reader hears its text change.
+  return (
+    <span role="status" className="flex items-center gap-1 text-xs text-success">
+      {status === 'saving' && <><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /><span className="sr-only">{t('saving')}</span></>}
+      {status === 'success' && <><CheckCircle2 className="h-4 w-4" /> {t('PTZToursPanel.status.saved')}</>}
+    </span>
+  );
 }
 
 /**
@@ -231,24 +234,28 @@ function MotionDetectionTab({ cameraId }: { cameraId: string }) {
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <Label className="text-sm">{t('DetectionConfigPanel.sensitivity')}</Label>
-          <span className="text-xs font-mono tabular-nums text-muted-foreground">
-            {config.sensitivity_level}
+          <span className={config.sensitivity_level != null ? 'text-xs font-mono tabular-nums text-muted-foreground' : 'text-xs text-muted-foreground'}>
+            {config.sensitivity_level ?? t('statusValues.not_reported')}
           </span>
         </div>
-        <Slider
-          min={1}
-          max={100}
-          step={1}
-          aria-label={t('DetectionConfigPanel.sensitivity')}
-          value={[config.sensitivity_level]}
-          onValueChange={([v]) => setConfig({ ...config, sensitivity_level: v })}
-          disabled={!mayManage || !config.enabled}
-          className="w-full"
-        />
-        <div className="flex justify-between text-[10px] text-muted-foreground">
-          <span>{t('DetectionConfigPanel.low')}</span>
-          <span>{t('DetectionConfigPanel.high')}</span>
-        </div>
+        {/* A camera that reports no level (null) has no slider: it would stand at the lowest one. Saved as null, the
+            camera keeps what it has. */}
+        {config.sensitivity_level != null && (<>
+          <Slider
+            min={1}
+            max={100}
+            step={1}
+            aria-label={t('DetectionConfigPanel.sensitivity')}
+            value={[config.sensitivity_level]}
+            onValueChange={([v]) => setConfig({ ...config, sensitivity_level: v })}
+            disabled={!mayManage || !config.enabled}
+            className="w-full"
+          />
+          <div className="flex justify-between text-[10px] text-muted-foreground">
+            <span>{t('DetectionConfigPanel.low')}</span>
+            <span>{t('DetectionConfigPanel.high')}</span>
+          </div>
+        </>)}
       </div>
 
       <Separator />

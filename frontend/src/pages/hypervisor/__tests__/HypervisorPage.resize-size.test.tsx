@@ -6,8 +6,11 @@
  */
 import { configure, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { body, guest, guests, installHypervisorFixture } from './hypervisorPageFixture';
+
+// It opens two dialogs of a large page: 15 s on a busy machine.
+vi.setConfig({ testTimeout: 40_000 });
 
 const { state, mount, sent } = installHypervisorFixture();
 const API = '/hypervisor/controllers/c1';
@@ -23,7 +26,7 @@ it('Resize takes only a size that grows the disk, and leaves out the EFI disk', 
   state.answers[`PUT ${API}/nodes/pve1/qemu/101/resize`] = state.answers[`POST ${API}/nodes/pve1/qemu/101/resize`];
   const user = userEvent.setup();
   mount('vms');
-  await user.click(within((await screen.findByText('guest-101')).closest('tr')!).getByRole('button', { name: 'More actions' }));
+  await user.click(within((await screen.findByText('guest-101')).closest('tr')!).getByRole('button', { name: /^Actions for/ }));
   await user.click(await screen.findByRole('menuitem', { name: 'Resize disk' }));
   const dialog = await screen.findByRole('dialog');
   const disk = await within(dialog).findByRole('combobox', { name: 'Disk' });

@@ -4,6 +4,12 @@
 /** Where each adapter answers when no port is typed (the backend's own defaults); 443 for the others. */
 const DEFAULT_PORT: Record<string, number> = { omada: 8043, unifi: 8443, proxmox: 8006 };
 
+/** An example address for the form. It was Omada's for every vendor, so an OPNsense owner copied port 8043. */
+export function exampleAddress(adapterId: string): string {
+  const port = DEFAULT_PORT[adapterId];
+  return port ? `https://192.168.1.1:${port}` : 'https://192.168.1.1';
+}
+
 /**
  * Host and port as the server stores them, from what was typed in "Host/URL".
  *

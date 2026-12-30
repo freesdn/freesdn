@@ -166,6 +166,11 @@ class GatewayOpnsenseVpnService(ReloadsTheRules):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    ACTS_ON_TARGET = frozenset({"opnsense.vpn.ipsec.connect", "opnsense.vpn.ipsec.disconnect"})
+    WIREGUARD_ROWS = {
+        "opnsense.vpn.wireguard.peer": "get_wireguard_peers",
+        "opnsense.vpn.wireguard.server": "get_wireguard_servers",
+    }
 
     # ── Live reads ─ WireGuard ────────────────────────────────────────
 

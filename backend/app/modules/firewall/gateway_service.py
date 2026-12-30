@@ -39,13 +39,14 @@ from app.adapters.exceptions import (
     AdapterTimeoutError,
     CapabilityNotSupportedError,
 )
-from app.adapters.opnsense.client import HISTORY_RIGHT, TABLES_RIGHT
+from app.adapters.opnsense.client import HISTORY_RIGHT, LOG_RIGHT, TABLES_RIGHT
 from app.adapters.opnsense.rule_refs import UUID_RE
-from app.adapters.pfsense.refs import row_ref
+from app.adapters.pfsense.refs import NOT_THE_OBJECT, row_ref
 from app.adapters.registry import adapter_registry
 from app.adapters.trust_inventory import inventory_data, inventory_rows, inventory_settings
 from app.core.adapter_result import raise_for_adapter_result
 from app.core.crypto import decrypt_dict, encrypt_dict
+from app.core.required_fields import refuse_blank
 from app.core.stale_rows import changed_keys
 from app.core.tls_errors import tls_verify_failure, tls_words_in
 from app.core.url_secrets import reply_text
@@ -68,6 +69,7 @@ from app.modules.firewall.gateway_tables import (
     with_interface_state,
 )
 from app.modules.firewall.models import (
+    SYNC_NOT_STORED,
     GatewayConnection,
     GatewaySyncLog,
     GatewaySyncStatus,
@@ -334,28 +336,32 @@ def _safe_gateway_adapter_settings(
     return gateway_adapter_settings(vendor, settings, gateway_id=gateway_id)
 
 
-_NO_HISTORY_RIGHT = (
-    f"Connection successful, but this API key lacks {HISTORY_RIGHT}. Without it FreeSDN "
-    "cannot put the firewall back when a rule, alias or NAT change cuts FreeSDN off, and "
-    "OPNsense 26.7 saves a rule or NAT change without loading it."
-)
-_NO_TABLES_RIGHT = (
-    f"this API key lacks {TABLES_RIGHT}. Without it FreeSDN does not notice an alias that was "
-    "saved in OPNsense and never applied, and loads it with its next change without asking."
-)
+# What the connection test says of each right an OPNsense API key lacks.
+_RIGHTS_MISSING = {
+    "history_refused": (
+        f"this API key lacks {HISTORY_RIGHT}. Without it FreeSDN cannot put the firewall back "
+        "when a rule, alias or NAT change cuts FreeSDN off, and OPNsense 26.7 saves a rule or "
+        "NAT change without loading it."
+    ),
+    "tables_refused": (
+        f"this API key lacks {TABLES_RIGHT}. Without it FreeSDN cannot tell whether an alias "
+        "saved in OPNsense was applied, and asks before a change that would load it."
+    ),
+    "log_refused": (
+        f"this API key lacks {LOG_RIGHT}. Without it FreeSDN cannot tell whether a rule saved in "
+        "OPNsense was applied, and asks before a change that would load it."
+    ),
+}
 
 
 def _gateway_test_result_message(result: AdapterResult) -> str:
     """Expose fixed test outcomes, never arbitrary vendor diagnostics."""
     if result.success:
+        # OPNsense (E759): nothing said so, and no change had a way back.
         rights = result.data if isinstance(result.data, dict) else {}
-        no_tables = rights.get("tables_refused") is True
-        if rights.get("history_refused") is True:
-            # OPNsense (E759): nothing said so, and no change had a way back.
-            also = f" Also, {_NO_TABLES_RIGHT}" if no_tables else ""
-            return f"{_NO_HISTORY_RIGHT}{also}"
-        if no_tables:
-            return f"Connection successful, but {_NO_TABLES_RIGHT}"
+        missing = [said for right, said in _RIGHTS_MISSING.items() if rights.get(right) is True]
+        if missing:
+            return f"Connection successful, but {' Also, '.join(missing)}"
         return "Connection successful"
     certificate = tls_words_in(result.error) or tls_words_in(result.message)
     if certificate:
@@ -504,8 +510,11 @@ def _router_writes(
         ]
     if feature == "alias" and operation == "create":
         alias = vendor_body(gw.vendor, "alias", payload)
+        body = {"list": alias.get("name")}
+        if alias.get("enabled") is False:
+            body["disabled"] = "true"
         return [
-            DirectWrite(gw.id, entry, "create", None, {"list": alias.get("name"), "address": a})
+            DirectWrite(gw.id, entry, "create", None, {**body, "address": a})
             for a in alias.get("content") or ()
         ]
     if feature == "alias" and operation == "delete":
@@ -871,6 +880,16 @@ class GatewayService:
         from app.services.adapter_base import GatewayServiceBase as GatewayFeatureService
 
         gw = await self._get_gw(gw_id, org_id, record_only=True)
+        refuse_blank(fields, gw, "name")
+        if (vendor := fields.pop("vendor", None)) is not None and vendor != gw.vendor:
+            from fastapi import HTTPException
+
+            # It was left out without a word (E1726).
+            raise HTTPException(
+                status_code=422,
+                detail=f"The vendor of a gateway cannot be changed (this one is {gw.vendor}): "
+                "add the other firewall as a gateway of its own. Nothing was saved",
+            )
 
         addresses: list[str] | None = None
         if fields.get("host") is not None:
@@ -1584,13 +1603,29 @@ class GatewayService:
 
         The preview reflects what apply will do. Only OPNsense has an assessment of
         its own; for another vendor's change the apply is asked whether it needs the
-        confirmation, and one that does is catastrophic.
+        confirmation, and one that does is catastrophic. A change that this gateway's
+        staging would refuse is refused here in the same words (400): it was "safe" (E1718).
         """
+        from fastapi import HTTPException
+
+        from app.api.v1.endpoints.adapter_omada_vpn import _service_for_feature
         from app.services.adapter_opnsense_preflight import assess
         from app.services.adapter_preflight_common import change_requires_confirmation
 
         # Tenant-scope + existence (raises if the gateway isn't this org's).
-        await self._get_gw(gw_id, org_id)
+        gw = await self._get_gw(gw_id, org_id)
+
+        vendor = str(getattr(gw.vendor, "value", gw.vendor))
+        if not feature.startswith(f"{vendor}."):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{feature} is not a change for this gateway: its changes start with {vendor}."
+                ),
+            )
+        problem = _service_for_feature(feature, self.db).unknown_write(feature, operation)
+        if problem is not None:
+            raise HTTPException(status_code=400, detail=problem)
 
         if not (feature or "").startswith("opnsense."):
             asks = change_requires_confirmation(feature, operation, payload)
@@ -2265,6 +2300,28 @@ class GatewayService:
             cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
+
+    async def refuse_bad_wireguard_key(
+        self, gw_id: UUID, org_id: UUID, peer: dict[str, Any], *, new: bool
+    ) -> None:
+        """422 for a peer whose public or preshared key is none, before anything is sent
+        (E1713): OPNsense took any text, and after the next start of its WireGuard no peer
+        worked, the good ones neither. An edit may send back the public key that the peer
+        has already: the rest of it can still be changed."""
+        from fastapi import HTTPException
+
+        from app.adapters.wireguard_link import KEY_WANTED, bad_wireguard_keys
+
+        bad = bad_wireguard_keys(peer)
+        key = peer.get("public_key") or ""
+        if not key and (new or "public_key" in peer):
+            bad.insert(0, "public_key")
+        if bad == ["public_key"] and not new:
+            held = (await self.get_live_wireguard(gw_id, org_id))["peers"]
+            if any((row.get("public_key") or "") == key for row in held):
+                return
+        if bad:
+            raise HTTPException(422, detail=f"{', '.join(bad)} {KEY_WANTED}. Nothing was sent")
 
     async def create_live_wireguard_peer(
         self,
@@ -3008,15 +3065,15 @@ class GatewayService:
         from app.core.adapter_result import raise_for_adapter_result
 
         raise_for_adapter_result(result)
+        data = result.data if isinstance(result.data, dict) else {}
+        # pfSense numbers its rows, from 0 on. A number is no text: the answer to a write
+        # that was made was a server error (E1580).
+        row = data.get("uuid") or data.get("id")
         return {
             "success": result.success,
             "message": result.message or ("OK" if result.success else "Failed"),
-            "vendor_id": (
-                result.data.get("uuid") or result.data.get("id")
-                if isinstance(result.data, dict)
-                else None
-            ),
-            "data": result.data if isinstance(result.data, dict) else {},
+            "vendor_id": None if row is None else str(row),
+            "data": data,
         }
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -3807,6 +3864,16 @@ class GatewayService:
                     error_code="NOT_SUPPORTED",
                 )
             )
+        if rule.get("chain") and vendor != GatewayVendor.MIKROTIK:
+            from fastapi import HTTPException
+
+            # It was left out without a word, and an "input" rule went to the interface's
+            # own rules (E1726).
+            raise HTTPException(
+                status_code=422,
+                detail="Only a MikroTik has chains: name the interface the rule is for. The "
+                "rule was not written",
+            )
         if rule.get("sequence") is not None and vendor != GatewayVendor.OPNSENSE:
             raise_for_adapter_result(
                 AdapterResult.fail(
@@ -4197,9 +4264,12 @@ class GatewayService:
 
                 gw.is_online = True
                 gw.last_seen_at = datetime.now(UTC)
-                gw.sync_status = GatewaySyncStatus.SUCCESS
                 gw.last_sync_at = datetime.now(UTC)
-                gw.last_sync_error = None
+                # This reads no section, so one that a full sync could not store is still
+                # not stored: only the next full sync can say otherwise (E1542).
+                if not (gw.last_sync_error or "").startswith(SYNC_NOT_STORED):
+                    gw.sync_status = GatewaySyncStatus.SUCCESS
+                    gw.last_sync_error = None
                 gw.last_sync_duration_ms = elapsed
 
                 log.finished_at = datetime.now(UTC)
@@ -4207,6 +4277,7 @@ class GatewayService:
                 log.status = "success"
                 log.items_synced = 1
                 log.details = {
+                    # By this key the schedule knows that it was no full sync (E1594).
                     "hostname": gw.detected_hostname,
                     "version": gw.detected_version,
                     "model": gw.detected_model,
@@ -4238,7 +4309,10 @@ class GatewayService:
                 sanitized_msg = _sanitize_adapter_error(exc)
                 gw.sync_status = GatewaySyncStatus.FAILED
                 gw.last_sync_at = datetime.now(UTC)
-                gw.last_sync_error = sanitized_msg
+                # Rows that are not stored still are not (E1584). The answer and the sync log
+                # say what failed now, and the gateway shows as offline.
+                if not (gw.last_sync_error or "").startswith(SYNC_NOT_STORED):
+                    gw.last_sync_error = sanitized_msg
                 gw.last_sync_duration_ms = elapsed
                 gw.is_online = False
 
@@ -4321,6 +4395,14 @@ class GatewayService:
             func.count()
             .filter(GatewayConnection.sync_status == GatewaySyncStatus.NEVER)
             .label("sync_never"),
+            # A new record: FreeSDN neither reached nor read it yet, and nobody knows.
+            func.count()
+            .filter(
+                GatewayConnection.is_online.is_not(True),
+                GatewayConnection.last_seen_at.is_(None),
+                GatewayConnection.last_sync_at.is_(None),
+            )
+            .label("never_asked"),
         ).where(*base_filter)
 
         row = (await self.db.execute(q)).one()
@@ -4340,7 +4422,8 @@ class GatewayService:
         return {
             "total_gateways": total,
             "online": online,
-            "offline": total - online,
+            "offline": total - online - (row.never_asked or 0),
+            "never_asked": row.never_asked or 0,
             "sync_success": row.sync_success or 0,
             "sync_failed": row.sync_failed or 0,
             "sync_idle": row.sync_idle or 0,
@@ -5095,14 +5178,16 @@ _STALE_WHAT = {
 }
 
 #: Row keys that change while nobody changes the row, by vendor. RouterOS counts a rule's
-#: bytes and packets as traffic passes. pfSense's REST API v2 ``id`` is a row's place in its
+#: bytes and packets as traffic passes, and says whether the rule can work just now
+#: (``invalid``). pfSense's REST API v2 ``id`` is a row's place in its
 #: list, and so is the ``uci_name`` of an anonymous OpenWrt section (``@redirect[2]``): both
 #: move when another row is added or removed. A pfSense rule's ``rule_ref`` is there only
-#: while another rule shares its tracker. The row itself is found by the id the page writes
-#: it by (``_answers_to``), which stays.
+#: while another rule shares its tracker, and one that pfSense keeps no record of gets the
+#: time of the read as the time it was saved. The row itself is found by the id the page
+#: writes it by (``_answers_to``), which stays.
 _UNWATCHED_ROW_KEYS: dict[str, frozenset[str]] = {
-    "mikrotik": frozenset({"bytes", "packets"}),
-    "pfsense": frozenset({"id", "rule_ref"}),
+    "mikrotik": frozenset({"bytes", "packets", "invalid"}),
+    "pfsense": NOT_THE_OBJECT,
     "openwrt": frozenset({"uci_name"}),
 }
 

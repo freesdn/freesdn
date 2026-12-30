@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -22,6 +23,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.api.v1.endpoints import agent_schedules
 from app.api.v1.endpoints import agents as agents_endpoint
 from app.api.v1.endpoints import websocket as ws
 from app.api.v1.endpoints.agent_schedules import push_schedules_to_agents
@@ -159,7 +161,7 @@ async def test_an_offline_agent_is_refused_before_anything_is_sent(processes) ->
 
 
 async def test_a_schedule_saved_on_a_is_pushed_to_the_agent_held_on_b(
-    processes, db_session
+    processes, db_session, monkeypatch
 ) -> None:
     from app.models.agents import AgentSchedule, RemoteAgent
     from app.models.core import Organization, Site
@@ -197,11 +199,11 @@ async def test_a_schedule_saved_on_a_is_pushed_to_the_agent_held_on_b(
     held = _HeldSocket(str(agent.id), site.id)
     processes.b._connections[str(agent.id)] = held
 
-    await push_schedules_to_agents(db_session, site_id=site.id, agent_id=agent.id)
+    # The push reads in a session of its own, which does not see this test's rows.
+    monkeypatch.setattr("app.db.async_session_factory", lambda: nullcontext(db_session))
 
-    for _ in range(100):
-        if held.sent:
-            break
-        await asyncio.sleep(0.02)
+    await push_schedules_to_agents(db_session, site_id=site.id, agent_id=agent.id)
+    await asyncio.gather(*list(agent_schedules._ANSWER_READS))
+
     assert [c.type for c in held.sent] == [AgentCommandType.UPDATE_SCHEDULE]
     assert [s["name"] for s in held.sent[0].payload["schedules"]] == ["nightly"]

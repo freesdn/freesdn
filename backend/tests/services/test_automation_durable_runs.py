@@ -4711,6 +4711,7 @@ async def test_a_resolution_announced_again_a_day_later_finds_its_run(
         rule_id=None,
         severity="warning",
         title="Resolved",
+        message="",
         device_id=None,  # the resolution carries its subject (gate 11)
         site_id=None,
     )

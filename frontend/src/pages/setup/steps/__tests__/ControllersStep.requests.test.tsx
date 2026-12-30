@@ -51,8 +51,8 @@ async function openForm(type: RegExp, name: string) {
 
 async function fillLocal(user: UserEvent, host: string) {
   await fillIn(user, field(/host\/url/i), host);
-  await fillIn(user, field(/username/i), 'wizard');
-  await fillIn(user, field(/password/i), 'made-up');
+  await fillIn(user, field(/username|^API key/i), 'wizard');
+  await fillIn(user, field(/password|^API secret/i), 'made-up');
 }
 
 const press = async (user: UserEvent, name: RegExp) => {

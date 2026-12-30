@@ -441,7 +441,12 @@ def run_scheduled_backups(self) -> dict[str, Any]:
 
 
 @celery_app.task(
-    bind=True, base=FreeSDNTask, name="backup.cleanup_expired", soft_time_limit=120, time_limit=180
+    bind=True,
+    base=FreeSDNTask,
+    name="backup.cleanup_expired",
+    # It reads newer full backups before older ones go (``_FILES_READ_SECONDS``).
+    soft_time_limit=1800,
+    time_limit=2100,
 )
 def cleanup_expired_backups(self) -> dict[str, Any]:
     """

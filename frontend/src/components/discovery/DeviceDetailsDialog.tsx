@@ -64,10 +64,10 @@ const PORT_SERVICES: Record<number, string> = {
 function CopyableField({ label, value }: { label: string; value: string }) {
   const { t } = useTranslation('common');
   return (
-    <div className="flex items-center justify-between text-sm py-1">
-      <span className="text-muted-foreground">{label}</span>
-      <div className="flex items-center gap-1.5">
-        <span className="font-mono text-xs">{value}</span>
+    <div className="flex items-center justify-between gap-3 text-sm py-1">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="min-w-0 wrap-anywhere text-right font-mono text-xs">{value}</span>
         <CopyButton
           value={value}
           className="h-5 w-5"
@@ -182,9 +182,9 @@ export default function DeviceDetailsDialog({
                   <div className="flex items-center justify-between py-1">
                     <span className="text-muted-foreground">{t('DeviceDetailsDialog.fields.manageable')}</span>
                     {device.driver_match.is_manageable ? (
-                      <CheckCircle2 className="h-4 w-4 text-success" />
+                      <CheckCircle2 role="img" aria-label={t('yes')} className="h-4 w-4 text-success" />
                     ) : (
-                      <XCircle className="h-4 w-4 text-muted-foreground" />
+                      <XCircle role="img" aria-label={t('no')} className="h-4 w-4 text-muted-foreground" />
                     )}
                   </div>
                 </>

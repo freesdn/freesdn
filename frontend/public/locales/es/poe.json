@@ -19,7 +19,7 @@
     "stats": {
       "totalPower": {
         "title": "Potencia total",
-        "description": "de {{budget}}W ({{percent}}%)",
+        "description": "de {{budget}} W ({{percent}}%)",
         "answered_one": "{{answered}} de {{total}} switch PoE leído",
         "answered_other": "{{answered}} de {{total}} switches PoE leídos"
       },
@@ -106,6 +106,7 @@
         "class": "Clase: {{value}}",
         "voltage": "Voltaje: {{value}}V"
       },
+      "menuFor": "Acciones para {{name}}",
       "menu": {
         "configure": "Configurar",
         "powerCycle": "Reiniciar alimentación",
@@ -116,6 +117,7 @@
     },
     "schedules": {
       "create": "Crear programación",
+      "menuFor": "Acciones para {{name}}",
       "menu": {
         "edit": "Editar",
         "delete": "Eliminar"
@@ -130,7 +132,7 @@
         "actionValue": "{{action}} PoE",
         "time": "Hora:",
         "days": "Días:",
-        "affects": "Afecta:",
+        "affects": "Afecta a:",
         "affectsValue": "{{count}} puertos",
         "affectsValue_one": "{{count}} puerto",
         "lastRun": "Última ejecución: {{time}}"
@@ -153,7 +155,8 @@
         "title": "¿Eliminar la programación de PoE \"{{name}}\"?",
         "body": "FreeSDN deja de encender y apagar estos puertos según esta programación. Los puertos que la programación apagó recuperan la alimentación en breve.",
         "action": "Eliminar programación"
-      }
+      },
+      "adminsOnly": "Solo los administradores de la organización pueden cambiar las programaciones: una programación puede incluir puertos de cualquier sitio."
     },
     "portDialog": {
       "shownOnly": "FreeSDN no puede cambiar esto. Configúralo en el controlador.",
@@ -206,8 +209,8 @@
     "toast": {
       "updated": "Configuración PoE actualizada",
       "updateFailed": "No se pudo actualizar PoE",
-      "reset": "Ciclo de energía iniciado",
-      "resetFailed": "No se pudo reiniciar el puerto",
+      "reset": "Reinicio de la alimentación iniciado",
+      "resetFailed": "No se pudo reiniciar la alimentación del puerto",
       "bulkUpdateFailed": "No se pudieron actualizar los puertos PoE en lote",
       "bulkPartial": "Puertos cambiados: {{updated}} de {{total}}. {{reasons}}",
       "bulkUpdated_one": "Se cambió {{count}} puerto",

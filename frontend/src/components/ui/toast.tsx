@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useState, useCallback, useEffect, createContext, useContext, ReactNode } from 'react';
+import { useState, useCallback, useEffect, useRef, createContext, useContext, ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CheckCircle, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -185,6 +185,11 @@ interface ToastProviderProps {
 export function ToastProvider({ children }: ToastProviderProps) {
   const { t } = useTranslation('common');
   const [toasts, setToasts] = useState<ShownToast[]>([]);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const running = timers.current;
+    return () => running.forEach((timer) => clearTimeout(timer));
+  }, []);
 
   const addToast = useCallback((toast: Omit<Toast, 'id'>) => {
     const id = Math.random().toString(36).substring(7);
@@ -197,9 +202,11 @@ export function ToastProvider({ children }: ToastProviderProps) {
     
     // Auto-dismiss, but not a long problem report: that one is closed by hand.
     if (!((toast.type === 'error' || toast.type === 'warning') && isLong(toast))) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        timers.current.delete(timer);
         setToasts((prev) => prev.filter((t) => t.newest !== id));
       }, toast.duration ?? readingTime(toast));
+      timers.current.add(timer);
     }
     
     return id;

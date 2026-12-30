@@ -383,10 +383,13 @@ class TestExpandedWritesForceCallsClient:
     async def test_create_wlan_passes_payload(self) -> None:
         adapter = _make_adapter()
         _stub_owned_site(adapter)
+        # The console's own group of all access points goes along (E1631).
+        groups = [{"_id": "a1", "name": "Hall"}, {"_id": "b2", "attr_hidden_id": "default"}]
+        _stub_client_method(adapter, "get_ap_groups", _ok_envelope(groups))
         mock = _stub_client_method(adapter, "create_wlan")
         payload = {"name": "FreeSDN-Guest", "security": "open"}
         await adapter.create_wlan("default", payload, force=True)
-        mock.assert_awaited_once_with(payload)
+        mock.assert_awaited_once_with({**payload, "ap_group_ids": ["b2"]})
 
     @pytest.mark.asyncio
     @patch(_GATE, lambda: False)
@@ -609,6 +612,7 @@ class TestExpandedWriteRedaction:
         created = _ok_envelope(
             [{"_id": _FAKE_OID, "name": "FreeSDN-WiFi", "x_passphrase": "supersecret1!"}]
         )
+        _stub_client_method(adapter, "get_ap_groups", _ok_envelope([]))
         _stub_client_method(adapter, "create_wlan", created)
         result = await adapter.create_wlan(
             "default", {"name": "FreeSDN-WiFi", "x_passphrase": "supersecret1!"}, force=True

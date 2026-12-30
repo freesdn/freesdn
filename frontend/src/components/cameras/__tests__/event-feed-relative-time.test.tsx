@@ -8,6 +8,7 @@ import { screen } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { formatDateTime } from '@/lib/formatLocale';
 import { renderWithProviders } from '@/test-utils/render';
 import { EventFeedPanel } from '../CameraEventAlerts';
 
@@ -34,9 +35,10 @@ beforeEach(() => {
   api.getUnacknowledgedCount.mockResolvedValue({ data: { count: 1 } });
 });
 
-it('shows the date for an event older than a week, as other pages do', async () => {
+// The date alone gave every alarm of one day the same line.
+it('shows date and time of day for an event older than a week', async () => {
   renderWithProviders(<EventFeedPanel cameraId="cam-1" />);
-  expect(await screen.findByText(tenDaysAgo.toLocaleDateString('en-US'))).toBeInTheDocument();
+  expect(await screen.findByText(formatDateTime(tenDaysAgo))).toBeInTheDocument();
   expect(screen.queryByText('10d ago')).toBeNull();
 });
 

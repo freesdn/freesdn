@@ -159,6 +159,60 @@ async def test_a_box_behind_a_name_is_the_row_discovery_named(w: Any) -> None:
     assert len(w.adapter.reboots) == 1
 
 
+@pytest.mark.parametrize(
+    ("host", "listed", "gone"),
+    [
+        ("fw.example.test", "192.0.2.7", "192.0.2.7"),
+        ("fw.example.test", "192.168.1.1", "192.168.1.1"),
+        (_BOX, _BOX, _BOX),
+        (_BOX, "192.168.1.1", _BOX),
+    ],
+    ids=["by name", "by name, a router's inner address", "by address", "reports another one"],
+)
+@pytest.mark.parametrize("newer", ["the one that is gone", "the one that stands there"])
+async def test_the_box_is_the_row_its_controller_still_lists(
+    w: Any, newer: str, host: str, listed: str, gone: str
+) -> None:
+    """E1578: a box was replaced, and later put back or not. Both rows are named by the
+    discovery, and the newer one was rebooted and written down, whichever box stood there."""
+    ctrl = await _controller(w, "openwrt", host=host)
+    day = {True: 5, False: 2}
+    box = await _row(
+        w,
+        "stands there",
+        day=day[newer == "the one that stands there"],
+        ip_address=listed,
+        mac_address="02:00:5E:00:53:01",
+        discovery_data={"source_name": "router"},
+    )
+    replaced = await _row(
+        w,
+        "gone",
+        day=3,
+        ip_address=gone,
+        mac_address="02:00:5E:00:53:02",
+        discovery_data={"source_name": "router", "unlisted_by": str(ctrl.id)},
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await _reboot(w, replaced.id)
+    assert refused.value.status_code == 409
+    assert '"stands there"' in refused.value.detail and host in refused.value.detail
+    assert w.adapter.reboots == []
+
+    assert (await _reboot(w, box.id))["success"] is True
+    assert len(w.adapter.reboots) == 1
+
+
+async def test_a_box_its_controller_did_not_list_last_time_can_be_rebooted(w: Any) -> None:
+    """E1578, the other side: it is the only row, so there is no other box to take."""
+    ctrl = await _controller(w, "openwrt")
+    said = {"source_name": "router", "unlisted_by": str(ctrl.id)}
+    box = await _row(w, "router", discovery_data=said)
+
+    assert (await _reboot(w, box.id))["success"] is True
+
+
 async def test_a_row_nobody_can_tell_is_the_box_is_not_rebooted(w: Any) -> None:
     """A camera adopted by API under its recorder's controller, alone there: its reboot
     was the recorder's."""

@@ -199,7 +199,8 @@ function InstallPluginDialog({
   const isPending = installFileMutation.isPending || installUrlMutation.isPending;
 
   return (
-    <Dialog open={open} onOpenChange={onClose}>
+    // Not while an install runs: its error, its restart note and the unsigned warning come only here.
+    <Dialog open={open} onOpenChange={() => { if (!isPending) onClose(); }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t('PluginsPage.install.title')}</DialogTitle>
@@ -307,7 +308,7 @@ function InstallPluginDialog({
         )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={onClose} disabled={isPending}>
             {restartNote || installedNote ? t('PluginsPage.actions.close') : t('PluginsPage.actions.cancel')}
           </Button>
           <Button
@@ -588,6 +589,13 @@ function PluginSupervision({ pluginId }: { pluginId: string }) {
         )}
       </div>
 
+      {resetMutation.isError && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{getApiErrorMessage(resetMutation.error)}</AlertDescription>
+        </Alert>
+      )}
+
       {quarantined && health.quarantine_reason && (
         <p className="text-xs text-destructive">
           {health.quarantine_reason} ({Math.ceil(health.quarantined_for_seconds)}s)
@@ -821,7 +829,7 @@ function PluginRow({
               )}
             </div>
             {plugin.description && (
-              <p title={plugin.description} className={cn('mt-0.5 text-sm text-muted-foreground', expanded ? 'wrap-break-word' : 'truncate')}>{plugin.description}</p>
+              <p title={plugin.description} className={cn('mt-0.5 text-sm text-muted-foreground', expanded ? 'wrap-break-word' : 'line-clamp-2 wrap-break-word')}>{plugin.description}</p>
             )}
           </div>
           <ChevronRight
@@ -834,7 +842,7 @@ function PluginRow({
       </div>
 
       {expanded && (
-        <div className="border-t px-4 py-3 space-y-3">
+        <div role="group" aria-label={plugin.name} className="border-t px-4 py-3 space-y-3">
           {plugin.author && (
             <p className="text-sm text-muted-foreground">
               {t('PluginsPage.row.by')} <span className="text-foreground">{plugin.author}</span>
@@ -1117,6 +1125,7 @@ export default function PluginsPage() {
         <SearchBar
           value={search}
           resultCount={filteredPlugins.length}
+          resultsPending={isLoading}
           onChange={setSearch}
           placeholder={t('PluginsPage.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -1239,7 +1248,7 @@ export default function PluginsPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('PluginsPage.uninstallDialog.title')}</AlertDialogTitle>
+            <AlertDialogTitle>{t('PluginsPage.uninstallDialog.title', { name: plugins.find((p) => p.plugin_id === uninstallTarget)?.name ?? '' })}</AlertDialogTitle>
             <AlertDialogDescription>
               {t('PluginsPage.uninstallDialog.description')}
             </AlertDialogDescription>

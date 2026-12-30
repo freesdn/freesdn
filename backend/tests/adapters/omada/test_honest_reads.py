@@ -181,6 +181,24 @@ async def test_events_and_alerts_ask_for_the_last_30_days(omada) -> None:
         assert end - start == 30 * 86_400_000
 
 
+async def test_the_alert_monitor_is_told_when_a_page_is_not_the_whole_log(
+    omada, monkeypatch
+) -> None:
+    """SORT row 67: the controller's own count goes with the alerts, up to the monitor."""
+    client = await _client()
+    adapter = OmadaAdapter(host="192.0.2.1", username="u", password="p")
+    adapter._client = client
+    monkeypatch.setattr(adapter, "_ensure_site_id", AsyncMock(return_value=SITE))
+    page = {"data": [{"id": "a1", "msg": "fan"}], "currentPage": 1, "currentSize": 1}
+
+    for total, partial in ((9, True), (1, None)):
+        answer = AsyncMock(return_value={**page, "totalRows": total})
+        monkeypatch.setattr(client, "_request", answer)
+        read = await _read_current(adapter)
+        assert [a["id"] for a in read["alerts"]] == ["a1"]
+        assert read.get("partial") is partial
+
+
 async def test_a_form_that_is_there_and_fails_is_the_answer(omada, monkeypatch) -> None:
     """The 6.3 path answered -1001: the read is there and failed (502), so the older
     path's "unsupported" (501) must not be what the caller hears."""
@@ -217,6 +235,19 @@ async def test_channel_utilization_on_6_3_is_a_read_it_lacks(omada, monkeypatch)
         await client.get_channel_utilization(SITE)
     with pytest.raises(NotImplementedError):
         await (await _adapter()).get_channel_utilization()
+
+
+async def test_a_channel_value_nobody_reported_is_none() -> None:
+    """E1633: the page showed 0 % for it, which reads as an idle channel."""
+    adapter = OmadaAdapter(host="omada.invalid", username="u", password="p", site_id=SITE)
+    rows = [{"mac": "00-00-5E-00-53-01", "channel": 6}, {"mac": "x", "utilization": 0.0}]
+    adapter._client.get_channel_utilization = AsyncMock(return_value=rows)
+
+    silent, idle = await adapter.get_channel_utilization()
+
+    said = ("utilization_percent", "interference_percent", "client_count", "tx_utilization")
+    assert [silent[key] for key in (*said, "rx_utilization")] == [None] * 5
+    assert idle["utilization_percent"] == 0.0
 
 
 # ── the adapter: 501 for a read this firmware lacks, the error for any other ─

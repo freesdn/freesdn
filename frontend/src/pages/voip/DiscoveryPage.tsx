@@ -65,7 +65,7 @@ import { cn } from '@/lib/utils';
 import { ScanStatusBadge, VendorLabel, formatTimeAgo } from './components';
 import type { DiscoveryScan, DiscoveredDevice, ScanStatusResponse } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatLocale } from '@/lib/formatLocale';
+import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 import { formatSpan } from '@/lib/duration';
 import { formatPercent } from '@/lib/number';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
@@ -344,6 +344,9 @@ export default function DiscoveryPage() {
 
   // ── Scan Table Columns ──
 
+  /** One network is scanned again and again: the time tells its scans apart. */
+  const scanName = (row: DiscoveryScan) => (row.started_at ? `${row.subnet}, ${formatDateTime(new Date(row.started_at))}` : row.subnet);
+
   const scanColumns: DataTableColumn<DiscoveryScan>[] = [
     {
       id: 'status',
@@ -352,7 +355,7 @@ export default function DiscoveryPage() {
         <div className="space-y-1">
           <ScanStatusBadge status={row.status} />
           {row.error_message && (
-            <p title={row.error_message} className={cn('max-w-[220px] line-clamp-3 break-words text-xs', row.status === 'failed' ? 'text-destructive' : 'text-warning')}>{row.error_message}</p>
+            <p title={row.error_message} className={cn('min-w-40 max-w-[220px] line-clamp-3 break-words text-xs', row.status === 'failed' ? 'text-destructive' : 'text-warning')}>{row.error_message}</p>
           )}
         </div>
       ),
@@ -391,7 +394,7 @@ export default function DiscoveryPage() {
         if (!row.completed_at || !row.started_at) return <span className="text-sm text-muted-foreground">-</span>;
         const ms = new Date(row.completed_at).getTime() - new Date(row.started_at).getTime();
         // Same format as the live timer. Until 2026-12-08 this read "1234.5s", with "s" in every language.
-        return <span className="text-sm">{formatElapsed(Math.max(0, Math.round(ms / 1000)))}</span>;
+        return <span className="whitespace-nowrap text-sm">{formatElapsed(Math.max(0, Math.round(ms / 1000)))}</span>;
       },
     },
     {
@@ -399,11 +402,11 @@ export default function DiscoveryPage() {
       header: '',
       cell: (row) => (
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={() => { setSelectedScan(row); setShowResultsDialog(true); }}>
+          <Button variant="ghost" size="sm" aria-label={t('rowAction', { action: t('VoipDiscoveryPage.actions.results'), row: scanName(row) })} onClick={() => { setSelectedScan(row); setShowResultsDialog(true); }}>
             <Eye className="h-4 w-4 mr-1" /> {t('VoipDiscoveryPage.actions.results')}
           </Button>
           {row.status !== 'running' && row.status !== 'pending' && (
-            <Button aria-label={t('common:deleteNamed', { name: row.subnet })} title={t('common:deleteNamed', { name: row.subnet })}
+            <Button aria-label={t('rowAction', { action: t('common:delete'), row: scanName(row) })} title={t('common:deleteNamed', { name: row.subnet })}
               variant="ghost"
               size="sm"
               className="text-destructive hover:text-destructive"
@@ -531,7 +534,7 @@ export default function DiscoveryPage() {
         }
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => refetchScans()} disabled={scansFetching}>
+            <Button variant="outline" size="sm" onClick={() => refetchScans()} busy={scansFetching}>
               <RefreshCw className={cn('h-4 w-4 mr-2', scansFetching && 'animate-spin')} />
               {t('VoipDiscoveryPage.actions.refresh')}
             </Button>
@@ -547,7 +550,7 @@ export default function DiscoveryPage() {
       <ViewOnlyNote show={!mayWrite} />
 
       {scansError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('VoipDiscoveryPage.errors.loadFailed')}</span>
@@ -807,6 +810,8 @@ export default function DiscoveryPage() {
                     placeholder="192.168.1.0/24"
                     value={scanForm.subnet}
                     onChange={(e) => handleSubnetChange(e.target.value)}
+                    aria-invalid={!!subnetError}
+                    aria-describedby={subnetError ? 'voip-scan-subnet-error' : undefined}
                     className={cn('font-mono flex-1', subnetError && 'border-destructive focus-visible:ring-destructive')}
                   />
                   <DropdownMenu>
@@ -831,7 +836,7 @@ export default function DiscoveryPage() {
                   </DropdownMenu>
                 </div>
                 {subnetError && (
-                  <p className="text-xs text-destructive">{subnetError}</p>
+                  <p id="voip-scan-subnet-error" role="alert" className="text-xs text-destructive">{subnetError}</p>
                 )}
                 <p className="text-xs text-muted-foreground">
                   {selectedSiteId ? t('VoipDiscoveryPage.scanForm.siteSubnetHint') : t('VoipDiscoveryPage.scanForm.allSitesHint')}
@@ -965,8 +970,8 @@ export default function DiscoveryPage() {
           ══════════════════════════════════════════════════════════════════════ */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="text-base">{t('VoipDiscoveryPage.history.title')}</CardTitle>
               <CardDescription>{t('VoipDiscoveryPage.history.description')}</CardDescription>
             </div>

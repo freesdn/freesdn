@@ -229,7 +229,10 @@ export default function SSOLoginButtons({ onError }: Props) {
 
       {/* LDAP credentials form */}
       {ldapProvider && (
-        <div className="mt-3 space-y-2 rounded-md border border-border p-3">
+        <form
+          className="mt-3 space-y-2 rounded-md border border-border p-3"
+          onSubmit={(e) => { e.preventDefault(); void handleLDAP(); }}
+        >
           <p className="text-sm font-medium text-foreground">
             {t('ldapSignIn', 'Sign in with {{name}}', { name: ldapProvider.name })}
           </p>
@@ -249,8 +252,7 @@ export default function SSOLoginButtons({ onError }: Props) {
           />
           <div className="flex gap-2">
             <Button
-              type="button"
-              onClick={handleLDAP}
+              type="submit"
               disabled={loading !== null || !ldapCreds.username || !ldapCreds.password}
               className="flex-1"
             >
@@ -260,7 +262,7 @@ export default function SSOLoginButtons({ onError }: Props) {
               {t('cancel', 'Cancel')}
             </Button>
           </div>
-        </div>
+        </form>
       )}
     </div>
   );
