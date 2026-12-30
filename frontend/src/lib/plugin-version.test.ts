@@ -1,7 +1,7 @@
 /**
  * The comparison that decides whether the marketplace offers an update.
  *
- * It has to agree with `_version_tuple` in `app/plugins/loader.py`, because the
+ * It has to agree with `version_order` in `app/plugins/loader.py`, because the
  * backend makes the same judgement and refuses anything that is not forward
  * motion. A UI that offers an update the API then rejects with 409 is worse
  * than not offering one: the operator clicks a button that cannot work.
@@ -20,8 +20,11 @@ describe('versionTuple', () => {
     expect(versionTuple('1.2.3')).toEqual([1, 2, 3]);
   });
 
-  it('compares a pre-release on its numeric head, like the backend', () => {
+  it('reads the numbers of a pre-release or a build without what follows them', () => {
     expect(versionTuple('1.2.0-beta')).toEqual([1, 2, 0]);
+    // The 2 of "beta.2" was a fourth number, which made it newer than 1.2.0.
+    expect(versionTuple('1.2.0-beta.2')).toEqual([1, 2, 0]);
+    expect(versionTuple('1.2.0+build.7')).toEqual([1, 2, 0]);
   });
 
   it('cannot judge a version with no leading number', () => {
@@ -49,6 +52,15 @@ describe('compareVersions', () => {
   it('treats a missing trailing segment as zero', () => {
     expect(compareVersions('1.2', '1.2.0')).toBe(0);
     expect(compareVersions('1.2', '1.2.1')).toBe(-1);
+  });
+
+  it('puts pre-releases in their order, before the version they lead to', () => {
+    const order = ['1.1.9', '1.2.0-1', '1.2.0-alpha', '1.2.0-beta', '1.2.0-beta.2', '1.2.0-beta.10', '1.2.0-rc.1', '1.2.0', '1.2.1-beta.1'];
+    order.forEach((a, i) => order.forEach((b, j) => {
+      expect(compareVersions(a, b), `${a} and ${b}`).toBe(Math.sign(i - j));
+    }));
+    expect(compareVersions('1.2.0+build.7', '1.2.0')).toBe(0);
+    expect(compareVersions('1.2.0-beta.2+build.7', '1.2.0-beta.2')).toBe(0);
   });
 
   it('refuses to judge when either side is unparseable', () => {
@@ -94,6 +106,9 @@ describe('pluginUpdateOffer', () => {
     ['error', '1.0.0', '1.0.1', 'repair'],
     ['error', '1.0.1', '1.0.1', 'repair'],
     ['error', '1.0.2', '1.0.1', null],
+    ['installed', '1.2.0-beta.2', '1.2.0', 'update'],
+    ['installed', '1.2.0', '1.2.0-beta.2', null],
+    ['error', '1.2.0', '1.2.0-beta.2', null],
     [null, null, '1.0.1', null],
   ])('%s at %s with %s in the catalogue: %s', (status, installed, latest, offer) => {
     expect(pluginUpdateOffer(status, installed, latest)).toBe(offer);

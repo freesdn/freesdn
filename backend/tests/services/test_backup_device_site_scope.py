@@ -165,7 +165,10 @@ async def create_device_archive(f, root, case, secrets):
         storage_location_id=storage.id,
         is_encrypted=True,
     )
-    assert backup.status == BackupStatus.COMPLETED and not backup.error_message
+    assert backup.status == BackupStatus.COMPLETED
+    # A chosen device that is not in the archive is said so (E1678).
+    left_out = len(set(case["devices"])) - len(case["expected"])
+    assert ("chosen devices were not found" in (backup.error_message or "")) is bool(left_out)
     raw = await LocalStorageBackend({"path": str(root)}).load(backup.storage_path)
     n = int.from_bytes(raw[:4], "big")
     header = json.loads(raw[4 : 4 + n])

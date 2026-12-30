@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 
 import IncidentsPage from '../IncidentsPage';
 import { correlationApi, usersApi } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatLocale';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { useSiteStore } from '@/stores/siteStore';
 import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
@@ -17,7 +18,7 @@ import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   correlationApi: {
-    getStats: vi.fn(), listIncidents: vi.fn(), listRules: vi.fn(), getIncidentEvents: vi.fn(), createRule: vi.fn(), updateRule: vi.fn(), deleteRule: vi.fn(), updateIncident: vi.fn(),
+    getStats: vi.fn(), listIncidents: vi.fn(), listRules: vi.fn(), getIncidentEvents: vi.fn(), createRule: vi.fn(), updateRule: vi.fn(), deleteRule: vi.fn(), updateIncident: vi.fn(), trigger: vi.fn(),
   },
   usersApi: { list: vi.fn(), getById: vi.fn() },
 }));
@@ -55,6 +56,14 @@ it('sorts by severity, not by its word', async () => {
   await user.click(screen.getByRole('button', { name: /Severity/ }));
   const names = screen.getAllByRole('row').slice(1).map((row) => ['Medium one', 'Critical one', 'Low one'].find((name) => within(row).queryByText(name)));
   expect(names).toEqual(['Low one', 'Medium one', 'Critical one']);
+});
+
+// On one line "Dec 30, 2026, 9:42:00 AM" pushed the column under the row buttons, and it read "Dec 30, 202".
+it('writes the date and the time of an incident so that either may take a line of its own, whole', async () => {
+  renderPage();
+  const row = (await screen.findByText('Medium one')).closest('tr')!;
+  const opened = new Date('2026-12-20T00:00:00Z');
+  for (const part of ['date', 'time'] as const) expect(within(row).getByText(formatDateTime(opened, part))).toHaveClass('whitespace-nowrap');
 });
 
 it('filters by every severity the server has, info too', async () => {
@@ -195,7 +204,7 @@ it('offers no change to an account that may only look', async () => {
     await screen.findByText('Medium one');
     expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-    for (const button of [...screen.getAllByRole('button', { name: 'Investigate' }), screen.getByRole('button', { name: /New rule/ })]) expect(button).toBeDisabled();
+    for (const button of [...screen.getAllByRole('button', { name: /^Investigate (Medium|Critical|Low) one$/ }), screen.getByRole('button', { name: /New rule/ })]) expect(button).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'View Medium one' }));
     expect(within(await screen.findByRole('dialog')).getByRole('button', { name: /Resolve/ })).toBeDisabled();
   } finally {
@@ -236,7 +245,81 @@ it('says why an account limited to some sites cannot change the rules', async ()
   const permissions = ['event:read', 'event:write'];
   useAuthStore.setState({ user: { id: 'u-1', permissions, site_access: { 's-1': 'write' } } as unknown as User });
   renderPage('/incidents/rules');
-  await screen.findByText('Uplink storm');
+  expect(await screen.findByText(/^Correlation rules cover the whole organization, so an account limited/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'New rule' })).toBeDisabled();
-  expect(screen.getByText(/^Correlation rules cover the whole organization/)).toBeInTheDocument();
+});
+
+// The server answers such an account with no rules and a count of 0 (services/correlation.py list_rules, get_stats).
+it('does not tell an account limited to some sites that there are no rules', async () => {
+  useAuthStore.setState({ user: { id: 'u-1', permissions: ['event:read'], site_access: { 's-1': 'read' } } as unknown as User });
+  vi.mocked(correlationApi.getStats).mockResolvedValue({ data: { active_rules: 0, open_incidents: 3, incidents_last_24h: 3, total_rules: 0 } } as never);
+  vi.mocked(correlationApi.listRules).mockResolvedValue({ data: { rules: [], total: 0 } } as never);
+  renderPage('/incidents/rules');
+  expect(await screen.findByText('Correlation rules cover the whole organization. An account limited to some sites does not see them.')).toBeInTheDocument();
+  await screen.findByText('Open incidents');
+  expect(screen.queryByText('Active rules')).toBeNull();
+  expect(screen.queryByText('Total rules')).toBeNull();
+  expect(screen.getByRole('tab', { name: /^Correlation rules/ })).toHaveTextContent(/^Correlation rules$/);
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+describe('the chosen incidents', () => {
+  const choose = async (user: ReturnType<typeof userEvent.setup>, title: string) =>
+    user.click(within((await screen.findByText(title)).closest('tr')!).getByRole('checkbox'));
+
+  it('cannot be acknowledged when none of them is open', async () => {
+    vi.mocked(correlationApi.listIncidents).mockResolvedValue({
+      data: { incidents: [{ ...incident('i-1', 'Medium one', 'medium'), status: 'resolved' }, incident('i-2', 'Critical one', 'critical')], total: 2 },
+    } as never);
+    const user = renderPage();
+    await choose(user, 'Medium one');
+    expect(await screen.findByRole('button', { name: 'Acknowledge' })).toBeDisabled();
+    await choose(user, 'Critical one');
+    expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+  });
+
+  it('cannot be changed at a site where the account only reads', async () => {
+    useAuthStore.setState({ user: { id: 'u-1', permissions: ['event:read', 'event:write'], site_access: { 's-1': 'write', 's-2': 'read' } } as unknown as User });
+    vi.mocked(correlationApi.listIncidents).mockResolvedValue({
+      data: { incidents: [{ ...incident('i-1', 'Medium one', 'medium'), site_id: 's-1' }, { ...incident('i-2', 'Critical one', 'critical'), site_id: 's-2' }], total: 2 },
+    } as never);
+    const user = renderPage();
+    await choose(user, 'Medium one');
+    expect(await screen.findByRole('button', { name: 'Close' })).toBeEnabled();
+    await choose(user, 'Critical one');
+    for (const name of ['Acknowledge', 'Assign', 'Close']) expect(screen.getByRole('button', { name })).toBeDisabled();
+  });
+});
+
+it('follows the open incident: its state and count go on while the dialog is open', async () => {
+  const user = userEvent.setup();
+  const { queryClient } = renderWithProviders(<IncidentsPage />, { initialPath: '/incidents', routePath: '/incidents/:tab?' });
+  await user.click(await screen.findByRole('button', { name: 'View Medium one' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText('Open')).toBeInTheDocument();
+  vi.mocked(correlationApi.listIncidents).mockResolvedValue({ data: { incidents: [{ ...incident('i-1', 'Medium one', 'medium'), status: 'resolved', event_count: 9 }], total: 1 } } as never);
+  await queryClient.refetchQueries({ queryKey: ['incidents'] });
+  expect(await within(dialog).findByText('Resolved')).toBeInTheDocument();
+  expect(dialog).toHaveTextContent(/Events:?\s*9/);
+  expect(within(dialog).queryByRole('button', { name: /Resolve/ })).toBeNull();
+});
+
+describe('a run of the rules', () => {
+  it.each([
+    ['Dry run', true, 'Dry run finished: nothing was changed', '3 rules checked · 1 incident would be created · 2 incidents would be updated'],
+    ['Run now', false, 'Correlation finished', '3 rules checked · 1 incident created · 2 incidents updated'],
+  ])('%s says what it did', async (button, dry_run, title, text) => {
+    vi.mocked(correlationApi.trigger).mockResolvedValue({ data: { rules_evaluated: 3, incidents_created: 1, incidents_updated: 2, dry_run } } as never);
+    const user = renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Run correlation' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: button }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByText(title)).toBeInTheDocument();
+  });
+});
+
+it('names the rule that is edited', async () => {
+  const user = renderPage('/incidents/rules');
+  await user.click(await screen.findByRole('button', { name: 'Edit Uplink storm' }));
+  expect(await screen.findByRole('dialog', { name: 'Edit Uplink storm' })).toBeInTheDocument();
 });

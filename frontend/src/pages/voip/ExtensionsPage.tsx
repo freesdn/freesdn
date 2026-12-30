@@ -75,9 +75,10 @@ function RingStrategyBadge({ strategy }: { strategy?: string }) {
 
 export default function ExtensionsPage() {
   const { t } = useTranslation('voip');
-  // The server's own rules (modules/voip/api.py): ring groups take another permission than extensions.
+  // The server's own rules (modules/voip/api.py): extensions take voip.manage_phones, ring groups either of the two.
   const mayWrite = useMayWrite('voip.manage_phones');
-  const mayWriteGroups = useMayWrite('voip.manage_extensions');
+  const manageExtensions = useMayWrite('voip.manage_extensions');
+  const mayWriteGroups = mayWrite || manageExtensions;
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -424,9 +425,9 @@ export default function ExtensionsPage() {
         icon={Hash}
         title={t('ExtensionsPage.header.title')}
         description={t('ExtensionsPage.header.description', {
-          // A list that could not be read has no count to give.
-          extensions: extError && !extRes ? '-' : t('common:Counted.extensions', { count: extensions.length }),
-          ringGroups: rgError && !rgRes ? '-' : t('common:Counted.ringGroups', { count: filteredGroups.length }),
+          // A list that is not read yet, or could not be, has no count to give.
+          extensions: !extRes ? '-' : t('common:Counted.extensions', { count: extensions.length }),
+          ringGroups: !rgRes ? '-' : t('common:Counted.ringGroups', { count: filteredGroups.length }),
         })}
         onRefresh={() => {
           refetchExt();
@@ -450,10 +451,10 @@ export default function ExtensionsPage() {
         ]}
       />
 
-      <ViewOnlyNote show={!mayWriteGroups && (showsRingGroups || !mayWrite)} />
+      <ViewOnlyNote show={!mayWriteGroups} />
 
       {(pbxError || extError || rgError) && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('ExtensionsPage.errors.partialLoad')}</span>
@@ -523,7 +524,7 @@ export default function ExtensionsPage() {
           {
             value: 'extensions',
             label: t('ExtensionsPage.tabs.extensions'),
-            count: extError && !extRes ? undefined : extensions.length,
+            count: !extRes ? undefined : extensions.length,
             content: (
               <>
                 <DataTable
@@ -576,7 +577,7 @@ export default function ExtensionsPage() {
           {
             value: 'ringgroups',
             label: t('ExtensionsPage.tabs.ringGroups'),
-            count: rgError && !rgRes ? undefined : filteredGroups.length,
+            count: !rgRes ? undefined : filteredGroups.length,
             content: (
               <>
                 <DataTable
@@ -607,7 +608,7 @@ export default function ExtensionsPage() {
                       label: t('ExtensionsPage.bulk.delete'),
                       icon: Trash2,
                       variant: 'destructive',
-                      disabled: !mayWriteAll('voip.manage_extensions', selectedRG),
+                      disabled: !mayWriteAll('voip.manage_phones', selectedRG) && !mayWriteAll('voip.manage_extensions', selectedRG),
                       onClick: handleBulkDeleteRingGroups,
                     },
                   ]}

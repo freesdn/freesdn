@@ -292,6 +292,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                 <div className="relative">
                   <Input className="pr-10"
                     id="password"
+                    aria-describedby={formData.password ? 'passwordRules' : undefined}
                     type={showPasswords ? 'text' : 'password'}
                     placeholder="••••••••••••"
                     autoComplete="new-password"
@@ -305,7 +306,6 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                     aria-label={showPasswords ? t('common:hidePassword') : t('common:showPassword')}
                     className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => setShowPasswords(v => !v)}
-                    tabIndex={-1}
                   >
                     {showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
@@ -332,7 +332,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                     </div>
 
                     {/* Requirements checklist */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 pt-1">
+                    <div id="passwordRules" className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 pt-1">
                       {ruleResults.map(rule => (
                         <div
                           key={rule.id}
@@ -345,6 +345,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                             : <X className="h-3 w-3 flex-shrink-0 opacity-40" />
                           }
                           <span>{t(`AdminStep.${rule.labelKey}`)}</span>
+                          <span className="sr-only">{t(rule.passed ? 'AdminStep.rules.met' : 'AdminStep.rules.missing')}</span>
                         </div>
                       ))}
                     </div>
@@ -358,6 +359,8 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                 <div className="relative">
                   <Input className="pr-10"
                     id="confirm_password"
+                    aria-invalid={passwordsMismatch || undefined}
+                    aria-describedby={passwordsMismatch ? 'passwordMismatch' : undefined}
                     type={showPasswords ? 'text' : 'password'}
                     placeholder="••••••••••••"
                     autoComplete="new-password"
@@ -371,7 +374,6 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                     aria-label={showPasswords ? t('common:hidePassword') : t('common:showPassword')}
                     className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => setShowPasswords(v => !v)}
-                    tabIndex={-1}
                   >
                     {showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
@@ -385,7 +387,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
                   </div>
                 )}
                 {passwordsMismatch && (
-                  <div className="flex items-center gap-1.5 text-xs text-destructive">
+                  <div id="passwordMismatch" className="flex items-center gap-1.5 text-xs text-destructive">
                     <X className="h-3 w-3" />
                     <span>{t('AdminStep.fields.confirmPassword.mismatch')}</span>
                   </div>
@@ -394,7 +396,7 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
 
               {/* Error display */}
               {error && (
-                <div className="flex items-start gap-2 p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
+                <div role="alert" className="flex items-start gap-2 p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
                   <AlertCircle className="h-4 w-4 text-destructive flex-shrink-0 mt-0.5" />
                   <p className="text-destructive text-sm">{error}</p>
                 </div>

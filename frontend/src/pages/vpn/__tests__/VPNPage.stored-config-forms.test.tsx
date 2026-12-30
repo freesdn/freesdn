@@ -44,7 +44,7 @@ afterEach(() => { api.defaults.adapter = oldAdapter; });
 
 const openSite = async (user: ReturnType<typeof userEvent.setup>) => {
   renderWithProviders(<VPNPage />, { initialPath: '/vpn/sites', routePath: '/vpn/:tab' });
-  await user.click((await screen.findAllByRole('button', { name: 'Configure VPN' }))[0]);
+  await user.click((await screen.findAllByRole('button', { name: /^Configure VPN: / }))[0]);
   return screen.findByRole('dialog');
 };
 const SITE_CONFIG = /\/vpn\/sites\/[^/]+\/config$/;
@@ -66,6 +66,19 @@ describe('Configure VPN on a site', () => {
     expect(sent[0].body).toMatchObject({
       vpn_type: 'wireguard', wireguard_interface: 'wg7', health_check_ip: '10.9.0.1', remote_subnets: ['10.30.0.0/16', '10.50.0.0/16'],
     });
+  });
+
+  it('refuses a remote network that is none, and keeps an old one that the server would refuse today', async () => {
+    answers = [[SITE_CONFIG, { ...stored, remote_subnets: ['branch', '10.50.0.0/16'] }]];
+    const user = userEvent.setup();
+    const dialog = await openSite(user);
+    const networks = await within(dialog).findByRole('textbox', { name: 'Remote subnets' });
+    const save = within(dialog).getByRole('button', { name: 'Save configuration' });
+    expect(save).toBeEnabled();
+    await user.type(networks, ', 10.60.0.0/40');
+    expect(save).toBeDisabled();
+    await user.type(networks, '{Backspace}{Backspace}16');
+    expect(save).toBeEnabled();
   });
 
   it('sends an emptied field as empty, which clears it', async () => {
@@ -96,7 +109,7 @@ describe('Configure VPN on a site', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     answers = [[SITE_CONFIG, 503]];
-    await user.click(screen.getAllByRole('button', { name: 'Configure VPN' })[0]);
+    await user.click(screen.getAllByRole('button', { name: /^Configure VPN: / })[0]);
     dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: 'Save configuration' })).toBeNull();
@@ -111,9 +124,17 @@ describe('Edit connection', () => {
   const openEdit = async (user: ReturnType<typeof userEvent.setup>, extra: Record<string, unknown> = {}) => {
     answers = [[/\/vpn\/connections\/?$/, [{ ...connection, ...extra }]]];
     renderWithProviders(<VPNPage />, { initialPath: '/vpn/connections', routePath: '/vpn/:tab' });
-    await user.click(await screen.findByRole('button', { name: 'Edit connection' }));
+    await user.click(await screen.findByRole('button', { name: /^Edit connection: / }));
     return screen.findByRole('dialog');
   };
+
+  it('refuses an allowed network that is none, before it is sent', async () => {
+    const user = userEvent.setup();
+    const dialog = await openEdit(user);
+    await user.type(within(dialog).getByRole('textbox', { name: 'Allowed IPs' }), ', office');
+    expect(within(dialog).getByText('Use networks such as 192.0.2.0/24, with commas between them.')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Update connection' })).toBeDisabled();
+  });
 
   it('clears an emptied field, and leaves the stored WireGuard configuration alone', async () => {
     const user = userEvent.setup();

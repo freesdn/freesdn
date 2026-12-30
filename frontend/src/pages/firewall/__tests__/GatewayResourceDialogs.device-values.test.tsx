@@ -16,7 +16,9 @@ import {
   DHCPStaticMappingFormDialog,
   DNSDomainOverrideFormDialog,
   DNSOverrideFormDialog,
+  OpenVPNInstanceFormDialog,
   PortForwardFormDialog,
+  ShaperRuleFormDialog,
   WireGuardServerFormDialog,
 } from '../GatewayResourceDialogs';
 import { renderWithProviders } from '@/test-utils';
@@ -31,6 +33,7 @@ const api = vi.hoisted(() => ({
   createPortForward: vi.fn(),
   updatePortForward: vi.fn(),
   createWireGuardServer: vi.fn(),
+  getCertificates: vi.fn(),
 }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/api', async () => {
@@ -87,6 +90,27 @@ describe('port forward', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['GRE', { protocol: 'gre' }, 'GRE'],
+    // pfSense: null is every protocol. The box said TCP.
+    ['every protocol', { protocol: null }, 'every protocol'],
+  ])('a forward of %s, which has no ports, can be read here and not saved', (_what, extra, named) => {
+    renderWithProviders(
+      <PortForwardFormDialog open onOpenChange={close} gatewayId={GW} item={{ ...PF_FORWARD, destination_port: null, local_port: null, ...extra }} />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(new RegExp(`This forward takes ${named} and has no ports`));
+    expect(update()).toBeDisabled();
+    expect(box('Description')).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Protocol' })).toHaveTextContent(named === 'GRE' ? 'GRE' : 'Any');
+  });
+
+  it('shows the protocol as the gateway writes it, and sends it back unchanged', async () => {
+    renderWithProviders(<PortForwardFormDialog open onOpenChange={close} gatewayId={GW} item={{ ...PF_FORWARD, protocol: 'tcp udp' }} />);
+    expect(screen.getByRole('combobox', { name: 'Protocol' })).toHaveTextContent('TCP UDP');
+    const [, , body] = await saved(api.updatePortForward);
+    expect(body).toMatchObject({ protocol: 'tcp udp' });
+  });
+
   it('never sends an edited disabled forward as enabled', async () => {
     renderWithProviders(<PortForwardFormDialog open onOpenChange={close} gatewayId={GW} item={{ ...PF_FORWARD, disabled: true }} />);
     // The page may not know the target port of an older row; the disabled flag must hold in that case too.
@@ -129,6 +153,32 @@ describe('port forward', () => {
     const [, , body] = await saved(api.updatePortForward);
     // The server keeps the destination of the row it is given (gateway_bodies.port_forward_edit).
     expect(body).toMatchObject({ description: 'NAS, new', opened: item });
+  });
+});
+
+it('a shaper rule shows a protocol the form does not offer, which was an empty box', () => {
+  const rule = { uuid: 's-1', description: 'Multicast', sequence: 1, interface: 'wan', proto: 'igmp', source: 'any', destination: 'any', target_pipe: 'p-1' };
+  renderWithProviders(<ShaperRuleFormDialog open onOpenChange={close} gatewayId={GW} item={rule} pipes={[{ uuid: 'p-1', description: 'Up' }]} queues={[]} />);
+  expect(screen.getByRole('combobox', { name: 'Protocol' })).toHaveTextContent('IGMP');
+});
+
+it('an edited WireGuard server is not described as a new one', () => {
+  renderWithProviders(<WireGuardServerFormDialog open onOpenChange={close} gatewayId={GW} item={{ uuid: 'w-1', name: 'wg0', port: 51820, tunnel_address: '10.10.10.1/24', enabled: true }} />);
+  expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/writes this to the gateway at once/);
+  expect(screen.getByRole('dialog')).not.toHaveAccessibleDescription(/Create a new/);
+});
+
+describe('a new OpenVPN instance', () => {
+  // Create stayed off without the network and the certificate, and neither field said that it is needed.
+  it.each([['opnsense', true], ['openwrt', false]] as const)('on %s marks what it needs: %s', async (vendor, needed) => {
+    api.getCertificates.mockResolvedValue({ data: { certificates: [{ refid: 'a', caref: 'ca', descr: 'One' }, { refid: 'b', caref: 'ca', descr: 'Two' }] } });
+    renderWithProviders(<OpenVPNInstanceFormDialog open onOpenChange={close} gatewayId={GW} vendor={vendor} />);
+    if (!needed) {
+      expect(screen.queryByRole('textbox', { name: 'Tunnel network' })).toBeNull();
+      return;
+    }
+    expect(box('Tunnel network')).toBeRequired();
+    expect(await screen.findByRole('combobox', { name: 'Certificate' })).toHaveAttribute('aria-required', 'true');
   });
 });
 

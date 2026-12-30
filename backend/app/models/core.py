@@ -397,6 +397,18 @@ class Controller(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
         return other
 
     @property
+    def stands_for_phones(self) -> bool:
+        """Whether nothing is behind this row: FreeSDN talks to each Grandstream phone by
+        itself, under VoIP, and no code gives this row's adapter a phone (E1790)."""
+        return self.controller_type == ControllerType.GRANDSTREAM
+
+    @classmethod
+    def not_for_phones(cls) -> ColumnElement[bool]:
+        """``not stands_for_phones`` for a query."""
+        other: ColumnElement[bool] = cls.controller_type != ControllerType.GRANDSTREAM.value
+        return other
+
+    @property
     def connection_mode(self) -> str:
         """Get connection mode from config JSONB (local or cloud)."""
         mode = (self.config or {}).get("connection_mode")

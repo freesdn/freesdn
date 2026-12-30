@@ -43,7 +43,7 @@
       "createFailed": "No se pudo crear el webhook: {{detail}}",
       "updateFailed": "No se pudo actualizar el webhook: {{detail}}",
       "deleteFailed": "No se pudo eliminar el webhook: {{detail}}",
-      "testDelivered": "¡Webhook de prueba entregado! Respuesta: {{status}}, Tiempo: {{time}}ms",
+      "testDelivered": "¡Webhook de prueba entregado! Respuesta: {{status}}, Tiempo: {{time}} ms",
       "testFailed": "El webhook de prueba no se entregó: {{error}}",
       "testRequestFailed": "No se pudo probar el webhook: {{detail}}"
     },
@@ -115,25 +115,21 @@
     "bulk": {
       "test": {
         "label": "Probar",
-        "title": "Prueba masiva",
-        "description": "Prueba masiva: aún no implementada."
+        "title": "Prueba masiva"
       },
       "disable": {
         "label": "Deshabilitar",
-        "title": "Deshabilitación masiva",
-        "description": "Deshabilitación masiva: aún no implementada."
+        "title": "Deshabilitación masiva"
       },
       "delete": {
         "label": "Eliminar",
         "title": "Eliminación masiva",
-        "description": "Por seguridad, elimina los webhooks de forma individual.",
         "confirmTitle_one": "¿Eliminar {{count}} webhook?",
         "confirmTitle_other": "¿Eliminar {{count}} webhooks?",
         "confirmBody": "FreeSDN deja de enviarles eventos y se elimina su historial de entregas. Esta acción no se puede deshacer.",
         "confirmAction": "Eliminar webhooks"
       },
       "allDone": "{{total}} de {{total}} completados",
-      "someFailed": "{{failed}} de {{total}} fallaron",
       "noneEnabled": "Ninguno de los webhooks seleccionados está habilitado."
     },
     "integration": {

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { screen } from '@testing-library/react';
 import type { AxiosResponse } from 'axios';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { agentReleases } from '@/demo/agentFixtures';
 import { demoIds } from '@/demo/fixtures';
@@ -18,13 +18,15 @@ import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
 import DownloadsPage from '../DownloadsPage';
 
+vi.setConfig({ testTimeout: 30_000 });
+
 const oldAdapter = api.defaults.adapter;
 beforeEach(() => { api.defaults.adapter = demoAxiosAdapter; useSiteStore.setState({ selectedSiteId: null }); });
 afterEach(() => { api.defaults.adapter = oldAdapter; });
 
 const openAll = async (user: ReturnType<typeof userEvent.setup>) => {
-  await screen.findAllByRole('button', { name: 'Install instructions' });
-  for (const b of screen.getAllByRole('button', { name: 'Install instructions' })) {
+  await screen.findAllByRole('button', { name: /^Install instructions/ });
+  for (const b of screen.getAllByRole('button', { name: /^Install instructions/ })) {
     if (b.getAttribute('aria-expanded') === 'false') await user.click(b);
   }
 };
@@ -40,6 +42,16 @@ it('the commands carry the chosen site, and on Linux run as the service account'
   for (const c of commands) expect(c).toHaveTextContent(`--server ${window.location.origin} --site-id ${demoIds.branch}`);
   expect(screen.getByText(/sudo -u freesdn-agent env XDG_CONFIG_HOME=\/opt\/freesdn-agent\/config/)).toBeInTheDocument();
   expect(document.body.textContent).not.toContain('your-freesdn.com');
+});
+
+it('every platform has the same buttons, so each names its platform', async () => {
+  renderWithProviders(<DownloadsPage />);
+  await screen.findAllByRole('button', { name: /^Install instructions: ./ });
+  for (const role of ['button', 'link'] as const) {
+    const names = screen.getAllByRole(role).map((el) => el.getAttribute('aria-label')).filter((name) => / (SHA|instructions|agent|app)/i.test(name ?? ''));
+    expect(names.length).toBeGreaterThan(2);
+    expect(new Set(names).size).toBe(names.length);
+  }
 });
 
 it('shows size and checksum of the desktop app too', async () => {

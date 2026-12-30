@@ -1,6 +1,7 @@
 {
   "ControllerDetailPage": {
     "pbxPair": "This PBX is managed under VoIP, where its login is kept. This entry only ties its pending changes to it, so it cannot be synced or tested here.",
+    "autoSyncOff": "Auto-sync is off, so FreeSDN does not ask this controller by itself. The state shown here is the one of the last sync.",
     "common": {
       "notAvailable": "N/A",
       "enabled": "Enabled",
@@ -30,7 +31,8 @@
       "successful": "Connection successful",
       "failed": "Connection failed",
       "failedMessage": "Connection test failed",
-      "version": "Version: {{version}}"
+      "version": "Version: {{version}}",
+      "label": "Connection test"
     },
     "toast": {
       "syncFailed": {
@@ -62,7 +64,7 @@
       "memory": "Memory",
       "disk": "Disk",
       "uptime": "Uptime",
-      "unavailable": "Health metrics unavailable for this controller version.",
+      "unavailable": "No CPU, memory or uptime figures from this controller.",
       "loadError": "Could not read the controller's health."
     },
     "breakdown": {
@@ -88,7 +90,7 @@
     },
     "sync": {
       "title": "Sync status",
-      "autoSync": "Auto-Sync",
+      "autoSync": "Auto-sync",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "interval": "Interval",
@@ -115,7 +117,12 @@
       "empty": {
         "title": "No devices discovered yet",
         "description": "Run a sync to discover devices managed by this controller.",
-        "action": "Run discovery"
+        "action": "Run discovery",
+        "none": "No devices",
+        "pbx": "Nothing is synced into this entry. The phones are listed under VoIP.",
+        "firewall": "The firewall itself has its own page. No other devices were found through it.",
+        "afterSync": "The last sync found no devices on this controller.",
+        "openGateway": "Open the firewall's page"
       }
     },
     "firmware": {
@@ -126,6 +133,7 @@
       "needsUpgradeOne": "{{count}} needs upgrade",
       "needsUpgradeOther": "{{count}} need upgrade",
       "empty": "No firmware data available. Run a sync to collect firmware information.",
+      "emptyNone": "No devices, so there is no firmware version to compare.",
       "columns": {
         "device": "Device",
         "currentVersion": "Current version",
@@ -178,7 +186,8 @@
       "confirmTitle": "Delete controller \"{{name}}\"?",
       "confirmBody_one": "FreeSDN stops managing it and removes its {{count}} device from FreeSDN. Nothing is changed on the controller itself.",
       "confirmBody_other": "FreeSDN stops managing it and removes its {{count}} devices from FreeSDN. Nothing is changed on the controller itself.",
-      "confirmBodyNoCount": "FreeSDN stops managing it and removes every device it manages from FreeSDN. Nothing is changed on the controller itself."
+      "confirmBodyNoCount": "FreeSDN stops managing it and removes every device it manages from FreeSDN. Nothing is changed on the controller itself.",
+      "needsDelete": "Your role does not include deleting controllers."
     },
     "copyValue": "Copy {{label}}"
   },
@@ -203,7 +212,8 @@
     },
     "status": {
       "disabled": "Disabled",
-      "managedUnderVoip": "Managed under VoIP"
+      "managedUnderVoip": "Managed under VoIP",
+      "autoSyncOff": "Auto-sync is off: state of the last sync"
     },
     "statusLabels": {
       "connected": "Connected",
@@ -255,7 +265,8 @@
     "onlineSplit": "{{online}} online, {{notOnline}} not online",
     "bulkActions": {
       "syncAll": "Sync all",
-      "delete": "Delete"
+      "delete": "Delete",
+      "notAll": "Your access does not cover every selected controller."
     },
     "bulkDeleteDialog": {
       "title_one": "Delete {{count}} controller?",
@@ -310,5 +321,8 @@
         "description": "The controller has been successfully removed."
       }
     }
+  },
+  "AddControllerModal": {
+    "needsSite": "A controller belongs to a FreeSDN site. Map at least one of its sites to a FreeSDN site to add it."
   }
 }

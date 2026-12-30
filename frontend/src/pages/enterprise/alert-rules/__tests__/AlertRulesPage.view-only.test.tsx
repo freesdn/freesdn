@@ -64,7 +64,7 @@ it('offers no rule change to an account that may only look', async () => {
 it('offers no alert change to an account that may only look', async () => {
   const user = renderAs(['alert:read'], '/alert-rules/alerts');
   await screen.findByText('CPU above 90');
-  for (const name of ['Acknowledge', 'Resolve']) expect(screen.getByRole('button', { name })).toBeDisabled();
+  for (const name of [/^Acknowledge ./, /^Resolve ./]) expect(screen.getByRole('button', { name })).toBeDisabled();
   await user.click(screen.getByRole('button', { name: 'View CPU above 90' }));
   const dialog = await screen.findByRole('dialog');
   for (const name of ['Acknowledge', 'Resolve']) expect(within(dialog).getByRole('button', { name })).toBeDisabled();

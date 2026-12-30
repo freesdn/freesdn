@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,21 @@ from app.modules.models import ModuleEvent, ModuleFeatureFlag, OrganizationModul
 from app.modules.registry import ModuleRegistry, module_registry
 
 logger = logging.getLogger(__name__)
+
+
+def _with_hidden_values(sent: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
+    """``sent`` with what the reply had hidden put back from ``stored``. A mark where
+    nothing is stored is refused: it would be kept as the value itself (E1685)."""
+    from app.api.v1.endpoints.enterprise import _contains_redaction_sentinel, _unredact_config
+
+    restored: dict[str, Any] = _unredact_config(sent, stored or {}, drop=False)
+    if _contains_redaction_sentinel(restored):
+        raise HTTPException(
+            status_code=422,
+            detail="'***REDACTED***' stands for a hidden value, and nothing is stored in its "
+            "place; send the value itself",
+        )
+    return restored
 
 
 class ModuleService:
@@ -175,6 +191,8 @@ class ModuleService:
 
         # Check if already enabled
         org_module = await self.get_org_module(organization_id, module_id)
+        if settings:
+            settings = _with_hidden_values(settings, org_module.settings if org_module else None)
 
         if org_module:
             if org_module.is_enabled:
@@ -307,7 +325,7 @@ class ModuleService:
         Args:
             organization_id: Organization ID
             module_id: Module ID
-            settings: New settings (merged with existing)
+            settings: New settings (merged with existing; a key sent as null is removed)
             user_id: User updating settings
 
         Returns:
@@ -319,6 +337,7 @@ class ModuleService:
         org_module = await self.get_org_module(organization_id, module_id)
         if not org_module or not org_module.is_enabled:
             raise ModuleNotEnabledError(module_id, organization_id)
+        settings = _with_hidden_values(settings, org_module.settings)
 
         # Validate settings
         module = self.registry.get_module(module_id)
@@ -326,9 +345,11 @@ class ModuleService:
         if not is_valid:
             raise ValueError(f"Invalid settings: {errors}")
 
-        # Merge settings
+        # Merge settings. Without the keys sent as null: a merge alone could never take one
+        # away again (E1685).
         old_settings = org_module.settings.copy()
-        org_module.settings = {**org_module.settings, **settings}
+        merged = {**org_module.settings, **settings}
+        org_module.settings = {key: value for key, value in merged.items() if value is not None}
 
         # Log event
         await self._log_event(
@@ -452,6 +473,8 @@ class ModuleService:
     ) -> ModuleFeatureFlag:
         """Set a feature flag value."""
         flag = await self.get_feature_flag(organization_id, module_id, feature_key)
+        if value:
+            value = _with_hidden_values(value, flag.value if flag else None)
 
         if flag:
             flag.is_enabled = is_enabled

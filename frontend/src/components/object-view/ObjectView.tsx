@@ -76,7 +76,7 @@ function Value({ value, depth }: { value: unknown; depth: number }) {
   } else {
     return <Scalar value={value} />;
   }
-  return <pre className="text-xs whitespace-pre-wrap break-all">{JSON.stringify(value, null, 2)}</pre>;
+  return <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(value, null, 2)}</pre>;
 }
 
 function Fields({ value, depth }: { value: Obj; depth: number }) {
@@ -86,7 +86,7 @@ function Fields({ value, depth }: { value: Obj; depth: number }) {
         const block = (Array.isArray(v) && v.some((x) => !isPrimitive(x))) || (isObj(v) && Object.keys(v).length > 0);
         return (
           <div key={key} className={block ? 'text-xs' : 'flex flex-col gap-x-4 text-xs sm:flex-row'}>
-            <dt className={block ? 'text-muted-foreground break-all' : 'text-muted-foreground break-all sm:w-48 sm:shrink-0'}><KeyName name={key} /></dt>
+            <dt className={block ? 'text-muted-foreground wrap-anywhere' : 'text-muted-foreground wrap-anywhere sm:w-48 sm:shrink-0'}><KeyName name={key} /></dt>
             <dd className="min-w-0 break-words"><Value value={v} depth={depth} /></dd>
           </div>
         );

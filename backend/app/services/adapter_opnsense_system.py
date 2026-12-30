@@ -15,7 +15,6 @@ Supported features::
     opnsense.system.halt                create
     opnsense.system.firmware_check      create
     opnsense.system.firmware_update     create
-    opnsense.system.backup_create       create
     opnsense.system.backup_delete       create   (target_id = filename)
     opnsense.system.backup_restore      create   (target_id = filename, or
                                                   payload['filename'])
@@ -45,7 +44,7 @@ from fastapi import HTTPException
 from app.adapters.exceptions import AdapterConfirmationRequiredError
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_opnsense_firewall import held_back, why_no_restart
+from app.services.adapter_opnsense_firewall import what_a_restart_starts
 from app.services.opnsense_waiting_loads import TOLD_KEY
 
 # (feature, operation) → bound client method name.
@@ -59,7 +58,6 @@ _APPLY: dict[tuple[str, str], str] = {
     ("opnsense.system.halt", "create"): "halt",
     ("opnsense.system.firmware_check", "create"): "firmware_check",
     ("opnsense.system.firmware_update", "create"): "firmware_update",
-    ("opnsense.system.backup_create", "create"): "create_backup",
     ("opnsense.system.backup_delete", "create"): "delete_backup",
     # OPNsense exposes "revert" as the restore-from-backup op.
     ("opnsense.system.backup_restore", "create"): "revert_backup",
@@ -89,6 +87,19 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    ACTS_ON_TARGET = frozenset({"opnsense.system.backup_delete", "opnsense.system.backup_restore"})
+    TARGET_IN_PAYLOAD = {
+        "opnsense.system.backup_delete": "filename",
+        "opnsense.system.backup_restore": "filename",
+    }
+
+    def unknown_write(self, feature: str, operation: str) -> str | None:
+        if feature == "opnsense.system.backup_create":
+            return (
+                "OPNsense backup creation is not supported by its API; OPNsense keeps a backup "
+                "of every change it saves by itself"
+            )
+        return super().unknown_write(feature, operation)
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -153,18 +164,15 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
             change.controller_id, change.organization_id
         )
         client = await self._get_client(ctrl)
-        held = await held_back(self.db, change.controller_id, client)
-        ids = [str(write.id) for write in held]
-        if _just_told(change).issuperset(ids):
-            return
-        why = await why_no_restart(
+        why, ids = await what_a_restart_starts(
             self.db,
             change.controller_id,
             client,
-            held,
             "or apply this change again to go on all the same",
             change.feature.rsplit(".", 1)[1],
         )
+        if _just_told(change).issuperset(ids):
+            return
         async with ledger_session(self.db) as ledger:
             row = await ledger.get(AdapterPendingChange, change.id)
             if row is not None and row.status == "pending":
@@ -183,11 +191,9 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
             target_id = c.target_id
 
             method_name = _APPLY.get((c.feature, c.operation))
-            if method_name is None:
-                raise HTTPException(
-                    400,
-                    detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
-                )
+            if method_name is None:  # staged before it was refused there
+                why = self.unknown_write(c.feature, c.operation)
+                raise HTTPException(400, detail=f"{why}; nothing was sent")
             method = getattr(client, method_name, None)
             if method is None:
                 raise HTTPException(

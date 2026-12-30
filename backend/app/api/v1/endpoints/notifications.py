@@ -24,10 +24,12 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     org_scope_or_platform,
 )
+from app.core.required_fields import refuse_null
 from app.core.tenancy import tenant_filter
 from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import User
+from app.models.notification import NotificationProviderRecord
 from app.services.notification import (
     CredentialNotSealed,
     NotificationCategory,
@@ -180,6 +182,12 @@ def _validate_provider_config_size(v: dict[str, Any] | None) -> dict[str, Any] |
     size = len(_json.dumps(v, default=str).encode("utf-8"))
     if size > _PROVIDER_CONFIG_MAX_BYTES:
         raise ValueError(f"config exceeds {_PROVIDER_CONFIG_MAX_BYTES} bytes (got {size})")
+    # Anything else was stored, and every message failed for it (E1623).
+    headers = v.get("headers")
+    if headers is not None and not (
+        isinstance(headers, dict) and all(isinstance(value, str) for value in headers.values())
+    ):
+        raise ValueError("headers must be an object with a text for each header's name")
     return v
 
 
@@ -499,6 +507,7 @@ async def update_provider(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
+    refuse_null(updates, NotificationProviderRecord)
     await _assert_may_change_stored_provider(session, service, provider_id, current_user)
     try:
         record = await service.update_provider(

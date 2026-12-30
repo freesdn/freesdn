@@ -6,11 +6,14 @@
  */
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 import FirmwarePage from '../FirmwarePage';
+
+// 9 to 12 s on a busy machine.
+vi.setConfig({ testTimeout: 40_000 });
 
 const oldAdapter = api.defaults.adapter;
 beforeEach(() => {

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -47,6 +48,7 @@ def _record(action: str, status: str) -> Any:
         started_at=None,
         completed_at=None,
         error_message=None,
+        rollback_executed=False,
         created_at=now,
     )
 
@@ -647,6 +649,41 @@ def test_a_pfsense_dhcp_scope_recorded_without_its_server_is_kept(adapter) -> No
     assert "which DHCP server it set" in plan["kept"][0]["reason"]
 
 
+def test_an_openwrt_dhcp_scope_is_undone_with_the_range_it_set(adapter) -> None:
+    """E1608: the undo named the interface alone, so a range changed by hand on the router
+    was removed with nothing said. A VLAN without a range got the router's usual one: the
+    record has none, and its undo took whatever was there (review of 12-29, L5)."""
+    adapter.methods.add("delete_dhcp_scope")
+    router = SimpleNamespace(id=uuid4(), vendor="openwrt", host="192.0.2.3", port=443)
+    asked = {
+        "interface": "vlan40",
+        "range_start": "198.51.100.100",
+        "range_end": "198.51.100.149",
+        "subnet": "198.51.100.0/24",
+    }
+
+    def params(recorded: dict[str, Any]) -> dict[str, Any]:
+        step = _made(
+            "create_dhcp_scope",
+            recorded,
+            device_id=str(router.id),
+            device_identity="openwrt|192.0.2.3|443",
+        )
+        plan = DistributionService._build_undo_plan([step], {router.id: router})
+        assert plan["kept"] == []
+        [undo] = [s for s in plan["steps"] if s["action"] == "delete_dhcp_scope"]
+        assert undo["undo_key"] == f"{router.id}:delete_dhcp_scope:vlan40"
+        return undo["params"]
+
+    assert params(asked) == {
+        "interface": "vlan40",
+        "range": "198.51.100.100-198.51.100.149",
+        "subnet": "198.51.100.0/24",
+    }
+    usual = {**asked, "range_start": None, "range_end": None}
+    assert params(usual) == {"interface": "vlan40", "range": "-", "subnet": "198.51.100.0/24"}
+
+
 def test_a_dhcp_create_records_the_server_and_range_it_set() -> None:
     from app.modules.gateway.services.distribution_service import _made_scope
 
@@ -877,3 +914,16 @@ async def test_a_retried_removal_keeps_what_the_attempt_it_retries_left(
     assert undo.plan["carried_left_in_place"] == [
         {"device_id": "g", "action": "delete_dhcp_scope", "reason": _LEFT_REASON}
     ]
+
+
+async def test_the_list_says_which_runs_were_rolled_back() -> None:
+    """A run whose rollback left something in place stays "completed": the list offered
+    to roll it back once more."""
+    runs = [_record("create", "completed"), _record("create", "completed")]
+    runs[0].rollback_executed = True
+    svc = SimpleNamespace(list_distributions=AsyncMock(return_value=(runs, 2)))
+    user = SimpleNamespace(organization_id=uuid4())
+
+    page = await api.list_distributions(user, svc, None, 50, 0)  # type: ignore[arg-type]
+
+    assert [item.rollback_executed for item in page.items] == [True, False]

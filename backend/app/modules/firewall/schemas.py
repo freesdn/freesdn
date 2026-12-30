@@ -17,6 +17,7 @@ from uuid import UUID
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.required_fields import FilledText, StoredDict, StoredList
 from app.modules.firewall.adapter_settings import refuse_unusable_parent
 from app.modules.firewall.gateway_credentials import pfsense_credential_problem
 from app.modules.firewall.sync_interval import GatewaySyncInterval
@@ -219,7 +220,7 @@ def _validate_address_list(v: str | None) -> str | None:
 class GatewayConnectionCreate(BaseModel):
     """Create a new gateway connection."""
 
-    name: str = Field(..., min_length=1, max_length=255)
+    name: FilledText = Field(..., min_length=1, max_length=255)
     description: str | None = None
     vendor: str = Field(..., pattern=r"^(opnsense|pfsense|mikrotik|openwrt)$")
     host: str = Field(..., min_length=1, max_length=255)
@@ -292,6 +293,9 @@ class GatewayPreflightResponse(BaseModel):
 class GatewayConnectionUpdate(BaseModel):
     """Partial update of a gateway connection."""
 
+    vendor: str | None = Field(
+        default=None, description="Cannot be changed: refused unless it is the gateway's own."
+    )
     name: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     host: str | None = Field(default=None, max_length=255)
@@ -663,6 +667,8 @@ class GatewaySummaryResponse(BaseModel):
     sync_failed: int
     sync_idle: int = 0
     sync_never: int = 0
+    #: Neither reached nor read yet; not among ``offline``.
+    never_asked: int = 0
     by_vendor: dict[str, int] = Field(default_factory=dict)
 
 
@@ -918,15 +924,15 @@ class VPNTunnelResponse(BaseModel):
     remote_id: str | None = None
     local_address: str | None = None
     local_id: str | None = None
-    local_subnets: list[Any] = Field(default_factory=list)
-    remote_subnets: list[Any] = Field(default_factory=list)
+    local_subnets: StoredList = Field(default_factory=list)
+    remote_subnets: StoredList = Field(default_factory=list)
     auth_type: str = "psk"
     status: str = "down"
     is_enabled: bool = True
     last_connected: datetime | None = None
     bytes_in: int = 0
     bytes_out: int = 0
-    settings: dict[str, Any] = Field(default_factory=dict)
+    settings: StoredDict = Field(default_factory=dict)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -950,6 +956,8 @@ class IDSAlertResponse(BaseModel):
 
     id: UUID
     device_id: UUID | None = None
+    # Where its firewall is: whether the caller may acknowledge it is decided there (E1547).
+    site_id: UUID | None = None
     signature_id: str | None = None
     signature_name: str
     category: str | None = None
@@ -1149,7 +1157,9 @@ class PortForwardUpdateRequest(PortForwardRequest):
 class SourceNATRuleRequest(GatewayWriteRequest):
     """Create/update a source NAT rule."""
 
-    interface: str = "wan"
+    interface: str = Field(
+        default="wan", description="A new rule has to name it: an empty body made one on WAN"
+    )
     protocol: str = "any"
     source_net: str | None = None
     source_port: str | None = None
@@ -1250,6 +1260,12 @@ class WireGuardPeerRequest(GatewayWriteRequest):
     # (OPNsense server uuid, OpenWrt interface). OPNsense left a peer without it
     # attached to no server; OpenWrt put it on ``wg0`` whether or not it existed.
     server: str | None = Field(default=None, max_length=255, pattern=r"^[A-Za-z0-9_.:-]*$")
+
+    @field_validator("public_key", "preshared_key")
+    @classmethod
+    def strip_key(cls, v: str | None) -> str | None:
+        """A pasted key often has a space or a line end around it."""
+        return v.strip() if v else v
 
     @field_validator("tunnel_address")
     @classmethod
@@ -1829,10 +1845,17 @@ class ShaperRuleRequest(GatewayWriteRequest):
     protocol: str = ""
     source: str = "any"
     destination: str = "any"
-    target_pipe: str = ""
-    target_queue: str = ""
+    target_pipe: str = Field(default="", description="A pipe or a queue, never both.")
+    target_queue: str = Field(default="", description="A pipe or a queue, never both.")
     direction: str = ""
     enabled: bool = True
+
+    @model_validator(mode="after")
+    def _one_target(self) -> Self:
+        # The queue won, without a word (E1726).
+        if self.target_pipe and self.target_queue:
+            raise ValueError("a shaper rule sends its traffic to a pipe or to a queue: name one")
+        return self
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -329,6 +329,7 @@
     "actions": {
       "export": "导出",
       "viewDetails": "查看详情",
+      "menuFor": "{{name}} 的操作",
       "block": "屏蔽",
       "unblock": "取消屏蔽",
       "delete": "删除",
@@ -354,10 +355,10 @@
       "processing": "处理中…"
     },
     "bulk": {
-      "blockTitle_one": "要阻止 {{count}} 个客户端吗？",
-      "blockTitle_other": "要阻止 {{count}} 个客户端吗？",
-      "blockDescription": "控制器会立即断开每个客户端，在解除阻止之前它们无法重新连接。",
-      "blockConfirm": "阻止客户端"
+      "blockTitle_one": "要屏蔽 {{count}} 个客户端吗？",
+      "blockTitle_other": "要屏蔽 {{count}} 个客户端吗？",
+      "blockDescription": "控制器会立即断开每个客户端，在取消屏蔽之前它们无法重新连接。",
+      "blockConfirm": "屏蔽客户端"
     },
     "partial": "列表仅包含 {{total}} 个客户端中的前 {{shown}} 个。在线、无线和有线数量仅统计这些客户端。"
   },
@@ -403,6 +404,7 @@
       "accessPoint": "接入点",
       "gateway": "网关",
       "router": "路由器",
+      "firewall": "防火墙",
       "other": "其他"
     },
     "deviceBreakdown": {
@@ -417,7 +419,7 @@
       "wired": "有线",
       "percentWireless": "{{percent}}% 无线",
       "percentWired": "{{percent}}% 有线",
-      "blockedClients": "被阻止的客户端"
+      "blockedClients": "已屏蔽的客户端"
     },
     "health": {
       "title": "网络健康状况",
@@ -436,6 +438,7 @@
       "devicesCount": "{{count}} 台设备",
       "connectedVia": "通过以下方式连接",
       "linksCount": "{{count}} 条链路",
+      "noLinks": "{{count}} 台设备，未发现它们之间的链路",
       "noData": "暂无拓扑数据",
       "openViewer": "打开交互式拓扑查看器"
     }
@@ -581,7 +584,7 @@
       "description": "选择此记录对应的控制器 VLAN。现在不会向控制器发送任何内容；记录的下一次编辑才会发送。",
       "notCreated": "FreeSDN 没有在控制器上创建此 VLAN 的记录，因此更改仅保存在 FreeSDN 中。要将编辑发送到控制器，请选择它对应的控制器 VLAN。",
       "loading": "正在读取控制器…",
-      "managed": "此 VLAN 的编辑已发送到 {{controller}}。",
+      "managed": "对此 VLAN 的编辑本来就会发送到 {{controller}}。",
       "chooseLegend": "{{controller}} 上标签为 {{vlanId}} 的 VLAN",
       "option": "{{name}}（ID {{id}}）",
       "unnamed": "未命名",
@@ -591,7 +594,7 @@
       "retry": "重新读取",
       "busy": "控制器正忙。请稍后重试。",
       "successTitle": "已管理 VLAN",
-      "success": "VLAN {{vlanId}} 的编辑现在发送到 {{controller}}。",
+      "success": "从现在起，对 VLAN {{vlanId}} 的编辑会发送到 {{controller}}。",
       "reasons": {
         "no_controller": "此站点没有为 FreeSDN 列出 VLAN 的控制器。",
         "controller_unreachable": "FreeSDN 无法连接到控制器。",
@@ -601,10 +604,13 @@
         "controller_listed_none": "控制器未列出任何 VLAN。如果它有 VLAN，则表示无法读取其列表。",
         "no_matching_vlan": "控制器上没有标签为 {{vlanId}} 的 VLAN。"
       },
-      "managedUnnamed": "此 VLAN 的编辑已发送到控制器。",
-      "successUnnamed": "VLAN {{vlanId}} 的编辑现在发送到控制器。",
+      "managedUnnamed": "对此 VLAN 的编辑本来就会发送到控制器。",
+      "successUnnamed": "从现在起，对 VLAN {{vlanId}} 的编辑会发送到控制器。",
       "chooseLegendUnnamed": "控制器上标签为 {{vlanId}} 的 VLAN"
     }
+  },
+  "RightsNote": {
+    "partOff": "您的权限不包含已停用的操作。"
   },
   "SiteField": {
     "label": "站点",

@@ -8,6 +8,7 @@
       "partialLoad": "部分数据加载失败。结果可能不完整。"
     },
     "common": {
+      "actionsFor": "{{name}} 的操作",
       "on": "开",
       "off": "关",
       "up": "在线",
@@ -180,8 +181,11 @@
       "error": "错误"
     },
     "distActions": {
+      "stepsOf": "{{name}} 的步骤",
       "retry": "重试",
+      "retryNamed": "重试 {{name}}",
       "rollback": "回滚",
+      "rollbackNamed": "回滚 {{name}}",
       "rollbackTitle": "回滚此次分发？",
       "rollbackBody": "FreeSDN 只从设备上移除此次分发创建的内容，原本已存在的内容保留。移除操作会作为一条新记录写入此日志。"
     },
@@ -369,6 +373,12 @@
         "warning": "警告",
         "info": "信息"
       },
+      "resourceType": {
+        "vlan": "VLAN",
+        "dhcp_scope": "DHCP 作用域",
+        "dns_record": "DNS 记录",
+        "dhcp": "DHCP"
+      },
       "driftType": {
         "resource_missing": "资源缺失",
         "resource_modified": "资源被修改",
@@ -536,6 +546,7 @@
       "applying": "正在应用…",
       "applyVerify": "应用并验证",
       "scanError": "{{device}} 未能完整读取",
+      "dhcpNotChecked": "VLAN {{tag}}：未检查 {{device}} 上的 DHCP",
       "doubleDhcp": "VLAN {{tag}} 可能有两个 DHCP 服务器",
       "doubleDhcpDetail": "大脑在此 VLAN 上提供 DHCP，某个肢体也有该 VLAN：{{device}}。请确认该肢体没有同时分配地址。",
       "unknownDevice": "某台设备",
@@ -560,6 +571,9 @@
       "nothingTitle": "未导入任何内容",
       "nothingDescription": "没有选择要导入的 VLAN。FreeSDN 未创建任何 VLAN，也未向任何设备发送内容。",
       "nothingWithReasons": "FreeSDN 未创建任何 VLAN，也未向任何设备发送内容。原因见下方。",
+      "stoppedTitle": "导入中途停止",
+      "stoppedDescription": "此前已导入的内容会保留：",
+      "stoppedRow": "导入已停止",
       "brainNotReadBack": "未能回读大脑"
     },
     "failed": {
@@ -574,7 +588,7 @@
     },
     "cancelDialog": {
       "title": "取消导入？",
-      "description": "这将取消当前的导入会话。尚未应用的更改将不会保存。此操作无法撤消。",
+      "description": "这将取消当前的导入会话。尚未应用的更改将不会保存。此操作无法撤销。",
       "continue": "继续导入",
       "cancelling": "正在取消…",
       "rolesSaved": "您分配的设备角色仍会为此站点保留。"
@@ -622,7 +636,7 @@
   },
   "GatewayDiagnosticsPage": {
     "title": "网关诊断",
-    "description": "网关的实时遥测：WAN 速度测试、会话统计、活动会话列表。速度测试触发的是一次测量，而非配置更改，不会进入暂存。",
+    "description": "运行网关的 WAN 速度测试并读取结果。这是一次测量，而非配置更改，不会进入暂存。",
     "target": {
       "title": "目标",
       "description": "诊断按 MAC 针对特定网关。",
@@ -640,11 +654,6 @@
         "description": "请提供要诊断的网关的 MAC。"
       }
     },
-    "tabs": {
-      "speed": "速度测试",
-      "stats": "会话统计",
-      "active": "活动会话"
-    },
     "speedTest": {
       "waiting": "正在等待结果。控制器得到结果后会立即显示在此处。",
       "noNew": "一分钟内没有新结果。请刷新以再次查看。",
@@ -661,22 +670,6 @@
       "download": "下载",
       "upload": "上传",
       "latency": "延迟"
-    },
-    "sessionStats": {
-      "title": "会话统计",
-      "loadError": "无法加载会话统计"
-    },
-    "activeSessions": {
-      "title": "活动会话",
-      "loadError": "无法加载活动会话",
-      "empty": "无活动会话",
-      "columns": {
-        "client": "客户端",
-        "source": "源",
-        "destination": "目标",
-        "proto": "协议",
-        "bytes": "字节"
-      }
     }
   },
   "GatewayFirewallPage": {
@@ -784,7 +777,12 @@
       "name": "名称",
       "models": "型号",
       "when": "时间",
-      "stableOnly": "仅稳定版"
+      "stableOnly": "仅稳定版",
+      "recurrence": {
+        "daily": "每天",
+        "weekly": "每周",
+        "monthly": "每月"
+      }
     },
     "historyTable": {
       "emptyTitle": "没有升级历史",
@@ -804,7 +802,7 @@
   "GatewayHotspotPage": {
     "header": {
       "title": "热点",
-      "description": "查看热点操作员、SMS 网关和免认证策略。所有更改均为暂存状态，需通过待处理更改显式应用。"
+      "description": "查看热点操作员和免认证策略。所有更改均为暂存状态，需通过待处理更改显式应用。"
     },
     "target": {
       "title": "目标",
@@ -816,7 +814,6 @@
     },
     "tabs": {
       "operators": "操作员",
-      "sms": "SMS 网关",
       "freeAuth": "免认证",
       "pending": "待处理"
     },
@@ -831,11 +828,6 @@
         "portal": "门户",
         "notes": "备注"
       }
-    },
-    "sms": {
-      "title": "SMS 网关",
-      "description": "SMS 认证门户使用的提供商配置。",
-      "error": "无法加载 SMS 网关"
     },
     "freeAuth": {
       "title": "免认证策略",
@@ -857,7 +849,7 @@
   "GatewayInsightsPage": {
     "header": {
       "title": "网关洞察",
-      "description": "只读遥测：高流量客户端、异常、AI 建议和网状拓扑。"
+      "description": "只读遥测：异常和网状拓扑。"
     },
     "target": {
       "title": "目标",
@@ -870,23 +862,8 @@
       }
     },
     "tabs": {
-      "topTalkers": "高流量客户端",
       "anomalies": "异常",
-      "aiSuggestions": "AI 建议",
       "meshTopology": "网状拓扑"
-    },
-    "topTalkers": {
-      "title": "高流量客户端",
-      "description": "过去一天流量最高的客户端。",
-      "error": "无法加载高流量客户端",
-      "empty": "无流量数据",
-      "columns": {
-        "identity": "标识",
-        "kind": "类型",
-        "rx": "RX",
-        "tx": "TX",
-        "total": "合计"
-      }
     },
     "anomalies": {
       "title": "异常",
@@ -899,12 +876,6 @@
         "type": "类型",
         "description": "描述"
       }
-    },
-    "aiSuggestions": {
-      "title": "AI 建议",
-      "description": "控制器生成的建议。",
-      "error": "无法加载 AI 建议",
-      "empty": "无 AI 建议"
     },
     "meshTopology": {
       "title": "网状拓扑",
@@ -956,7 +927,7 @@
   "GatewayRoutingPage": {
     "header": {
       "title": "高级路由",
-      "description": "查看 VRRP、IPv6 静态路由、BGP、邻居以及实时路由表。编辑将进入暂存状态。"
+      "description": "查看 VRRP、IPv6 静态路由以及实时路由表。编辑将进入暂存状态。"
     },
     "target": {
       "title": "目标",
@@ -968,8 +939,6 @@
     },
     "readTabs": {
       "vrrp": "VRRP",
-      "bgp": "BGP",
-      "bgpNeighbors": "BGP 邻居",
       "ipv6Static": "IPv6 静态路由",
       "routingTable": "路由表"
     },
@@ -1009,7 +978,6 @@
       "notifications": "通知",
       "sslCert": "SSL 证书",
       "global": "全局",
-      "maintenance": "维护",
       "cloudAccess": "云访问"
     },
     "tabs": {

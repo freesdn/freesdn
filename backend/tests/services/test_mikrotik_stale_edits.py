@@ -88,7 +88,8 @@ def _opened(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def test_an_unchanged_rule_is_written_without_the_row_it_opened() -> None:
-    live = [{**RULE, "bytes": "98000", "packets": "731"}]  # traffic passed meanwhile
+    # Traffic passed meanwhile, and the router says otherwise whether the rule works (E1629).
+    live = [{**RULE, "bytes": "98000", "packets": "731", "invalid": "false"}]
     edit = {"comment": "ssh admin", **_MARK, "_opened": _opened(RULE)}
     svc, client, change = _applier("mikrotik.firewall.filter_rule", "update", edit, live)
 

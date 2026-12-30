@@ -26,7 +26,8 @@
       "restoreNow": "Restore now",
       "selectItem": "Select {{name}}",
       "menuFor": "Actions for {{name}}",
-      "forgetRecord": "Forget record"
+      "forgetRecord": "Forget record",
+      "rowAction": "{{action}}: {{name}}"
     },
     "common": {
       "encrypted": "Encrypted"
@@ -150,9 +151,10 @@
       "encryptionLabel": "Encryption",
       "encryptionHelp": "Encrypt backup data",
       "fullBackupLabel": "Full vault (captured secrets)",
-      "fullBackupHelp": "Include captured credentials and password hashes, sealed with your passphrase. MFA/SSO and complete account-security recovery are not yet qualified; use a verified database and host backup for disaster recovery.",
+      "fullBackupHelp": "Includes the stored logins and the password hashes, encrypted with your passphrase. Getting back two-step sign-in, single sign-on and all other account security from it is not fully tested yet. For a disaster, keep a tested backup of the database and the server too.",
       "fullBackupWarnLabel": "This file contains sensitive credentials.",
       "fullBackupWarnText": "Protect the .fsdnvault file and its passphrase separately. Configuration snapshots (.fsdn) also contain sensitive inventory and account information; review and protect them before sharing.",
+      "fullBackupNotHeld": "A vault does not hold everything: alert rules, notification destinations, custom roles, API keys, webhooks and plugins have to be set up again after a restore.",
       "passphraseLabel": "Backup passphrase",
       "passphrasePlaceholder": "At least 12 characters; you'll need it to restore"
     },

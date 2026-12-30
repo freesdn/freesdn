@@ -53,7 +53,9 @@
       "customizeTooltip": "添加或移除仪表板小部件"
     },
     "customize": {
-      "allWidgetsAdded": "所有小部件均已在您的仪表板上。"
+      "allWidgetsAdded": "所有小部件均已在您的仪表板上。",
+      "added": "{{widget}} 已添加到页面末尾。",
+      "removed": "{{widget}} 已移除。"
     },
     "error": {
       "partialLoad": "部分数据加载失败，结果可能不完整。"
@@ -86,7 +88,8 @@
     "empty": {
       "title": "您的仪表板为空",
       "description": "点击上方的“自定义”以添加小部件，或恢复默认布局。",
-      "restoreButton": "恢复默认布局"
+      "restoreButton": "恢复默认布局",
+      "descriptionEditing": "点击上方的“添加小部件”以选择小部件，或恢复默认布局。"
     },
     "traffic": {
       "downloadMbps": "下载 (Mbps)",

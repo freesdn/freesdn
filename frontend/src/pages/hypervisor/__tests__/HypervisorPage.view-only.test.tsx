@@ -21,7 +21,7 @@ beforeEach(() => {
 async function openMenu() {
   mount('vms');
   const row = (await screen.findByText('guest-101')).closest('tr')!;
-  await userEvent.click(within(row).getByRole('button', { name: 'More actions' }));
+  await userEvent.click(within(row).getByRole('button', { name: /^Actions for/ }));
   await screen.findByRole('menuitem', { name: 'Snapshots' });
   return row;
 }
@@ -34,11 +34,14 @@ it('an operator sees the guests and their snapshots, and can change nothing', as
   expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
   expect(within(row).getByRole('checkbox', { hidden: true })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Add hypervisor', hidden: true })).toBeDisabled();
+  // Its menu held two items, both off.
+  expect(screen.getByRole('button', { name: 'Create', hidden: true })).toBeDisabled();
 });
 
 it('a site admin can use them', async () => {
   signInAs('site_admin', ['hypervisor:*', 'hypervisor.*', 'controller:*']);
   await openMenu();
+  expect(screen.getByRole('button', { name: 'Create', hidden: true })).toBeEnabled();
   expect(screen.getByRole('menuitem', { name: 'Clone' })).not.toHaveAttribute('aria-disabled', 'true');
   expect(screen.queryByText(VIEW_ONLY_NOTE)).not.toBeInTheDocument();
 });

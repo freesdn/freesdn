@@ -17,7 +17,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { TypeBadge } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -42,7 +42,7 @@ import {
   Settings,
   Check,
 } from 'lucide-react';
-import { useBulkRun } from '@/hooks/useBulkRun';
+import { failureText, useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -124,6 +124,8 @@ export default function SLAPage() {
     nvr: t('SLAPage.form.scopeOptions.nvr'),
   };
   const scopeLabel = (s: string) => SCOPE[s] ?? s;
+  // An organization policy has no target of its own.
+  const scopeLine = (p: SLAPolicy) => (p.scope_name ? `${scopeLabel(p.scope)}: ${p.scope_name}` : scopeLabel(p.scope));
   const confirm = useConfirm();
   const navigate = useNavigate();
   const { tab: urlTab } = useParams<{ tab?: string }>();
@@ -206,7 +208,7 @@ export default function SLAPage() {
   });
 
   // Bulk-delete: confirm, then run per-row deletes and report a single summary
-  // toast (n ok / m failed) so partial failures aren't masked as success.
+  // toast; what stayed is named, with the reason.
   const handleBulkDeletePolicies = async () => {
     if (selectedPolicies.length === 0) return;
     const confirmed = await confirm({
@@ -222,14 +224,15 @@ export default function SLAPage() {
       selectedPolicies.map((p) => slaApi.deletePolicy(p.id)),
     );
     const failed = results.filter((r) => r.status === 'rejected').length;
-    const ok = results.length - failed;
     policiesDeleted();
     setSelectedPolicies([]);
-    toast({
-      title: t('SLAPage.actions.delete'),
-      description: `${ok} ✓ / ${failed} ✗`,
-      variant: failed > 0 ? 'destructive' : 'default',
-    });
+    toast(failed > 0
+      ? {
+          title: t('common:BulkRun.failed', { failed, total: results.length }),
+          description: failureText(selectedPolicies, results, (p) => p.name),
+          variant: 'destructive',
+        }
+      : { title: t('SLAPage.toast.policiesDeleted', { count: results.length }) });
   };
 
   const handleDeletePolicy = async (policy: SLAPolicy) => {
@@ -265,11 +268,9 @@ export default function SLAPage() {
       const evaluated = r.policies_evaluated ?? 0;
       const created = r.breaches_created ?? 0;
       const resolved = r.breaches_resolved ?? 0;
-      // Surface the returned counts (no SLAPage-namespace prose key exists, so
-      // reuse the action label as the title and report counts with stat labels).
       toast({
-        title: t('SLAPage.actions.evaluateNow'),
-        description: `${t('SLAPage.tabs.policies', { count: evaluated })} · ${t('SLAPage.stats.activeBreaches.title')}: +${created} / -${resolved}`,
+        title: t('SLAPage.toast.evaluatedTitle'),
+        description: t('SLAPage.toast.evaluated', { evaluated, created, resolved }),
       });
     },
     onError: (err: any) => {
@@ -280,7 +281,7 @@ export default function SLAPage() {
   // SLA Policy form schema. Threshold strings stay as strings so we can
   // distinguish "unset" (empty) from "0".
   const slaPolicySchema = z.object({
-    name: z.string().min(1, t('SLAPage.form.nameRequired')),
+    name: z.string().trim().min(1, t('SLAPage.form.nameRequired')),
     scope: z.string(),
     scope_id: z.string(),
     scope_name: z.string(),
@@ -314,7 +315,7 @@ export default function SLAPage() {
     .filter(([key, value]) => value != null && key !== editMeasured?.key)
     .map(([key]) => metricLabel(key));
   const slaThresholdsSchema = z.object({
-    name: z.string().min(1, t('SLAPage.form.nameRequired')),
+    name: z.string().trim().min(1, t('SLAPage.form.nameRequired')),
     window: z.coerce.number().int().min(1).max(MAX_EVAL_MINUTES),
     health_min: z.string(),
     uptime_min: z.string(),
@@ -357,6 +358,8 @@ export default function SLAPage() {
     return list;
   }, [allBreaches, breachSearch, breachStatus, metricLabel]);
 
+  // A later refresh failed: what the page shows is the last answer.
+  const stale = [summaryQuery, policiesQuery, breachesQuery].filter((q) => q.isError && q.data !== undefined);
   const hasQueryError = summaryQuery.isError || policiesQuery.isError || breachesQuery.isError;
 
   const policyColumns: DataTableColumn<SLAPolicy>[] = [
@@ -411,11 +414,15 @@ export default function SLAPage() {
   const policyName = (id: string) =>
     allPolicies.find((p) => p.id === id)?.name ?? (policiesQuery.data ? t('SLAPage.breaches.policyNotListed') : '-');
 
+  const openBreaches = selectedBreaches.filter((b) => b.status === 'active');
+
   // Acknowledging follows the policy of the breach. One the list does not carry is left to the server.
   const mayAcknowledge = (breach: SLABreach) => {
     const policy = allPolicies.find((p) => p.id === breach.policy_id);
     return policy ? mayChange(policy) : mayWrite;
   };
+
+  const breachName = (b: SLABreach) => `${policyName(b.policy_id)} (${metricLabel(b.violated_metric)})`;
 
   const breachColumns: DataTableColumn<SLABreach>[] = [
     {
@@ -476,6 +483,7 @@ export default function SLAPage() {
       cell: (row) =>
         row.status === 'active' ? (
           <Button disabled={!mayAcknowledge(row) || acknowledgeBreachMutation.isPending}
+            aria-label={t('SLAPage.actions.acknowledgeNamed', { name: breachName(row) })}
             variant="ghost"
             size="sm"
             onClick={() => acknowledgeBreachMutation.mutate(row.id)}
@@ -524,6 +532,12 @@ export default function SLAPage() {
           },
         ]}
         primaryAction={{ label: t('SLAPage.actions.newPolicy'), icon: Plus, onClick: () => setShowCreateDialog(true), disabled: !mayWrite }}
+      />
+
+      <StaleReadBanner
+        show={stale.length > 0}
+        updatedAt={Math.min(...stale.map((q) => q.dataUpdatedAt))}
+        onRetry={() => stale.forEach((q) => void q.refetch())}
       />
 
       <ViewOnlyNote show={!mayWrite && activeTab !== 'reports'} />
@@ -579,7 +593,7 @@ export default function SLAPage() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="font-medium">{summary.worst_policy.name}</p>
-                    <p className="text-sm text-muted-foreground">{scopeLabel(summary.worst_policy.scope)}: {summary.worst_policy.scope_name || '-'}</p>
+                    <p className="text-sm text-muted-foreground">{scopeLine(summary.worst_policy)}</p>
                     <LostAuthorBadge show={summary.worst_policy.author_lost_access} />
                   </div>
                   <ComplianceGauge value={summary.worst_policy.current_compliance_percent} unavailable={t('SLAPage.stats.notAvailable')} />
@@ -594,7 +608,7 @@ export default function SLAPage() {
                   <div className="flex justify-between items-start mb-2">
                     <div>
                       <p className="font-medium">{policy.name}</p>
-                      <p className="text-xs text-muted-foreground">{scopeLabel(policy.scope)}: {policy.scope_name || '-'}</p>
+                      <p className="text-xs text-muted-foreground">{scopeLine(policy)}</p>
                       <LostAuthorBadge show={policy.author_lost_access} />
                     </div>
                     <StatusBadge variant={policy.status === 'active' ? 'success' : 'neutral'}>{policyStatusLabel(policy.status)}</StatusBadge>
@@ -634,6 +648,8 @@ export default function SLAPage() {
               isLoading={policiesQuery.isLoading}
               selectable={mayWrite}
               onSelectionChange={setSelectedPolicies}
+              selectedRows={selectedPolicies}
+              getRowLabel={(r) => r.name}
               searchable={false}
               getRowId={(r) => r.id}
               itemName={t('SLAPage.itemNames.policies')}
@@ -696,6 +712,8 @@ export default function SLAPage() {
               isLoading={breachesQuery.isLoading}
               selectable={mayWrite}
               onSelectionChange={setSelectedBreaches}
+              selectedRows={selectedBreaches}
+              getRowLabel={breachName}
               searchable={false}
               getRowId={(r) => r.id}
               itemName={t('SLAPage.itemNames.breaches')}
@@ -709,9 +727,10 @@ export default function SLAPage() {
               {
                 label: t('SLAPage.actions.acknowledge'),
                 icon: Check,
-                disabled: !selectedBreaches.every(mayAcknowledge),
+                // The server writes who and when over an earlier acknowledgement: only the open ones are sent.
+                disabled: !openBreaches.length || !openBreaches.every(mayAcknowledge),
                 onClick: () => {
-                  void bulkRun(selectedBreaches, (b) => `${policyName(b.policy_id)} (${metricLabel(b.violated_metric)})`, (b) => slaApi.acknowledgeBreach(b.id),
+                  void bulkRun(openBreaches, breachName, (b) => slaApi.acknowledgeBreach(b.id),
                     () => queryClient.invalidateQueries({ queryKey: ['sla-breaches'] }));
                   setSelectedBreaches([]);
                 },

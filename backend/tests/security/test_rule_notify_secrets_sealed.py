@@ -352,6 +352,9 @@ async def test_a_webhook_action_posts_to_the_opened_address(monkeypatch) -> None
         async def load_providers_from_db(self, **_k: Any) -> None:
             return None
 
+        def register_provider(self, _channel: Any, provider: Any) -> None:
+            sent["posts_to"] = provider.url
+
         async def send(self, **values: Any) -> Any:
             sent.update(values)
             return DeliveryResult(True, NotificationChannel.WEBHOOK, DeliveryStatus.SENT)
@@ -375,7 +378,7 @@ async def test_a_webhook_action_posts_to_the_opened_address(monkeypatch) -> None
     )
 
     assert answer["success"] is True
-    assert sent["recipient"] == HOOK
+    assert sent["posts_to"] == HOOK
 
 
 def test_settings_are_sealed_where_they_are_masked_and_open_as_written() -> None:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -219,6 +220,45 @@ async def test_the_browser_only_asks_for_the_picture(monkeypatch: pytest.MonkeyP
         {"type": "mse", "value": "avc1.640029,mp4a.40.2"},
         {"type": "mse", "value": ""},
     ]
+
+
+async def test_a_closed_page_leaves_no_error_in_the_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1762: each viewer who closed the page left "Task exception was never retrieved"."""
+    from starlette.websockets import WebSocketDisconnect
+
+    from app.api.v1.endpoints import websocket as realtime
+    from app.modules.cameras import api as cameras_api
+
+    @contextlib.asynccontextmanager
+    async def _connect(*_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(recv=AsyncMock(return_value=b"picture"), send=AsyncMock())
+
+    monkeypatch.setattr(realtime, "_revalidate_ws_session", AsyncMock(return_value=True))
+    monkeypatch.setattr("websockets.connect", _connect)
+    monkeypatch.setattr(cameras_api._nvr_limiter, "acquire", AsyncMock(return_value=True))
+    monkeypatch.setattr(cameras_api._nvr_limiter, "release", AsyncMock())
+    unread: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, about: unread.append(about))
+    ws = _socket()
+    ws.receive = AsyncMock(side_effect=asyncio.Event().wait)
+    ws.send_bytes = AsyncMock(side_effect=WebSocketDisconnect(code=1006))
+    camera_id = uuid4()
+    viewer = SimpleNamespace(id=uuid4(), token_version=0)
+    credentials = AsyncMock(return_value=("192.0.2.30", 554, "viewer", "not-a-secret"))
+
+    with (
+        _relay_up_to_credentials(_auth(SimpleNamespace(id=uuid4()), viewer, 0), credentials),
+        patch("app.modules.cameras.api._ensure_go2rtc_stream", new=AsyncMock()),
+    ):
+        feed = cameras_api.live_mse_ws(
+            ws, camera_id, _camera_session(camera_id), token=None, quality="main"
+        )
+        await asyncio.wait_for(feed, timeout=5)
+
+    ws.send_bytes.assert_awaited_once()
+    gc.collect()
+    await asyncio.sleep(0)
+    assert unread == []
 
 
 @pytest.mark.parametrize(("interval", "told"), [(0.05, False), (300, True)])

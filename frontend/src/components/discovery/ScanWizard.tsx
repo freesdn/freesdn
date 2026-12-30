@@ -6,7 +6,7 @@
  * Steps: Scan Type → Target → Options → Review & Start
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Network,
@@ -138,17 +138,21 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
     }
   };
 
+  // The wizard takes the place of the card with its button, and the keyboard was left on nothing.
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => title.current?.focus(), []);
+
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+        <CardTitle ref={title} tabIndex={-1} className="flex items-center gap-2 outline-hidden">
           <Settings2 className="h-5 w-5 text-primary" />
           {t('ScanWizard.title')}
         </CardTitle>
         {/* Step indicator */}
-        <div className="flex items-center gap-2 mt-3">
+        <div className="flex flex-wrap items-center gap-2 mt-3">
           {STEPS.map((_step, i) => (
-            <div key={i} className="flex items-center gap-2">
+            <div key={i} className="flex items-center gap-2" aria-current={i === currentStep ? 'step' : undefined}>
               <div
                 className={cn(
                   'w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium border transition-colors',
@@ -171,8 +175,9 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
               )}
             </div>
           ))}
-          <span className="ml-3 text-sm font-medium">{STEPS[currentStep].title}</span>
-          <span className="text-xs text-muted-foreground">- {STEPS[currentStep].description}</span>
+          <p role="status" className="text-xs text-muted-foreground sm:ml-3">
+            <span className="text-sm font-medium text-foreground">{STEPS[currentStep].title}</span> - {STEPS[currentStep].description}
+          </p>
         </div>
       </CardHeader>
 
@@ -182,6 +187,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div
               onClick={() => setScanType('subnet')} {...pressable(() => setScanType('subnet'))}
+              aria-pressed={scanType === 'subnet'}
               className={cn(PRESSABLE_FOCUS, 
                 'p-6 rounded-lg border-2 cursor-pointer transition-all',
                 scanType === 'subnet'
@@ -203,6 +209,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
             </div>
             <div
               onClick={() => setScanType('controller')} {...pressable(() => setScanType('controller'))}
+              aria-pressed={scanType === 'controller'}
               className={cn(PRESSABLE_FOCUS, 
                 'p-6 rounded-lg border-2 cursor-pointer transition-all',
                 scanType === 'controller'
@@ -369,7 +376,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
         )}
 
         {/* Navigation */}
-        <div className="flex items-center justify-between pt-4 border-t">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t">
           <div>
             {currentStep > 0 && (
               <Button variant="ghost" onClick={() => setCurrentStep(s => s - 1)} className="gap-2">

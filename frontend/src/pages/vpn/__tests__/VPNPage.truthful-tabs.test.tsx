@@ -42,10 +42,15 @@ const render = (tab: string) => renderWithProviders(<VPNPage />, { initialPath: 
 
 const conn = (extra: Record<string, unknown>) => ({ id: 'c-1', name: 'Office tunnel', status: 'not_configured', rx_bytes: 0, tx_bytes: 0, ...extra });
 
+/** The tab's own error, with its way to try again; the banner at the top of the page says that something failed. */
+const tabSaysItFailed = () => waitFor(() => expect(
+  screen.getAllByRole('alert').filter((alert) => within(alert).queryByRole('button', { name: 'Try again' })),
+).toHaveLength(1));
+
 it('a failed NetBird read is an error, not "not connected"', async () => {
   answers = [[/\/vpn\/netbird\/status/, 503]];
   render('netbird');
-  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  await tabSaysItFailed();
   expect(screen.queryByText('NetBird not connected')).toBeNull();
   expect(screen.queryByText('Get NetBird')).toBeNull();
 });
@@ -58,7 +63,7 @@ it('sites still loading, or not readable, are not "No sites configured"', async 
   unmount();
   answers = [[/\/sites\/?$/, 503]];
   render('sites');
-  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  await tabSaysItFailed();
   expect(screen.queryByText('No sites configured')).toBeNull();
 });
 
@@ -76,7 +81,7 @@ it('a type the server cannot connect has no Connect button, and says it is a rec
   answers = [[/\/vpn\/connections\/?$/, [conn({ vpn_type: 'ipsec' })]]];
   render('connections');
   expect(await screen.findByText('Office tunnel')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Connect: / })).toBeNull();
   expect(screen.getByText(/cannot connect this type/)).toBeInTheDocument();
   expect(screen.getByText('Not checked')).toBeInTheDocument();
 });
@@ -88,7 +93,7 @@ it('a connect the server refused is a failure', async () => {
   ];
   const user = userEvent.setup();
   render('connections');
-  await user.click(await screen.findByRole('button', { name: 'Connect' }));
+  await user.click(await screen.findByRole('button', { name: /^Connect: / }));
   expect(await screen.findByText('Action failed')).toBeInTheDocument();
   expect(screen.getByText('No configuration stored')).toBeInTheDocument();
 });
@@ -101,7 +106,7 @@ it('health history asks for all checks of a day, and says that a long range is a
   answers = [[/\/vpn\/connections\/?$/, [conn({ vpn_type: 'wireguard', status: 'connected' })]], [/health-history/, many]];
   const user = userEvent.setup();
   render('connections');
-  await user.click(await screen.findByRole('button', { name: 'Show health history' }));
+  await user.click(await screen.findByRole('button', { name: /^Show health history: / }));
   await waitFor(() => expect(asked.find((a) => /health-history/.test(a.url))?.params.limit).toBe(1000));
   expect(await screen.findByText(/1,000 checks, spread evenly/)).toBeInTheDocument();
 });

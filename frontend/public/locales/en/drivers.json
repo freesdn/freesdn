@@ -76,6 +76,21 @@
     },
     "config": {
       "empty": "No configuration schema available for this driver."
+    },
+    "descriptions": {
+      "omada_controller": "TP-Link Omada SDN Controller adapter. Discovers and manages APs, switches, and gateways.",
+      "hikvision_isapi": "Hikvision camera/NVR adapter via ISAPI protocol.",
+      "opnsense_api": "OPNsense firewall adapter via REST API.",
+      "pfsense_api": "pfSense firewall adapter via REST API.",
+      "mikrotik_routeros": "MikroTik RouterOS adapter via REST API.",
+      "unifi_network": "UniFi Network application adapter. Discovers APs, switches, gateways and clients.",
+      "openwrt_ubus": "OpenWrt adapter over rpcd/ubus: interfaces, firewall, DHCP, WireGuard.",
+      "freepbx": "FreePBX adapter: extensions, trunks and calls.",
+      "grandstream_gxp": "Grandstream IP phone adapter over the phone's web API.",
+      "proxmox_ve": "Proxmox VE adapter: nodes, virtual machines and containers.",
+      "onvif_camera": "Generic ONVIF adapter for cameras without a vendor adapter.",
+      "truenas": "TrueNAS adapter: pools, datasets, shares and replication.",
+      "generic": "Inventory-only tracking. No management plane."
     }
   }
 }

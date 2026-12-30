@@ -31,7 +31,7 @@ afterEach(() => {
 const runFirstRule = async () => {
   const user = userEvent.setup();
   renderWithProviders(<Toaster><AutomationPage /></Toaster>, { initialPath: '/automation' });
-  const menus = await screen.findAllByRole('button', { name: 'More actions' });
+  const menus = await screen.findAllByRole('button', { name: /^More actions/ });
   await user.click(menus[0]);
   await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Run now/ }));
 };

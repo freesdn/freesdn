@@ -43,7 +43,7 @@ from app.schemas import (
     UserResponse,
     UserUpdate,
 )
-from app.schemas.core import UserBase
+from app.schemas.core import APP_LANGUAGES, UserBase
 from app.services.backup_contributors.account_security_codec import NO_PASSWORD_HASH
 
 # Roles that hold admin authority over an org (i.e. losing the last
@@ -652,9 +652,10 @@ async def _locked_mutation_target(
     return target
 
 
-def _check_what_is_typed(user: User, update_data: dict[str, Any]) -> None:
+def check_what_is_typed(user: User, update_data: dict[str, Any]) -> None:
     """422, as from the request's own check, for a new email or username that no account
-    could be made with. The stored one may be sent along, whatever it is (E1082)."""
+    could be made with, and for a language the interface does not have (E1687). The stored
+    one may be sent along, whatever it is (E1082)."""
     refused: list[Any] = []
     for name in ("email", "username"):
         if update_data.get(name) in (None, getattr(user, name)):
@@ -666,6 +667,12 @@ def _check_what_is_typed(user: User, update_data: dict[str, Any]) -> None:
             refused += [{**error, "loc": ("body", *error["loc"])} for error in exc.errors()]
         else:
             update_data[name] = getattr(typed, name)
+    language = update_data.get("language")
+    if language not in (None, user.language) and language.split("-")[0] not in APP_LANGUAGES:
+        message = f"The interface has these languages: {', '.join(APP_LANGUAGES)}"
+        refused.append(
+            {"type": "value_error", "loc": ("body", "language"), "msg": message, "input": language}
+        )
     if refused:
         raise RequestValidationError(refused)
 
@@ -713,7 +720,7 @@ async def update_user(
         _within_the_key(current_user, new_target_role)
 
     update_data = user_data.model_dump(exclude_unset=True)
-    _check_what_is_typed(user, update_data)
+    check_what_is_typed(user, update_data)
     joins = (
         "organization_id" in update_data and update_data["organization_id"] != user.organization_id
     )

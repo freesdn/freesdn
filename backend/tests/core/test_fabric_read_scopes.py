@@ -2,8 +2,8 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Read-path boundaries and real service result contracts for Fabric operations."""
 
-from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -86,35 +86,99 @@ async def test_client_page_and_total_always_intersect_tenant_and_optional_site_f
             )
 
 
+def _firewalls(monkeypatch, alerts: dict[str, Any]) -> MagicMock:
+    """Firewalls by name: the alerts each one answers with, or the error it raises."""
+    known = {name: uuid4() for name in alerts}
+    by_id = {gateway_id: alerts[name] for name, gateway_id in known.items()}
+
+    async def read(gateway_id, _org, limit):
+        if isinstance(by_id[gateway_id], Exception):
+            raise by_id[gateway_id]
+        return {"alerts": by_id[gateway_id][:limit]}
+
+    rows = [SimpleNamespace(id=gateway_id, name=name) for name, gateway_id in known.items()]
+    factory = MagicMock(
+        return_value=SimpleNamespace(
+            list_gateways=AsyncMock(return_value=(rows, len(rows))),
+            get_live_ids_alerts=AsyncMock(side_effect=read),
+        )
+    )
+    monkeypatch.setattr("app.modules.firewall.gateway_service.GatewayService", factory)
+    return factory
+
+
+def _alert(name: str, at: str, severity: str = "high") -> dict[str, Any]:
+    return {
+        "timestamp": at,
+        "severity": severity,
+        "alert_sid": "2010935",
+        "alert_msg": name,
+        "alert_category": "Potentially Bad Traffic",
+        "source_ip": "192.0.2.1",
+        "destination_ip": "198.51.100.2",
+        "action": "blocked",
+    }
+
+
 @pytest.mark.parametrize("scope", ["unrestricted", "limited", "empty"])
-async def test_firewall_handler_unpacks_rows_and_passes_scope(monkeypatch, scope):
+async def test_the_alert_step_reads_the_firewalls_and_passes_scope(monkeypatch, scope):
+    """It searched a table that nothing fills, and said "no alerts" (E1763)."""
     grants = None if scope == "unrestricted" else {uuid4()} if scope == "limited" else set()
     ctx = context(grants)
-    alert = SimpleNamespace(
-        id=uuid4(),
-        severity="critical",
-        signature_name="Owned IDS alert",
-        device_id=uuid4(),
-        source_ip="192.0.2.1",
-        dest_ip="192.0.2.2",
-        is_acknowledged=False,
-        timestamp=datetime.now(UTC),
+    factory = _firewalls(
+        monkeypatch,
+        {
+            "Head office": [_alert("older", "2026-12-30T01:00:00.000001+0000")],
+            "Branch": [
+                _alert("newest", "2026-12-30T04:00:00.000001+0100", "low"),
+                _alert("no time", ""),
+            ],
+        },
     )
-    search = AsyncMock(return_value=([alert], 25))
-    factory = MagicMock(return_value=SimpleNamespace(search_alerts=search))
-    monkeypatch.setattr("app.modules.firewall.service.FirewallService", factory)
     result = await _fabric_search_alerts_handler(ctx)
-    assert result.success and result.output["count"] == 1
-    assert result.output["alerts"][0]["id"] == str(alert.id)
-    assert result.output["alerts"][0]["signature"] == alert.signature_name
+    assert result.success and (result.output["count"], result.output["not_read"]) == (3, [])
+    assert [a["signature"] for a in result.output["alerts"]] == ["newest", "older", "no time"]
+    first = result.output["alerts"][0]
+    assert (first["gateway"], first["severity"], first["source_ip"], first["dest_ip"]) == (
+        *("Branch", "low"),
+        *("192.0.2.1", "198.51.100.2"),
+    )
     assert factory.call_args.kwargs.get("accessible_site_ids") == grants
+    listed = factory.return_value.list_gateways.await_args
+    assert listed.args == (ctx.organization_id,) and listed.kwargs["vendor"] == "opnsense"
 
 
-async def test_empty_firewall_page_is_empty_not_two_placeholder_rows(monkeypatch):
-    factory = MagicMock(return_value=SimpleNamespace(search_alerts=AsyncMock(return_value=([], 0))))
-    monkeypatch.setattr("app.modules.firewall.service.FirewallService", factory)
+async def test_the_alert_step_looks_for_a_severity_in_more_than_it_returns(monkeypatch):
+    many = [_alert(f"low {i}", f"2026-12-30T02:00:{i:02d}+0000", "low") for i in range(60)]
+    _firewalls(monkeypatch, {"A": [*many, _alert("found", "2026-12-30T01:00:00+0000", "critical")]})
+    ctx = context()
+    ctx.params = {"severity": "critical", "limit": 1}
+    result = await _fabric_search_alerts_handler(ctx)
+    assert [a["signature"] for a in result.output["alerts"]] == ["found"]
+
+
+async def test_a_firewall_that_does_not_answer_is_named_and_none_is_no_empty_answer(monkeypatch):
+    down = ConnectionError("PRIVATE_ADDRESS")
+    _firewalls(monkeypatch, {"A": [], "B": down})
     result = await _fabric_search_alerts_handler(context())
-    assert result.success and result.output == {"count": 0, "alerts": []}
+    assert result.success and result.output["count"] == 0
+    assert [g["gateway"] for g in result.output["not_read"]] == ["B"]
+
+    for firewalls, code in (({"B": down}, "READ_ERROR"), ({}, "NOT_SUPPORTED")):
+        _firewalls(monkeypatch, firewalls)
+        result = await _fabric_search_alerts_handler(context())
+        assert (result.success, result.error_code) == (False, code)
+        assert "PRIVATE_ADDRESS" not in str(result.to_dict())
+
+
+@pytest.mark.parametrize("params", [{"severity": "urgent"}, {"is_acknowledged": True}])
+async def test_the_alert_step_refuses_what_a_firewall_cannot_answer(monkeypatch, params):
+    factory = _firewalls(monkeypatch, {"A": [_alert("one", "")]})
+    ctx = context()
+    ctx.params = params
+    result = await _fabric_search_alerts_handler(ctx)
+    assert (result.success, result.error_code) == (False, "BAD_PARAMS")
+    factory.return_value.get_live_ids_alerts.assert_not_awaited()
 
 
 @pytest.mark.parametrize("scope", ["unrestricted", "limited", "empty"])
@@ -154,9 +218,9 @@ async def test_database_read_error_does_not_leak_connection_details(handler, mon
         monkeypatch.setattr(NetworkClientService, "list", AsyncMock(side_effect=failure))
     elif handler is _fabric_search_alerts_handler:
         factory = MagicMock(
-            return_value=SimpleNamespace(search_alerts=AsyncMock(side_effect=failure))
+            return_value=SimpleNamespace(list_gateways=AsyncMock(side_effect=failure))
         )
-        monkeypatch.setattr("app.modules.firewall.service.FirewallService", factory)
+        monkeypatch.setattr("app.modules.firewall.gateway_service.GatewayService", factory)
     op = Operation(
         id="owned.read",
         title="Owned",

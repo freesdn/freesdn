@@ -13,7 +13,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useWritableSites } from '@/components/auth/writeAccess';
-import { isBareIpv6 } from '@/lib/hostUrl';
+import { deviceHostValid, isBareIpv6 } from '@/lib/hostUrl';
 import { type ComponentProps, useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
@@ -85,7 +85,7 @@ import { FailedRead } from '@/components/ui/empty-state';
 const HOST_RE =
   /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)$/;
 
-const isValidHost = (v: string): boolean => HOST_RE.test(v.trim()) || isBareIpv6(v);
+const isValidHost = (v: string): boolean => (HOST_RE.test(v.trim()) && deviceHostValid(v)) || isBareIpv6(v);
 
 // ─── Site Select with Quick-Create ──────────────────────────────────────────
 
@@ -176,7 +176,7 @@ function SiteSelectWithCreate({
           </Button>
         </div>
         {createMutation.isError && (
-          <p className="text-xs text-destructive">
+          <p role="alert" className="text-xs text-destructive">
             {getApiErrorMessage(createMutation.error, t('AddDeviceDialog.site.createError'))}
           </p>
         )}
@@ -317,7 +317,7 @@ export function AddDeviceDialog({ open, onOpenChange, onSuccess }: AddDeviceDial
 
 const buildManualSchema = (t: (key: string) => string) =>
   z.object({
-    name: z.string().min(1, t('AddDeviceDialog.manual.validation.nameRequired')),
+    name: z.string().trim().min(1, t('AddDeviceDialog.manual.validation.nameRequired')),
     ip_address: z
       .string()
       .trim()
@@ -580,7 +580,7 @@ function ManualTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
         </div>
 
         {serverError && (
-          <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
+          <div role="alert" className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
             <AlertCircle className="h-4 w-4 shrink-0" />
             {serverError}
           </div>
@@ -890,7 +890,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
               )
             )}
             {scanMutation.isError && (
-              <p className="text-xs text-destructive">{t('AddDeviceDialog.discover.scan.failed')}</p>
+              <p role="alert" className="text-xs text-destructive">{t('AddDeviceDialog.discover.scan.failed')}</p>
             )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
@@ -981,14 +981,14 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           )}
 
           {testMutation.isError && sameValues(testMutation.variables, connection) && (
-            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
+            <div role="alert" className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(testMutation.error, t('AddDeviceDialog.discover.connect.testError'))}
             </div>
           )}
 
           {discoverMutation.isError && sameValues(discoverMutation.variables, connection) && (
-            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
+            <div role="alert" className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(discoverMutation.error, t('AddDeviceDialog.discover.connect.discoverError'))}
             </div>
@@ -1150,7 +1150,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           </div>
 
           {importMutation.isError && (
-            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
+            <div role="alert" className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(importMutation.error, t('AddDeviceDialog.discover.channels.importError'))}
             </div>
@@ -1225,7 +1225,7 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
           </div>
 
           {cameraImportMutation.isError && (
-            <div className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
+            <div role="alert" className="flex items-center gap-2 text-destructive text-sm p-3 bg-destructive/5 rounded-lg border border-destructive/20">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {getApiErrorMessage(cameraImportMutation.error, t('AddDeviceDialog.discover.cameraConfirm.importError'))}
             </div>

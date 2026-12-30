@@ -26,20 +26,11 @@ export const gatewayInsightsApi = {
       params,
     }),
 
-  topTalkers: (
-    controllerId: string,
-    siteId: string,
-    params?: { period?: string; top_n?: number; kind?: 'client' | 'ssid' | 'ap' },
-  ) => api.get(`${prefix(controllerId, siteId)}/top-talkers`, { params }),
-
   pastConnections: (
     controllerId: string,
     siteId: string,
     params?: { client_mac?: string; limit?: number },
   ) => api.get(`${prefix(controllerId, siteId)}/past-connections`, { params }),
-
-  rfHeatmap: (controllerId: string, siteId: string) =>
-    api.get(`${prefix(controllerId, siteId)}/rf-heatmap`),
 
   wifiSurvey: (controllerId: string, siteId: string, mac: string) =>
     api.get(`${prefix(controllerId, siteId)}/wifi-survey/${mac}`),
@@ -49,9 +40,6 @@ export const gatewayInsightsApi = {
     siteId: string,
     params?: { period?: string },
   ) => api.get(`${prefix(controllerId, siteId)}/anomalies`, { params }),
-
-  aiSuggestions: (controllerId: string, siteId: string) =>
-    api.get(`${prefix(controllerId, siteId)}/ai-suggestions`),
 
   meshTopology: (controllerId: string, siteId: string) =>
     api.get(`${prefix(controllerId, siteId)}/mesh-topology`),

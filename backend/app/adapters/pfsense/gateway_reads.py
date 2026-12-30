@@ -37,7 +37,8 @@ def _text(value: Any) -> str:
 def dhcp_scopes(servers: Any, interfaces: Any, vlans: Any) -> list[dict[str, Any]]:
     """``GET /services/dhcp_servers``, one server per interface, as the scope rows the drift
     checks read: the interface, the ``names`` it goes by (its device and, for a VLAN,
-    ``vlan<tag>``, the distribution engine's name), on or off, and its range."""
+    ``vlan<tag>``, the distribution engine's name), on or off, its range and, where it has
+    additional pools (``pool``), theirs."""
     devices = {_text(row.get("id")): _text(row.get("if")) for row in _rows(interfaces)}
     tags = {
         _text(row.get("vlanif")) or f"{row.get('if')}.{row.get('tag')}": row.get("tag")
@@ -48,6 +49,8 @@ def dhcp_scopes(servers: Any, interfaces: Any, vlans: Any) -> list[dict[str, Any
         interface = _text(server.get("id"))
         device = devices.get(interface, "")
         names = [interface, device, f"vlan{tags[device]}" if device in tags else ""]
+        pools = _rows(server.get("pool"))
+        more = [(_text(pool.get("range_from")), _text(pool.get("range_to"))) for pool in pools]
         rows.append(
             {
                 "interface": interface,
@@ -55,6 +58,7 @@ def dhcp_scopes(servers: Any, interfaces: Any, vlans: Any) -> list[dict[str, Any
                 "enabled": server.get("enable") is True,
                 "range_start": _text(server.get("range_from")),
                 "range_end": _text(server.get("range_to")),
+                **({"more_ranges": more} if more else {}),
             }
         )
     return rows

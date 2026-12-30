@@ -41,6 +41,7 @@ import pytest_asyncio
 
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterError
+from app.adapters.opnsense.client import ConfigHistoryEntry
 from app.modules.firewall.gateway_service import GatewayService
 
 
@@ -70,13 +71,14 @@ def _service(result: AdapterResult, db, org) -> GatewayService:
     """
     svc = GatewayService(db)
 
+    entry = ConfigHistoryEntry("config-1700000000.0001.xml", "admin", "/system_general.php")
     adapter = SimpleNamespace(
         create_firewall_rule=lambda _payload: _async(result),
         delete_firewall_rule=lambda _vendor_id: _async(result),
-        # A history entry to go back to, and a load that leaves the alias tables alone, so
-        # the change is made unasked.
+        # A history entry to go back to that changed no rule, and a load that leaves the
+        # alias tables alone, so the change is made unasked.
         client=SimpleNamespace(
-            config_history=lambda: _async([object()]),
+            config_history=lambda: _async([entry]),
             each_load_fills_the_tables=lambda: _async(False),
         ),
     )

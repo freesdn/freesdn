@@ -26,5 +26,6 @@ export function mapToWallCameras(items: unknown): WallCamera[] {
     model: c.model as string | undefined,
     nvr_id: c.nvr_id as string | undefined,
     nvr_channel: c.nvr_channel as number | undefined,
+    nvr: c.nvr as WallCamera['nvr'],
   }));
 }

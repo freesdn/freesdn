@@ -12,14 +12,12 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  CheckCircle,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
   Trash2,
   Wifi,
-  XCircle,
 } from 'lucide-react';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
@@ -43,6 +41,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { YesNoIcon } from '../gateway-tabs/YesNoIcon';
+import { useRowButtonName } from '../rowButtonName';
 import { editToStage, givenFields, routerosEdit } from './_shared/routerosEdit';
 import {
   getApiErrorMessage,
@@ -120,6 +120,7 @@ export function MikroTikInterfacesTab({
   gatewayName,
 }: MikroTikInterfacesTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_mikrotik_interfaces.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -309,7 +310,7 @@ export function MikroTikInterfacesTab({
         <Button
           variant="outline"
           size="sm"
-          disabled={anyFetching}
+          busy={anyFetching}
           onClick={() => {
             ethernet.refetch();
             bridges.refetch();
@@ -365,11 +366,7 @@ export function MikroTikInterfacesTab({
                       <td className="px-3 py-2 font-mono text-xs">{asStr(row['mac-address'])}</td>
                       <td className="px-3 py-2">{asStr(row.mtu)}</td>
                       <td className="px-3 py-2">
-                        {isRunning(row) ? (
-                          <CheckCircle className="h-4 w-4 text-success" />
-                        ) : (
-                          <XCircle className="h-4 w-4 text-muted-foreground" />
-                        )}
+                        <YesNoIcon yes={isRunning(row)} />
                       </td>
                       <td className="px-3 py-2">
                         <Badge variant={isEnabled(row) ? 'default' : 'secondary'}>
@@ -391,8 +388,8 @@ export function MikroTikInterfacesTab({
       {/* Bridges */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('MikroTikInterfacesTab.bridges.title')}</CardTitle>
               <CardDescription>
                 {t('MikroTikInterfacesTab.bridges.description')}
@@ -449,11 +446,7 @@ export function MikroTikInterfacesTab({
                           </Badge>
                         </td>
                         <td className="px-3 py-2">
-                          {isRunning(row) ? (
-                            <CheckCircle className="h-4 w-4 text-success" />
-                          ) : (
-                            <XCircle className="h-4 w-4 text-muted-foreground" />
-                          )}
+                          <YesNoIcon yes={isRunning(row)} />
                         </td>
                         <td className="px-3 py-2">
                           <Badge variant={isEnabled(row) ? 'default' : 'secondary'}>
@@ -468,6 +461,7 @@ export function MikroTikInterfacesTab({
                               size="sm"
                               disabled={!mayWrite || !id || toggleMut.isPending}
                               onClick={() => setToggleTarget({ id, name: bridgeLabel, enabled: isEnabled(row), bridge: true })}
+                              {...named(t(isEnabled(row) ? 'MikroTikInterfacesTab.actions.disable' : 'MikroTikInterfacesTab.actions.enable'), bridgeLabel)}
                             >
                               {t(isEnabled(row) ? 'MikroTikInterfacesTab.actions.disable' : 'MikroTikInterfacesTab.actions.enable')}
                             </Button>
@@ -549,11 +543,7 @@ export function MikroTikInterfacesTab({
                         <td className="px-3 py-2 font-mono text-xs">{asStr(row['mac-address'])}</td>
                         <td className="px-3 py-2">{asStr(row.mtu)}</td>
                         <td className="px-3 py-2">
-                          {isRunning(row) ? (
-                            <CheckCircle className="h-4 w-4 text-success" />
-                          ) : (
-                            <XCircle className="h-4 w-4 text-muted-foreground" />
-                          )}
+                          <YesNoIcon yes={isRunning(row)} />
                         </td>
                         <td className="px-3 py-2">
                           <Badge variant={enabled ? 'default' : 'secondary'}>
@@ -566,6 +556,7 @@ export function MikroTikInterfacesTab({
                             variant="ghost"
                             size="sm"
                             disabled={!mayWrite || !id || toggleMut.isPending}
+                            {...named(t(enabled ? 'MikroTikInterfacesTab.actions.disable' : 'MikroTikInterfacesTab.actions.enable'), asStr(row.name))}
                             onClick={() => {
                               if (!id) return;
                               // open shadcn AlertDialog instead

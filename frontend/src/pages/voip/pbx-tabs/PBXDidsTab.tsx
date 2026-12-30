@@ -42,7 +42,7 @@ export function PBXDidsTab({
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t('PBXDidsTab.heading')}</h2>
-          <p className="text-sm text-muted-foreground">{t('PBXDidsTab.routesConfigured', { count: dids.length })}</p>
+          <p className="text-sm text-muted-foreground">{t('PBXDidsTab.routesConfigured', { count: !dids.length && (didLoading || !!loadError) ? ('-' as unknown as number) : dids.length })}</p>
         </div>
         {onCreate && (
           <Button disabled={!mayWrite} size="sm" onClick={onCreate}>

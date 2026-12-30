@@ -53,8 +53,47 @@ class OmadaSessionExpiredError(OmadaAuthError):
     """Omada session is expired and requires re-authentication."""
 
 
+#: What an error of FreeSDN's own says of a change: it was not sent, or the controller
+#: answered "Success" and did not do it.
+_OWN_WORDS = (
+    "othing was sent",
+    "othing was changed",
+    "did not keep",
+    "still holds it",
+    "but holds n",
+)
+
+
 class OmadaApiError(OmadaError):
     """Omada returned a non-success API response."""
+
+    @property
+    def refusal_words(self) -> str | None:
+        """Why a staged change failed, for the page: FreeSDN's own text, or of the
+        controller's answer its error code, never its words, which may repeat a value that
+        was sent. "OmadaApiError" told nobody that a rule needs its WAN port (E1638)."""
+        code = self.omada_error_code
+        if code is not None:
+            why = "it does not take the values that were sent, " if code == -1001 else ""
+            return f"the controller's answer: {why}error {code}"
+        said = str(self)
+        return said if any(words in said for words in _OWN_WORDS) else None
+
+
+class OmadaSaidNoError(OmadaApiError):
+    """A write answered with an error number FreeSDN does not know, and with one of the
+    controller's fixed sentences that say that nothing was done (``said_no``, E1729)."""
+
+    @property
+    def no_such_item(self) -> bool:
+        """It has no such client or device: a staged change of it is a 404."""
+        return "does not exist" in str(self)
+
+    @property
+    def refusal_words(self) -> str:
+        """The controller's own sentence. It is one of a fixed few, so no value that was
+        sent can be in it."""
+        return f"the controller's answer: {self}"
 
 
 class OmadaReadOnlyError(OmadaApiError, AdapterReadOnlyError):
@@ -157,6 +196,8 @@ class OmadaUnsupportedEndpointError(OmadaApiError, CapabilityNotSupportedError):
     Raised past the adapter it is answered 501, as another vendor's missing function is: as
     a plain adapter error the pages read its 502 as "controller unreachable" (E1166)."""
 
+    refusal_words = "this Omada controller does not offer this function; nothing was changed"
+
 
 class OmadaNotSetUpError(OmadaError, AdapterRefusedError, ValueError):
     """What FreeSDN holds of this controller is not enough to connect to it: nothing was
@@ -177,6 +218,8 @@ class OmadaProOnlyError(OmadaUnsupportedEndpointError):
     path with "General error.", which said nothing and was retried.
     """
 
+    refusal_words = "this controller offers this function on Omada Pro only; nothing was changed"
+
 
 class OmadaSiteSectionMissing(OmadaUnsupportedEndpointError):
     """One site's settings answered without a section 6.3 keeps there.
@@ -194,9 +237,14 @@ class OmadaValidationError(ConfigurationError):
 class OmadaAuthorizationError(OmadaError):
     """User is authenticated but lacks permissions."""
 
+    refusal_words = "the account FreeSDN uses on this controller may not do this"
+
 
 class OmadaNotFoundError(DeviceNotFoundError):
     """Requested Omada resource was not found."""
+
+    #: Said of a staged change only when none of its writes was taken (E1729).
+    refusal_words = "this controller has no such entry; nothing was changed"
 
 
 class OmadaRateLimitError(AdapterRateLimitError):

@@ -26,7 +26,14 @@ from datetime import datetime
 from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from app.core.security_utils import _METADATA_IPS as _METADATA_IP_STRINGS
 
@@ -574,6 +581,10 @@ class NVRRef(BaseModel):
 
     id: UUID
     name: str
+    # Whether FreeSDN reads from this recorder if its cameras are online. An ONVIF recorder
+    # lists them and says nothing of their state, so they were shown as plainly online
+    # (E1563). None where the recorder is only named.
+    reports_camera_status: bool | None = None
 
     model_config = {"from_attributes": True}
 
@@ -821,6 +832,8 @@ class NVRResponse(BaseModel):
     status: str
     last_seen: datetime | None = None
     last_synced_at: datetime | None = None
+    # As in ``NVRRef``: whether FreeSDN reads from it if its cameras are online.
+    reports_camera_status: bool | None = None
     site_id: UUID
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -1028,6 +1041,8 @@ class BulkAcknowledgeResponse(BaseModel):
 
     status: str = "ok"
     acknowledged_count: int
+    # Of the events sent: those the caller may not change, or that are gone (E1546).
+    left_out: int = 0
 
 
 class BulkAcknowledgeRequest(BaseModel):
@@ -1740,7 +1755,17 @@ class RecordingItem(BaseModel):
     recording_type: str | None = None
     duration_seconds: float | None = None
     channel: int | None = None
-    file_size: int | None = None
+    file_size: int | None = Field(
+        default=None, validation_alias=AliasChoices("file_size", "file_size_bytes")
+    )
+
+    @field_validator("id", "start_time", "end_time", mode="before")
+    @classmethod
+    def _as_text(cls, value: Any) -> Any:
+        """A stored row brings its own id and times."""
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return str(value) if isinstance(value, UUID) else value
 
 
 class RecordingSearchResponse(BaseModel):

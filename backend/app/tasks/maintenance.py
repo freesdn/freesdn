@@ -96,6 +96,30 @@ def cleanup_webhook_deliveries(self: Any, days: int | None = None) -> dict[str, 
     return result
 
 
+@celery_app.task(  # type: ignore[untyped-decorator]
+    bind=True, base=FreeSDNTask, soft_time_limit=300, time_limit=360
+)
+def cleanup_old_history(self: Any, days: int | None = None) -> dict[str, Any]:
+    """Delete reports, notifications, runs and resolved alerts after ``HISTORY_RETENTION_DAYS``.
+
+    See ``app.services.history_retention`` for what is kept longer, and what for good.
+    """
+    from app.services.event_retention import retention_cutoff
+    from app.services.history_retention import prune_history
+
+    if days is None:
+        days = settings.HISTORY_RETENTION_DAYS
+    retention_cutoff(days)
+    result = asyncio.run(prune_history(AsyncSessionLocal, days))
+    if not result["complete"]:
+        logger.warning(
+            "History clean-up incomplete: older rows left in %s, failed %s",
+            result["remaining_expired"],
+            result["failed"],
+        )
+    return result
+
+
 @celery_app.task(bind=True, base=FreeSDNTask, soft_time_limit=60, time_limit=120)  # type: ignore[untyped-decorator]
 def reap_stuck_omada_pending_changes(self: Any, max_age_minutes: int = 5) -> dict[str, Any]:
     """Kept for messages an older beat queued (``max_age_minutes`` is not used): runs
@@ -210,6 +234,14 @@ async def _fail_abandoned_data_jobs() -> int:
     return failed
 
 
+#: How long a revoked session without a recorded end is kept after its last use. Sessions
+#: have their token's end since 26.09.0; a token made before that lives as long as the
+#: settings of its day said, which nothing recorded. Today's may be shorter, and with the
+#: row gone the token was no longer refused (E1569). No new row is without an end, so these
+#: are few, and they go with their user as well.
+_REVOKED_WITHOUT_END_KEPT = timedelta(days=5 * 365)
+
+
 def _reapable_user_sessions(
     now: datetime, idle_cutoff: datetime, token_dead_cutoff: datetime
 ) -> ColumnElement[bool]:
@@ -219,17 +251,19 @@ def _reapable_user_sessions(
     a session was revoked: ``app.core.session_revocation`` returns False for a
     missing row and ``/auth/refresh`` only blocks when it finds one, so deleting
     a revoked row while its refresh token is still inside its window silently
-    UN-revokes it for the rest of that 14- (or 30-) day life. The predicate
-    therefore never deletes a row whose refresh token could still be presented.
+    UN-revokes it for the rest of its life. The predicate therefore never
+    deletes a row whose refresh token could still be presented.
 
     - ``expires_at`` is the bound refresh token's own expiry (stamped by
       ``_upsert_session`` in the auth router). Once it has passed, both tokens
       on the row are dead and the row can go regardless of revocation state.
-    - Rows written before that column was populated carry NULL. For those we
-      fall back to ``last_used_at`` — which is stamped every time a refresh_jti
-      is written to the row, so ``last_used_at + max refresh window`` is an
-      upper bound on when the token dies. Un-revoked legacy rows leave after
-      the caller's idle window; revoked ones only after that upper bound.
+    - Rows written before that column was populated (26.09.0) carry NULL. For
+      those we fall back to ``last_used_at``, which is stamped every time a
+      refresh_jti is written to the row, so the token dies one refresh window
+      after it. Un-revoked legacy rows leave after the caller's idle window;
+      revoked ones after ``token_dead_cutoff``, today's longest window, and
+      never before ``_REVOKED_WITHOUT_END_KEPT``: the window of the token's own
+      day may have been longer.
     """
     from app.models import UserSession
 
@@ -237,6 +271,7 @@ def _reapable_user_sessions(
     # rows forever. created_at is NOT NULL and is the correct floor.
     last_seen = func.coalesce(UserSession.last_used_at, UserSession.created_at)
     revoked = UserSession.revoked_at.isnot(None) | UserSession.is_revoked.is_(True)
+    token_dead_cutoff = min(token_dead_cutoff, now - _REVOKED_WITHOUT_END_KEPT)
 
     expired = UserSession.expires_at.isnot(None) & (UserSession.expires_at < now)
     legacy = UserSession.expires_at.is_(None) & (

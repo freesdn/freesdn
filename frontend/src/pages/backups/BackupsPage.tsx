@@ -86,6 +86,7 @@ import { api, getApiErrorMessage, parseApiError, backupApi, sitePickerQuery } fr
 import type { BackupManifestPreview, RestoreJob } from '@/lib/api';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
+import { isDemoMode } from '@/demo/mode';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { beginVaultExport } from '@/lib/api/vaultExportTransport';
@@ -318,7 +319,7 @@ const MAX_KEPT_BACKUPS = 1000;
 // "location:<uuid>" prefix that's parsed at submit time).
 const buildBackupFormSchema = (t: (key: string) => string) =>
   z.object({
-    name: z.string().min(1, t('BackupsPage.validation.nameRequired')),
+    name: z.string().trim().min(1, t('BackupsPage.validation.nameRequired')),
     description: z.string(),
     backup_type: z.string().min(1),
     site_id: z.string(),
@@ -377,6 +378,10 @@ const defaultRestoreOptions: RestoreOptions = {
   dry_run: false,
   passphrase: '',
 };
+
+/** A completed backup can carry a note as well, such as why it is kept past its date. That is no failure. */
+const noteBox = (status: string) =>
+  status === 'completed' ? 'bg-warning/10 border-warning/20 text-warning' : 'bg-destructive/10 border-destructive/20 text-destructive';
 
 function formatBytes(bytes: number | null): string {
   if (!bytes) return '0 B';
@@ -548,6 +553,7 @@ export default function BackupsPage() {
   const vaultOwned = useRef<OwnedVaultScope | null>(null);
   const closeVault = () => { vaultOwned.current?.dispose(); vaultOwned.current = null; setVaultFlow(null); };
   const openVault = (intent: Parameters<typeof beginVaultExport>[0], kind: 'create' | 'recorded' | 'legacy') => {
+    if (isDemoMode) throw new Error(t('common:DemoBanner.notHere'));
     if (vaultOwned.current) throw new Error(t('vaultConfirmation.alreadyOpen', 'Close the current vault confirmation first.'));
     const scope = beginVaultExport(intent); vaultOwned.current = scope; setVaultFlow({ scope, kind });
   };
@@ -1062,7 +1068,7 @@ export default function BackupsPage() {
       setViewHistoryBackup(null);
     } catch {
       toast({ title: t('BackupsPage.toasts.downloadFailed.title'),
-        description: t('vaultConfirmation.cannotStart', 'Vault confirmation cannot start. Check the current account and archive integrity, and close any earlier confirmation.'), variant: 'destructive' });
+        description: isDemoMode ? t('common:DemoBanner.notHere') : t('vaultConfirmation.cannotStart', 'Vault confirmation cannot start. Check the current account and archive integrity, and close any earlier confirmation.'), variant: 'destructive' });
     }
   };
 
@@ -1076,7 +1082,7 @@ export default function BackupsPage() {
 
   const handleScheduleSubmit = () => {
     const submitData = {
-      name: scheduleFormData.name,
+      name: scheduleFormData.name.trim(),
       description: scheduleFormData.description || null,
       cron_expression: scheduleFormData.cron_expression,
       timezone: scheduleFormData.timezone,
@@ -1364,7 +1370,7 @@ export default function BackupsPage() {
         <DatabaseBackupStatusCard />
 
         {hasQueryError && (
-          <Card className="border-destructive">
+          <Card role="alert" className="border-destructive">
             <CardContent noOffset className="p-4 flex items-center gap-3">
               <AlertTriangle className="h-5 w-5 text-destructive" />
               <span className="text-sm">{t('BackupsPage.errors.partialLoad')}</span>
@@ -1377,15 +1383,15 @@ export default function BackupsPage() {
 
         {/* Quick Actions Bar */}
         <Card>
-          <CardContent noOffset className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2">
+          <CardContent noOffset className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="flex min-w-0 flex-1 basis-56 items-center gap-2">
               <FileJson className="h-5 w-5 shrink-0 text-primary" />
               <div>
                 <h3 className="text-sm font-medium text-foreground">{t('BackupsPage.quickActions.title')}</h3>
                 <p className="text-xs text-muted-foreground">{t('BackupsPage.quickActions.subtitle')}</p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
@@ -1466,8 +1472,8 @@ export default function BackupsPage() {
           </div>
         ) : (
           <Card>
-            <CardContent noOffset className="flex items-center justify-between p-4">
-              <div className="flex items-center gap-3">
+            <CardContent noOffset className="flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="flex min-w-0 flex-1 basis-40 items-center gap-3">
                 <FolderSync className="h-5 w-5 shrink-0 text-primary" />
                 <div>
                   <span className="text-sm font-medium text-foreground">
@@ -1729,7 +1735,7 @@ export default function BackupsPage() {
                     </div>
 
                     {backup.error_message && (
-                      <div className="mt-2 p-2 bg-destructive/10 border border-destructive/20 rounded text-sm text-destructive">
+                      <div className={cn('mt-2 p-2 border rounded text-sm', noteBox(backup.status))}>
                         {backup.error_message}
                       </div>
                     )}
@@ -1878,7 +1884,7 @@ export default function BackupsPage() {
                         </div>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
+                            <Button aria-label={t('BackupsPage.actions.menuFor', { name: schedule.name })} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
                               <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -2028,14 +2034,14 @@ export default function BackupsPage() {
                           )}
                         </div>
                         {backup.error_message && (
-                          <p title={backup.error_message} className="text-sm text-destructive mt-1 line-clamp-3 break-words">{backup.error_message}</p>
+                          <p title={backup.error_message} className={cn('text-sm mt-1 line-clamp-3 break-words', backup.status === 'completed' ? 'text-warning' : 'text-destructive')}>{backup.error_message}</p>
                         )}
                       </div>
                       
                       {/* Actions */}
                       {backup.status === 'completed' && (
                         <div className="flex items-center gap-2">
-                          <Button aria-label={t('common:download')} 
+                          <Button aria-label={t('BackupsPage.actions.rowAction', { action: t('common:download'), name: backup.name })} title={t('common:download')}
                             variant="ghost" 
                             size="sm"
                             disabled={!mayAccessArchive(archiveUser, backup.include_secrets)}
@@ -2043,7 +2049,7 @@ export default function BackupsPage() {
                           >
                             <Download className="h-4 w-4" />
                           </Button>
-                          <Button aria-label={t('common:restore')} 
+                          <Button aria-label={t('BackupsPage.actions.rowAction', { action: t('common:restore'), name: backup.name })} title={t('common:restore')}
                             variant="ghost" 
                             size="sm"
                             disabled={!canRestore}
@@ -2273,6 +2279,7 @@ export default function BackupsPage() {
                       {t('BackupsPage.createDialog.fullBackupWarnText')}
                     </div>
                   </div>
+                  <p className="text-sm text-muted-foreground">{t('BackupsPage.createDialog.fullBackupNotHeld')}</p>
                   <FormField
                     control={form.control}
                     name="passphrase"
@@ -3119,7 +3126,7 @@ export default function BackupsPage() {
                 disabled={
                   createScheduleMutation.isPending ||
                   updateScheduleMutation.isPending ||
-                  !scheduleFormData.name ||
+                  !scheduleFormData.name.trim() ||
                   !scheduleFormData.cron_expression
                 }
                 className="gap-2"
@@ -3242,7 +3249,7 @@ export default function BackupsPage() {
                 </div>
 
                 {viewHistoryBackup.error_message && (
-                  <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-3 text-sm text-destructive">
+                  <div className={cn('border rounded-lg p-3 text-sm', noteBox(viewHistoryBackup.status))}>
                     {viewHistoryBackup.error_message}
                   </div>
                 )}
@@ -3323,19 +3330,19 @@ export default function BackupsPage() {
                 <div className="space-y-2">
                   <Label className="text-sm font-medium">{t('BackupsPage.importDialog.contains')}</Label>
                   <div className="grid grid-cols-2 gap-2">
-                    <div className="flex justify-between p-2 bg-muted/30 rounded text-sm">
+                    <div className="flex flex-wrap justify-between gap-x-2 p-2 bg-muted/30 rounded text-sm">
                       <span className="text-muted-foreground">{t('BackupsPage.include.devices')}</span>
                       <span className="font-medium">{importPreviewCount('devices')}</span>
                     </div>
-                    <div className="flex justify-between p-2 bg-muted/30 rounded text-sm">
+                    <div className="flex flex-wrap justify-between gap-x-2 p-2 bg-muted/30 rounded text-sm">
                       <span className="text-muted-foreground">{t('BackupsPage.importDialog.sites')}</span>
                       <span className="font-medium">{importPreviewCount('sites')}</span>
                     </div>
-                    <div className="flex justify-between p-2 bg-muted/30 rounded text-sm">
+                    <div className="flex flex-wrap justify-between gap-x-2 p-2 bg-muted/30 rounded text-sm">
                       <span className="text-muted-foreground">{t('BackupsPage.importDialog.controllers')}</span>
                       <span className="font-medium">{importPreviewCount('controllers')}</span>
                     </div>
-                    <div className="flex justify-between p-2 bg-muted/30 rounded text-sm">
+                    <div className="flex flex-wrap justify-between gap-x-2 p-2 bg-muted/30 rounded text-sm">
                       <span className="text-muted-foreground">{t('BackupsPage.include.users')}</span>
                       <span className="font-medium">{importPreviewCount('users')}</span>
                     </div>

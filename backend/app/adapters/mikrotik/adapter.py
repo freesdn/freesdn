@@ -41,6 +41,7 @@ from app.adapters.exceptions import (
     AdapterOutcomeUnknownError,
     AdapterPartlyDoneError,
     AdapterReadOnlyError,
+    connection_test_code,
 )
 from app.adapters.mikrotik import dhcp_scopes, ipsec, openvpn, wireguard
 from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient, PPPServiceMismatch
@@ -323,6 +324,17 @@ def _ids_once(rows: list[dict[str, Any]], what: str) -> None:
         raise MikroTikAPIError(f"RouterOS answered the {what} listing with one id twice")
 
 
+def _row_failure(exc: BaseException) -> AdapterResult:
+    """A failed write to one row: a 404 when the router has nothing with that id, which
+    was answered as a fault of the router's (502, E1724)."""
+    if isinstance(exc, MikroTikAPIError) and exc.no_such_item:
+        return AdapterResult.fail(
+            "The router has nothing with that id (no such item); nothing was changed",
+            error_code="NOT_FOUND",
+        )
+    return AdapterResult.fail(exception_text(exc))
+
+
 def _write_failure(what: str, exc: BaseException, made: bool) -> AdapterResult:
     """A distribution write that raised: an unknown outcome when part of it may be on
     the router (a write was answered, or the answer to one was lost), a refusal
@@ -392,7 +404,7 @@ class _PoolOfAnotherServerError(_AmbiguousDhcpServerError):
 
 
 #: What a DHCP server's ``address-pool`` holds when it hands out no pool's addresses.
-_NO_POOL = "static-only"
+_NO_POOL = dhcp_scopes.STATIC_ONLY
 
 
 def _pool_served_elsewhere(servers: list[dict[str, Any]], pool: str, interface: str) -> str | None:
@@ -739,9 +751,11 @@ class MikroTikAdapter(BaseAdapter):
                 message="Connection successful",
             )
         except AdapterAuthenticationError as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return AdapterResult.fail(exception_text(exc), error_code=connection_test_code(exc))
         except Exception as exc:
-            return AdapterResult.fail(f"Connection failed: {exception_text(exc)}")
+            return AdapterResult.fail(
+                f"Connection failed: {exception_text(exc)}", error_code=connection_test_code(exc)
+            )
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
         try:
@@ -860,7 +874,7 @@ class MikroTikAdapter(BaseAdapter):
             result = await self._api.update_firewall_filter_rule(rule_id, rule)
             return AdapterResult.ok(data=result, message="Rule updated")
         except Exception as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return _row_failure(exc)
 
     async def update_firewall_rule_clearing(
         self, rule_id: str, rule: dict[str, Any], clear: list[str]
@@ -881,14 +895,14 @@ class MikroTikAdapter(BaseAdapter):
             # The change keeps the text of this kind of result: what was not cleared.
             return AdapterPartsResult.fail(exception_text(exc), error_code=OUTCOME_UNKNOWN)
         except Exception as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return _row_failure(exc)
 
     async def delete_firewall_rule(self, rule_id: str) -> AdapterResult:
         try:
             result = await self._api.delete_firewall_filter_rule(rule_id)
             return AdapterResult.ok(data=result, message="Rule deleted")
         except Exception as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return _row_failure(exc)
 
     async def toggle_firewall_rule(self, rule_id: str, enabled: bool) -> AdapterResult:
         try:
@@ -898,7 +912,7 @@ class MikroTikAdapter(BaseAdapter):
                 result = await self._api.disable_firewall_filter_rule(rule_id)
             return AdapterResult.ok(data=result)
         except Exception as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return _row_failure(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # NAT
@@ -920,13 +934,13 @@ class MikroTikAdapter(BaseAdapter):
         try:
             return AdapterResult.ok(data=await self._api.update_firewall_nat_rule(rule_id, rule))
         except Exception as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return _row_failure(exc)
 
     async def delete_nat_rule(self, rule_id: str) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.delete_firewall_nat_rule(rule_id))
         except Exception as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return _row_failure(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Address Lists (alias equivalent)
@@ -952,7 +966,7 @@ class MikroTikAdapter(BaseAdapter):
         try:
             return AdapterResult.ok(data=await self._api.delete_firewall_address_list(entry_id))
         except Exception as exc:
-            return AdapterResult.fail(exception_text(exc))
+            return _row_failure(exc)
 
     # ═══════════════════════════════════════════════════════════════════════
     # DHCP
@@ -2591,6 +2605,32 @@ class MikroTikAdapter(BaseAdapter):
         _created_id(added, "address", sent={"address": address, "interface": name})
         return None, f"its interface {name} had no address and now has {address}"
 
+    async def vlan_removal_problem(
+        self, vlan_id: int | None = None, *, iface_id: str | None = None, **_: Any
+    ) -> str | None:
+        """Why the VLAN interface ``iface_id`` that a distribution made has to stay, else None:
+        somebody made a DHCP server on it, which serves nobody without it. The undo asks before
+        its first write, and again right before it deletes the interface."""
+        if not iface_id:
+            return None
+        listed = _rows(await self._api.get_vlan_interfaces(), "VLAN interface", "name")
+        name = next(
+            (v["name"] for v in listed if _id_key(str(v.get(".id"))) == _id_key(iface_id)), None
+        )
+        if name is None:
+            return None
+        theirs = [
+            str(s.get("name", ""))
+            for s in _rows(await self._api.get_dhcp_servers(), "DHCP server")
+            if s.get("interface") == name and not str(s.get("name", "")).startswith("FreeSdn_")
+        ]
+        if not theirs:
+            return None
+        return (
+            f"the DHCP server {', '.join(theirs)} on VLAN interface {name} is not FreeSDN's. "
+            "Remove that server on the router, then retry this removal"
+        )
+
     async def delete_vlan_interface(
         self,
         vlan_id: int | None = None,
@@ -2650,10 +2690,18 @@ class MikroTikAdapter(BaseAdapter):
                     ]
                     touched = bool(left_over)
                     removed = await self._delete_addresses(left_over, deleted)
+                    again = [
+                        str(v.get("name", ""))
+                        for v in listed
+                        if vlan_id is not None
+                        and vlan_tag(v.get("vlan-id")) == vlan_tag(vlan_id)
+                        and parent in (None, v.get("interface"))
+                    ]
                     return AdapterResult.ok(
                         data={
                             "vlan_id": vlan_id,
                             "already_absent": True,
+                            **dhcp_scope_notes.another_vlan(vlan_id, again),
                             **({"addresses_deleted": removed} if removed else {}),
                         },
                         message=f"VLAN interface {iface_id} already absent",
@@ -3077,7 +3125,24 @@ class MikroTikAdapter(BaseAdapter):
                 )
         return removed
 
-    async def delete_dhcp_scope(self, interface: str) -> AdapterResult:
+    async def _handed_out_otherwise(
+        self, server: dict[str, Any] | None, own_pool: str, made: str
+    ) -> str | None:
+        """What the engine's DHCP server (or, once that is gone, its address pool) hands out
+        now, where that is not the range ``made`` from the pool FreeSDN gave it. None for a
+        pool that is gone: nothing is handed out, and nobody chose that range."""
+        name = str(server.get("address-pool")) if server else own_pool
+        if name == _NO_POOL:
+            return "addresses to its static hosts only"
+        pool = await self._find_pool_by_name(name)
+        if pool is None:
+            return None
+        if name != own_pool:
+            return f"the addresses of the address pool {name}"
+        now = [dhcp_scopes.other_range(pool, one) for one in dhcp_scope_notes.ranges_set(made)]
+        return now[0] if all(now) else None
+
+    async def delete_dhcp_scope(self, interface: str, *, range: str | None = None) -> AdapterResult:
         """
         Distribution-engine entrypoint — passes force=True to the
         underlying client because this method IS the sanctioned write
@@ -3086,8 +3151,11 @@ class MikroTikAdapter(BaseAdapter):
 
         Delete a DHCP scope from MikroTik.
 
-        Removes the DHCP server, network entry, and IP pool associated
-        with the interface.
+        Removes the DHCP server, network entry, and IP pool FreeSDN made for the
+        interface, told by their names: a server made by hand is left with all it uses.
+        A distribution's undo names the range FreeSDN set last (``range``,
+        "first-last"): the scope goes only while it hands out that one, as on pfSense
+        and OpenWrt. Both were removed, whoever's they were (review of 12-29).
 
         the previous network-cleanup loop matched on
         ``"FreeSdn" in comment and interface in comment`` (substring).
@@ -3156,11 +3224,56 @@ class MikroTikAdapter(BaseAdapter):
                 # one whose pool reads blank was removed with its pool left behind (the
                 # pool lookup found nothing, and the scope said removed).
                 pool_name_from_server = server.get("address-pool")
-                if not _has_id(server) or not _usable("address-pool", pool_name_from_server):
+                if not _has_id(server) or not all(
+                    _usable(field, server.get(field)) for field in ("name", "address-pool")
+                ):
                     raise MikroTikAPIError(
                         f"RouterOS listed the DHCP server on {router_iface} without a usable "
-                        "id or address pool; nothing was removed"
+                        "id, name or address pool; nothing was removed"
                     )
+                if server["name"] != f"FreeSdn_{interface}":
+                    theirs = f"the DHCP server {server['name']} on {router_iface} is not FreeSDN's"
+                    if pool_name_from_server == f"FreeSdn_{interface}_pool":
+                        return AdapterResult.fail(
+                            f"{theirs}, and hands out addresses from FreeSDN's pool "
+                            f"{pool_name_from_server}; nothing was changed. Remove that server "
+                            "on the router, or give it another pool, then retry this removal",
+                            error_code="CONFLICT",
+                        )
+                    own = [
+                        f"the DHCP server {s['name']}"
+                        for s in servers
+                        if s.get("name") == f"FreeSdn_{interface}"
+                    ]
+                    if await self._find_pool_by_name(f"FreeSdn_{interface}_pool") is not None:
+                        own.append(f"the address pool FreeSdn_{interface}_pool")
+                    own += [
+                        f"the DHCP network {net.get('address')}"
+                        for net in _rows(await self._api.get_dhcp_networks(), "DHCP network")
+                        if "FreeSdn" in net.get("comment", "")
+                        and _interface_token_match(net.get("comment", ""), interface)
+                    ]
+                    # The interface stays too (:meth:`vlan_removal_problem`), so that server
+                    # goes on: its clients get their gateway from FreeSDN's DHCP network.
+                    also = f", with what FreeSDN made and it may use: {', '.join(own)}"
+                    return AdapterResult.ok(
+                        data={
+                            "deleted": [],
+                            "interface": interface,
+                            "left_in_place": f"{theirs}: it was left{also if own else ''}",
+                            **({} if own else {"not_its_own": True}),
+                        },
+                        message=f"FreeSDN's DHCP scope is not on {interface}; {theirs}",
+                    )
+            own_pool = f"FreeSdn_{interface}_pool"
+            now = await self._handed_out_otherwise(server, own_pool, range) if range else None
+            if server and now is not None:
+                return AdapterResult.fail(
+                    f"DHCP on {interface} hands out {now}, not {range} which FreeSDN set last; "
+                    "nothing was changed",
+                    error_code="CONFLICT",
+                )
+            if server:
                 srv_id = server[".id"]
                 try:
                     await self._api.delete_dhcp_server(srv_id, force=self._direct_write_force)
@@ -3171,7 +3284,7 @@ class MikroTikAdapter(BaseAdapter):
             # 2. Delete the IP pool by exact name: the server's, or the engine's own
             #    name when the server was already removed on the router (its pool
             #    stayed behind and was never removed).
-            pool_name = pool_name_from_server or f"FreeSdn_{interface}_pool"
+            pool_name = pool_name_from_server or own_pool
             # The pool serves a DHCP server on another interface too: that pool, and the
             # DHCP networks named for the scope, are that segment's as well (12-18
             # recheck), whether or not this interface had a server. Only this
@@ -3191,6 +3304,15 @@ class MikroTikAdapter(BaseAdapter):
                     message=f"No DHCP scope found on {interface}; {left_alone}",
                 )
             pool = None if elsewhere is not None else await self._find_pool_by_name(pool_name)
+            if pool and pool_name != own_pool:
+                left_alone = f"the address pool {pool_name} is not FreeSDN's: it was left"
+                pool = None
+            elif pool and now is not None:
+                left_alone = (
+                    f"the address pool {pool_name} has {now} now, not {range} which FreeSDN set "
+                    "last: it was left"
+                )
+                pool = None
             if pool and pool.get(".id"):
                 pid = pool[".id"]
                 try:
@@ -3268,7 +3390,7 @@ class MikroTikAdapter(BaseAdapter):
                         **({"left_in_place": left} if left else {}),
                     },
                     message="; ".join(
-                        note for note in (f"No DHCP scope found on {interface}", kept_note) if note
+                        note for note in (f"No DHCP scope found on {interface}", left) if note
                     ),
                 )
             data = {
@@ -3351,11 +3473,23 @@ class MikroTikAdapter(BaseAdapter):
         or by the gateway API with a dict payload.
 
         MikroTik address-lists differ from OPNsense aliases: each
-        member is a separate entry sharing the same list name.
+        member is a separate entry sharing the same list name. So the answer
+        names the entries (``entry_ids``), and has an ``id`` only for a list of
+        one: that is what a delete by id takes off.
         """
         made = False  # an entry add was answered: it may be on the router
+        enabled: bool | None = None
         try:
             if alias and isinstance(alias, dict):
+                alias_type = alias.get("alias_type") or alias.get("type")
+                if alias_type not in (None, "", "host", "network"):
+                    # Port 80 became the address 80 (E1716).
+                    return AdapterResult.fail(
+                        "A MikroTik address list holds hosts and networks; the alias type "
+                        f"{alias_type!r} is not supported. Nothing was changed",
+                        error_code="INVALID_ALIAS_TYPE",
+                    )
+                enabled = alias.get("enabled")
                 name = alias.get("name", name)
                 # The gateway API sends ``content``; reading only ``members``
                 # created an address list with no entries.
@@ -3377,30 +3511,45 @@ class MikroTikAdapter(BaseAdapter):
             # entries into it, and deleting the alias then took the router's own
             # entries too. The same entries again change nothing; others are refused.
             current = [
-                str(entry.get("address", ""))
+                entry
                 for entry in _rows(
                     await self._api.get_firewall_address_lists(), "address-list", "list", "address"
                 )
                 if entry.get("list") == name
             ]
             if current:
-                if same_addresses(current, members):
+                # The gateway API says whether the list is to be on; a distribution does not.
+                as_asked = enabled is None or all(
+                    (str(entry.get("disabled")).lower() != "true") is enabled for entry in current
+                )
+                addresses = [str(entry.get("address", "")) for entry in current]
+                if as_asked and same_addresses(addresses, members):
+                    ids = [entry.get(".id") for entry in current]
                     return AdapterResult.ok(
-                        data={"name": name, "members": members, "already_existed": True},
+                        data={
+                            "name": name,
+                            "members": members,
+                            "already_existed": True,
+                            "entry_ids": ids,
+                            **({"id": ids[0]} if len(ids) == 1 else {}),
+                        },
                         message=f"Address-list '{name}' was already there; nothing changed",
                     )
                 return AdapterResult.fail(
                     f"The router already has an address list named '{name}' with other "
-                    "entries; nothing was changed",
+                    "entries, or not switched on or off as asked; nothing was changed",
                     error_code="ALIAS_EXISTS",
                 )
             created = []
+            # An alias that was asked for switched off was active on the router (E1716).
+            off = {"disabled": "true"} if enabled is False else {}
             for member in members:
                 entry = await self._api.add_firewall_address_list(
                     name,
                     member,
                     comment=description if description else "",
                     force=self._direct_write_force,
+                    **off,
                 )
                 made = True
                 created.append(
@@ -3413,7 +3562,13 @@ class MikroTikAdapter(BaseAdapter):
                 )
 
             return AdapterResult.ok(
-                data={"name": name, "entries_created": len(created), "members": members},
+                data={
+                    "name": name,
+                    "entries_created": len(created),
+                    "members": members,
+                    "entry_ids": created,
+                    **({"id": created[0]} if len(created) == 1 else {}),
+                },
                 message=f"Address-list '{name}' created with {len(created)} entries",
             )
         except Exception as exc:
@@ -3752,8 +3907,18 @@ class MikroTikAdapter(BaseAdapter):
                     bv for bv in bridge_vlans if _id_key(str(bv.get(".id"))) == _id_key(entry_id)
                 ]
                 if not mine:
+                    again = [
+                        str(bv.get("bridge", ""))
+                        for bv in bridge_vlans
+                        if bv.get("bridge") == bridge
+                        and _vid_in_set(vlan_id, str(bv.get("vlan-ids", "")))
+                    ]
                     return AdapterResult.ok(
-                        data={"vlan_id": vlan_id, "already_absent": True},
+                        data={
+                            "vlan_id": vlan_id,
+                            "already_absent": True,
+                            **dhcp_scope_notes.another_vlan(vlan_id, again),
+                        },
                         message=f"The bridge VLAN entry made for VLAN {vlan_id} is already gone",
                     )
                 vids = str(mine[0].get("vlan-ids", ""))

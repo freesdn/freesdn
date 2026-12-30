@@ -17,6 +17,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Annotated, Any, Self
 from uuid import UUID
 
@@ -37,6 +38,7 @@ from sqlalchemy.orm import selectinload
 from app.adapters.exceptions import AdapterConnectionError, AdapterNotFoundError
 from app.adapters.maturity import get_maturity
 from app.adapters.registry import get_adapter_registry
+from app.core.controller_diagnostics import NOTHING_CONTACTED
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.dependencies import (
     CurrentUser,
@@ -252,6 +254,7 @@ def _progress_snapshot(prog: ScanProgress | None) -> dict[str, Any] | None:
         "elapsed_seconds": prog.elapsed_seconds,
         "estimated_remaining_seconds": prog.estimated_remaining_seconds,
         "started_at": prog.started_at.isoformat() if prog.started_at else None,
+        "completed_at": prog.completed_at.isoformat() if prog.completed_at else None,
     }
 
 
@@ -507,6 +510,7 @@ async def start_scan(
     request: ScanRequestSchema,
     current_user: Annotated[CurrentUser, Depends(require_unsaved_probe("discovery:run"))],
     background_tasks: BackgroundTasks,
+    session: AsyncSession = Depends(get_session),
 ) -> Any:
     """
     Start a network scan.
@@ -517,6 +521,8 @@ async def start_scan(
     """
     # Addresses of the caller's choosing, with no site to check (S3, b3).
     assert_can_probe_unsaved(current_user)
+    if request.site_id and not await _is_a_site_of(session, request.site_id, current_user):
+        raise HTTPException(status_code=404, detail="Site not found")
     # SECURITY: Evict completed scans and enforce max active scan limit
     _evict_completed_scans()
     if len(_active_scans) >= _MAX_ACTIVE_SCANS:
@@ -539,11 +545,8 @@ async def start_scan(
 
     import asyncio
 
-    # Build ScanConfig from request
-    methods = []
-    for m in request.scan_methods:
-        with contextlib.suppress(ValueError):
-            methods.append(ScanMethod(m))
+    # Build ScanConfig from request (the schema knows only real methods)
+    methods = [ScanMethod(m) for m in request.scan_methods]
     if not methods:
         methods = [ScanMethod.TCP_CONNECT, ScanMethod.MDNS, ScanMethod.SSDP]
 
@@ -616,6 +619,9 @@ async def start_scan(
             # published; it does not reproduce the double-cancel timing.
             prog = scan_entry.get("progress")
             if prog is not None:
+                if prog.completed_at is None:  # Cancelled or failed: the scanner set none
+                    prog.completed_at = datetime.now(UTC)
+                    prog.elapsed_seconds = (prog.completed_at - prog.started_at).total_seconds()
                 _spawn_bg(_mirror_scan(prog.scan_id, scan_entry, force=True))
 
     def _on_progress(progress: ScanProgress):
@@ -779,6 +785,7 @@ def _results_response(snap: dict[str, Any]) -> ScanResultsSchema:
         scan_id=scan_id,
         status=prog.get("status", "unknown") if prog else "unknown",
         started_at=prog.get("started_at") if prog else None,
+        completed_at=prog.get("completed_at") if prog else None,
         elapsed_seconds=prog.get("elapsed_seconds", 0) if prog else 0,
         total_targets=prog.get("total_hosts", 0) if prog else 0,
         total_discovered=total_discovered,
@@ -1351,6 +1358,8 @@ async def discover_controller(
     refused = None
     if controller.is_pbx_pair:
         refused = f"{controller.name!r} is a PBX: it is managed under VoIP."
+    elif controller.stands_for_phones:
+        refused = NOTHING_CONTACTED
     elif not controller.is_active:
         refused = "This controller is disabled, so it was not synced. Enable it first."
     elif controller.status == ControllerStatus.SYNCING:
@@ -1482,6 +1491,8 @@ from app.services.discovered_hosts import (
     hold_device,
     hosts_to_adopt,
     in_one_transaction,
+    is_address,
+    is_mac,
     lock_hosts,
     make_host_the_device,
     mark_adopted,
@@ -1665,9 +1676,9 @@ class AgentScanRequest(BaseModel):
     @classmethod
     def _validate_agent_targets(cls, values: list[str]) -> list[str]:
         """Cap CIDR sizes to protect agents from OOM."""
-        from app.schemas.discovery import _validate_scan_target
+        from app.schemas.discovery import _validate_agent_scan_target
 
-        return [_validate_scan_target(v) for v in values]
+        return [_validate_agent_scan_target(v) for v in values]
 
 
 class AgentScanResponse(BaseModel):
@@ -1763,6 +1774,29 @@ async def _site_in_org(session, site_id, current_user) -> bool:
             return False
         q = q.where(Site.organization_id == current_user.organization_id)
     return (await session.execute(q)).scalar_one_or_none() is not None
+
+
+async def _is_a_site_of(session: AsyncSession, site_id: str, current_user: CurrentUser) -> bool:
+    """Whether the text names a site that the caller may see."""
+    try:
+        wanted = UUID(site_id)
+    except ValueError:
+        return False
+    return await _site_in_org(session, wanted, current_user) and _can_access_referenced_site(
+        current_user, wanted
+    )
+
+
+def _refuse_no_device(request: AdoptDeviceRequest, host: HostRow | None) -> None:
+    """ValueError for what is no device: "nonsense" was adopted as an address, and shown
+    online (E1681). A MAC address that an older scan stored with the host is let through."""
+    if not request.name.strip():
+        raise ValueError("A device needs a name")
+    if not is_address(request.ip_address):
+        raise ValueError(f'"{request.ip_address}" is not an IP address')
+    mac = request.mac_address
+    if mac and not is_mac(mac) and (host is None or host.mac_address != stored_mac(mac)):
+        raise ValueError(f'"{mac}" is not a MAC address')
 
 
 _MAC_IS_TAKEN = "Another device already has the MAC address of this host"
@@ -2069,6 +2103,12 @@ async def adopt_device(
     # (different MACs slip past uq_devices_mac_alive), and the second silently
     # overwriting the first's adopted_device_id back-reference.
     discovered_host = (await session.execute(dh_q.limit(1).with_for_update())).scalar_one_or_none()
+    try:
+        _refuse_no_device(request, discovered_host)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=reply_text(exc)
+        ) from exc
 
     # Resolve driver_id — auto-pick if not provided.
     if not request.driver_id:
@@ -2301,6 +2341,7 @@ async def _adopt_hosts(
             discovered_host = (
                 await session.execute(dh_q.limit(1).with_for_update())
             ).scalar_one_or_none()
+            _refuse_no_device(device_req, discovered_host)
 
             # Auto-pick driver if not provided
             driver_id = device_req.driver_id or _auto_pick_driver(
@@ -2556,9 +2597,16 @@ async def test_credentials(
 
     try:
         device_info = {}
-        redirected: int | None = None
+        # The device answered, but nothing it said was about the login.
+        unchecked: str | None = None
         certificate: str | None = None
+        speaks_tls = False
+        silent = False
         for scheme in ["https", "http"]:
+            if speaks_tls:
+                # Plain HTTP can only fail on such a port, and the login would be readable
+                # on its way there (E1733).
+                break
             verify_ssl = request.verify_ssl if scheme == "https" else True
             try:
                 # Plain HTTP has no certificate to hold a name to: it goes where was judged.
@@ -2582,15 +2630,22 @@ async def test_credentials(
                 # of silently blocking every RFC-1918 target. The stored-credential
                 # path (credential_id branch) uses the same target variable so both
                 # paths receive identical transport treatment.
-                resp = await safe_http_request(
+                ask = partial(
+                    safe_http_request,
                     "GET",
                     f"{url}/",
                     verify_tls=verify_ssl,
                     follow_redirects=False,
                     timeout=10,
                     allow_hosts=frozenset({host.strip("[]")}),
-                    auth=(username, password) if password else None,
                 )
+                # Asked without the login first where the handshake got no answer. A slow TLS
+                # port has one too, "400, this port requires TLS": only one that asks for a
+                # login gets it.
+                resp = await ask(auth=None) if silent and password else None
+                if resp is None or resp.status_code in (401, 403):
+                    resp = await ask(auth=(username, password) if password else None)
+                speaks_tls = scheme == "https"
                 device_info["status_code"] = resp.status_code
                 device_info["server"] = resp.headers.get("server", "")
                 device_info["url"] = url
@@ -2600,36 +2655,50 @@ async def test_credentials(
                 if 300 <= resp.status_code < 400:
                     # A redirect (a sign-in page, the HTTPS address, another host) is
                     # not a sign-in: the credentials were not checked, yet any answer
-                    # under 400 read "Authentication successful" (S13 follow-up). The
-                    # next scheme may still answer.
-                    redirected = resp.status_code
+                    # under 400 read "Authentication successful" (S13 follow-up).
+                    unchecked = f"The device answered with a redirect (HTTP {resp.status_code})"
                     continue
                 if 200 <= resp.status_code < 300:
-                    return TestCredentialResponse(
-                        success=True,
-                        message=f"Authentication successful via {scheme.upper()}",
-                        device_info=device_info,
-                        capabilities=["monitoring"],
-                    )
-                elif resp.status_code == 401:
+                    # A page that opens without a login says nothing about this one: most
+                    # devices show their sign-in form to everybody, and any made-up login
+                    # was successful (E1677). It counts where the device refuses others.
+                    unchecked = "The device did not ask for a login"
+                    if password and (await ask(auth=None)).status_code in (401, 403):
+                        return TestCredentialResponse(
+                            success=True,
+                            message=f"Authentication successful via {scheme.upper()}",
+                            device_info=device_info,
+                            capabilities=["monitoring"],
+                        )
+                    continue
+                if resp.status_code == 401:
+                    asks_for = resp.headers.get("www-authenticate", "")
+                    if asks_for and "basic" not in asks_for.lower():
+                        # Only a Basic login was sent, which such a device never looks at.
+                        unchecked = "The device asks for a kind of login this test cannot make"
+                        continue
                     return TestCredentialResponse(
                         success=False,
                         message="Authentication failed (401 Unauthorized)",
                         device_info=device_info,
                     )
-            except (httpx.ConnectError, httpx.ReadTimeout, ValueError) as exc:
+                unchecked = f"The device answered with HTTP {resp.status_code}"
+            except (httpx.TransportError, ValueError) as exc:
                 certificate = tls_verify_failure(exc) or certificate
+                # A certificate that was refused, or a request that got no answer over TLS.
+                never_stood = (httpx.ConnectError, httpx.ConnectTimeout, ValueError)
+                speaks_tls |= bool(certificate) or not isinstance(exc, never_stood)
+                # Nothing came back to the handshake: a TLS port that is slow, or one of plain
+                # HTTP only, as a camera's port 80. The test ended here, as failed (E1758).
+                silent = isinstance(exc, httpx.ConnectTimeout)
                 # ValueError = safe_http_request rejected a DNS-rebind to a
                 # blocked IP; treat like an unreachable target (no SSRF bounce).
                 continue
 
-        if redirected is not None:
+        if unchecked is not None:
             return TestCredentialResponse(
                 success=False,
-                message=(
-                    f"The device answered with a redirect (HTTP {redirected}); "
-                    "the credentials could not be checked"
-                ),
+                message=f"{unchecked}; the credentials could not be checked",
                 device_info=device_info,
             )
         return TestCredentialResponse(
@@ -3136,8 +3205,6 @@ async def push_discovery_results(
     Authorization: ``discovery:write`` (admin / org_admin / site_admin).
     Cross-tenant guard: site_id must belong to the caller's org.
     """
-    from functools import partial
-
     from app.services.discovered_hosts import announce_found_again, upsert_batch
 
     # Cross-tenant guard

@@ -17,7 +17,7 @@ function asNumber(value: unknown): number | null {
   return typeof n === 'number' && Number.isFinite(n) ? n : null;
 }
 
-/** An ISO timestamp, or an epoch in seconds or milliseconds, as a date and time. */
+/** An ISO timestamp, or an epoch in seconds or milliseconds, as a date and time; a day without a time as that day. */
 export function controllerTime(value: unknown): string {
   if (isMissing(value)) return '-';
   const n = asNumber(value);
@@ -28,7 +28,9 @@ export function controllerTime(value: unknown): string {
     return String(value);
   }
   const text = String(value);
-  if (/^\d{4}-\d{2}-\d{2}([T ]|$)/.test(text) && Number.isFinite(Date.parse(text))) return formatDateTime(new Date(text));
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (day) return formatDateTime(new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])), 'date');
+  if (/^\d{4}-\d{2}-\d{2}[T ]/.test(text) && Number.isFinite(Date.parse(text))) return formatDateTime(new Date(text));
   return text;
 }
 

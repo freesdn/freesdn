@@ -102,7 +102,7 @@ export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) 
   };
 
   const validateForm = (): boolean => {
-    if (!formData.name || formData.name.length < 2) {
+    if (formData.name.trim().length < 2) {
       setError(t('OrganizationStep.validation.nameMin'));
       return false;
     }
@@ -130,7 +130,7 @@ export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) 
     setError(null);
     try {
       setOrganizationInfo(
-        formData.name,
+        formData.name.trim(),
         formData.slug || '',
         '', // organization_id assigned by backend in Admin step
         '', // site_id assigned by backend in Admin step
@@ -281,7 +281,7 @@ export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) 
             </div>
 
             {error && (
-              <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
+              <div role="alert" className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
                 <p className="text-destructive text-sm">{error}</p>
               </div>
             )}
@@ -299,7 +299,7 @@ export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) 
           </Button>
           <Button
             onClick={() => handleSubmit()}
-            disabled={submitting || !formData.name || formData.name.length < 2 || !formData.slug || formData.slug.length < 2}
+            disabled={submitting || formData.name.trim().length < 2 || !formData.slug || formData.slug.length < 2}
           >
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {t('OrganizationStep.actions.continue')}

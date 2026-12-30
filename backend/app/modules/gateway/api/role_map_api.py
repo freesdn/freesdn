@@ -120,5 +120,7 @@ async def validate_role_map(
     # otherwise; guard before doing any site-addressed work.
     assert_can_access_site(current_user, site_id, detail="Site not found")
     assignments = [a.model_dump() for a in body.assignments]
-    is_valid, errors, warnings = svc.validate_dry_run(assignments)
+    is_valid, errors, warnings = await svc.validate_dry_run(
+        _org_id(current_user), site_id, assignments, body.authority_map
+    )
     return {"is_valid": is_valid, "errors": errors, "warnings": warnings}

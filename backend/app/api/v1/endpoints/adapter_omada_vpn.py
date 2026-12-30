@@ -1094,18 +1094,14 @@ async def list_pending_changes_by_gateway(
     # site-limited caller can't list a sibling-site gateway's staged changes by
     # supplying its id. The resolver asserts the caller's site grant (via the
     # request-scoped chokepoint) and 404s on miss. No-op for super/org admins.
-    from app.services.adapter_base import GatewayServiceBase
-
-    await GatewayServiceBase(session)._resolve_controller_or_gateway(
-        gateway_id, user.organization_id
-    )
+    staging = AdapterStagingService(session)
     prefixes = [_VENDOR_PREFIX[vendor_lower]]
+    await staging.refuse_unknown_device(gateway_id, user.organization_id, prefixes)
     if vendor_lower == "proxmox":
         # Held back by one of these, an operator is sent here to look (E914).
         from app.services.proxmox_task_tracking import DIRECT_MIGRATION_FEATURES
 
         prefixes += sorted(DIRECT_MIGRATION_FEATURES)
-    staging = AdapterStagingService(session)
     changes = await staging.list_pending(
         organization_id=user.organization_id,
         controller_id=gateway_id,

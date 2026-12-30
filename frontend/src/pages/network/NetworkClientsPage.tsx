@@ -530,7 +530,7 @@ export default function NetworkClientsPage() {
       header: t('NetworkClientsPage.columns.traffic'),
       align: 'right',
       cell: (client) => (
-        <div className="flex items-center justify-end gap-3 text-xs">
+        <div className="flex flex-col items-end gap-x-3 gap-y-0.5 whitespace-nowrap text-xs 2xl:flex-row 2xl:items-center 2xl:justify-end">
           <span className="flex items-center gap-1 text-success">
             <Download className="h-3 w-3" />
             {formatBytes(client.rx_bytes)}
@@ -557,7 +557,7 @@ export default function NetworkClientsPage() {
         <div className="flex items-center justify-end">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
+              <Button aria-label={t('NetworkClientsPage.actions.menuFor', { name: client.display_name || client.hostname || client.mac_address })} variant="ghost" size="icon" className="h-8 w-8">
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>

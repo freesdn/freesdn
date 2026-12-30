@@ -33,6 +33,7 @@
       "otherStatus": "Otro estado",
       "organizationHealth": "Estado de la organización",
       "acrossSitesDevices": "En {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
+      "healthParts": "A partir de los dispositivos en línea, la carga de CPU y memoria, los inicios de sesión fallidos y los incidentes abiertos. La puntuación de la página Estado de la red solo tiene en cuenta una cosa: si se puede acceder a los dispositivos.",
       "unit": {
         "site": "sitio",
         "sites": "sitios",
@@ -56,8 +57,8 @@
         "networkClients": "Clientes vistos",
         "networkClientsDesc": "En el periodo elegido · {{online}} en línea ahora",
         "activeIncidents": "Incidentes activos",
-        "activeIncidentsDesc": "{{total}} incidentes en total",
-        "activeIncidentsDesc_one": "{{total}} incidente en total",
+        "activeIncidentsDesc": "{{total}} abiertos o terminados en este periodo",
+        "activeIncidentsDesc_one": "{{total}} abierto o terminado en este periodo",
         "avgCpu": "CPU promedio",
         "avgMemory": "Memoria promedio",
         "avgTemperature": "Temperatura promedio",
@@ -146,8 +147,8 @@
       },
       "incidents": {
         "title": "Incidentes",
-        "description": "{{total}} en total · {{open}} abiertos",
-        "empty": "Sin incidentes · todo en orden"
+        "description": "En el periodo elegido: {{total}} · {{open}} abiertos",
+        "empty": "Ningún incidente abierto ni terminado en este periodo"
       }
     },
     "wifi": {
@@ -305,12 +306,12 @@
       "sites": "Sitios",
       "devicesOnline": "Dispositivos en línea",
       "phones": "Teléfonos",
-      "openAlerts": "Alertas abiertas ({{critical}} críticas)"
+      "openAlerts": "Alertas abiertas (críticas: {{critical}})"
     },
     "outliers": {
       "title": "Valores atípicos a revisar",
       "mostOpenAlerts": "Más alertas abiertas:",
-      "criticalCount": "({{critical}} críticas)",
+      "criticalCount": "(críticas: {{critical}})",
       "lowestOnlinePct": "Menor % en línea:",
       "reachable": "({{online}} de {{total}} accesibles)",
       "firmwareCompliance": "Cumplimiento de firmware:"
@@ -341,9 +342,15 @@
     },
     "subtext": {
       "online": "{{count}} en línea",
+      "unknown": "{{count}} sin estado conocido",
+      "noKnownState": "No se conoce el estado de ningún dispositivo",
+      "noDevices": "Sin dispositivos",
       "registered": "{{count}} registrados",
       "critical": "{{count}} críticas",
-      "connected": "{{count}} conectados"
+      "connected": "{{count}} conectados",
+      "registered_one": "{{count}} registrado",
+      "critical_one": "{{count}} crítica",
+      "connected_one": "{{count}} conectado"
     },
     "footer": {
       "generated": "Generado {{timestamp}} · se actualiza cada 30 s"

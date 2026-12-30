@@ -14,7 +14,7 @@
       "threshold": "阈值："
     },
     "summary": {
-      "totalVMs": "虚拟机总数",
+      "totalVMs": "客户机总数",
       "backedUpOk": "已备份（正常）",
       "stale": "过期",
       "neverBackedUp": "从未备份",
@@ -35,14 +35,13 @@
       "unknown": "未知"
     },
     "empty": {
-      "noVMs": "备份时长报告中未找到虚拟机。",
+      "noVMs": "备份时长报告中未找到客户机。",
       "noBackups": "未找到符合所选条件的备份。"
     },
     "errors": {
       "notRead": "无法读取：{{places}}",
       "storageOnNode": "{{node}} 上的 {{storage}}",
       "nodeList": "节点列表",
-      "loadBanner": "无法加载备份时长报告。下方数据可能已过期或为空。",
       "loadReport": "无法加载备份时长报告",
       "selectNodeStorage": "请选择节点和存储",
       "incomplete": "部分备份存储无法读取。在所有存储恢复可访问之前，无法确认备份是否缺失或过期。已观察到的近期备份仍会显示。",
@@ -66,7 +65,7 @@
       "keepMonthly": "保留每月",
       "keepYearly": "保留每年",
       "vmidFilter": "VMID 筛选（可选）",
-      "allVMs": "所有虚拟机",
+      "allVMs": "所有客户机",
       "keepRange": "每个保留值必须是 1 到 365 之间的整数。",
       "loadingStorage": "正在加载…",
       "noStorage": "此节点没有可存放备份的存储。"
@@ -585,7 +584,7 @@
       "pending": "待处理"
     },
     "cloudInit": {
-      "ipConfigHint": "未写出的部分保持不变，例如网关。写 gw=（不带值）可将其移除。",
+      "ipConfigHint": "留空则全部保留。未写出的部分保持不变，例如网关。写 gw=（不带值）可将其移除。",
       "heading": "Cloud-Init 配置",
       "loadError": "无法加载 Cloud-Init 配置。",
       "user": "用户",
@@ -594,7 +593,7 @@
       "sshKeys": "SSH 公钥",
       "sshKeysPlaceholder": "留空以保留当前值, 粘贴新钥匠以替换",
       "ipConfig": "IP 配置（ipconfig0）",
-      "ipConfigPlaceholder": "留空以保留, 或：ip=dhcp / ip=10.0.0.1/24,gw=10.0.0.1",
+      "ipConfigPlaceholder": "ip=dhcp，或 ip=10.0.0.10/24,gw=10.0.0.1",
       "nameserver": "DNS 服务器",
       "searchDomain": "搜索域",
       "save": "保存",
@@ -1009,8 +1008,8 @@
     },
     "summary": {
       "title": "更新摘要",
-      "updatesAvailable": "个可用更新",
-      "ofNodes": "共 {{total}} 个节点"
+      "updatesAvailable": "可用更新",
+      "ofNodes": "有更新的节点（共 {{total}} 个）"
     },
     "actions": {
       "refreshNode": "刷新 {{node}}"
@@ -1061,7 +1060,8 @@
       "delete": "删除",
       "cancel": "取消",
       "close": "关闭",
-      "creating": "正在创建…"
+      "creating": "正在创建…",
+      "menuFor": "{{name}} 的操作"
     },
     "tabs": {
       "fleet": "集群总览",
@@ -1539,6 +1539,7 @@
       "newVmid": "新 VMID",
       "vmidPlaceholder": "例如：200",
       "fullClone": "完整克隆（独立副本）",
+      "fullOnly": "将创建完整的独立副本。只有模板才能创建链接克隆。",
       "cloning": "正在克隆…"
     },
     "migrateDialog": {
@@ -1588,7 +1589,8 @@
     },
     "taskLogDialog": {
       "title": "任务日志",
-      "empty": "没有日志条目。"
+      "empty": "没有日志条目。",
+      "cut": "日志更长：仅显示前 {{lines}} 行。"
     },
     "createDialog": {
       "titleVm": "创建虚拟机",
@@ -1663,7 +1665,8 @@
       "priorityHint": "可选，0 到 {{max}}；数值越大优先。",
       "strict": "严格：绝不在其他节点上运行这些客户机",
       "disabled": "禁用：Proxmox 保留该规则但不应用"
-    }
+    },
+    "rowAction": "{{action}}：{{name}}"
   },
   "DeleteGuestDialog": {
     "title": "审核客户机删除",
@@ -1763,7 +1766,7 @@
     "receipt": "请求已记录。接受请求不代表证书已生效。请在待处理更改中跟踪操作，并独立核实不确定的结果。",
     "submit": "提交已审核的证书更改",
     "remove": "移除自定义证书",
-    "offEndpoint": "{{node}} 不是 FreeSDN 连接的节点（{{endpoint}}），因此 FreeSDN 无法自行检查结果。该更改将以\"结果尚未验证\"结束，之后的 Proxmox 写入会等待，直到您检查 {{node}} 并在待处理更改中将其标记为已解决。",
+    "offEndpoint": "{{node}} 不是 FreeSDN 连接的节点（{{endpoint}}），因此 FreeSDN 无法自行检查结果。该更改将以“结果尚未验证”结束，之后的 Proxmox 写入会等待，直到您检查 {{node}} 并在待处理更改中将其标记为已解决。",
     "afterOffEndpoint": "更改后最多一分钟内，Proxmox 在获取新证书期间可能拒绝读取 {{node}}。请检查 {{node}}，然后在待处理更改中将该更改标记为已解决。"
   },
   "StorageOperationDialog": {
@@ -1793,11 +1796,11 @@
     "vmid": "客户机 ID（逗号分隔，无空格）",
     "snapshot": "已审核的配置、保留策略和客户机选择",
     "confirm": "输入完整任务 ID：{{id}}",
-    "error": "无法验证审核或请求。重试或创建新请求前，请检查待处理更改。高级原生选项可能需要在原生界面管理。",
+    "error": "无法验证审核或请求。重试或创建新请求前，请检查待处理更改。带有高级选项的作业可能需要在 Proxmox 中修改。",
     "review": "审核备份计划",
     "submit": "提交已审核的计划",
     "inherited": "继承设置",
-    "nativeSelection": "原生选择",
+    "nativeSelection": "在 Proxmox 中设置",
     "deleteWarning": "删除计划不会删除其备份，也不会停止正在进行的运行。它所涵盖的客户机将不再由该计划定期备份。"
   },
   "TaskStop": {
@@ -1843,7 +1846,8 @@
       "log": "日志"
     },
     "toggle": "审核切换启用状态",
-    "first": "审核移至首位"
+    "first": "审核移至首位",
+    "ruleNumber": "规则 {{pos}}"
   },
   "SdnInspection": {
     "title": "SDN 配置检查",
@@ -1901,7 +1905,7 @@
     "parents": "已选择 {{selected}} 个可见 VNet（上限 {{limit}}）；另有 {{omitted}} 个可见 VNet 因数量限制被省略。还可能存在隐藏或不可用的 VNet。",
     "limited": "响应内容过大。部分列表未被读取，不能视为空。",
     "unobserved": "仍未验证：{{resources}}。",
-    "resource": "依赖类别",
+    "resource": "读取内容",
     "view": "配置视图",
     "noCollection": "此选项没有读取到任何内容。这不能证明不存在任何对象。",
     "parent": "VNet：{{name}}",
@@ -1909,7 +1913,7 @@
     "identitiesOnly": "仅显示名称。其中的规则不在此列表中；请选择相应的规则或条目进行读取。",
     "displayLimit": "显示返回的 {{total}} 个条目中的前 {{limit}} 个。",
     "references": "可见对象引用",
-    "referenceBoundary": "不可见可能表示不存在、被权限隐藏或在读取之间发生更改。目标可见不代表配置有效。运行配置中的 IPAM/DNS 引用使用其仅提供当前配置的目录。待处理字段不会被合并成依赖关系图。",
+    "referenceBoundary": "“不可见”可能表示对象不存在、账户无权查看，或在两次读取之间发生了更改。找到目标并不证明配置有效。对于 IPAM 和 DNS，即使在运行视图中，Proxmox 也只显示已保存的配置。此处不跟踪待应用的更改。",
     "noReferences": "未找到此选项的已知引用。可能还有 FreeSDN 未读取的引用。",
     "resources": {
       "zones": "区域",
@@ -1920,21 +1924,21 @@
       "dns": "DNS 提供方",
       "fabrics": "网络架构",
       "fabric-nodes": "网络架构节点",
-      "prefix-lists": "前缀列表目录",
-      "route-maps": "路由映射目录",
+      "prefix-lists": "前缀列表",
+      "route-maps": "路由映射",
       "prefix-list-entries": "前缀列表规则",
       "route-map-entries": "路由映射条目"
     },
     "reasons": {
-      "view_not_exposed": "此原生集合不提供该配置视图。",
-      "inspection_deadline": "此读取完成之前已达到检查时限。",
-      "response_limit": "此集合超出了总响应预算。",
-      "parent_inventory_unavailable": "至少一个 VNet 清单视图不可用；子网枚举不完整。"
+      "view_not_exposed": "Proxmox 不为此类对象提供该视图。",
+      "inspection_deadline": "在读取此部分之前，检查时间已用完。",
+      "response_limit": "数据超出单次检查的上限，因此缺少此部分。",
+      "parent_inventory_unavailable": "至少有一个 VNet 列表无法读取，因此可能缺少子网。"
     },
     "referenceStatus": {
       "visible": "已找到目标",
-      "not_visible": "目标不可见；尚未验证是否存在",
-      "target_unavailable": "目标集合不可用"
+      "not_visible": "目标不可见；可能不存在",
+      "target_unavailable": "无法读取目标"
     },
     "unobservedNames": {
       "guest_nic_references": "客户机网卡引用",
@@ -1942,29 +1946,29 @@
       "route_map_entries": "路由映射条目",
       "prefix_list_entries": "前缀列表条目",
       "fabric_interface_and_peer_details": "网络架构接口和对等端详情",
-      "provider_version_and_plugin_support": "提供方版本和插件支持",
-      "withheld_or_unobserved_policy_fields": "隐藏或未观测的策略字段",
-      "policy_evaluation_and_enforcement": "策略求值和实际执行",
-      "fabric_runtime_and_withheld_fields": "fabric 运行状态和隐藏的配置字段"
+      "provider_version_and_plugin_support": "Proxmox 的版本及其插件支持的功能",
+      "withheld_or_unobserved_policy_fields": "已隐藏或未读取的策略字段",
+      "policy_evaluation_and_enforcement": "策略在实际运行的网络中的效果",
+      "fabric_runtime_and_withheld_fields": "fabric 的运行状态和已隐藏的字段"
     },
-    "unobservedFallback": "其他依赖项仍未验证；覆盖范围详情不可用。",
-    "policyBoundary": "仅解析策略配置；未验证 FRR 的策略求值和实际执行。原生待应用行的标识可能位于更改层中，删除标记会保留。未知字段和不支持的对等方文本会被隐藏。目录和条目的读取可能使用不同的原生权限过滤。待应用更改不会合并为可执行策略。",
+    "unobservedFallback": "可能还有其他依赖项。未读取的具体内容不详。",
+    "policyBoundary": "此处是已保存的策略，而非路由器 (FRR) 实际执行的效果。待应用的行和标记为删除的行按 Proxmox 的列表显示，不会合并到结果中。FreeSDN 不认识的字段会被省略。列表及其条目的权限可能不同，因此其中一个可能显示更多内容。",
     "nestedDisplayLimit": "{{field}}：显示返回的 {{total}} 项中的前 {{limit}} 项。",
-    "fabricBoundary": "仅显示 fabric 配置。节点键同时包含 fabric 和节点标识；同一节点可属于多个 fabric。接口和对等节点匹配仅限于同一观测配置视图和同一 fabric。这不能证明主机接口存在、会话活跃、WireGuard 握手成功、路由有效或网络可达。密钥、端点、地址和不支持的字段会被隐藏；待应用更改不会解析为依赖关系图。",
-    "unsupportedFabricProtocol": "此读取器不支持该 fabric 协议。保留标识，但隐藏协议专用详细信息。"
+    "fabricBoundary": "此处是已保存的 fabric 配置。一个节点可以属于多个 fabric。接口和对等节点仅在同一视图和同一 fabric 内进行匹配。匹配并不证明主机上存在该接口、会话或 WireGuard 隧道已建立，或路由正常工作。密钥、端点、地址和未知字段会被省略，也不跟踪待应用的更改。",
+    "unsupportedFabricProtocol": "FreeSDN 不认识此 fabric 协议。会显示名称，但不显示协议详细信息。"
   },
   "SdnAttachments": {
     "title": "客户机和主机的网络接口",
     "boundary": "只读且不完整。名称匹配不能证明连接正常，也不会显示更改可能影响的所有内容。无法从 FreeSDN 应用 SDN 更改。",
-    "inspect": "检查客户机与主机连接",
+    "inspect": "读取客户机和主机的接口",
     "refresh": "重新读取接口",
-    "guest_inventory": "可见客户机清单",
-    "node_inventory": "可见节点清单",
-    "selection": "已选择 {{total}} 个可见条目中的 {{selected}} 个（上限 {{limit}}）；因选择上限省略 {{omitted}} 个。",
-    "coverage": "隐藏或未选择的客户机和节点、快照、直通设备、主机待应用差异、管理路径、嵌套 SDN 策略、提供方版本及实际连通性仍未验证。",
+    "guest_inventory": "客户机",
+    "node_inventory": "节点",
+    "selection": "已读取 {{total}} 个中的 {{selected}} 个（上限 {{limit}}）；省略 {{omitted}} 个。",
+    "coverage": "未检查：隐藏或未读取的客户机和节点、快照、直通设备、主机待应用的更改、管理路径、嵌套 SDN 策略、Proxmox 版本，以及网络是否实际可用。",
     "vnets": "VNet · {{view}}",
-    "visibleVnets": "可见 VNet 标识数量：{{count}}",
-    "guestBoundary": "当前配置不是对客户机实时网络的探测。合并待应用更改的视图包含待应用的编辑和删除。两个视图独立读取，可能与迁移或原生更改发生竞争。",
+    "visibleVnets": "可见 VNet：{{count}}",
+    "guestBoundary": "此处是已保存的配置，不会测试客户机自身的网络。包含待应用更改的视图会显示等待重启的编辑和删除。两个视图先后读取，因此期间发生的迁移或在 Proxmox 中的更改可能导致两者不一致。",
     "guest": "所选客户机",
     "view": "客户机配置视图",
     "views": {
@@ -1976,8 +1980,8 @@
     "noBridge": "未设置网桥",
     "tag": "VLAN 标签：{{tag}}",
     "trunks": "VLAN 中继：{{trunks}}",
-    "link_down": "配置的链路关闭标志：{{value}}",
-    "firewall": "配置的防火墙标志：{{value}}",
+    "link_down": "配置中断开链路：{{value}}",
+    "firewall": "已启用防火墙：{{value}}",
     "yes": "是",
     "no": "否",
     "targets": {
@@ -1986,18 +1990,18 @@
       "host_interface": "客户机所在节点上的接口名称"
     },
     "match": {
-      "visible": "名称可见；连通性未验证",
-      "not_visible": "名称不可见；可能不存在、被隐藏或已更改",
+      "visible": "已找到名称；未测试连接",
+      "not_visible": "未找到名称；可能不存在、被隐藏或已更改",
       "target_unavailable": "无法读取目标",
       "not_observed": "目标未读取或未选择",
       "no_bridge": "未设置网桥"
     },
-    "omittedOptions": "已隐藏的其他网卡选项：{{count}}",
-    "hostBoundary": "主机报告结合配置和运行标志，可能包含待应用设置。接口处于活动状态或存在并不能证明可达。未检查主机待应用差异和结果元数据。",
+    "omittedOptions": "此接口未显示的其他选项：{{count}}",
+    "hostBoundary": "对于主机，Proxmox 会混合已保存的配置和运行状态，其中可能包含尚未应用的设置。主机待应用的更改不会单独读取。接口处于活动状态或存在，并不证明其可达。",
     "node": "所选主机",
     "noHost": "未读取任何主机",
-    "active": "原生活动标志：{{value}}",
-    "exists": "原生存在标志：{{value}}",
+    "active": "活动：{{value}}",
+    "exists": "存在：{{value}}",
     "noMembers": "未列出成员"
   },
   "DashboardObservation": {
@@ -2011,7 +2015,7 @@
       "partial": "缺少部分数值",
       "unavailable": "没有可用数值"
     },
-    "collected": "读取于 {{time}}，{{age}} 秒前",
+    "collected": "读取于 {{time}}，{{ago}}",
     "visibleScope": "仅统计已保存的 Proxmox 账户可见的内容。各数值的时间可能略有不同。",
     "storageScope": "磁盘指节点自身的文件系统，不是存放虚拟机的存储。请勿据此判断虚拟机可以放在哪里。",
     "registrationScope": "总数按此处添加的每个控制器计算：添加两次的集群会计算两次。无法读取的控制器的节点不计入。",

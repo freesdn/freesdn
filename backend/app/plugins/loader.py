@@ -32,17 +32,20 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
+from types import CodeType
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
+from fastapi.routing import APIRoute
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from starlette.routing import WebSocketRoute
 
 from app import __version__ as CORE_VERSION
 from app.core.config import settings
@@ -169,6 +172,24 @@ def _version_tuple(value: str) -> tuple[int, ...] | None:
             break
         parts.append(int(digits))
     return tuple(parts) or None
+
+
+def version_order(value: str) -> tuple[Any, ...] | None:
+    """What says which of two plugin versions is the newer one, or None as above.
+
+    A pre-release stands before the version it leads to, and after the pre-releases before
+    it: 1.2.0-beta.2, 1.2.0-beta.10, 1.2.0. By the numbers alone 1.2.0-beta.2 was newer than
+    1.2.0, and whoever had it was refused the finished version (E1752). 1.2 and 1.2.0 are
+    the same version.
+    """
+    numbers, dash, rest = str(value).strip().partition("+")[0].partition("-")
+    head = _version_tuple(numbers)
+    if head is None:
+        return None
+    names = [(0, int(n), "") if n.isdecimal() else (1, 0, n) for n in rest.split(".")]
+    while len(head) > 1 and head[-1] == 0:
+        head = head[:-1]
+    return (head, 0 if dash else 1, names if dash else [])
 
 
 def _check_core_compatibility(manifest: PluginManifest) -> None:
@@ -551,9 +572,9 @@ class PluginLoader:
         # Track sys.path entries added per plugin for cleanup
         self._plugin_paths: dict[str, list[str]] = {}
         self._registered_routes: set[str] = set()
-        #: plugin_id -> the (path, method) shape mounted for it, so an
-        #: upgrade can tell a code change from a route-table change.
-        self._route_shape: dict[str, frozenset[tuple[str, str]]] = {}
+        #: plugin_id -> its routes as they were mounted (``_route_shape``), so an
+        #: upgrade can tell what goes on running as it was.
+        self._route_shape: dict[str, frozenset[tuple[str, str, Any]]] = {}
         #: plugins whose mounted route TABLE no longer matches their code.
         #: Method bodies reload in place; paths do not.
         self._restart_required: set[str] = set()
@@ -806,6 +827,7 @@ class PluginLoader:
                     plugin_instance, plugin_cls, added_paths = _load_plugin_class(
                         plugin_dest, manifest
                     )
+                    _refuse_unguarded_routes(plugin_dest, manifest, plugin_cls)
                     self._plugin_paths[manifest.id] = added_paths
                     self._plugin_classes[manifest.id] = plugin_cls
 
@@ -1506,8 +1528,21 @@ class PluginLoader:
         if not plugin:
             return
         router = plugin.get_router()
+        # One installed before these were refused (E1282, E1592): the rest of it goes on.
+        for routes, route, path in _unguarded_routes(router):
+            routes.remove(route)
+            logger.warning(
+                "Plugin %s: its %s %s is left out. FreeSDN serves only routes of a plugin that "
+                "are HTTP routes of FastAPI, as nothing asks for a login at any other",
+                plugin_id,
+                "WebSocket route" if isinstance(route, WebSocketRoute) else "route",
+                path,
+            )
         if router.routes:
             prefix = self.get_route_prefix(plugin_id)
+            # Before the supervisor wraps the handlers: their source would be read from
+            # this file. And now, for the reason that is given for the source below.
+            self._route_shape[plugin_id] = _route_shape(router)
             _supervise_router(router, plugin_id)
             app.include_router(
                 router,
@@ -1516,7 +1551,6 @@ class PluginLoader:
                 dependencies=[Depends(self._build_route_guard(plugin_id))],
             )
             self._registered_routes.add(plugin_id)
-            self._route_shape[plugin_id] = _route_shape(router)
             # Captured NOW, while the old file is still on disk. Reading it
             # later is too late: an upgrade replaces plugin.py at the same
             # path, so inspect.getsource on the OLD class returns the NEW
@@ -1574,10 +1608,12 @@ class PluginLoader:
         #   rewrite a function object that already exists.
         #
         # So the question that decides whether a restart is still needed is
-        # narrow and answerable: did ``get_router`` itself change? Comparing its
-        # source is exact for that, and it subsumes a changed route table.
+        # narrow and answerable: did ``get_router`` itself change, or a route that
+        # it takes from elsewhere: another method, or a router inside (E1620)?
         mounted_source = self._router_source.get(plugin_id)
-        changed_routes = _get_router_changed(mounted_source, new_instance.__class__)
+        changed_routes = _get_router_changed(
+            mounted_source, new_instance.__class__
+        ) or self.routes_changed(plugin_id, new_instance)
 
         try:
             old.__class__ = new_instance.__class__
@@ -1611,14 +1647,14 @@ class PluginLoader:
         logger.info("Plugin %s adopted new code without a restart", plugin_id)
         if changed_routes:
             logger.info(
-                "Plugin %s changed get_router(); its HTTP handlers still need a restart",
+                "Plugin %s changed its routes; its HTTP handlers still need a restart",
                 plugin_id,
             )
             return False
         return True
 
     def routes_changed(self, plugin_id: str, plugin: FreeSDNPlugin) -> bool:
-        """Would this version need a restart to serve its route table?"""
+        """Would this version need a restart to serve its routes?"""
         before = self._route_shape.get(plugin_id)
         if before is None:
             return False
@@ -2413,20 +2449,139 @@ def _get_router_changed(mounted_source: str | None, new_cls: type) -> bool:
     return mounted_source != new_source
 
 
-def _route_shape(router: Any) -> frozenset[tuple[str, str]]:
-    """The (path, method) pairs a router exposes.
+def _names_in(code: CodeType) -> set[str]:
+    """The names a function uses, and the functions made inside it."""
+    names = set(code.co_names)
+    for part in code.co_consts:
+        if isinstance(part, CodeType):
+            names |= _names_in(part)
+    return names
 
-    Compared before and after an upgrade to answer one question: did the route
-    TABLE change? Method bodies reload in place; paths were fixed when the
-    router was mounted, so a new or renamed endpoint is the one case that still
-    needs a restart.
+
+def _all_it_runs(handler: Any) -> frozenset[Any]:
+    """The source of a route's handler, with its decorators, and of what it uses from the
+    plugin's file: functions, classes and plain values. A route goes on with all of them as
+    they were when it was mounted (E1637). A source that cannot be read equals none, as in
+    ``_get_router_changed``."""
+    import inspect
+
+    found: set[Any] = set()
+    seen: set[int] = set()
+    todo = [handler]
+    while todo:
+        func = todo.pop()
+        inner = inspect.unwrap(func)
+        if id(inner) in seen:
+            continue
+        seen.add(id(inner))
+        found.add(_source_of(func) or object())
+        scope = getattr(inner, "__globals__", {})
+        code = getattr(inner, "__code__", None)
+        used = [(name, scope.get(name)) for name in (_names_in(code) if code else ())]
+        while used:
+            name, value = used.pop()
+            if isinstance(value, (str, bytes, int, float, tuple, frozenset)):
+                found.add((name, repr(value)))
+            elif getattr(value, "__module__", None) != inner.__module__ or id(value) in seen:
+                continue
+            elif inspect.isfunction(value):
+                todo.append(value)
+            elif inspect.isclass(value):
+                seen.add(id(value))
+                # As written (Python 3.14 has them in a function of the class, found below):
+                # one may name what only a type checker imports, and reading it then failed.
+                found.add((name, repr(vars(value).get("__annotations__"))))
+                used += [
+                    (f"{name}.{key}", item)
+                    for key, item in vars(value).items()
+                    if key != "__firstlineno__"  # lines added above a class change nothing
+                ]
+    return frozenset(found)
+
+
+def _route_shape(router: Any, prefix: str = "") -> frozenset[tuple[str, str, Any]]:
+    """The path, the method and what the handler runs (``_all_it_runs``) of each route of a
+    router and of the routers included in it.
+
+    Compared before and after an upgrade: a route is mounted once, with its path and the
+    function that answers it, whichever method made it (E1620).
     """
-    shape: set[tuple[str, str]] = set()
-    for route in getattr(router, "routes", []) or []:
-        path = str(getattr(route, "path", "") or "")
-        for method in sorted(getattr(route, "methods", None) or []):
-            shape.add((path, str(method)))
+    shape: set[tuple[str, str, Any]] = set()
+    for route in getattr(router, "routes", None) or []:
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            within = getattr(getattr(route, "include_context", None), "prefix", None)
+            shape |= _route_shape(inner, prefix + (within or ""))
+        elif isinstance(route, APIRoute):  # no other one is mounted
+            runs = _all_it_runs(route.endpoint)
+            shape |= {(prefix + route.path, method, runs) for method in route.methods or ()}
     return frozenset(shape)
+
+
+def _routes_within(router: Any) -> Iterator[tuple[list[Any], Any]]:
+    """Every route of a router and of the routers included in it, each with the list that it
+    stands in. Those of a router that is included twice come twice."""
+    routes = getattr(router, "routes", None) or []
+    for route in list(routes):
+        # ``include_router`` puts one entry there that holds the router.
+        inner = getattr(route, "original_router", None)
+        if inner is None:
+            yield routes, route
+        else:
+            yield from _routes_within(inner)
+
+
+def _unguarded_routes(router: Any) -> list[tuple[list[Any], Any, str]]:
+    """The routes that the route guard does not protect: all but the HTTP routes of FastAPI,
+    each with the list that it stands in and its path (of a ``Host`` its name)."""
+    found = {
+        id(route): (
+            routes,
+            route,
+            str(getattr(route, "path", "") or getattr(route, "host", "") or "/"),
+        )
+        for routes, route in _routes_within(router)
+        if not isinstance(route, APIRoute)
+    }
+    return list(found.values())
+
+
+def _refuse_unguarded_routes(
+    plugin_dir: Path, manifest: PluginManifest, plugin_cls: type[FreeSDNPlugin]
+) -> None:
+    """Refuse to install a plugin with a route that the route guard does not protect.
+
+    The guard is a dependency of FastAPI for HTTP requests. A WebSocket route of FastAPI broke
+    off at every call with an error in the server log only (E1282). Starlette's own routes and
+    what is mounted have no dependencies, so they answered without a login (E1592). Opening
+    WebSocket routes needs a guard that checks the Origin too.
+    """
+    # Not the template: a router that it keeps would have every route twice at the mount.
+    probe = plugin_cls()
+    probe._plugin_dir = plugin_dir
+    probe._plugin_manifest_data = manifest
+    try:
+        refused = _unguarded_routes(probe.get_router())
+    except Exception:  # noqa: BLE001 - the mount calls it again, and reports that
+        return
+    sockets = [path for _, route, path in refused if isinstance(route, WebSocketRoute)]
+    others = [path for _, route, path in refused if not isinstance(route, WebSocketRoute)]
+    why = []
+    if sockets:
+        why.append(
+            f"Plugin '{manifest.id}' has a WebSocket route ({', '.join(sockets)}). FreeSDN "
+            "serves only HTTP routes of a plugin. Its author has to take that out, and can let "
+            "the page ask an HTTP route again every few seconds instead"
+        )
+    if others:
+        why.append(
+            f"Plugin '{manifest.id}' has a route that is not one of FastAPI's own "
+            f"({', '.join(others)}), and nothing would ask for a login there. Its author has to "
+            "make it with @router.get, @router.post or the like, not with add_route, mount or "
+            "host"
+        )
+    if why:
+        raise PluginLoadError(". ".join(why))
 
 
 def _supervise_router(router: Any, plugin_id: str) -> None:
@@ -2448,7 +2603,7 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
     SDK refused what a person asked for (:class:`RequestRefused`). That was a 500, and a
     person without the right had the plugin paused for everybody (E1040). A plain ``def``
     endpoint runs in the threadpool, where FastAPI runs one; its result was awaited, so
-    every call of it failed.
+    every call of it failed. The routes of a router inside are among them (E1593).
     """
     import functools
     import inspect
@@ -2456,7 +2611,7 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
     from starlette.concurrency import run_in_threadpool
     from starlette.exceptions import HTTPException as AnyHTTPException
 
-    for route in getattr(router, "routes", []):
+    for _, route in _routes_within(router):
         endpoint = getattr(route, "endpoint", None)
         if endpoint is None or getattr(endpoint, "__freesdn_supervised__", False):
             continue

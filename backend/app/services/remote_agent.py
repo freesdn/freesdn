@@ -2022,8 +2022,12 @@ class AgentRegistryService:
             if not terminal_already:
                 await self._count_finished_task(session, task, failed=unfinished)
             task.status = "failed" if unfinished else "completed"
-            if unfinished:
-                task.error_message = str(payload.get("error") or "The scan did not finish")[:4000]
+            # None also when the server had given the task up before this came (E1586).
+            task.error_message = (
+                str(payload.get("error") or "The scan did not finish")[:4000]
+                if unfinished
+                else None
+            )
             task.progress = 100
             task.completed_at = datetime.now(UTC)
             note = (task.result or {}).get("note")  # The server's own, from the dispatch
@@ -3028,9 +3032,9 @@ class PersistentAgentService:
         return task
 
     async def cancel_task(self, task_id: UUID) -> bool:
-        """Cancel a pending/running task."""
+        """Cancel a pending/running task. False when it has finished before, or is not there."""
         task = await self.update_task(task_id, status="cancelled")
-        return task is not None
+        return task is not None and task.status == "cancelled"
 
     async def get_agent_tasks(
         self,

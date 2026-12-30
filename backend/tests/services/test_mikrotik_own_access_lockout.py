@@ -285,11 +285,24 @@ async def test_a_group_that_may_do_as_much_is_no_lock_out(
         {"address": "192.0.2.0/24"},
         {"name": "somebody"},
         {"password": "another"},
+        {"password": ""},
+        {"password": None},
     ],
-    ids=["disabled", "disabled bool", "disabled yes", "group", "address", "name", "password"],
+    ids=[
+        "disabled",
+        "disabled bool",
+        "disabled yes",
+        "group",
+        "address",
+        "name",
+        "password",
+        "password emptied",
+        "no password",
+    ],
 )
 async def test_an_edit_that_locks_freesdn_s_login_out_is_refused(payload: dict[str, Any]) -> None:
-    """E258: each of these ends the session FreeSDN writes with."""
+    """E258: each of these ends the session FreeSDN writes with. E1570: an empty password
+    was taken for "not changed", and the router took it for a login without one."""
     await _refused(Router(), "security.user", "update", "*A", payload)
 
 

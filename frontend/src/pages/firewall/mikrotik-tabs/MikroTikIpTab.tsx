@@ -439,7 +439,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
         <Button
           variant="outline"
           size="sm"
-          disabled={anyFetching}
+          busy={anyFetching}
           onClick={() => {
             addresses.refetch();
             routes.refetch();
@@ -458,8 +458,8 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
       {/* Addresses */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Network className="h-4 w-4" /> {t('MikroTikIpTab.addresses.title')}
               </CardTitle>
@@ -566,8 +566,8 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
       {/* Routes */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <RouteIcon className="h-4 w-4" /> {t('MikroTikIpTab.routes.title')}
               </CardTitle>
@@ -673,8 +673,8 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
       {/* Pools */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('MikroTikIpTab.pools.title')}</CardTitle>
               <CardDescription>
                 {t('MikroTikIpTab.pools.description')}
@@ -981,7 +981,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
             <DialogTitle>{t('MikroTikIpTab.deleteDialog.title')}</DialogTitle>
             <DialogDescription>
               {t('MikroTikIpTab.deleteDialog.descriptionBefore')}{' '}
-              <span className="font-mono">{deleteLabel}</span>.{' '}
+              <span className="font-mono">{deleteLabel}</span>{t('MikroTikIpTab.deleteDialog.descriptionMiddle')}
               {t('MikroTikIpTab.deleteDialog.descriptionAfter')}
             </DialogDescription>
           </DialogHeader>

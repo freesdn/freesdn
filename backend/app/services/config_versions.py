@@ -14,6 +14,7 @@ from __future__ import annotations
 import difflib
 import json
 import logging
+import re
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +25,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.enterprise import ConfigVersion
 
 logger = logging.getLogger(__name__)
+
+
+def shown_summary(summary: str | None) -> str | None:
+    """A version's summary as a reader sees it: hidden whole when one of the names in it
+    may hold a credential (E1684: an entry can be named by an address with a login)."""
+    from app.core.redaction import REDACTED_MARK, mask_shown_config
+
+    names = re.split(r"[:;,] ", summary or "")
+    return summary if mask_shown_config(names) == names else REDACTED_MARK
 
 
 class ConfigVersionService:
@@ -346,13 +356,14 @@ class ConfigVersionService:
 
         # redact secret-bearing values BEFORE diffing so neither the
         # structural diff nor the unified_diff text leaks RADIUS secrets / WiFi
-        # PSKs / SNMP communities / tokens to a config:read caller. (Secrets mask
-        # to a constant, so a rotated secret reads as "unchanged" — acceptable:
-        # a read-tier diff must not surface secret values.)
-        from app.core.redaction import redact_secrets
+        # PSKs / SNMP communities / tokens to a config:read caller. A hidden value that
+        # is another one than before says so, and nothing more (E1684).
+        from app.core.redaction import mask_shown_config, tell_hidden_changes
 
-        config_a = redact_secrets(version_a.config_snapshot or {})
-        config_b = redact_secrets(version_b.config_snapshot or {})
+        stored_a = version_a.config_snapshot or {}
+        stored_b = version_b.config_snapshot or {}
+        config_a = mask_shown_config(stored_a)
+        config_b = tell_hidden_changes(stored_a, stored_b, config_a, mask_shown_config(stored_b))
 
         # Compute structural diff
         added = {}

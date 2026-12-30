@@ -8,6 +8,7 @@
       "partialLoad": "Some data failed to load. Results may be incomplete."
     },
     "common": {
+      "actionsFor": "Actions for {{name}}",
       "on": "On",
       "off": "Off",
       "up": "Up",
@@ -181,8 +182,11 @@
       "error": "Error"
     },
     "distActions": {
+      "stepsOf": "Steps of {{name}}",
       "retry": "Retry",
+      "retryNamed": "Retry {{name}}",
       "rollback": "Rollback",
+      "rollbackNamed": "Rollback {{name}}",
       "rollbackTitle": "Roll back this distribution?",
       "rollbackBody": "FreeSDN removes from the devices only what this distribution created. Anything that was already there stays. The removal is recorded as a new entry in this log."
     },
@@ -223,7 +227,7 @@
       "notCheckedDhcp": "DHCP servers on other gateways",
       "severityPlaceholder": "Severity",
       "resolutionPlaceholder": "Resolution",
-      "allSeverity": "All severity",
+      "allSeverity": "All severities",
       "allStatus": "All statuses",
       "runDriftCheck": "Run drift check",
       "selectSiteHint": "Select a site from the header filter to run a drift check."
@@ -287,8 +291,8 @@
     "reconciliation": {
       "selectSiteTitle": "Select a site to view reconciliation status",
       "selectSiteDescription": "Use the site filter in the header to select a site.",
-      "importFromBrain": "Import from Brain",
-      "distributeToLimbs": "Distribute to Limbs",
+      "importFromBrain": "Import from brain",
+      "distributeToLimbs": "Distribute to limbs",
       "refresh": "Refresh",
       "alignmentScore": "Alignment score",
       "totalVlans": "Total VLANs",
@@ -370,6 +374,12 @@
         "critical": "Critical",
         "warning": "Warning",
         "info": "Info"
+      },
+      "resourceType": {
+        "vlan": "VLAN",
+        "dhcp_scope": "DHCP scope",
+        "dns_record": "DNS record",
+        "dhcp": "DHCP"
       },
       "driftType": {
         "resource_missing": "Resource missing",
@@ -538,6 +548,7 @@
       "applying": "Applying…",
       "applyVerify": "Apply & verify",
       "scanError": "{{device}} was not read completely",
+      "dhcpNotChecked": "VLAN {{tag}}: DHCP on {{device}} was not checked",
       "doubleDhcp": "VLAN {{tag}} may have two DHCP servers",
       "doubleDhcpDetail": "The brain serves DHCP on this VLAN, and a limb has the VLAN too: {{device}}. Check that the limb does not also hand out addresses.",
       "unknownDevice": "A device",
@@ -563,6 +574,9 @@
       "nothingTitle": "Nothing was imported",
       "nothingDescription": "No VLAN was chosen for import. FreeSDN created no VLAN and sent nothing to a device.",
       "nothingWithReasons": "FreeSDN created no VLAN and sent nothing to a device. The reasons are below.",
+      "stoppedTitle": "The import stopped half way",
+      "stoppedDescription": "What was imported before that stays:",
+      "stoppedRow": "Import stopped",
       "brainNotReadBack": "Brain not read back"
     },
     "failed": {
@@ -625,7 +639,7 @@
   },
   "GatewayDiagnosticsPage": {
     "title": "Gateway Diagnostics",
-    "description": "Live telemetry for a gateway: WAN speed-test, session stats, active session list. The speed-test trigger is a measurement, not a config change, it does not stage.",
+    "description": "Run the WAN speed test of a gateway and read its result. It is a measurement, not a config change, so nothing is staged.",
     "target": {
       "title": "Target",
       "description": "Diagnostics target a specific gateway by MAC.",
@@ -643,11 +657,6 @@
         "description": "Provide the MAC of the gateway you want to diagnose."
       }
     },
-    "tabs": {
-      "speed": "Speed test",
-      "stats": "Session stats",
-      "active": "Active sessions"
-    },
     "speedTest": {
       "waiting": "Waiting for the result. It appears here as soon as the controller has it.",
       "noNew": "No new result within a minute. Refresh to look again.",
@@ -664,22 +673,6 @@
       "download": "Download",
       "upload": "Upload",
       "latency": "Latency"
-    },
-    "sessionStats": {
-      "title": "Session stats",
-      "loadError": "Could not load session stats"
-    },
-    "activeSessions": {
-      "title": "Active sessions",
-      "loadError": "Could not load active sessions",
-      "empty": "No active sessions",
-      "columns": {
-        "client": "Client",
-        "source": "Source",
-        "destination": "Destination",
-        "proto": "Proto",
-        "bytes": "Bytes"
-      }
     }
   },
   "GatewayFirewallPage": {
@@ -787,7 +780,12 @@
       "name": "Name",
       "models": "Models",
       "when": "When",
-      "stableOnly": "Stable only"
+      "stableOnly": "Stable only",
+      "recurrence": {
+        "daily": "Daily",
+        "weekly": "Weekly",
+        "monthly": "Monthly"
+      }
     },
     "historyTable": {
       "emptyTitle": "No upgrade history",
@@ -807,7 +805,7 @@
   "GatewayHotspotPage": {
     "header": {
       "title": "Hotspot",
-      "description": "Inspect hotspot operators, SMS gateway and free-auth policies. All edits are staged, apply explicitly via Pending Changes."
+      "description": "Inspect hotspot operators and free-auth policies. All edits are staged, apply explicitly via Pending Changes."
     },
     "target": {
       "title": "Target",
@@ -819,7 +817,6 @@
     },
     "tabs": {
       "operators": "Operators",
-      "sms": "SMS gateway",
       "freeAuth": "Free auth",
       "pending": "Pending"
     },
@@ -834,11 +831,6 @@
         "portal": "Portal",
         "notes": "Notes"
       }
-    },
-    "sms": {
-      "title": "SMS gateway",
-      "description": "Provider config used by SMS-auth portals.",
-      "error": "Could not load SMS gateway"
     },
     "freeAuth": {
       "title": "Free-auth policies",
@@ -860,7 +852,7 @@
   "GatewayInsightsPage": {
     "header": {
       "title": "Gateway Insights",
-      "description": "Read-only telemetry: top-talkers, anomalies, AI suggestions and mesh topology."
+      "description": "Read-only telemetry: anomalies and mesh topology."
     },
     "target": {
       "title": "Target",
@@ -873,23 +865,8 @@
       }
     },
     "tabs": {
-      "topTalkers": "Top talkers",
       "anomalies": "Anomalies",
-      "aiSuggestions": "AI suggestions",
       "meshTopology": "Mesh topology"
-    },
-    "topTalkers": {
-      "title": "Top talkers",
-      "description": "Highest-volume clients in the last day.",
-      "error": "Could not load top talkers",
-      "empty": "No traffic data",
-      "columns": {
-        "identity": "Identity",
-        "kind": "Kind",
-        "rx": "RX",
-        "tx": "TX",
-        "total": "Total"
-      }
     },
     "anomalies": {
       "title": "Anomalies",
@@ -902,12 +879,6 @@
         "type": "Type",
         "description": "Description"
       }
-    },
-    "aiSuggestions": {
-      "title": "AI suggestions",
-      "description": "Controller-generated recommendations.",
-      "error": "Could not load AI suggestions",
-      "empty": "No AI suggestions"
     },
     "meshTopology": {
       "title": "Mesh topology",
@@ -959,7 +930,7 @@
   "GatewayRoutingPage": {
     "header": {
       "title": "Advanced Routing",
-      "description": "Inspect VRRP, IPv6 static routes, BGP, neighbors and the live routing table. Edits are staged."
+      "description": "Inspect VRRP, IPv6 static routes and the live routing table. Edits are staged."
     },
     "target": {
       "title": "Target",
@@ -971,8 +942,6 @@
     },
     "readTabs": {
       "vrrp": "VRRP",
-      "bgp": "BGP",
-      "bgpNeighbors": "BGP neighbors",
       "ipv6Static": "IPv6 static",
       "routingTable": "Routing table"
     },
@@ -1012,7 +981,6 @@
       "notifications": "Notifications",
       "sslCert": "SSL cert",
       "global": "Global",
-      "maintenance": "Maintenance",
       "cloudAccess": "Cloud access"
     },
     "tabs": {

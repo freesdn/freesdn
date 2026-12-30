@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { recorderClockWindow } from '@/lib/recorderClockNote';
+import { RecorderClockLines } from './RecorderClockLines';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Download,
@@ -60,6 +60,9 @@ export function EvidenceExportPanel({
   // One hold for all cameras of the grid: the server refuses it whole when one of them is at a view-only site.
   const mayHold = mayKeep && cameraIds.every((cid) => mayChange('write', siteOf?.(cid)));
   const mayRead = useMayReadEvidence();
+
+  const holdWindow = (h: EvidenceArchive) => `${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}`;
+  const holdName = (h: EvidenceArchive) => (h.camera_name ? `${h.camera_name}: ${holdWindow(h)}` : holdWindow(h));
 
   const [open, setOpen] = useState(false);
   const [startInput, setStartInput] = useState('');
@@ -218,6 +221,8 @@ export function EvidenceExportPanel({
                   <div key={h.id} className="flex items-center justify-between gap-2 px-3 py-2">
                     <div className="min-w-0">
                       <div title={h.camera_name ?? undefined} className="truncate text-xs font-medium">{h.camera_name}</div>
+                      {/* Two holds of one camera differ in their time only. */}
+                      <div className="text-[11px] text-muted-foreground">{holdWindow(h)}</div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                         {h.status === 'ready' ? (
                           <span className="inline-flex items-center gap-1 text-success">
@@ -237,9 +242,7 @@ export function EvidenceExportPanel({
                         )}
                         {h.file_size ? <span>· {formatBytes(h.file_size)}</span> : null}
                       </div>
-                      {recorderClockWindow(h.recorder_clock, t) && (
-                        <div className="text-[11px] text-muted-foreground">{recorderClockWindow(h.recorder_clock, t)}</div>
-                      )}
+                      <RecorderClockLines clock={h.recorder_clock} className="text-[11px]" />
                       {h.sha256 && (
                         <div className="truncate font-mono text-[10px] text-muted-foreground" title={h.sha256}>
                           SHA-256 {h.sha256}
@@ -252,7 +255,7 @@ export function EvidenceExportPanel({
                           <a
                             href={evidenceApi.downloadUrl(h.id)}
                             title={t('CameraDetailPage.recordings.evidence.download')}
-                            aria-label={t('CameraDetailPage.recordings.evidence.download')}
+                            aria-label={t('rowAction', { action: t('CameraDetailPage.recordings.evidence.download'), row: holdName(h) })}
                           >
                             <Download className="h-3.5 w-3.5" />
                           </a>
@@ -262,14 +265,13 @@ export function EvidenceExportPanel({
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 text-destructive"
-                        aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
+                        aria-label={t('rowAction', { action: t('CameraDetailPage.recordings.evidence.release'), row: holdName(h) })} title={t('CameraDetailPage.recordings.evidence.release')}
                         disabled={!mayChange('admin', siteOf?.(h.camera_id)) || deleteMut.isPending}
                         onClick={async () => {
-                          const timeWindow = `${formatDateTime(new Date(h.start_time))} → ${formatDateTime(new Date(h.end_time), 'time')}`;
                           const ok = await confirm({
                             title: t('CameraDetailPage.recordings.evidence.confirmReleaseTitle'),
                             description: t('CameraDetailPage.recordings.evidence.confirmReleaseBody'),
-                            items: [h.camera_name ? `${h.camera_name}: ${timeWindow}` : timeWindow],
+                            items: [holdName(h)],
                             confirmLabel: t('CameraDetailPage.recordings.evidence.releaseAction'),
                             destructive: true,
                           });

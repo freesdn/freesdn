@@ -15,6 +15,7 @@ the retry asks for the VLAN only, unassigned; an assignment made since is still 
 from __future__ import annotations
 
 import contextlib
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -194,7 +195,13 @@ def svc(monkeypatch: pytest.MonkeyPatch) -> tuple[DistributionService, Any, _Box
     async def _flush() -> None:
         return None
 
-    service.db = SimpleNamespace(flush=_flush)  # type: ignore[assignment]
+
+    async def _no_later_runs(_query: Any) -> Any:
+        return SimpleNamespace(tuples=lambda: SimpleNamespace(all=list))
+
+    service.db = SimpleNamespace(  # type: ignore[assignment]
+        flush=_flush, execute=_no_later_runs
+    )
     original = SimpleNamespace(
         id=uuid4(),
         organization_id=uuid4(),
@@ -203,6 +210,7 @@ def svc(monkeypatch: pytest.MonkeyPatch) -> tuple[DistributionService, Any, _Box
         resource_id=uuid4(),
         status=ds.DistributionStatus.COMPLETED,
         rollback_executed=False,
+        created_at=datetime.now(UTC),
         plan={},
         step_results=[_made_vlan()],
     )

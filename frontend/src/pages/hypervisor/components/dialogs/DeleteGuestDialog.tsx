@@ -91,7 +91,7 @@ export function DeleteGuestDialog({ controllerId, targets, onClose }: {
       <div className="max-h-60 overflow-auto space-y-2">
         {(review ?? intent.targets).map((target) => <div key={target.request_id} className="rounded border p-2 text-sm">
           <p>{target.vm_type === 'lxc' ? 'CT' : 'VM'} {target.vmid} · {target.node}</p>
-          {'summary' in target && typeof target.summary === 'string' && <pre className="whitespace-pre-wrap break-all text-xs">{target.summary}</pre>}
+          {'summary' in target && typeof target.summary === 'string' && <pre className="whitespace-pre-wrap wrap-anywhere text-xs">{target.summary}</pre>}
           {problems[target.request_id] && <p className="break-words text-destructive">{problems[target.request_id]}</p>}
           <p className="font-mono text-xs">{target.request_id}</p>
         </div>)}
@@ -112,7 +112,7 @@ export function DeleteGuestDialog({ controllerId, targets, onClose }: {
               ? <RefusedReceipt controllerId={intent.controllerId} receipt={receipt} />
               : <p>{t(r.status === 'applied' ? 'DeleteGuestDialog.sent' : r.status === 'pending' ? 'DeleteGuestDialog.waiting' : r.change_id ? 'DeleteGuestDialog.unclear' : 'DeleteGuestDialog.notAccepted')}</p>}
             {r.error && <p>{r.error}</p>}
-            {!isRefusedReceipt(receipt) && r.change_id && <p className="font-mono text-xs break-all">{r.change_id}</p>}
+            {!isRefusedReceipt(receipt) && r.change_id && <p className="font-mono text-xs wrap-anywhere">{r.change_id}</p>}
           </div>;
         })}
       </div>}

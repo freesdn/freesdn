@@ -34,6 +34,23 @@ export const LAYOUT_CELL_COUNT: Record<WallLayout, number> = {
   '8x8': 64,
 };
 
+/** What a wall starts with when nobody chose: sixteen tiles on a phone were too small to see or to read their names. */
+export function defaultWallLayout(): WallLayout {
+  return window.matchMedia('(max-width: 639px)').matches ? '2x2' : '4x4';
+}
+
+/** The layout an address names, or the one a wall starts with. */
+export function wallLayoutFrom(params: URLSearchParams): WallLayout {
+  const named = params.get('layout');
+  return named && Object.keys(LAYOUT_CELL_COUNT).includes(named) ? (named as WallLayout) : defaultWallLayout();
+}
+
+/** Keeps the layout in the address; 4x4 needs no word there, except on a phone. */
+export function putWallLayout(params: URLSearchParams, layout: WallLayout): void {
+  if (layout === '4x4' && defaultWallLayout() === '4x4') params.delete('layout');
+  else params.set('layout', layout);
+}
+
 /** Display label for layouts */
 export const LAYOUT_LABELS: Record<WallLayout, string> = {
   '1x1': '1×1',
@@ -107,7 +124,7 @@ export interface WallCamera {
   model?: string;
   nvr_id?: string;
   nvr_channel?: number;
-  nvr?: { id: string; name: string } | null;
+  nvr?: { id: string; name: string; reports_camera_status?: boolean | null } | null;
 }
 
 // ---------------------------------------------------------------------------

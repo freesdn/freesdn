@@ -8,8 +8,10 @@ of their own, and what it does not give is not accepted in a schedule either. Re
 and HTTP routes; no mail is sent.
 """
 
+import re
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from inspect import getsource
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -21,10 +23,12 @@ from sqlalchemy import select
 from app.api.v1.endpoints import sla_reports
 from app.core.dependencies import CurrentUser, _load_user_permissions, get_current_active_user
 from app.core.middleware import TrailingSlashNormalizeMiddleware
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.core import Organization, Site, User, UserSiteAccess
 from app.models.notification import NotificationProviderRecord
 from app.models.sla import SLAPolicy, SLAReportSchedule
+from app.services import sla_report_delivery as mail
 
 NAMES = "/sla/report-schedules/email-providers/"
 SCHEDULES = "/sla/report-schedules"
@@ -182,8 +186,38 @@ async def test_a_new_schedule_names_one_of_them(place, db_session, name):
     body = {**place.body, "delivery_provider_id": str(place.ids.get(name, uuid4()))}
     reply = await place.client.post(SCHEDULES, json=body)
     assert reply.status_code == 422, reply.text
-    assert reply.json() == {"detail": "verified_smtp_provider_required"}
+    assert reply.json() == {"detail": mail.REFUSALS["verified_smtp_provider_required"]}
     assert await _stored(db_session, place.org_id) == []
+
+
+async def test_mail_that_is_not_set_up_names_the_setting(place, monkeypatch):
+    """The page showed "delivery_epoch_required" to who ticked "send by email" (E1761)."""
+    monkeypatch.setattr(mail.settings, "SLA_REPORT_DELIVERY_EPOCH", "")
+    body = {
+        **place.body,
+        "delivery_enabled": True,
+        "recipients": ["who@example.com"],
+        "delivery_provider_id": str(place.ids["default"]),
+    }
+    reply = await place.client.post(SCHEDULES, json=body)
+    assert reply.status_code == 422, reply.text
+    assert "Set SLA_REPORT_DELIVERY_EPOCH in the env file" in reply.json()["detail"]
+
+
+def test_every_refusal_of_a_schedule_has_a_sentence():
+    """A code added to what saving a schedule asks gets one too."""
+    asked = (
+        mail.require_delivery_epoch,
+        mail.report_origin,
+        mail.require_report_provider,
+        mail.approved_provider,
+        mail.capture_delivery_approval,
+    )
+    codes = {c for f in asked for c in re.findall(r'DeliveryError\("(\w+)"\)', getsource(f))}
+    assert codes == set(mail.REFUSALS)
+    for text in mail.REFUSALS.values():
+        assert " " in text and "_required" not in text
+        assert reply_text(text) == text  # nothing in it is taken for a login
 
 
 @pytest.mark.parametrize("name", [*NOT_FOR_A_REPORT, "unknown"])
@@ -199,7 +233,7 @@ async def test_a_changed_schedule_names_one_of_them(place, db_session, name):
         json={"delivery_provider_id": str(place.ids.get(name, uuid4()))},
     )
     assert reply.status_code == 422, reply.text
-    assert reply.json() == {"detail": "verified_smtp_provider_required"}
+    assert reply.json() == {"detail": mail.REFUSALS["verified_smtp_provider_required"]}
     assert await _stored(db_session, place.org_id) == [chosen]
 
 

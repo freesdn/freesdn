@@ -23,7 +23,11 @@ from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import selectinload
 
 from app.core.celery_app import celery_app
-from app.core.controller_diagnostics import CONNECTION_FAILED, DETAILS_NOT_READ
+from app.core.controller_diagnostics import (
+    CONNECTION_FAILED,
+    DETAILS_NOT_READ,
+    NOTHING_CONTACTED,
+)
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.device_slot import controller_slot_key, device_slots
 from app.core.events import (
@@ -52,7 +56,9 @@ from app.services.adapter_factory import (
     build_adapter_for_controller,
     upstream_sites,
 )
+from app.services.box_row import UNLISTED_BY as _UNLISTED_BY
 from app.services.controller_sync import deep_sync_controller
+from app.services.device_status_events import note_told
 from app.services.device_sync import apply_source_name
 from app.services.managed_devices import waits_for_adoption
 from app.services.organization import OrganizationService
@@ -435,8 +441,6 @@ def _hold_on(status: object, raw: dict[str, Any]) -> int:
     return 2 if "adopted" in raw and says_waiting(raw) else 0
 
 
-#: In ``Device.discovery_data``: the controller that did not list the device any more.
-_UNLISTED_BY = "unlisted_by"
 #: A controller is not read any more when no discovery of it got through for this long, and
 #: for two of its own intervals.
 _NOT_READ_AFTER = timedelta(minutes=30)
@@ -499,13 +503,26 @@ async def _stays_with_another(
     )
 
 
+def _is_unlisted(device: Device, controller: Controller) -> bool:
+    """Whether the last run of this controller did not list the device."""
+    return (device.discovery_data or {}).get(_UNLISTED_BY) == str(controller.id)
+
+
 async def _note_unlisted(
-    session: Any, controller: Controller, listed: Collection[str], not_read: Collection[str]
+    session: Any,
+    controller: Controller,
+    listed: Collection[str],
+    not_read: Collection[str],
+    copies: Collection[Device] = (),
 ) -> None:
     """Note on a device of this controller that it does not list it any more. "Offline" does
     not say so: a controller goes on listing a device that it lost. One at a site that could
     not be read may still be there, as may one whose site is not known, and one without a MAC
-    address is not looked for by it. The next run that lists the device takes the note off."""
+    address is not looked for by it. The next run that lists the device takes the note off.
+
+    ``copies`` are the rows without a MAC address of a controller that is one box itself
+    which this run did not take for that box: a reboot is recorded on the row that is kept
+    up to date (E1578, ``box_row``)."""
     read: list[Any] = []
     if not_read:  # NULL, no site, is not "not in" either
         read = [Device.device_metadata["_omada_site_id"].astext.not_in({"", *not_read})]
@@ -522,7 +539,7 @@ async def _note_unlisted(
         )
         .with_for_update(skip_locked=True)
     )
-    for device in gone.all():
+    for device in [*gone.all(), *(d for d in copies if not _is_unlisted(d, controller))]:
         device.discovery_data = {
             **(device.discovery_data or {}),
             _UNLISTED_BY: str(controller.id),
@@ -569,6 +586,30 @@ async def take_back_syncing() -> None:
             await session.commit()
     except Exception:  # noqa: BLE001 - the health check goes on
         logger.warning("Could not look for controllers left on syncing", exc_info=True)
+
+
+async def take_back_connected() -> None:
+    """End each "connected" of an entry that nothing is contacted through; for the scheduled
+    health check. The setup wizard offered Grandstream until 27.01.0-beta.8, and its test
+    called any address connected (E1790). Told on the page only: nothing went down."""
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                update(Controller)
+                .where(
+                    Controller.alive(),
+                    ~Controller.not_for_phones(),
+                    or_(
+                        Controller.status.is_distinct_from(ControllerStatus.DISCONNECTED),
+                        Controller.last_error.is_distinct_from(NOTHING_CONTACTED),
+                    ),
+                )
+                .values(status=ControllerStatus.DISCONNECTED, last_error=NOTHING_CONTACTED)
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+    except Exception:  # noqa: BLE001 - the health check goes on
+        logger.warning("Could not look for controllers without a device", exc_info=True)
 
 
 async def _stamp_syncing(controller_id: str) -> None:
@@ -789,6 +830,9 @@ async def _discover_devices_for_controller_impl(
             # Whoever asks: it has no login, and a PBX may block an address that keeps
             # signing in without one (E1422).
             return {"success": False, "error": "A PBX is managed under VoIP, not discovered"}
+
+        if controller.stands_for_phones:
+            return {"success": False, "error": NOTHING_CONTACTED}
 
         if (
             controller.site is None
@@ -1015,7 +1059,10 @@ async def _discover_devices_for_controller_impl(
             macless_existing = await session.execute(
                 select(Device).where(*macless).with_for_update(skip_locked=True)
             )
-            macless_rows = macless_existing.scalars().all()
+            # Of copies of one box, the one that the last run took for it comes first.
+            macless_rows = sorted(
+                macless_existing.scalars().all(), key=lambda dev: _is_unlisted(dev, controller)
+            )
             # Those somebody else is changing, which that query passes over.
             macless_busy = (
                 await session.execute(
@@ -1037,13 +1084,18 @@ async def _discover_devices_for_controller_impl(
             # it got a second device, and the first went offline (E1233). Of copies made that
             # way it is the one seen last. A row a person made is never taken for it.
             its_own_device: Device | None = None
+            box_rows: list[Device] = []
             if (
                 len(discovered_devices) == 1
                 and DEVICE_ID_KIND.get(str(controller.type).lower()) == "ignored"
             ):
+                box_rows = [d for d in macless_rows if "source_name" in (d.discovery_data or {})]
                 its_own_device = max(
-                    (dev for dev in macless_rows if "source_name" in (dev.discovery_data or {})),
-                    key=lambda dev: dev.last_seen or dev.created_at,
+                    box_rows,
+                    key=lambda dev: (
+                        not _is_unlisted(dev, controller),
+                        dev.last_seen or dev.created_at,
+                    ),
                     default=None,
                 )
                 if its_own_device is None and any(row.found for row in macless_busy):
@@ -1125,6 +1177,7 @@ async def _discover_devices_for_controller_impl(
                 if not _names_a_place(raw.get("location")):
                     raw.pop("location", None)  # none said: the stored one stays
                 if existing_device:
+                    box_rows = [row for row in box_rows if row is not existing_device]
                     if await _stays_with_another(session, existing_device, controller, device_data):
                         continue
                     previous_status = existing_device.status
@@ -1223,6 +1276,7 @@ async def _discover_devices_for_controller_impl(
                     # per-device status sync or the 30-minute stale sweep
                     # happened to notice it first.
                     if _status_text(previous_status) != status:
+                        note_told(existing_device)
                         changed = {
                             "name": existing_device.name,
                             "old_status": _status_text(previous_status),
@@ -1376,7 +1430,7 @@ async def _discover_devices_for_controller_impl(
                     controller_id,
                     over_quota,
                 )
-            await _note_unlisted(session, controller, listed, not_read)
+            await _note_unlisted(session, controller, listed, not_read, box_rows)
 
             if known_waiting or known_in_use:
                 await session.flush()  # what fails here is the inventory itself
@@ -1718,6 +1772,7 @@ async def _discover_all_devices(
             Controller.is_active,
             Controller.deleted_at.is_(None),
             Controller.no_pbx_pair(),
+            Controller.not_for_phones(),
         )
         if organization_id:
             q = q.join(Site, Controller.site_id == Site.id).where(

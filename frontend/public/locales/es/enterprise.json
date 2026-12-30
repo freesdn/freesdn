@@ -14,9 +14,11 @@
       "saving": "Guardando…",
       "updateRule": "Actualizar regla",
       "createRule": "Crear regla",
-      "acknowledge": "Confirmar",
+      "acknowledge": "Reconocer",
       "resolve": "Resolver",
-      "close": "Cerrar"
+      "close": "Cerrar",
+      "acknowledgeNamed": "Reconocer {{name}}",
+      "resolveNamed": "Resolver {{name}}"
     },
     "errorBanner": {
       "message": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -99,7 +101,7 @@
       "updateFailed": "No se pudo actualizar la regla",
       "deleteFailed": "No se pudo eliminar la regla",
       "toggleFailed": "No se pudo cambiar el estado de la regla",
-      "acknowledgeFailed": "No se pudo confirmar la alerta",
+      "acknowledgeFailed": "No se pudo reconocer la alerta",
       "resolveFailed": "No se pudo resolver la alerta",
       "evaluationFailed": "Falló la evaluación",
       "verificationFailed": "Falló la verificación",
@@ -124,14 +126,14 @@
       "notConfigured": "Sin configurar",
       "activeCount": "{{enabled}}/{{count}} activos",
       "noProvidersTitle": "Sin proveedores de notificación",
-      "noProvidersDescription": "Configura proveedores de notificación para habilitar alertas por correo electrónico, Slack, SMS, Webhook y más. Los proveedores se gestionan en la configuración del sistema.",
+      "noProvidersDescription": "Configura proveedores de notificaciones para habilitar alertas por correo electrónico, Slack, SMS, Webhook y más. Se gestionan en la página Proveedores de notificaciones.",
       "configureProviders": "Configurar proveedores",
       "providerCount_one": "{{count}} proveedor",
       "providerCount_other": "{{count}} proveedores",
       "default": "Predeterminado",
       "test": "Probar",
       "availableTypesTitle": "Tipos de proveedor disponibles",
-      "availableTypesDescription": "Estos tipos de proveedor de notificación se pueden configurar en la configuración del sistema.",
+      "availableTypesDescription": "Estos tipos se pueden configurar en la página Proveedores de notificaciones.",
       "failed": "No se pudieron cargar los proveedores de notificación.",
       "builtIn": "No necesita configuración"
     },
@@ -182,7 +184,7 @@
       "eventTypePlaceholder": "p. ej. device.status.changed, camera.alert.tamper",
       "minimumCount": "Recuento mínimo",
       "timeWindow": "Ventana de tiempo (segundos)",
-      "anomalyDescription": "Compara cada dispositivo con sus propias lecturas anteriores y alerta cuando dos lecturas seguidas se alejan del promedio más que la desviación que indiques.",
+      "anomalyDescription": "Compara cada dispositivo con sus propias lecturas anteriores y alerta cuando dos lecturas seguidas superan con claridad la desviación que indiques, o cuando la superan tres seguidas.",
       "timingBehavior": "Tiempos y comportamiento",
       "checkInterval": "Intervalo de comprobación (segundos)",
       "checkIntervalHint": "Con qué frecuencia evaluar",
@@ -211,7 +213,7 @@
       "occurrences": "Ocurrencias",
       "notificationsSent": "Notificaciones enviadas",
       "lastNotified": "Última notificación",
-      "acknowledged": "Confirmada",
+      "acknowledged": "Reconocida",
       "resolved": "Resuelta",
       "message": "Mensaje",
       "tags": "Etiquetas",
@@ -230,7 +232,8 @@
         "event_never_recorded": "cuenta un evento que FreeSDN nunca registra, así que no genera ninguna alerta. Elige otro evento y guarda la regla, o elimínala"
       },
       "banner": "En pausa: {{reason}}. Sus alertas siguen abiertas hasta que vuelva a ejecutarse. Guárdala para que vuelva a ejecutarse."
-    }
+    },
+    "hiddenRules": "Las reglas de toda la organización no se muestran: tu cuenta está limitada a algunos sitios."
   },
   "BulkOperationsPage": {
     "title": "Operaciones masivas",
@@ -256,7 +259,8 @@
       "details": "Detalles",
       "cancel": "Cancelar",
       "creating": "Creando…",
-      "createAndRun": "Crear y ejecutar"
+      "createAndRun": "Crear y ejecutar",
+      "named": "{{action}}: {{name}}"
     },
     "stats": {
       "totalJobs": {
@@ -307,7 +311,7 @@
       "tag": "Etiqueta",
       "tagPlaceholder": "floor-3",
       "deviceIds": "Dispositivos",
-      "configPayload": "Carga de configuración (JSON)",
+      "configPayload": "Configuración (JSON)",
       "confirmFirmware": "Entiendo que esto actualiza el firmware en todos los dispositivos seleccionados y no se puede deshacer."
     },
     "operations": {
@@ -368,8 +372,7 @@
       "cancelRequested": "Cancelación solicitada",
       "queued": {
         "title": "Operación masiva en cola",
-        "description": "{{operation}}. Los dispositivos se cuentan cuando el trabajo empieza.",
-        "description_one": "{{operation}} enviada ({{count}} dispositivo)"
+        "description": "{{operation}}. Los dispositivos se cuentan cuando el trabajo empieza."
       },
       "nothingToCancel": {
         "title": "Nada que cancelar",
@@ -423,7 +426,7 @@
     "allTypes": "Todos los tipos",
     "statusOptions": {
       "all": "Todos los estados",
-      "healthy": "Correcto",
+      "healthy": "Saludable",
       "warning": "Advertencia",
       "degraded": "Degradado",
       "critical": "Crítico",
@@ -439,7 +442,7 @@
       "updated": "Actualizado"
     },
     "columns": {
-      "health": "Estado",
+      "health": "Salud",
       "reachability": "Accesibilidad",
       "latency": "Latencia",
       "drift": "Desviación",
@@ -465,10 +468,15 @@
     }
   },
   "HealthTrendChart": {
-    "title": "Tendencia de estado",
+    "title": "Tendencia de salud",
     "empty": "No hay datos de tendencia disponibles",
-    "healthScore": "Puntuación de estado",
-    "failed": "No se pudo cargar la tendencia de estado."
+    "healthScore": "Puntuación de salud",
+    "failed": "No se pudo cargar la tendencia de salud.",
+    "ranges": {
+      "7d": "7 d",
+      "30d": "30 d",
+      "90d": "90 d"
+    }
   },
   "InfrastructureHealthPanel": {
     "title": "Estado de la infraestructura",
@@ -488,10 +496,10 @@
     "deviceCount_one": "{{count}} dispositivo",
     "deviceCount_other": "{{count}} dispositivos",
     "counts": {
-      "healthy": "{{count}}s",
-      "warning": "{{count}}a",
-      "degraded": "{{count}}d",
-      "critical": "{{count}}c"
+      "healthy": "Saludable: {{count}}",
+      "warning": "Advertencia: {{count}}",
+      "degraded": "Degradado: {{count}}",
+      "critical": "Crítico: {{count}}"
     },
     "modules": {
       "network": "Red",
@@ -510,7 +518,7 @@
     "empty": "No hay datos de clasificación de sitios disponibles.",
     "columns": {
       "site": "Sitio",
-      "healthScore": "Puntuación de estado",
+      "healthScore": "Puntuación de salud",
       "uptimePercent": "Tiempo activo %",
       "devices": "Dispositivos",
       "trend": "Tendencia"
@@ -541,7 +549,7 @@
       "device": "Dispositivo",
       "site": "Sitio",
       "ip": "IP",
-      "health": "Estado",
+      "health": "Salud",
       "latency": "Latencia",
       "reachability": "Accesibilidad"
     }
@@ -558,12 +566,12 @@
     },
     "stats": {
       "overallScore": "Puntuación general",
-      "healthyDevices": "Dispositivos en buen estado",
+      "healthyDevices": "Dispositivos saludables",
       "warnings": "Advertencias",
       "critical": "Crítico"
     },
     "status": {
-      "healthy": "En buen estado",
+      "healthy": "Saludable",
       "warning": "Advertencia",
       "degraded": "Degradado",
       "critical": "Crítico"
@@ -603,8 +611,8 @@
       "noData": "Aún no hay datos de estado disponibles."
     },
     "scoreInfo": {
-      "title": "Componentes de la puntuación de estado",
-      "description": "Cómo se calculan las puntuaciones de estado",
+      "title": "Componentes de la puntuación de salud",
+      "description": "Cómo se calculan las puntuaciones de salud",
       "weightsHeading": "Pesos de la puntuación",
       "weights": {
         "reachability": "Accesibilidad",
@@ -617,17 +625,18 @@
       "previewNote": "Los componentes marcados como vista previa tienen un peso en la fórmula, pero aún no se miden. La puntuación omite lo que no se mide y reparte el peso entre el resto.",
       "thresholdsHeading": "Umbrales",
       "thresholds": {
-        "healthy": "90-100 · En buen estado",
+        "healthy": "90-100 · Saludable",
         "warning": "70-89 · Advertencia",
         "degraded": "50-69 · Degradado",
         "critical": "0-49 · Crítico"
       }
     },
-    "measurementCoverage": "{{measured}} / {{total}} registros de estado con mediciones",
-    "measurementCoverage_one": "{{measured}} / {{total}} registro de estado con mediciones",
+    "measurementCoverage": "{{measured}} / {{total}} registros de salud con mediciones",
+    "measurementCoverage_one": "{{measured}} / {{total}} registro de salud con mediciones",
     "unmeasured_one": "{{count}} dispositivo no tiene registro de salud. FreeSDN mide cada pocos minutos los dispositivos que gestiona. No mide los que esperan su adopción, los que están en mantenimiento o fuera de servicio ni los que nadie ha adoptado.",
     "unmeasured_other": "{{count}} dispositivos no tienen registro de salud. FreeSDN mide cada pocos minutos los dispositivos que gestiona. No mide los que esperan su adopción, los que están en mantenimiento o fuera de servicio ni los que nadie ha adoptado.",
-    "unmeasuredLink": "Ver estados de ciclo de vida"
+    "unmeasuredLink": "Ver estados de ciclo de vida",
+    "noSite": "Sin sitio"
   },
   "IncidentsPage": {
     "limitedNote": "Las reglas de correlación abarcan toda la organización, por lo que una cuenta limitada a algunos sitios no puede crearlas, cambiarlas ni ejecutarlas. Puedes cambiar los incidentes de tus propios sitios.",
@@ -655,7 +664,6 @@
     },
     "tabs": {
       "incidents": "Incidentes",
-      "rules": "Reglas de correlación ({{count}})",
       "rulesLabel": "Reglas de correlación"
     },
     "columns": {
@@ -715,7 +723,8 @@
       "assign": "Asignar",
       "close": "Cerrar",
       "startInvestigation": "Iniciar investigación",
-      "resolve": "Resolver"
+      "resolve": "Resolver",
+      "investigateNamed": "Investigar {{name}}"
     },
     "detail": {
       "statusLabel": "Estado:",
@@ -770,6 +779,19 @@
         "description": "Deja de agrupar eventos nuevos en incidentes. Los incidentes que ya abrió se conservan.",
         "confirmLabel": "Eliminar regla"
       }
+    },
+    "rulesHidden": "Las reglas de correlación abarcan toda la organización. Una cuenta limitada a algunos sitios no las ve.",
+    "run": {
+      "finished": "Correlación terminada",
+      "dryFinished": "Simulación terminada: no se cambió nada",
+      "created_one": "{{count}} incidente creado",
+      "created_other": "{{count}} incidentes creados",
+      "updated_one": "{{count}} incidente actualizado",
+      "updated_other": "{{count}} incidentes actualizados",
+      "wouldCreate_one": "se crearía {{count}} incidente",
+      "wouldCreate_other": "se crearían {{count}} incidentes",
+      "wouldUpdate_one": "se actualizaría {{count}} incidente",
+      "wouldUpdate_other": "se actualizarían {{count}} incidentes"
     }
   },
   "LifecyclePage": {
@@ -825,9 +847,11 @@
     },
     "actions": {
       "history": "Historial",
-      "transition": "Transición",
-      "transitioning": "Realizando transición…",
-      "cancel": "Cancelar"
+      "transition": "Cambiar estado",
+      "transitioning": "Cambiando estado…",
+      "cancel": "Cancelar",
+      "historyNamed": "Historial de {{name}}",
+      "transitionNamed": "Cambiar estado de {{name}}"
     },
     "bulkActions": {
       "approve": "Marcar como adoptando",
@@ -851,7 +875,7 @@
       "finalWarning": "La baja es definitiva: el dispositivo no puede volver a ningún otro estado. Esta acción no se puede deshacer."
     },
     "toast": {
-      "transitionFailedTitle": "Error en la transición"
+      "transitionFailedTitle": "No se pudo cambiar el estado"
     },
     "errors": {
       "unknown": "Error desconocido"
@@ -955,13 +979,14 @@
       "enabled": "Habilitados",
       "verified": "Verificados",
       "errors": "Errores",
-      "needsAttention": "requiere atención"
+      "needsAttention": "Requiere atención"
     },
     "dashboard": {
-      "errCount": "{{count}} err",
+      "errCount": "{{count}} errores",
       "activeVerified": "{{enabled}}/{{total}} activos · {{verified}} verificados",
       "defaultSet": "Predeterminado definido",
-      "noDefault": "Sin predeterminado"
+      "noDefault": "Sin predeterminado",
+      "errCount_one": "{{count}} error"
     },
     "status": {
       "verified": "Verificado",
@@ -972,7 +997,8 @@
       "verifyConnection": "Verificar conexión",
       "sendTest": "Enviar prueba",
       "setDefault": "Establecer como predeterminado",
-      "deleteProvider": "Eliminar proveedor"
+      "deleteProvider": "Eliminar proveedor",
+      "moreActionsNamed": "Más acciones para {{name}}"
     },
     "toolbar": {
       "searchPlaceholder": "Buscar proveedores…",
@@ -1060,8 +1086,9 @@
       "default": "Predeterminado",
       "ratePerHour": "Tasa / hora",
       "ratePerDay": "Tasa / día",
-      "invalidJson": "JSON no válido: corrige la sintaxis antes de guardar (se conserva el último valor válido).",
-      "saving": "Guardando…"
+      "invalidJson": "JSON no válido. Escríbelo así: {\"nombre\": \"valor\"}.",
+      "saving": "Guardando…",
+      "typesFailed": "No se pudieron cargar los tipos de proveedor."
     },
     "testing": {
       "selectProviderFirst": "Selecciona primero un proveedor",
@@ -1116,7 +1143,8 @@
       "updatedLabel": "Actualizado",
       "neverCapitalized": "Nunca",
       "hideConfig": "Ocultar configuración",
-      "viewConfig": "Ver configuración (enmascarada)"
+      "viewConfig": "Ver configuración (enmascarada)",
+      "configNamed": "{{action}}: {{name}}"
     },
     "channels": {
       "whatsapp": "WhatsApp",
@@ -1159,7 +1187,9 @@
       "clearFilters": "Borrar filtros",
       "rerun": "Reejecutar",
       "dismissDiff": "Descartar diferencia",
-      "reconcileSite": "Reconciliar este sitio"
+      "reconcileSite": "Reconciliar este sitio",
+      "inspectNamed": "Inspeccionar {{name}}",
+      "reconcileNamed": "Reconciliar {{name}}"
     },
     "status": {
       "notCompared": "Nada que comparar",
@@ -1218,7 +1248,7 @@
     }
   },
   "SiteGroupsPage": {
-    "limitedNote": "Un grupo de sitios puede contener cualquier sitio, por lo que una cuenta limitada a algunos sitios no puede crearlo, cambiarlo ni eliminarlo. Puedes añadir y quitar tus propios sitios.",
+    "limitedNote": "Un grupo de sitios puede contener cualquier sitio, por lo que una cuenta limitada a algunos sitios no puede crearlo, cambiarlo ni eliminarlo. Puedes agregar y quitar tus propios sitios.",
     "header": {
       "title": "Grupos",
       "description": "Organiza tu infraestructura con grupos de sitios y grupos de dispositivos para la jerarquía de plantillas"
@@ -1241,7 +1271,7 @@
         "description": "Nivel superior"
       },
       "activeDeviceGroups": {
-        "title": "Grupos de disp. activos",
+        "title": "Grupos activos",
         "description": "Grupos de dispositivos activos"
       }
     },
@@ -1360,7 +1390,8 @@
       "none": "Todavía no hay sitios en este grupo.",
       "loadFailed": "No se pudieron cargar los sitios de este grupo.",
       "add": "Agregar sitio",
-      "remove": "Quitar {{name}} del grupo"
+      "remove": "Quitar {{name}} del grupo",
+      "noneOfYours": "Ninguno de tus sitios está en este grupo."
     }
   },
   "SLAPage": {
@@ -1373,7 +1404,11 @@
     },
     "toast": {
       "errorTitle": "Error",
-      "operationFailed": "La operación falló"
+      "operationFailed": "La operación falló",
+      "evaluatedTitle": "Evaluación terminada",
+      "evaluated": "Políticas evaluadas: {{evaluated}}. Incumplimientos nuevos: {{created}}. Incumplimientos resueltos: {{resolved}}.",
+      "policiesDeleted_one": "{{count}} política eliminada",
+      "policiesDeleted_other": "{{count}} políticas eliminadas"
     },
     "stats": {
       "notAvailable": "N/D",
@@ -1410,7 +1445,8 @@
       "acknowledge": "Reconocer",
       "clearFilters": "Limpiar filtros",
       "editThresholds": "Editar umbrales",
-      "delete": "Eliminar"
+      "delete": "Eliminar",
+      "acknowledgeNamed": "Reconocer {{name}}"
     },
     "columns": {
       "name": "Nombre",
@@ -1474,7 +1510,7 @@
         "camera": "Cámara",
         "nvr": "Grabador (NVR)"
       },
-      "evalWindow": "Ventana de evaluación (min)",
+      "evalWindow": "Ventana (minutos)",
       "healthScoreMin": "Puntuación de salud mín.",
       "uptimePercentMin": "% de disponibilidad mín.",
       "targetRequired": "Elige para qué es la política",
@@ -1484,7 +1520,7 @@
       "scopeNotMeasured": "FreeSDN todavía no mide las políticas de {{scope}}. Puedes cambiar el nombre de esta; sus umbrales se quedan como están.",
       "thresholdsNotMeasured": "FreeSDN no mide esto para este alcance: {{metrics}}. Al guardar un umbral se quitan."
     },
-    "measurementScope": "El cumplimiento requiere datos de todos los objetivos configurados. Las políticas de sitio y de organización miden por ahora el estado de los dispositivos; el tiempo de actividad muestreado está disponible para las políticas de cámaras y NVR. Las observaciones que faltan se muestran como N/A, no como éxito. Los informes históricos no son una garantía contractual de disponibilidad.",
+    "measurementScope": "El porcentaje de cumplimiento necesita datos de todos los objetivos de la política. Las políticas de sitio y de organización miden por ahora el estado de los dispositivos; las de cámaras y NVR también pueden medir el tiempo de actividad por muestreo. Donde faltan datos, la página muestra N/D y no lo cuenta como cumplido. Los informes de períodos pasados no son una garantía contractual de disponibilidad.",
     "confirm": {
       "deleteOne": {
         "title": "¿Eliminar la política de SLA \"{{name}}\"?",
@@ -1628,9 +1664,6 @@
       "title": "Topología de red",
       "description": "Gráfico de red interactivo con relaciones entre dispositivos y superposición de estado"
     },
-    "error": {
-      "loadFailed": "No se pudieron cargar los datos de la topología. Inténtalo de nuevo."
-    },
     "stats": {
       "cut": "No todos los dispositivos están en este mapa. Admite {{max}} como máximo, con las puertas de enlace, los switches y los puntos de acceso primero. Los números cuentan solo lo que se muestra, y un dispositivo puede parecer sin conexión porque su vecino no está en el mapa.",
       "devices": "Dispositivos",
@@ -1658,7 +1691,8 @@
       "saving": "Guardando…",
       "viewDevice": "Ver dispositivo",
       "reboot": "Reiniciar",
-      "rebooting": "Reiniciando…"
+      "rebooting": "Reiniciando…",
+      "restartNeedsAdmin": "Reiniciar un firewall deja su sitio sin red, por eso hace falta un administrador."
     },
     "loading": "Cargando topología…",
     "empty": {
@@ -1676,7 +1710,8 @@
     },
     "node": {
       "health": "Estado: {{value}}%",
-      "layer": "Capa: {{layer}}"
+      "layer": "Capa: {{layer}}",
+      "keys": "Pulsa Intro para abrir el dispositivo. Pulsa Espacio para seleccionarlo y muévelo con las flechas."
     },
     "detail": {
       "sheetTitle": "Detalles del dispositivo",
@@ -1713,7 +1748,9 @@
       "noSiteSelected": {
         "title": "Ningún sitio seleccionado",
         "description": "Elige un sitio en el selector de sitios antes de guardar un diseño."
-      }
+      },
+      "layoutSaved": "Diseño guardado",
+      "exportFailed": "No se pudo crear la imagen"
     },
     "deviceTypes": {
       "switch": "Switch",
@@ -1759,7 +1796,8 @@
       "policiesHint": "Sin selección se incluyen todas las políticas a las que tienes acceso.",
       "format": "Formato",
       "formatAria": "Formato del informe",
-      "submit": "Generar"
+      "submit": "Generar",
+      "endTooEarly": "El fin debe ser posterior al inicio. Para un solo día, elige el día siguiente."
     },
     "archive": {
       "title": "Archivo de informes",
@@ -1851,8 +1889,13 @@
       "policyNotListed": "No está en la lista ({{id}}…)"
     },
     "errors": {
-      "fallback": "La solicitud falló. Actualiza la página e inténtalo de nuevo."
-    }
+      "fallback": "La solicitud falló. Actualiza la página e inténtalo de nuevo.",
+      "reports": "No se pudieron cargar los informes.",
+      "schedules": "No se pudieron cargar las programaciones de informes.",
+      "providers": "No se pudieron cargar los proveedores de correo.",
+      "deliveries": "No se pudo cargar el estado de entrega."
+    },
+    "actionNamed": "{{action}}: {{name}}"
   },
   "RecordsOnlyNote": {
     "templates": "Solo registros: una plantilla se guarda en FreeSDN y no cambia ningún dispositivo. Para cambiar firewalls, usa",

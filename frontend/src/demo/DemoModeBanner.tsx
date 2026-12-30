@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, ExternalLink } from 'lucide-react';
-import { useToastHelpers } from '@/components/ui/toast';
+import { useToast, useToastHelpers } from '@/components/ui/toast';
 import { isDemoMode } from './mode';
 import { NewTabHint } from '@/components/ui/new-tab-hint';
+
+/** A page says that a change is done as soon as it has the answer; a later message is about something else. */
+const SAID_DONE_WITHIN_MS = 1_500;
 
 /**
  * Persistent demo chrome for demo.freesdn.org.
@@ -22,6 +25,8 @@ import { NewTabHint } from '@/components/ui/new-tab-hint';
  */
 export function DemoModeBanner() {
   const toast = useToastHelpers();
+  const { toasts, removeToast } = useToast();
+  const blockedAt = useRef(0);
   const { t } = useTranslation('common');
 
   useEffect(() => {
@@ -33,11 +38,19 @@ export function DemoModeBanner() {
   useEffect(() => {
     if (!isDemoMode) return;
     const handler = () => {
+      blockedAt.current = Date.now();
       toast.warning(t('DemoBanner.blockedTitle'), t('DemoBanner.blockedMessage'));
     };
     window.addEventListener('freesdn-demo-write-blocked', handler);
     return () => window.removeEventListener('freesdn-demo-write-blocked', handler);
   }, [toast, t]);
+
+  // The page takes the demo's answer for a done change and says "Changes saved" or "Created", beside the note that
+  // nothing is changed here. That message goes before it is drawn.
+  useLayoutEffect(() => {
+    if (Date.now() - blockedAt.current > SAID_DONE_WITHIN_MS) return;
+    for (const shown of toasts) if (shown.type === 'success') removeToast(shown.id);
+  }, [toasts, removeToast]);
 
   if (!isDemoMode) return null;
 
@@ -70,7 +83,7 @@ export function DemoModeBanner() {
 
           {/* Conversion action: same tab, this is a deliberate exit. */}
           <a
-            href="https://freesdn.org"
+            href="https://freesdn.org/#get-started"
             className={`${base} border border-warning-foreground/45 bg-warning-foreground/15 hover:bg-warning-foreground/25`}
           >
             {t('DemoBanner.getFreeSDN')}

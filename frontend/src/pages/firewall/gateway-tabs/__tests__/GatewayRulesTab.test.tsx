@@ -139,3 +139,14 @@ describe('GatewayRulesTab', () => {
     expect(screen.queryByRole('columnheader', { name: 'Order' })).toBeNull();
   });
 });
+
+it('writes an IPv6 address and its port so that the two can be told apart', () => {
+  renderWithProviders(
+    <GatewayRulesTab
+      rules={[{ uuid: 'u-1', action: 'pass', source_net: 'any', destination_net: '2001:db8::5', destination_port: '443', description: 'Web v6' }]}
+      rulesLoading={false} vendor="opnsense" vendorLabel="OPNsense" onAddRule={vi.fn()} onDeleteRule={vi.fn()}
+    />,
+  );
+  // It read "2001:db8::5:443", which is another address.
+  expect(screen.getByText('[2001:db8::5]:443')).toBeInTheDocument();
+});

@@ -55,6 +55,16 @@ describe('useDialogBehaviour focusField', () => {
     expect(document.activeElement?.id).toBe('name');
   });
 
+  it('leaves the focus to Radix when the first field cannot take it', () => {
+    const d = dialog(`<fieldset disabled><input id="name" type="text"></fieldset><button>Cancel</button>`);
+    // jsdom focuses such a field; a browser does not.
+    vi.spyOn(document.getElementById('name')!, 'focus').mockImplementation(() => {});
+    const { result } = renderHook(() => useDialogBehaviour({}, { focusField: true }));
+    const e = openEvent(d);
+    result.current.onOpenAutoFocus(e);
+    expect(e.preventDefault).not.toHaveBeenCalled();
+  });
+
   it("keeps a dialog's own focus choice and leaves sheets to Radix", () => {
     const d = dialog(`<input id="name" type="text">`);
     const own = renderHook(() =>

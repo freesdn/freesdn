@@ -93,7 +93,7 @@ describe('RunScanDialog', () => {
     ).toBeInTheDocument();
   });
 
-  it('takes a time limit of at most 600 s, where the agent ends every scan', async () => {
+  it('takes a time limit of at most 1800 s, where the agent ends every scan', async () => {
     const user = userEvent.setup();
     renderWithProviders(
       <RunScanDialog agentId={AGENT_ID} agentName="laptop_agent" agentStatus="online" supportedScanTypes={['quick']} />,
@@ -101,11 +101,23 @@ describe('RunScanDialog', () => {
     await user.click(screen.getByRole('button', { name: /Run scan now/i }));
     const limit = await screen.findByLabelText(/Timeout/i);
     await user.clear(limit);
-    await user.type(limit, '601');
+    await user.type(limit, '1801');
     expect(limit).toHaveAttribute('aria-invalid', 'true');
     await user.clear(limit);
-    await user.type(limit, '600');
+    await user.type(limit, '1800');
     expect(limit).not.toHaveAttribute('aria-invalid', 'true');
+    await user.click(screen.getByRole('button', { name: /Start scan/i }));
+    await waitFor(() => expect(agentsApi.runScan).toHaveBeenCalledWith(AGENT_ID, expect.objectContaining({ timeout_seconds: 1800 })));
+  });
+
+  it.each([['full', true], ['quick', false]])('says how long a scan can take: %s %s', async (type, said) => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <RunScanDialog agentId={AGENT_ID} agentName="laptop_agent" agentStatus="online" supportedScanTypes={[type]} />,
+    );
+    await user.click(screen.getByRole('button', { name: /Run scan now/i }));
+    await screen.findByLabelText(/Timeout/i);
+    expect(screen.queryByText(/Allow about 300 seconds per \/24 \(600 with an older agent\)/) !== null).toBe(said);
   });
 
   it('says that an older agent does a quick scan where a full one was asked for', async () => {
@@ -157,6 +169,8 @@ describe('RunScanDialog', () => {
 
     // Progress card appears with the live data from getScanStatus
     expect(await screen.findByText(/Scanning…/i)).toBeInTheDocument();
+    // Its end is announced: the word changes in a live region that was there before.
+    expect(screen.getAllByRole('status').map((region) => region.textContent)).toContain('Running');
     await waitFor(() => {
       expect(screen.getByText(/Current scanner/i)).toBeInTheDocument();
       expect(screen.getByText('arp')).toBeInTheDocument();
@@ -251,9 +265,9 @@ describe('RunScanDialog', () => {
     await user.click(screen.getByRole('button', { name: /Run scan now/i }));
     const limit = await screen.findByLabelText(/Timeout/i);
     await user.clear(limit);
-    await user.type(limit, '900');
+    await user.type(limit, '2400');
     await user.click(screen.getByRole('button', { name: /Start scan/i }));
-    expect(limit).toHaveValue(900);
+    expect(limit).toHaveValue(2400);
     expect(agentsApi.runScan).not.toHaveBeenCalled();
   });
 

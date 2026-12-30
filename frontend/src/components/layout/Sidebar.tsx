@@ -60,6 +60,7 @@ import {
   withCurrentNames,
   type NavItem,
   type NavSection,
+  navPath,
 } from '../../lib/nav-data';
 import { ReadOnlyBadge } from '../ReadOnlyBadge';
 
@@ -305,12 +306,9 @@ export function Sidebar({
   );
 
   const activeItem = useMemo(() => {
+    const path = navPath(location.pathname);
     return allItems
-      .filter(
-        (item) =>
-          location.pathname === item.href ||
-          (item.href !== '/' && location.pathname.startsWith(item.href + '/')),
-      )
+      .filter((item) => path === item.href || (item.href !== '/' && path.startsWith(item.href + '/')))
       .sort((a, b) => b.href.length - a.href.length)[0] ?? null;
   }, [allItems, location.pathname]);
 
@@ -400,7 +398,7 @@ export function Sidebar({
         animate={{ width: collapsed ? 72 : 256 }}
         transition={{ duration: 0.2, ease: 'easeInOut' }}
         className={cn(
-          'flex flex-col h-screen fixed left-0 top-0 z-50 bg-sidebar border-r border-border overflow-hidden focus:outline-none',
+          'sidebar-frame flex flex-col h-dvh fixed left-0 top-0 z-50 bg-sidebar border-r border-border overflow-hidden focus:outline-none',
           'transition-transform duration-200 ease-in-out lg:translate-x-0',
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
         )}

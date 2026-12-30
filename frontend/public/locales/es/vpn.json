@@ -69,9 +69,8 @@
       "connect": "Conectar con clave de autenticación"
     },
     "advanced": {
-      "show": "Mostrar",
-      "hide": "Ocultar",
-      "label": "Opciones avanzadas"
+      "show": "Mostrar opciones avanzadas",
+      "hide": "Ocultar opciones avanzadas"
     },
     "options": {
       "acceptRoutes": {
@@ -126,8 +125,8 @@
     "authenticate": {
       "title": "Autenticar Tailscale",
       "description": "Elige cómo autenticar este nodo de FreeSDN con tu cuenta de Tailscale.",
-      "authKeyTab": "Clave de autenticación",
-      "browserTab": "Inicio de sesión por navegador"
+      "authKeyTab": "Con clave",
+      "browserTab": "Con navegador"
     },
     "authKeyTip": {
       "label": "Clave de autenticación (recomendado):",
@@ -183,7 +182,7 @@
       "exitNodeOffBody": "Es posible que otros dispositivos envíen su tráfico de Internet a través de este nodo. Pierden esa ruta de inmediato.",
       "disconnect": "¿Desconectar de la red de Tailscale?",
       "logout": "Cerrar sesión desautorizará este nodo de tu tailnet. ¿Continuar?",
-      "disconnectBody": "Este nodo sale del tailnet hasta que lo vuelvas a conectar. Sigue autorizado, así que reconectarlo no requiere un nuevo inicio de sesión. Si accedes a FreeSDN a través de Tailscale, esa conexión se cortará.",
+      "disconnectBody": "Este nodo sale de la tailnet hasta que lo vuelvas a conectar. Sigue autorizado, así que reconectarlo no requiere un nuevo inicio de sesión. Si accedes a FreeSDN a través de Tailscale, esa conexión se cortará.",
       "logoutTitle": "¿Cerrar sesión en Tailscale?",
       "logoutBody": "Este nodo se desautoriza de tu tailnet. Para volver a unirse se necesita un nuevo inicio de sesión o una clave de autenticación. Si accedes a FreeSDN a través de Tailscale, esa conexión se cortará."
     },
@@ -243,7 +242,8 @@
       "enabled": "Habilitado",
       "disabled": "Deshabilitado",
       "unknown": "Desconocido",
-      "checking": "Comprobando…"
+      "checking": "Comprobando…",
+      "named": "{{action}}: {{name}}"
     },
     "reconnect": {
       "lastError": "Último error:",
@@ -257,8 +257,8 @@
       "notChecked": "Sin comprobar",
       "title": "Historial de estado",
       "uptime": "Tiempo activo:",
-      "avg": "Prom.: {{value}}ms",
-      "max": "Máx.: {{value}}ms",
+      "avg": "Prom.: {{value}} ms",
+      "max": "Máx.: {{value}} ms",
       "loadError": "No se pudo cargar el historial de estado",
       "noData": "No hay datos de comprobación de estado para este rango de tiempo",
       "healthy": "Saludable",
@@ -321,7 +321,8 @@
       "recordOnly": "FreeSDN no puede conectar este tipo. La entrada se guarda solo como registro.",
       "providerFixed": "El proveedor de una conexión existente no se puede cambiar.",
       "configKeepHelp": "La configuración guardada nunca se muestra. Déjalo vacío para conservarla o pega una completa para reemplazarla.",
-      "setupKeyKeepHelp": "La clave guardada nunca se muestra. Déjalo vacío para conservarla."
+      "setupKeyKeepHelp": "La clave guardada nunca se muestra. Déjalo vacío para conservarla.",
+      "generic": "Genérico"
     },
     "deleteDialog": {
       "takesDown": "FreeSDN desconecta primero esta VPN. Los dispositivos a los que solo llega por ella quedarán sin conexión, y tú también si has entrado por aquí.",
@@ -398,7 +399,7 @@
     },
     "toasts": {
       "pingResult": "Resultado del ping",
-      "reachable": "Accesible ({{latency}}ms)",
+      "reachable": "Accesible ({{latency}} ms)",
       "unreachable": "Inaccesible",
       "operationFailed": "La operación falló",
       "success": "Éxito",
@@ -448,7 +449,9 @@
     },
     "coexistence": {
       "title": "Tailscale y NetBird están ambos configurados",
-      "body": "Ambas redes superpuestas usan el rango 100.64.0.0/10 y pueden entrar en conflicto en un mismo host. FreeSDN ejecuta Tailscale automáticamente con --netfilter-mode=off para que coexistan. Contrapartida: con netfilter desactivado, el nodo de salida (exit-node) y el enrutamiento de subredes de Tailscale dejan de funcionar; si los necesitas, establece FREESDN_TAILSCALE_NETFILTER_MODE=on y asume el riesgo de conflicto con NetBird. Si un dispositivo de una red no es accesible, vuelve a conectar Tailscale y evita IPs de pares superpuestas entre las dos redes."
+      "body": "Las dos redes usan las direcciones 100.64.0.0/10. Para que funcionen en un mismo host, FreeSDN inicia Tailscale con --netfilter-mode=off.",
+      "more": "Qué cambia",
+      "tradeOff": "Con netfilter desactivado, el nodo de salida y el enrutamiento de subredes de Tailscale no funcionan. Si los necesitas, establece FREESDN_TAILSCALE_NETFILTER_MODE=on; Tailscale y NetBird pueden entonces interferir entre sí. Si no se puede acceder a un dispositivo de una de las redes, vuelve a conectar Tailscale y comprueba que ninguna dirección se use en ambas."
     },
     "stats": {
       "activeConnections": "Conexiones activas",

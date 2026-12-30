@@ -8,6 +8,7 @@
  * presentation · receives live read state and retry callbacks via props.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { formatDeviceSpan } from '@/lib/duration';
 import { hostPort } from '@/lib/hostUrl';
 import { useTranslation } from 'react-i18next';
 import { Activity, Clock, Cpu, Globe, HardDrive, Lock, Settings } from 'lucide-react';
@@ -108,7 +109,7 @@ export function GatewayOverviewTab({
   if (uptime != null && uptime !== '') {
     summaryStats.push({
       title: t('GatewayOverviewTab.stats.uptime'),
-      value: uptime,
+      value: formatDeviceSpan(uptime),
       icon: Clock,
       variant: 'primary',
     });

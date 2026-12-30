@@ -6,11 +6,11 @@ import { useTranslation } from 'react-i18next';
 import { useToast } from '@/hooks/use-toast';
 import { controllersApi } from '@/lib/api/controllers';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { isPbxPair } from '@/lib/pbxPair';
+import { isManagedUnderVoip } from '@/lib/pbxPair';
 
 /**
  * Starts a sync of every enabled controller, of one site if given, and says how many started. The server refuses
- * to sync a disabled one and the row of a PBX, so they are left out and not counted as failures.
+ * to sync a disabled one, the row of a PBX and a Grandstream entry, so they are left out and not counted as failures.
  * Resolves to how many controllers were asked, or null when the list could not be read.
  */
 export function useSyncAllControllers() {
@@ -23,8 +23,8 @@ export function useSyncAllControllers() {
       let seen = 0;
       for (let page = 1; ; page++) {
         const { data } = await controllersApi.getAll(siteId, 100, undefined, page, true);
-        const items: { id: string; config?: Record<string, unknown> }[] = data?.items ?? [];
-        ids.push(...items.filter((item) => !isPbxPair(item)).map((item) => item.id));
+        const items: { id: string; controller_type?: string; config?: Record<string, unknown> }[] = data?.items ?? [];
+        ids.push(...items.filter((item) => !isManagedUnderVoip(item)).map((item) => item.id));
         seen += items.length;
         if (items.length === 0 || seen >= (data?.total ?? 0)) break;
       }

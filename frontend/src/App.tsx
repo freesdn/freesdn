@@ -26,9 +26,10 @@ import ChangePasswordPage from '@/pages/auth/ChangePasswordPage';
 
 // Pages - Core (DashboardPage stays static · it's the landing route)
 import DashboardPage from '@/pages/dashboard/DashboardPage';
-import { SetupPage } from '@/pages/setup';
 
 // Pages - Core (lazy-loaded · not needed on initial render)
+// The setup runs once per installation; it was part of the first load of every page.
+const SetupPage = lazy(() => import('@/pages/setup').then(m => ({ default: m.SetupPage })));
 const DevicesPage = lazy(() => import('@/pages/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/pages/devices/DeviceDetailPage'));
 const ControllersPage = lazy(() => import('@/pages/controllers/ControllersPage'));
@@ -967,7 +968,7 @@ function App() {
             </ProtectedRoute>
           }
         />
-        {/* Gateway advanced routing, VRRP, IPv6 static, BGP */}
+        {/* Gateway advanced routing, VRRP, IPv6 static, routing table */}
         <Route
           path="/gateway/routing"
           element={
@@ -1024,7 +1025,7 @@ function App() {
             </ProtectedRoute>
           }
         />
-        {/* Gateway insights, top-talkers, anomalies, AI suggestions, mesh */}
+        {/* Gateway insights, anomalies, mesh */}
         <Route
           path="/gateway/insights"
           element={

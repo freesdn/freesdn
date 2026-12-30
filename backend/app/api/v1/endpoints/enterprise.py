@@ -22,6 +22,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, case, delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -34,10 +35,12 @@ from app.core.dependencies import (
 )
 from app.core.redaction import (
     CONFIG_MASK_DEPTH,
+    REDACTED_MARK,
     _key_is_sensitive,
-    holds_redaction_mark,
+    hidden_value_sent,
     mask_config,
 )
+from app.core.required_fields import refuse_null
 from app.core.site_access import (
     assert_can_access_site,
     reachable_site_ids,
@@ -358,7 +361,7 @@ def _redact_template_config(config: Any) -> Any:
 _SENTINEL_DEPTH = CONFIG_MASK_DEPTH + 1
 
 
-def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
+def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0, drop: bool = True) -> Any:
     """Replace ``"***REDACTED***"`` sentinels in an *incoming* template config
     with the real value from the *existing* stored config.
 
@@ -369,7 +372,9 @@ def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
     any key, anything deeper than 12 levels), so a sentinel at any place puts back
     the stored value at that same place; one with no stored value there is dropped
     rather than persisted (in a list, kept as sent: dropping it would move the items
-    after it). The place of an entry of a list is :func:`_stored_entry`'s.
+    after it). ``drop=False`` keeps that one too, for a caller that refuses what is left
+    (:func:`_contains_redaction_sentinel`). The place of an entry of a list is
+    :func:`_stored_entry`'s.
     """
     if incoming == "***REDACTED***" and existing is not None:
         return existing  # keep the real stored value
@@ -379,14 +384,14 @@ def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
         existing_d = existing if isinstance(existing, dict) else {}
         out: dict[str, Any] = {}
         for k, v in incoming.items():
-            if v == "***REDACTED***" and k not in existing_d:
+            if drop and v == "***REDACTED***" and k not in existing_d:
                 continue  # drop the bare sentinel: never persist the placeholder
-            out[k] = _unredact_config(v, existing_d.get(k), depth=depth + 1)
+            out[k] = _unredact_config(v, existing_d.get(k), depth=depth + 1, drop=drop)
         return out
     if isinstance(incoming, list):
         existing_l = existing if isinstance(existing, list) else []
         return [
-            _unredact_config(v, _stored_entry(i, incoming, existing_l), depth=depth + 1)
+            _unredact_config(v, _stored_entry(i, incoming, existing_l), depth=depth + 1, drop=drop)
             for i, v in enumerate(incoming)
         ]
     return incoming
@@ -481,6 +486,17 @@ def _template_response(t: ConfigTemplate) -> dict[str, Any]:
 # ==========================================================================
 
 
+async def _commit_named(db: AsyncSession, unique: str, taken: str) -> None:
+    """Commit, and answer 409 with ``taken`` when the name is in use (constraint ``unique``)."""
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if unique not in str(exc.orig):
+            raise
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=taken) from None
+
+
 @router.get("/site-groups", response_model=list[SiteGroupResponse])
 async def list_site_groups(
     db: AsyncSession = Depends(get_db),
@@ -522,7 +538,9 @@ async def create_site_group(
         parent_id=payload.parent_id,
     )
     db.add(sg)
-    await db.commit()
+    await _commit_named(
+        db, "uq_site_groups_org_name", "A site group with this name exists already."
+    )
     await db.refresh(sg)
     await _emit_site_group_event(
         "enterprise.site_group.created",
@@ -573,6 +591,7 @@ async def update_site_group(
         raise HTTPException(status_code=404, detail="Site group not found")
 
     update_data = payload.model_dump(exclude_unset=True)
+    refuse_null(update_data, SiteGroup)
 
     # SECURITY: cycle / self-parent / foreign-org parent guards. The
     # previous version blindly took payload.parent_id, which could be
@@ -599,7 +618,9 @@ async def update_site_group(
     for field, value in update_data.items():
         setattr(sg, field, value)
 
-    await db.commit()
+    await _commit_named(
+        db, "uq_site_groups_org_name", "A site group with this name exists already."
+    )
     await db.refresh(sg)
     await _emit_site_group_event(
         "enterprise.site_group.updated",
@@ -819,7 +840,9 @@ async def create_device_group(
         match_rules=payload.match_rules,
     )
     db.add(dg)
-    await db.commit()
+    await _commit_named(
+        db, "uq_device_groups_site_name", "This site has a device group with this name already."
+    )
     await db.refresh(dg)
     await _emit_device_group_event(
         "enterprise.device_group.created",
@@ -874,6 +897,7 @@ async def update_device_group(
     assert_can_access_site(user, dg.site_id, detail="Device group not found")
 
     update_data = payload.model_dump(exclude_unset=True)
+    refuse_null(update_data, DeviceGroup)
     # site_id is now an honored field. Verify the target site
     # belongs to the caller's org so a group can't be moved to a foreign site.
     if update_data.get("site_id") is not None:
@@ -892,7 +916,9 @@ async def update_device_group(
     for field, value in update_data.items():
         setattr(dg, field, value)
 
-    await db.commit()
+    await _commit_named(
+        db, "uq_device_groups_site_name", "This site has a device group with this name already."
+    )
     await db.refresh(dg)
     await _emit_device_group_event(
         "enterprise.device_group.updated",
@@ -1329,6 +1355,7 @@ async def update_config_template(
     await _verify_stored_scope(db, template, user)
 
     update_data = payload.model_dump(exclude_unset=True)
+    refuse_null(update_data, ConfigTemplate)
     # If a future schema migration adds scope_id to the update payload,
     # re-run the ownership check. Today ``ConfigTemplateUpdate`` omits
     # scope_id but this is defence-in-depth.
@@ -1442,7 +1469,7 @@ def _redacted_dc(db: AsyncSession, dc: DeviceConfig) -> DeviceConfig:
     row is detached FIRST — the redacted copy is never persisted over the real
     stored secrets. Used by the read handler AND the two write-response handlers
     so the three paths can't drift on redaction."""
-    from app.core.redaction import redact_secrets
+    from app.core.redaction import mask_shown_config
 
     db.expunge(dc)
     for _field in _DC_SECRET_FIELDS:
@@ -1450,7 +1477,7 @@ def _redacted_dc(db: AsyncSession, dc: DeviceConfig) -> DeviceConfig:
         if _val:
             # The overrides are edited and sent back: they carry the mark of the
             # templates, which a save turns back into the stored value (E1249).
-            mask = _redact_template_config if _field == "device_overrides" else redact_secrets
+            mask = _redact_template_config if _field == "device_overrides" else mask_shown_config
             setattr(dc, _field, mask(_val))
     return dc
 
@@ -1486,9 +1513,10 @@ async def update_device_overrides(
     """Set per-device config overrides (most specific level in template hierarchy)."""
     org_id = _org_id(user)
     await _verify_device_org(db, device_id, org_id, user)
-    if holds_redaction_mark(payload.device_overrides):
+    if hidden_value_sent(payload.device_overrides, frozenset({REDACTED_MARK})) is not None:
         # The mark of the other configurations of this device, and of the overrides
         # themselves until 27.01.0-beta.4: nothing says which stored value it stands for.
+        # Under any key: those configurations hide an address with a login too (E1684).
         raise HTTPException(
             status_code=422,
             detail="'***' stands for a hidden value; read the overrides again or enter the value",
@@ -1578,11 +1606,11 @@ async def get_resolved_config(
 
     # redact secret-bearing values in the resolved (template-merged)
     # config before returning to a config:read caller.
-    from app.core.redaction import redact_secrets
+    from app.core.redaction import mask_shown_config
 
     return ResolvedConfigResponse(
         device_id=device_id,
-        resolved_config=redact_secrets(resolved),
+        resolved_config=mask_shown_config(resolved),
         template_chain=resolver.template_chain,
     )
 

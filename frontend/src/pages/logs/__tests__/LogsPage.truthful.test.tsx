@@ -146,8 +146,7 @@ it.each(['CSV', 'JSON'] as const)('an export of more than 10,000 rows that is wh
   total = 10_400;
   exported = { rows: 10_400, headers: {} };
   await exportAs(name);
-  // The filter button "Success" is always there; the second one is the message.
-  await waitFor(() => expect(screen.getAllByText('Success').length).toBeGreaterThan(1));
+  expect(await screen.findByText('Export downloaded')).toBeInTheDocument();
   expect(screen.queryByText(/Not every row|does not hold every row/)).toBeNull();
 });
 
@@ -156,7 +155,7 @@ it('an export the server ended early says so, whatever the number of rows', asyn
   exported = { rows: 600, headers: { 'x-export-truncated': 'true' } };
   await exportAs('CSV');
   expect(await screen.findByText('The file does not hold every row')).toBeInTheDocument();
-  expect(screen.getAllByText('Success')).toHaveLength(1);
+  expect(screen.queryByText('Export downloaded')).toBeNull();
 });
 
 it('says what the hourly bars are, and keeps the duration in the opened row', async () => {

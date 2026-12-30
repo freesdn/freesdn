@@ -118,11 +118,12 @@ describe('SetupPage', () => {
   });
 
   it('shows an error state when the status check fails', async () => {
-    mockedGetStatus.mockRejectedValueOnce(new Error('boom'));
+    // What the web server in front answers while the API is still starting.
+    mockedGetStatus.mockRejectedValueOnce({ response: { status: 502, data: '<html><h1>502 Bad Gateway</h1></html>' } });
     renderWithProviders(<SetupPage />);
 
     expect(await screen.findByText(/setup error/i)).toBeInTheDocument();
-    expect(screen.getByText(/failed to check setup status/i)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/not answering \(HTTP 502\)\. It may be restarting/);
   });
 });
 

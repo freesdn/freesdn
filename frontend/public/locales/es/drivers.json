@@ -1,14 +1,14 @@
 {
   "DriversPage": {
-    "title": "Controladores de dispositivo",
-    "description": "Explora el catálogo de controladores de dispositivos compatibles.",
-    "itemName": "controlador",
-    "itemNamePlural": "controladores de dispositivo",
+    "title": "Drivers de dispositivo",
+    "description": "Explora el catálogo de drivers de dispositivos compatibles.",
+    "itemName": "driver",
+    "itemNamePlural": "drivers de dispositivo",
     "errors": {
-      "loadFailed": "No se pudieron cargar los controladores"
+      "loadFailed": "No se pudieron cargar los drivers"
     },
     "columns": {
-      "driver": "Controlador",
+      "driver": "Driver",
       "version": "Versión",
       "maturity": "Madurez",
       "deviceTypes": "Tipos de dispositivo",
@@ -21,8 +21,8 @@
     },
     "stats": {
       "totalDrivers": {
-        "title": "Total de controladores",
-        "description": "Controladores disponibles"
+        "title": "Total de drivers",
+        "description": "Drivers disponibles"
       },
       "vendors": {
         "title": "Fabricantes",
@@ -38,7 +38,7 @@
       }
     },
     "filters": {
-      "searchPlaceholder": "Buscar controladores por nombre, fabricante o tipo de dispositivo…",
+      "searchPlaceholder": "Buscar drivers por nombre, fabricante o tipo de dispositivo…",
       "allVendors": "Todos los fabricantes",
       "allDeviceTypes": "Todos los tipos de dispositivo",
       "clearFilters": "Borrar filtros"
@@ -64,7 +64,7 @@
       "configuration": "Configuración"
     },
     "overview": {
-      "driverId": "ID del controlador",
+      "driverId": "ID del driver",
       "version": "Versión",
       "vendor": "Fabricante",
       "supportedDeviceTypes": "Tipos de dispositivo compatibles",
@@ -72,10 +72,25 @@
       "viewDocumentation": "Ver documentación"
     },
     "capabilities": {
-      "empty": "No hay funciones específicas documentadas para este controlador."
+      "empty": "No hay funciones específicas documentadas para este driver."
     },
     "config": {
-      "empty": "No hay esquema de configuración disponible para este controlador."
+      "empty": "No hay esquema de configuración disponible para este driver."
+    },
+    "descriptions": {
+      "omada_controller": "Adaptador para TP-Link Omada SDN Controller. Descubre y administra puntos de acceso, switches y puertas de enlace.",
+      "hikvision_isapi": "Adaptador para cámaras y NVR de Hikvision mediante el protocolo ISAPI.",
+      "opnsense_api": "Adaptador para firewalls OPNsense mediante la API REST.",
+      "pfsense_api": "Adaptador para firewalls pfSense mediante la API REST.",
+      "mikrotik_routeros": "Adaptador para MikroTik RouterOS mediante la API REST.",
+      "unifi_network": "Adaptador para la aplicación UniFi Network. Descubre puntos de acceso, switches, puertas de enlace y clientes.",
+      "openwrt_ubus": "Adaptador para OpenWrt mediante rpcd/ubus: interfaces, firewall, DHCP y WireGuard.",
+      "freepbx": "Adaptador para FreePBX: extensiones, troncales y llamadas.",
+      "grandstream_gxp": "Adaptador para teléfonos IP de Grandstream mediante la API web del teléfono.",
+      "proxmox_ve": "Adaptador para Proxmox VE: nodos, máquinas virtuales y contenedores.",
+      "onvif_camera": "Adaptador ONVIF genérico para cámaras sin un adaptador del fabricante.",
+      "truenas": "Adaptador para TrueNAS: pools, datasets, recursos compartidos y replicación.",
+      "generic": "Solo seguimiento en el inventario, sin funciones de administración."
     }
   }
 }

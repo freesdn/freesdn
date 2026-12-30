@@ -13,7 +13,7 @@ import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { PASSWORD_SPECIAL } from '@/lib/passwordRules';
 
 export function RegisterPage() {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'auth']);
   // The page names itself in the browser tab and history (it sits outside MainLayout).
   useDocumentTitle(t('RegisterPage.heading'));
   const { register, isLoading, error, clearError } = useAuthStore();
@@ -74,10 +74,12 @@ export function RegisterPage() {
     }
   };
   
+  const mismatch = formData.confirmPassword !== '' && formData.password !== formData.confirmPassword;
+
   // Success state
   if (success) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
+      <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
         <div className="w-full max-w-md space-y-8">
           <div className="flex flex-col items-center gap-2">
             <div className="flex items-center gap-2">
@@ -103,12 +105,12 @@ export function RegisterPage() {
             </CardContent>
           </Card>
         </div>
-      </div>
+      </main>
     );
   }
   
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
+    <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
       <div className="w-full max-w-md space-y-8">
         {/* Logo */}
         <div className="flex flex-col items-center gap-2">
@@ -187,6 +189,7 @@ export function RegisterPage() {
                   <div className="relative">
                     <Input className="pr-10"
                       id="password"
+                      aria-describedby={formData.password ? 'passwordRules' : undefined}
                       type={showPassword ? 'text' : 'password'}
                       placeholder="••••••••••••"
                       value={formData.password}
@@ -211,7 +214,7 @@ export function RegisterPage() {
                   
                   {/* Password requirements */}
                   {formData.password && (
-                    <div className="text-xs space-y-1 mt-2">
+                    <div id="passwordRules" className="text-xs space-y-1 mt-2">
                       {[
                         { text: t('RegisterPage.passwordRules.minLength'), valid: formData.password.length >= 12 },
                         { text: t('RegisterPage.passwordRules.lowercase'), valid: /[a-z]/.test(formData.password) },
@@ -227,6 +230,7 @@ export function RegisterPage() {
                         >
                           <Check className={`h-3 w-3 ${req.valid ? 'opacity-100' : 'opacity-30'}`} />
                           <span>{req.text}</span>
+                          <span className="sr-only">{t(req.valid ? 'auth:passwordRuleState.met' : 'auth:passwordRuleState.missing')}</span>
                         </div>
                       ))}
                     </div>
@@ -238,6 +242,8 @@ export function RegisterPage() {
                   <Label htmlFor="confirmPassword">{t('RegisterPage.fields.confirmPassword')}</Label>
                   <Input
                     id="confirmPassword"
+                    aria-invalid={mismatch || undefined}
+                    aria-describedby={mismatch ? 'passwordMismatch' : undefined}
                     type={showPassword ? 'text' : 'password'}
                     placeholder="••••••••••••"
                     value={formData.confirmPassword}
@@ -245,8 +251,8 @@ export function RegisterPage() {
                     autoComplete="new-password"
                     required
                   />
-                  {formData.confirmPassword && formData.password !== formData.confirmPassword && (
-                    <p className="text-xs text-destructive">{t('RegisterPage.passwordMismatch')}</p>
+                  {mismatch && (
+                    <p id="passwordMismatch" className="text-xs text-destructive">{t('RegisterPage.passwordMismatch')}</p>
                   )}
                 </div>
               </div>
@@ -280,6 +286,6 @@ export function RegisterPage() {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </main>
   );
 }

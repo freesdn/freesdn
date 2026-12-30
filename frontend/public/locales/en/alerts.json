@@ -43,7 +43,11 @@
       "itemName": "alert",
       "acknowledge": "Acknowledge",
       "resolve": "Resolve",
-      "suppress1h": "Suppress (1h)"
+      "suppress1h": "Suppress (1h)",
+      "done": "{{done}} of {{total}} changed",
+      "leftOut": "The others cannot take this action in their present state.",
+      "noneTakes": "None of the selected rows can take some of these actions.",
+      "notAll": "Your access does not cover every selected row."
     },
     "tabs": {
       "all": "All",
@@ -79,6 +83,10 @@
     },
     "detail": {
       "stillToSettle": "This alert was resolved by an automation, or by someone who may not change the firewall. FreeSDN still counts what it is about and can refuse changes to this firewall. Once it is dealt with, resolve the alert here. That needs write access to the firewall.",
+      "device": "Device",
+      "site": "Site",
+      "goneFromFreeSDN": "No longer in FreeSDN",
+      "nameUnread": "The name could not be read",
       "status": "Status",
       "source": "Source",
       "description": "Description",
@@ -86,7 +94,8 @@
       "investigate": "Investigate",
       "acknowledge": "Acknowledge",
       "resolve": "Resolve",
-      "close": "Close"
+      "close": "Close",
+      "noAccess": "Your access does not let you change this one."
     },
     "suppress": {
       "title": "Suppress alert",

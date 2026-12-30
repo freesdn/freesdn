@@ -8,7 +8,7 @@
  * callbacks via props.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { CheckCircle, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
@@ -18,6 +18,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { useGatewayTableEmpty } from './useGatewayNotSupported';
 import { flagOn } from '@/lib/vendorFlag';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { YesNoIcon } from './YesNoIcon';
 import { filledColumns } from '@/lib/filledColumns';
 import { aliasEntries, aliasFamilyLabel } from './aliasEntries';
 import { aliasTypeKey } from './aliasTypes';
@@ -63,7 +64,7 @@ export function GatewayAliasesTab({
     { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayAliasesTab.columns.description'), accessorFn: (r: any) => r.description || '-' },
     { id: 'enabled', header: t('GatewayAliasesTab.columns.enabled'), cell: (r: any) => {
       const enabled = flagOn(r.enabled, true);
-      return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      return <YesNoIcon yes={enabled} />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
       // OPNsense's built-in aliases (bogons, sshlockout, __lan_network ...): it makes them itself and its API cannot
@@ -78,8 +79,8 @@ export function GatewayAliasesTab({
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditAlias(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteAlias(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: r.name || vid })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditAlias(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: r.name || vid })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteAlias(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -92,8 +93,8 @@ export function GatewayAliasesTab({
   return (
     <Card className="border-border/50">
       <CardHeader className="pb-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
             <CardTitle>{t('GatewayAliasesTab.title')}</CardTitle>
             <CardDescription>{vendor === 'openwrt' ? t('GatewayAliasesTab.descriptionOpenwrt') : t('GatewayAliasesTab.description')}</CardDescription>
           </div>

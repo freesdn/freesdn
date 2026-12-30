@@ -56,10 +56,10 @@ function SiteCard({ site }: { site: SiteHealthSummary }) {
   const { t } = useTranslation('enterprise');
   return (
     <Card className="min-w-0 hover:border-primary/30 transition-colors">
-      <CardContent noOffset className="p-5">
+      <CardContent noOffset className="@container p-5">
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
-            <h3 className="font-semibold text-foreground break-words">{site.site_name}</h3>
+            <h3 className="font-semibold text-foreground break-words">{site.site_id ? site.site_name : t('HealthDashboardPage.noSite')}</h3>
             <p className="text-sm text-muted-foreground">
               {t('HealthDashboardPage.siteCard.deviceCount', { count: site.device_count })}
             </p>
@@ -84,7 +84,7 @@ function SiteCard({ site }: { site: SiteHealthSummary }) {
             )}
           </div>
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+        <div className="grid grid-cols-2 @xs:grid-cols-4 gap-2">
           <div className="text-center">
             <div className="text-lg font-semibold text-success">{site.healthy}</div>
             <div className="text-[10px] text-muted-foreground">{t('HealthDashboardPage.status.healthy')}</div>
@@ -216,6 +216,7 @@ export default function HealthDashboardPage() {
           // on ['health',...]. Invalidate BOTH so Refresh updates everything.
           queryClient.invalidateQueries({ queryKey: ['enterprise', 'health'] });
           queryClient.invalidateQueries({ queryKey: ['health'] });
+          queryClient.invalidateQueries({ queryKey: ['health-device-total'] });
         }}
       />
 
@@ -287,7 +288,8 @@ export default function HealthDashboardPage() {
         {/* ── Tab 1: Overview ──────────────────────────────────────────────── */}
         <TabsContent value="overview" className="mt-4 space-y-6">
           {/* Health trend chart */}
-          {orgHealth?.sites && orgHealth.sites.length > 0 && (
+          {/* It has its own read: a failed read of the organization must not take it away. */}
+          {(!orgHealth || orgHealth.sites?.length > 0) && (
             <HealthTrendChart siteId={selectedSiteId ?? undefined} />
           )}
 

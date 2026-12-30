@@ -90,6 +90,9 @@ def test_routeros_servers_are_scopes_named_as_the_engine_names_them() -> None:
         "10.251.4.100",
         "10.251.4.200",
     )
+    # Its pool has a second range, which the drift check has to see (review of 12-29, S4).
+    assert rows["lan"]["more_ranges"] == [("10.251.4.10", "10.251.4.10")]
+    assert "more_ranges" not in engine
     assert rows["off"]["enabled"] is False
     # RouterOS's own flag, reported as it is: an invalid server is not a switched-off one
     assert (rows["idle"]["enabled"], rows["idle"]["invalid"]) == (True, True)
@@ -97,6 +100,19 @@ def test_routeros_servers_are_scopes_named_as_the_engine_names_them() -> None:
     assert (rows["orphan"]["enabled"], rows["orphan"]["invalid"]) == (False, True)
     assert rows["lan"]["invalid"] is False
     assert rows["off"]["range_start"] is None  # static-only: no pool
+
+
+def test_a_routeros_server_for_static_hosts_only_hands_out_no_range() -> None:
+    """Review of 12-29: ``static-only`` is no pool. The row said that the server hands out
+    addresses, and its range counted as one that could not be read, on every drift check."""
+    static = {**SERVERS[0], "address-pool": "static-only"}
+    [row] = routeros.scopes([static], POOLS, VLANS)
+    assert (row["enabled"], row["answers"]) == (False, True)  # as on OpenWrt
+    [off] = routeros.scopes([{**static, "disabled": "true"}], POOLS, VLANS)
+    assert (off["enabled"], off["answers"]) == (False, False)
+    rows = {r["name"]: r for r in routeros.scopes(SERVERS, POOLS, VLANS)}
+    assert (rows["lan"]["enabled"], rows["lan"]["answers"]) == (True, True)
+    assert (rows["orphan"]["enabled"], rows["orphan"]["answers"]) == (False, False)
 
 
 async def test_the_mikrotik_adapter_lists_them() -> None:
@@ -200,6 +216,29 @@ def test_an_openwrt_section_serving_static_hosts_only_still_answers() -> None:
     assert (rows["lan"]["enabled"], rows["lan"]["answers"]) == (False, True)
     assert (rows["wan"]["enabled"], rows["wan"]["answers"]) == (False, False)
     assert (rows["guest"]["enabled"], rows["guest"]["answers"]) == (False, False)
+
+
+def test_an_openwrt_section_without_an_address_of_its_interface_serves_nothing() -> None:
+    """Review of 12-29: dnsmasq's init script passes over an interface that gets its address
+    by DHCP, has none, or is not there. The drift check said at every run that the range could
+    not be read."""
+    section = ("vlan20", {"interface": "vlan20", "start": "100", "limit": "50"})
+    own = {"proto": "static", "ipaddr": "192.0.2.1", "netmask": "255.255.255.0"}
+
+    def read(*nets: tuple[str, dict[str, Any]], **over: str) -> tuple[bool, bool]:
+        [row] = openwrt.scopes([(section[0], {**section[1], **over})], list(nets))
+        return row["enabled"], row["answers"]
+
+    assert read(("vlan20", own)) == (True, True)
+    assert read(("vlan20", {**own, "proto": "dhcp"})) == (False, False)
+    assert read(("vlan20", {"proto": "none"})) == (False, False)
+    # Without the option the router takes "none" (netifd), whatever address stands there.
+    assert read(("vlan20", {**own, "proto": ""})) == (False, False)
+    assert read(("vlan20", {k: v for k, v in own.items() if k != "proto"})) == (False, False)
+    assert read() == (False, False)
+    # Newer versions have the option for IPv4 alone, and it counts first.
+    assert read(("vlan20", own), dynamicdhcpv4="0") == (False, True)
+    assert read(("vlan20", own), dynamicdhcp="0", dynamicdhcpv4="1") == (True, True)
 
 
 def test_an_openwrt_section_is_known_by_its_interface_not_its_own_name() -> None:

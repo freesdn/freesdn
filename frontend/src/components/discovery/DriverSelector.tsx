@@ -86,6 +86,7 @@ export default function DriverSelector({
             <div
               key={driver.id}
               onClick={() => onSelect(driver)} {...pressable(() => onSelect(driver))}
+              aria-pressed={isSelected}
               className={cn(PRESSABLE_FOCUS, 
                 'p-3 rounded-lg border cursor-pointer transition-all flex items-start gap-3',
                 isSelected

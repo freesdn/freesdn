@@ -29,7 +29,7 @@ from uuid import UUID, uuid4
 
 from app.adapters.exceptions import leaves_outcome_unknown
 from app.core.device_slot import normalize_host
-from app.core.tls_errors import failure_name
+from app.core.tls_errors import failure_in_words
 from app.core.url_secrets import exception_text, reply_text
 
 logger = logging.getLogger(__name__)
@@ -38,15 +38,19 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Res
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.asked_state import EnabledBody, asked_state
 from app.core.dependencies import (
     CurrentUser,
+    require_any_permission,
     require_min_role,
     require_permissions,
     require_unsaved_probe,
 )
 from app.core.redaction import redact_list, redact_secrets
+from app.core.required_fields import refuse_null
 from app.core.site_access import assert_can_probe_unsaved, reachable_site_ids
 from app.db import get_session
+from app.modules.voip.models import Phone
 from app.modules.voip.schemas import (
     BulkConnectRequest,
     BulkConnectResponse,
@@ -180,6 +184,34 @@ def _set_org(service: VoIPService, user, *, record_only: bool = False) -> VoIPSe
     # bind per-user site grant alongside org.
     service.accessible_site_ids = reachable_site_ids(user)
     return service
+
+
+async def _site_for_a_new_row(session: AsyncSession, current_user: CurrentUser) -> UUID | None:
+    """The site of a phone, a template or a scan that names none: the oldest one the caller
+    may change something at.
+
+    It was the oldest one they were granted, whatever for: with only a view of that one, a
+    phone they could have added at the next one was refused (E1545). None but views: that
+    one, and the check of the grant says why it is refused."""
+    from sqlalchemy import select
+
+    from app.core.site_access import can_reach_site, site_scope_filter
+    from app.models.core import Site as SiteModel
+
+    # A site-limited caller's own sites only; no limit for the others (FSDN-SG-003).
+    sites = (
+        await session.scalars(
+            select(SiteModel.id)
+            .where(
+                SiteModel.organization_id == current_user.organization_id,
+                SiteModel.deleted_at.is_(None),
+                site_scope_filter(current_user, SiteModel.id),
+            )
+            .order_by(SiteModel.created_at.asc())
+        )
+    ).all()
+    # What the request needs of a grant is "write" here: all three are a POST.
+    return next((s for s in sites if can_reach_site(current_user, s)), next(iter(sites), None))
 
 
 # ---------------------------------------------------------------------------
@@ -452,28 +484,7 @@ async def create_phone(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=("no site_id supplied and user is not attached to an organization"),
             )
-        from sqlalchemy import select
-
-        from app.core.site_access import site_scope_filter
-        from app.models.core import Site as SiteModel
-
-        # when auto-selecting the org's first site, a site-limited
-        # caller must land on a GRANTED site, not whatever the org's oldest
-        # site happens to be. site_scope_filter is a no-op for super/org admin
-        # and grant-less users, and AND-s the per-user grant for site-limited
-        # callers (mirrors create_template above).
-        site_row = (
-            await service.db.execute(
-                select(SiteModel.id)
-                .where(
-                    SiteModel.organization_id == current_user.organization_id,
-                    SiteModel.deleted_at.is_(None),
-                    site_scope_filter(current_user, SiteModel.id),
-                )
-                .order_by(SiteModel.created_at.asc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        site_row = await _site_for_a_new_row(service.db, current_user)
         if site_row is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -518,7 +529,9 @@ async def update_phone(
     """Update a phone."""
     _set_org(service, current_user)
     try:
-        result = await service.update_phone(phone_id, phone_data.model_dump(exclude_unset=True))
+        changes = phone_data.model_dump(exclude_unset=True)
+        refuse_null(changes, Phone)
+        result = await service.update_phone(phone_id, changes)
         from app.services.device_sync import trigger_device_registry_sync
 
         trigger_device_registry_sync("voip")
@@ -863,13 +876,16 @@ async def toggle_maintenance(
     phone_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
     service: Annotated[VoIPService, Depends(get_voip_service)],
-    enabled: bool = True,
+    enabled: bool | None = None,
+    body: EnabledBody | None = None,
 ):
-    """Toggle maintenance mode on a phone."""
+    """Put a phone in maintenance, or with ``enabled`` false (in the address or in the body)
+    back to managed."""
+    asked = asked_state("enabled", enabled, body.enabled if body else None)
     _set_org(service, current_user)
     try:
         return _sanitize_phone_response(
-            await service.set_maintenance_mode(phone_id, enabled), current_user
+            await service.set_maintenance_mode(phone_id, asked is not False), current_user
         )
     except PhoneNotFoundError:
         raise HTTPException(status_code=404, detail="Phone not found")
@@ -1190,26 +1206,7 @@ async def trigger_discovery_scan(
 
         assert_can_access_site(current_user, site_id, detail="Site not found")
     else:
-        # FSDN-SG-003: auto-select must land on a GRANTED site, not whatever the
-        # org's oldest site happens to be. site_scope_filter AND-s the per-user
-        # grant for site-limited callers (no-op for super/org admins).
-        from sqlalchemy import select as _select
-
-        from app.core.site_access import site_scope_filter
-        from app.models.core import Site as SiteModel
-
-        site_id = (
-            await session.execute(
-                _select(SiteModel.id)
-                .where(
-                    SiteModel.organization_id == current_user.organization_id,
-                    SiteModel.deleted_at.is_(None),
-                    site_scope_filter(current_user, SiteModel.id),
-                )
-                .order_by(SiteModel.created_at.asc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        site_id = await _site_for_a_new_row(session, current_user)
         if site_id is None:
             raise HTTPException(
                 status_code=422,
@@ -1557,27 +1554,7 @@ async def create_template(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="no site_id supplied and user is not attached to an organization",
             )
-        from sqlalchemy import select
-
-        from app.core.site_access import site_scope_filter
-        from app.models.core import Site as SiteModel
-
-        # when auto-selecting the org's first site, a site-limited
-        # caller must land on a GRANTED site, not whatever the org's oldest
-        # site happens to be. site_scope_filter is a no-op for super/org admin
-        # and grant-less users, and AND-s the per-user grant for site-limited.
-        site_row = (
-            await session.execute(
-                select(SiteModel.id)
-                .where(
-                    SiteModel.organization_id == current_user.organization_id,
-                    SiteModel.deleted_at.is_(None),
-                    site_scope_filter(current_user, SiteModel.id),
-                )
-                .order_by(SiteModel.created_at.asc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        site_row = await _site_for_a_new_row(session, current_user)
         if site_row is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -2085,7 +2062,7 @@ async def bulk_connect_phones(
             errors.append(
                 {
                     "phone_id": str(phone_id),
-                    "error": reply_text(f"Connection failed ({failure_name(exc)})"),
+                    "error": reply_text(f"Connection failed ({failure_in_words(exc)})"),
                 }
             )
             results.append(
@@ -2095,7 +2072,7 @@ async def bulk_connect_phones(
                     or getattr(phone, "mac_address", str(phone_id)),
                     "ip_address": ip,
                     "status": "error",
-                    "error": reply_text(f"Connection failed ({failure_name(exc)})"),
+                    "error": reply_text(f"Connection failed ({failure_in_words(exc)})"),
                 }
             )
 
@@ -2797,11 +2774,13 @@ async def list_pbx_voicemail_boxes(
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.view"))],
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
-    """List voicemail boxes from the PBX."""
+    """List voicemail boxes from the PBX, as the last sync read them (``read_at``), or live
+    before the first one. ``read_error`` says why the last sync could not read them."""
     _set_org(service, current_user)
     try:
         items = await service.list_pbx_voicemail_boxes(pbx_id)
-        return {"items": redact_list(items), "total": len(items)}
+        read = await service.voicemail_boxes_read(pbx_id)
+        return {"items": redact_list(items), "total": len(items), **read}
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
     except VoIPError as exc:
@@ -3394,6 +3373,12 @@ async def list_all_extensions(
 # =============================================================================
 
 
+#: Who may change an extension may change a ring group (the owner, 2026-12-29, E1545), in the
+#: sites their grants let them write to. ``voip.manage_extensions`` alone, which an API key may
+#: be limited to, still does.
+_may_change_ring_groups = require_any_permission("voip.manage_phones", "voip.manage_extensions")
+
+
 @ring_groups_router.get("/")
 async def list_ring_groups(
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.view"))],
@@ -3417,7 +3402,7 @@ async def list_ring_groups(
 @ring_groups_router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_ring_group(
     data: RingGroupCreate,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_extensions"))],
+    current_user: Annotated[CurrentUser, Depends(_may_change_ring_groups)],
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Create a ring group on a PBX.
@@ -3440,7 +3425,7 @@ async def create_ring_group(
 @ring_groups_router.delete("/{ring_group_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_ring_group(
     ring_group_id: UUID,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_extensions"))],
+    current_user: Annotated[CurrentUser, Depends(_may_change_ring_groups)],
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Delete a ring group.
@@ -3551,7 +3536,8 @@ async def list_voicemails(
     offset: int = Query(0, ge=0),
     site_id: UUID | None = Query(None),
 ):
-    """List voicemail messages."""
+    """List the voicemail messages FreeSDN holds itself. Nothing brings any from a PBX yet, so
+    the list is empty: ``/voip/pbx/{pbx_id}/voicemail-boxes`` has the counts of each box."""
     _set_org(service, current_user)
     messages, total = await service.list_voicemails(
         extension_number=extension_number,
@@ -3571,7 +3557,8 @@ async def get_voicemail_stats(
     extension_number: str | None = Query(None, max_length=32),
     site_id: UUID | None = Query(None),
 ):
-    """Get voicemail statistics."""
+    """Count the voicemail messages FreeSDN holds itself. Nothing brings any from a PBX yet:
+    a zero says nothing about the boxes."""
     _set_org(service, current_user)
     return await service.get_voicemail_stats(extension_number=extension_number, site_id=site_id)
 

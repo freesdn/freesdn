@@ -534,6 +534,7 @@ class AIChatService:
         # ── Agentic loop ──────────────────────────────────────────────────────
         tools_executed: list[str] = []
         total_tokens = 0
+        answer_tokens = 0  # of those, the ones the model wrote
         final_response = ""
         is_cloud = provider_id in _CLOUD_PROVIDERS
         # Read here: a failed turn is rolled back, and nothing can be read from it then.
@@ -574,6 +575,10 @@ class AIChatService:
 
                 if response.usage:
                     total_tokens += response.usage.total_tokens
+                    # Never more than the total: the rest is booked as the prompt's.
+                    answer_tokens += min(
+                        response.usage.completion_tokens, response.usage.total_tokens
+                    )
 
                 # A call in an answer that was cut off may lack part of its arguments.
                 if not response.tool_calls or response.finish_reason in _CUT_SHORT | _DECLINED:
@@ -675,8 +680,8 @@ class AIChatService:
                     model=model,
                     operation="chat",
                     input_fields_sent=["message"],
-                    prompt_tokens=total_tokens,
-                    completion_tokens=0,
+                    prompt_tokens=total_tokens - answer_tokens,
+                    completion_tokens=answer_tokens,
                     success=bool(final_response),
                     latency_ms=(time.monotonic() - chat_start) * 1000,
                     call_id=call_id,
@@ -711,6 +716,7 @@ class AIChatService:
                         unanswered=None if tools_executed else question,
                         reserved=estimated_total,
                         used=total_tokens,
+                        answered=answer_tokens,
                         provider=provider_id,
                         model=model,
                         ended_by=type(exc).__name__,
@@ -768,13 +774,14 @@ async def _book_unfinished(
     unanswered: tuple[UUID, UUID | None] | None,
     reserved: int,
     used: int,
+    answered: int,
     ended_by: str,
     **call: Any,
 ) -> None:
-    """Put a chat that failed or was stopped on record, count the tokens its calls used,
-    and give the rest of its reservation back. In a session of its own: the caller's ends
-    without a commit. ``unanswered``: the question to forget, and its conversation if it was
-    a new one."""
+    """Put a chat that failed or was stopped on record, count the tokens its calls used
+    (``answered``: those of them that the model wrote), and give the rest of its reservation
+    back. In a session of its own: the caller's ends without a commit. ``unanswered``: the
+    question to forget, and its conversation if it was a new one."""
     from app.db.session import async_session_factory
     from app.modules.ai.governance import governance
 
@@ -793,8 +800,8 @@ async def _book_unfinished(
                     organization_id=organization_id,
                     operation="chat",
                     input_fields_sent=["message"],
-                    prompt_tokens=used,
-                    completion_tokens=0,
+                    prompt_tokens=used - answered,
+                    completion_tokens=answered,
                     success=False,
                     error=(
                         "The chat was stopped"

@@ -32,6 +32,13 @@ class GatewayUniFiVpnService(GatewayUniFiServiceBase):
     # network with no purpose: not a VPN, and nothing FreeSDN reads back as one.
     CREATE_NEEDS = {"unifi.vpn.create": ("purpose",)}
 
+    async def _wireguard_rows(
+        self, ctrl: Any, feature: str, payload: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        adapter = await self._get_adapter(ctrl)
+        site = payload.get("site") or getattr(adapter, "_default_site", "default")
+        return [row for row in await adapter.list_vpn_networks(site) if isinstance(row, dict)]
+
     async def list_vpn_networks(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False
     ) -> dict[str, Any]:

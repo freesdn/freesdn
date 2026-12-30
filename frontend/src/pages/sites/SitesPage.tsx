@@ -75,7 +75,10 @@ import { sitesApi, api } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { cn } from '@/lib/utils';
 import { deviceCounts } from '@/lib/deviceCounts';
+import { keepPhrases } from '@/lib/phrases';
+import { useConfirm } from '@/hooks';
 import { useToast } from '@/hooks/use-toast';
+import { failureText } from '@/hooks/useBulkRun';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { formatDateTime } from '@/lib/formatLocale';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -168,7 +171,7 @@ type TFunc = (key: string, options?: Record<string, unknown>) => string;
 const buildSiteFormSchema = (t: TFunc) =>
   z
     .object({
-      name: z.string().min(1, t('SitesPage.validation.nameRequired')).max(255),
+      name: z.string().trim().min(1, t('SitesPage.validation.nameRequired')).max(255),
       slug: z.string().max(100),
       description: z.string(),
       address: z.string(),
@@ -374,12 +377,11 @@ export default function SitesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const confirm = useConfirm();
   const { user } = useAuthStore();
   const [createOpen, setCreateOpen] = useState(false);
   const [editSite, setEditSite] = useState<Site | null>(null);
   const [deleteSite, setDeleteSite] = useState<Site | null>(null);
-  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [selectedOrgId, setSelectedOrgId] = useState<string | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
@@ -510,30 +512,29 @@ export default function SitesPage() {
   // ---- Bulk delete (confirm + per-row mutation + summary toast) -----------
   const handleBulkDelete = async () => {
     const targets = [...selectedSites];
-    if (targets.length === 0) return;
-    setBulkDeleting(true);
+    const yes = await confirm({
+      title: t('SitesPage.dialogs.bulkDelete.title', { count: targets.length }),
+      description: t('SitesPage.dialogs.bulkDelete.description'),
+      items: targets.map((s) => s.name),
+      confirmLabel: t('SitesPage.actions.delete'),
+      destructive: true,
+    });
+    if (!yes) return;
     const results = await Promise.allSettled(targets.map((s) => sitesApi.delete(s.id)));
-    setBulkDeleting(false);
     const ok = results.filter((r) => r.status === 'fulfilled').length;
     const failed = results.length - ok;
     queryClient.invalidateQueries({ queryKey: ['sites'] });
-    setBulkDeleteOpen(false);
     setSelectedSites([]);
     if (failed === 0) {
-      toast({
-        title: t('common:success'),
-        description: `${t('SitesPage.actions.delete')}: ${ok} / ${results.length}`,
-      });
+      toast({ title: t('SitesPage.toasts.bulkDelete.done', { count: ok }) });
     } else {
       toast({
-        title: t('SitesPage.toasts.deleteFailed.title'),
-        // Which ones stayed, and why: "1 / 3" alone sends the reader through the list.
+        title: t(ok === 0 ? 'SitesPage.toasts.bulkDelete.failedTitle' : 'SitesPage.toasts.bulkDelete.partialTitle'),
+        // Which ones stayed, and why: the numbers alone send the reader through the list.
         description: [
-          `${t('SitesPage.actions.delete')}: ${ok} / ${results.length}`,
-          ...results.flatMap((r, i) => r.status === 'rejected'
-            ? [`${targets[i].name}: ${getApiErrorMessage(r.reason, t('SitesPage.toasts.deleteFailed.description'))}`]
-            : []),
-        ].join(' · '),
+          t('SitesPage.toasts.bulkDelete.counts', { succeeded: ok, failed }),
+          failureText(targets, results, (s) => s.name),
+        ].join('\n'),
         variant: 'destructive',
       });
     }
@@ -643,21 +644,8 @@ export default function SitesPage() {
                 {total}
               </span>
               {total > 0 && (
-                <div className="flex gap-1 text-xs" title={split}>
-                  <span className="sr-only">{split}</span>
-                  <span aria-hidden="true" className="text-success font-medium">{online}</span>
-                  <span aria-hidden="true" className="text-muted-foreground">/</span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'font-medium',
-                      notOnline > 0 ? 'text-warning' : 'text-muted-foreground',
-                    )}
-                  >
-                    {notOnline}
-                  </span>
-                  {unknown > 0 && <span aria-hidden="true" className="text-muted-foreground">/ {unknown}</span>}
-                </div>
+                // In words: "33 / 2" told its meaning by colour alone.
+                <span className={cn('min-w-20 text-xs', notOnline > 0 ? 'text-warning' : 'text-muted-foreground')}>{keepPhrases(split)}</span>
               )}
             </div>
           );
@@ -761,6 +749,7 @@ export default function SitesPage() {
             label: t('SitesPage.actions.export'),
             icon: Download,
             onClick: () => exportSitesCsv(allSites),
+            disabled: allSites.length === 0,
           },
         ]}
         primaryAction={{
@@ -870,6 +859,7 @@ export default function SitesPage() {
         searchable={false}
         itemName={t('SitesPage.tableItemName')}
         getRowId={(s) => s.id}
+        getRowLabel={(s) => s.name}
         onRowClick={(s) => navigate(`/sites/${s.id}`)}
         rowHref={(s) => `/sites/${s.id}`}
       />
@@ -888,11 +878,16 @@ export default function SitesPage() {
             label: t('SitesPage.actions.delete'),
             icon: Trash2,
             variant: 'destructive',
-            onClick: () => setBulkDeleteOpen(true),
+            onClick: () => void handleBulkDelete(),
             disabled: !selectedSites.every((s) => mayDeleteSite(s.id)),
           },
         ]}
-      />
+      >
+        {/* Who may change nothing here reads it at the top of the page. */}
+        {mayChange && !selectedSites.every((s) => mayDeleteSite(s.id)) && (
+          <span className="px-2 text-xs max-sm:whitespace-normal">{t('SitesPage.bulkNotAll')}</span>
+        )}
+      </BulkActionsBar>
 
       {/* Create Dialog */}
       <SiteFormDialog
@@ -942,37 +937,6 @@ export default function SitesPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Bulk delete confirmation */}
-      <AlertDialog
-        open={bulkDeleteOpen}
-        onOpenChange={(v) => !bulkDeleting && setBulkDeleteOpen(v)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('SitesPage.dialogs.bulkDelete.title', { count: selectedSites.length })}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('SitesPage.dialogs.bulkDelete.description')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={bulkDeleting}>
-              {t('SitesPage.actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              disabled={bulkDeleting}
-              onClick={(e) => {
-                e.preventDefault();
-                void handleBulkDelete();
-              }}
-            >
-              {bulkDeleting
-                ? t('SitesPage.dialogs.delete.deleting')
-                : `${t('SitesPage.actions.delete')} (${selectedSites.length})`}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

@@ -24,6 +24,7 @@ from app.modules.gateway.schemas import (
     ImportSessionResponse,
     ImportSessionStep,
 )
+from app.modules.gateway.services.canonical_service import SiteNotInOrgError
 from app.modules.gateway.services.import_service import (
     IMPORT_DECISIONS,
     WIZARD_DECISIONS,
@@ -97,11 +98,14 @@ async def start_import(
     """Start a new import session — discover devices at the site."""
     org_id = _org_id(current_user)
     assert_can_access_site(current_user, body.site_id)
-    session = await svc.start_session(
-        org_id=org_id,
-        site_id=body.site_id,
-        initiated_by=current_user.id,
-    )
+    try:
+        session = await svc.start_session(
+            org_id=org_id,
+            site_id=body.site_id,
+            initiated_by=current_user.id,
+        )
+    except SiteNotInOrgError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found") from None
     return ImportSessionResponse.model_validate(session)
 
 
@@ -180,7 +184,7 @@ async def advance_step(
         # SECURITY: validate decision values against allowed enum (the page's own
         # choices; the old set refused every one but "ignore")
         for resource_id, decision in decisions.items():
-            if decision not in WIZARD_DECISIONS:
+            if not isinstance(decision, str) or decision not in WIZARD_DECISIONS:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"Invalid decision '{decision}' for resource '{resource_id}'. "

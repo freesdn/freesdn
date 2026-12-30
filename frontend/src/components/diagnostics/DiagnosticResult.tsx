@@ -54,7 +54,7 @@ function Pairs({ items }: { items: [string, string][] }) {
       {items.map(([k, v]) => (
         <div key={k} className="contents">
           <dt className="text-muted-foreground">{k}</dt>
-          <dd className="font-mono break-all">{v}</dd>
+          <dd className="font-mono wrap-anywhere">{v}</dd>
         </div>
       ))}
     </dl>

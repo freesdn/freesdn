@@ -62,6 +62,7 @@ from app.services.adapter_opnsense_firewall import (
 from app.services.adapter_opnsense_nat import GatewayOpnsenseNatService
 from app.services.adapter_opnsense_routing import GatewayOpnsenseRoutingService
 from app.services.adapter_opnsense_services import GatewayOpnsenseServicesService
+from app.services.adapter_opnsense_shaper import GatewayOpnsenseShaperService
 from app.services.adapter_opnsense_vpn import GatewayOpnsenseVpnService
 from app.services.opnsense_waiting_loads import NOT_RUNNING_KEY
 from tests.services.gateway._opnsense_left_behind import HELD_RULE, left_behind
@@ -99,12 +100,31 @@ class _Box:
         # The addresses pf has in each table now; None: this API key may not read it.
         self.tables: dict[str, list[str] | None] = {}
         self.answers = True  # whether it says what became of a load
+        # Its log of the loads, by its own clock: a second goes by with each save and load.
+        self.seconds = 0
+        self.saved_when: dict[str, datetime] = {}
+        self.loaded: dict[str, datetime | None] = {"rules": None, "aliases": None}
+        self.assigned = {"vtnet0", "ovpns1"}  # the devices its interfaces are on
         self._keep("(root)", "Factory defaults")
 
     def _keep(self, by: str = FREESDN, said: str = RULE_SAVE) -> None:
         entry = f"config-{self.saved_at:.0f}.{len(self.history) + 1:04d}.xml"
         self.history[entry] = list(self.saved)
         self.made[entry] = (by, said)
+        self.saved_when[entry] = self._tick()
+
+    def _tick(self) -> datetime:
+        self.seconds += 1
+        return datetime(2026, 11, 2, 8) + timedelta(seconds=self.seconds)
+
+    def runs_what_is_saved(self, *, tables: bool = False) -> None:
+        self.running = list(self.saved)
+        self.loaded["rules"] = self._tick()
+        if tables:
+            self.loaded["aliases"] = self._tick()
+
+    async def last_loads(self) -> Any:
+        return client_module.LastLoads(**self.loaded)
 
     @property
     def newest(self) -> str:
@@ -120,7 +140,10 @@ class _Box:
     async def entries(self) -> list[Any]:
         """The history as OPNsense lists it, newest first."""
         await self.history_ids()
-        return [ConfigHistoryEntry(entry, *self.made[entry]) for entry in reversed(self.history)]
+        listed = [ConfigHistoryEntry(entry, *self.made[entry]) for entry in reversed(self.history)]
+        for entry in listed:
+            object.__setattr__(entry, "local", self.saved_when[entry.backup_id])
+        return listed
 
     async def history_ids(self) -> set[str]:
         if not self.readable:
@@ -160,7 +183,7 @@ class _Box:
         self.restore_points.append(restore_to.backup_id if restore_to else None)
         if restore_to is None and not self.timer:
             raise FirewallSavepointError("The change is saved but not active")
-        self.running = list(self.saved)
+        self.runs_what_is_saved(tables=aliases)
         if not self.answers:
             raise client_module.FirewallLoadUnclear("It did not say.", adapter_id="opnsense")
         if CUTS_OFF not in self.running:
@@ -188,15 +211,15 @@ class _Box:
     ) -> dict[str, Any]:
         """OPNsense loads every saved rule with its aliases, asked to or not."""
         if restore_to is not None:
-            return await self.load(force=force, restore_to=restore_to)
+            return await self.load(force=force, restore_to=restore_to, aliases=True)
         self.restore_points.append(None)
-        self.running = list(self.saved)
+        self.runs_what_is_saved(tables=True)
         return {"status": "ok"}
 
     async def reload(self, *args: Any, **_kw: Any) -> dict[str, Any]:
         """Another service's change: OPNsense reloads its rules with it, unguarded."""
         self.reloads.append(str(args))
-        self.running = list(self.saved)
+        self.runs_what_is_saved()
         return {"status": "ok"}
 
     def _table(self, name: str) -> list[str]:
@@ -209,6 +232,9 @@ class _Box:
         api = MagicMock()
         api.config_history_ids = AsyncMock(side_effect=self.history_ids)
         api.config_history = AsyncMock(side_effect=self.entries)
+        api.last_loads = AsyncMock(side_effect=self.last_loads)
+        # An OpenVPN instance on an interface of its own: OPNsense reloads the rules with it.
+        api.assigned_devices = AsyncMock(side_effect=lambda _entry: self.assigned)
         api.get_system_time = AsyncMock(side_effect=self.system_time)
         api.running_rule_ids = AsyncMock(side_effect=lambda: self.running_ids)
         api.has_rollback_timer = AsyncMock(side_effect=lambda: self.timer)
@@ -867,6 +893,35 @@ async def test_a_page_rule_never_puts_back_over_another_admins_change(gw) -> Non
     assert (await _ledger(gw))[staged.id].status == "applied"
 
 
+@pytest.mark.parametrize("load", ["the-shapers", "the-rules"])
+async def test_a_put_back_leaves_what_the_other_load_is_for(gw, load: str) -> None:
+    """E880: a put-back restores the whole configuration. That of a traffic shaper load brought
+    back a firewall rule FreeSDN had removed since, as it cut FreeSDN off, and the next load of
+    the rules started it. That of a rule load took out the shaper changes made since."""
+    if load == "the-shapers":
+        gw.box.save("a rule")
+        gw.box.runs_what_is_saved()
+    await _staged(gw, CUTS_OFF, PIPE if load == "the-shapers" else RULE)
+    gw.box.saved_at += 300
+    if load == "the-shapers":
+        gw.box.saved.remove("a rule")
+        gw.box._keep(said="/api/firewall/filter/delRule made changes")
+        other = await _row(gw, RULE, 5)
+        await _row(gw, "opnsense.firewall.apply", 4)
+        service, feature = GatewayOpnsenseShaperService(gw.db), "opnsense.shaper.apply"
+    else:
+        gw.box.save("a pipe", said="/api/trafficshaper/settings/addPipe made changes")
+        other = await _row(gw, PIPE, 5)
+        service, feature = GatewayOpnsenseFirewallService(gw.db), "opnsense.firewall.apply"
+
+    with pytest.raises(HTTPException) as cut_off:
+        await _apply(gw, service, feature)
+
+    assert cut_off.value.status_code == 502 and CUTS_OFF not in gw.box.running
+    assert ("a rule" in gw.box.saved, "a pipe" in gw.box.saved) == (False, load == "the-rules")
+    assert (await _ledger(gw))[other.id].status == "applied"
+
+
 async def test_a_staged_load_keeps_another_admins_change(gw) -> None:
     """E208: the load the operator is sent to instead. The firewall runs its previous rules
     again, their change stays saved, and the staged rule still waits (it is saved too)."""
@@ -941,7 +996,7 @@ async def _staged_without_an_entry(f: Any, what: str, feature: str = RULE) -> An
     at about its time (made before FreeSDN noted them, or with a key that could not read it)."""
     f.box.saved_at = datetime.now(UTC).timestamp() - 7 * 86400
     f.box.save("saved a week ago")
-    f.box.running = list(f.box.saved)
+    f.box.runs_what_is_saved(tables=True)
     f.box.saved_at = datetime.now(UTC).timestamp()
     f.box.save(what)
     return await _row(f, feature, 60)
@@ -1125,6 +1180,7 @@ async def test_a_gateway_without_a_site_is_told_the_way_on_the_firewall(gw) -> N
     gw.box.clock = {
         "datetime": "Tue Dec 22 05:10:00 UTC 2026",
         "boottime": "Tue Dec 22 05:00:00 UTC 2026",
+        "config": "Tue Dec 22 04:00:00 UTC 2026",
     }
     await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
     assert gw.box.running == gw.box.saved
@@ -1145,6 +1201,7 @@ async def test_a_bad_page_rule_takes_out_only_itself_while_an_alias_waits(gw, ot
     alias = await _kept_with_a_waiting_alias(gw)
     if others:
         gw.box.save("an admin's rule", by=ADMIN, said="/firewall_rules_edit.php made changes")
+        gw.box.runs_what_is_saved()
     before, newest = list(gw.box.saved), gw.box.newest
 
     with pytest.raises(AdapterError) as caught:
@@ -1254,6 +1311,7 @@ async def test_an_alias_applied_in_opnsense_waits_no_more(
         with pytest.raises(HTTPException, match="409"):
             await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
         return
+    gw.box.runs_what_is_saved(tables=True)
     await gw.svc.push_firewall_rule(gw.id, gw.org.id, _rule("page"))
     assert (await _ledger(gw))[alias.id].applied_response["loaded"] is True
 
@@ -1618,16 +1676,18 @@ async def test_a_page_change_does_not_load_a_rule_that_cut_off_with_no_way_back(
 
     gw.box.items.clear()
     gw.box.saved.remove(CUTS_OFF)
+    gw.box.runs_what_is_saved()
     await change(gw.id, gw.org.id, payload)
     assert gw.box.running == gw.box.saved != []
 
 
 @pytest.mark.parametrize("what", RELOADS)
 async def test_a_service_change_goes_on_with_nothing_freesdn_staged(gw, what: str) -> None:
-    """E503: no refusal for a rule somebody else saved, nor for one loaded already."""
+    """E503: no refusal for a rule that is loaded already, FreeSDN's or somebody else's."""
     await _staged(gw, "loaded", minutes_ago=20)
     await _row(gw, "opnsense.firewall.apply", 15)
     gw.box.save("an admin's rule", by=ADMIN)
+    gw.box.runs_what_is_saved()
     await _reload(gw, what)
     assert gw.box.reloads
 

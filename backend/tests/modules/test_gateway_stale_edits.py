@@ -208,8 +208,8 @@ async def test_without_the_row_opened_nothing_is_read_and_the_edit_is_written(
 async def test_a_routeros_rule_is_found_by_its_dot_id_and_its_counters_are_not_a_change(
     monkeypatch, comment: str
 ) -> None:
-    then = {**MT_RULE, "bytes": "1200", "packets": "10"}
-    now = {**MT_RULE, "comment": comment, "bytes": "98000", "packets": "731"}
+    then = {**MT_RULE, "bytes": "1200", "packets": "10", "invalid": "true"}
+    now = {**MT_RULE, "comment": comment, "bytes": "98000", "packets": "731", "invalid": "false"}
     adapter = _Adapter({"get_firewall_rules": [now]})
     service, gw = _service(monkeypatch, "mikrotik", adapter)
     (opened,) = _as_page(gw, "firewall_rule", [then])
@@ -424,6 +424,25 @@ async def test_a_pfsense_rule_named_by_rule_ref_while_its_twin_stays(
         assert (result.success, result.error_code) == (False, "CONFLICT")
         assert "no longer on the firewall as you opened it" in result.error
         assert adapter.writes == []
+
+
+async def test_the_time_pfsense_makes_up_at_a_read_is_no_change(monkeypatch) -> None:
+    """E1598: pfREST 2.11.1 gives a rule without a stored record (an EasyRule, the default
+    rules) the time of each read as its ``updated_time``: every edit of one was refused."""
+    then = [{**row, "created_time": 1764800000, "updated_time": 1764800000} for row in PF_RULES]
+    now = [{**row, "created_time": 1764800060, "updated_time": 1764800060} for row in PF_RULES]
+    adapter = _Adapter({"get_firewall_rules": now})
+    service, gw = _service(monkeypatch, "pfsense", adapter)
+
+    result = await service.update_live_firewall_rule(
+        uuid4(),
+        uuid4(),
+        "1700000002",
+        {"description": "web 2"},
+        opened=_as_page(gw, "firewall_rule", then)[1],
+    )
+
+    assert result.success, result.error
 
 
 async def test_a_pfsense_rule_changed_is_still_a_change(monkeypatch) -> None:

@@ -12,11 +12,12 @@
       "create": "创建",
       "delete": "删除",
       "manage": "管理",
+      "manageNamed": "管理 {{name}}",
       "export": "导出",
       "addSwitch": "添加交换机"
     },
     "menu": {
-      "configureStp": "配置 STP",
+      "viewStp": "查看 STP 设置",
       "viewMacTable": "查看 MAC 表"
     },
     "capabilities": {
@@ -32,7 +33,7 @@
       "ports": "端口",
       "portsDownDisabled": "{{down}} 个断开，{{disabled}} 个已禁用",
       "poePower": "PoE 功率",
-      "ofBudget": "总预算 {{budget}}W",
+      "ofBudget": "总预算 {{budget}} W",
       "cpu": "CPU",
       "memory": "内存",
       "uptime": "运行时间"
@@ -148,7 +149,7 @@
       "activePorts": "活动端口",
       "portsUpTotal": "活动端口 / 总数",
       "poePower": "PoE 功率",
-      "ofBudget": "总预算 {{budget}}W",
+      "ofBudget": "总预算 {{budget}} W",
       "poeAnswered_other": "已读取 {{answered}}/{{total}} 台 PoE 交换机",
       "portProfiles": "端口配置文件",
       "portsUsing": "{{count}} 个端口正在使用"
@@ -158,6 +159,7 @@
       "description": "尚未发现或配置任何交换机。运行发现扫描或添加控制器以填充此列表。"
     },
     "list": {
+      "detailsOf": "{{name}} 的详情",
       "portsUp": "{{up}}/{{total}} 个端口已连接",
       "uptime": "运行时间",
       "cpu": "CPU",
@@ -182,8 +184,8 @@
       "switchRefreshFailed": "刷新交换机数据失败",
       "ledUpdated": "LED 设置已更新",
       "ledUpdateFailed": "更新 LED 设置失败",
-      "poeCycleInitiated": "已启动 PoE 重新供电",
-      "poeCycleFailed": "重启 PoE 端口失败",
+      "poeCycleInitiated": "已开始 PoE 重新上电",
+      "poeCycleFailed": "PoE 重新上电失败",
       "portBounced": "端口重启成功",
       "portBounceFailed": "端口重启失败 · 端口可能仍处于禁用状态。请检查端口状态。",
       "portEnabled": "端口已成功启用",
@@ -285,8 +287,6 @@
   "ConfigTab": {
     "common": {
       "status": "状态",
-      "on": "开",
-      "off": "关",
       "enabled": "已启用",
       "disabled": "已禁用",
       "active": "活动",
@@ -303,16 +303,6 @@
       "maxAge": "最大老化时间",
       "rootBridge": "根桥",
       "loading": "正在加载 STP 配置…"
-    },
-    "igmp": {
-      "title": "IGMP 侦听",
-      "description": "组播组管理",
-      "enabled": "已启用",
-      "version": "版本",
-      "fastLeave": "快速离开",
-      "querier": "查询器",
-      "queryInterval": "查询间隔",
-      "loading": "正在加载 IGMP 配置…"
     },
     "qos": {
       "title": "QoS 配置",
@@ -380,6 +370,7 @@
   },
   "LagsTab": {
     "actions": {
+      "menuFor": "{{name}} 的操作",
       "delete": "删除"
     },
     "empty": {
@@ -473,7 +464,7 @@
     "poe": {
       "title": "PoE 功率分析",
       "description": "预算使用与分布",
-      "ofBudget": "共 {{budget}}W 预算（{{pct}}%）",
+      "ofBudget": "共 {{budget}} W 预算（{{pct}}%）",
       "delivering": "供电中",
       "idle": "空闲",
       "off": "PoE 关闭",
@@ -525,7 +516,7 @@
   "PortsTab": {
     "toolbar": {
       "searchPlaceholder": "搜索端口…",
-      "applyProfile": "应用配置 ({{count}})",
+      "applyProfile": "应用配置文件 ({{count}})",
       "clearSelection": "清除选择"
     },
     "portStatus": {
@@ -588,7 +579,7 @@
     "actions": {
       "configure": "配置",
       "bouncePort": "重启端口",
-      "poePowerCycle": "PoE 电源重启",
+      "poePowerCycle": "PoE 重新上电",
       "disable": "禁用",
       "enable": "启用",
       "disablePoe": "禁用 PoE",
@@ -613,7 +604,7 @@
     "fields": {
       "allVlans": "所有 VLAN",
       "profileType": "配置文件类型：",
-      "portsUsing": "使用中的端口："
+      "portsUsing": "使用此配置文件的端口："
     },
     "toast": {
       "created": "端口配置文件已创建",
@@ -681,7 +672,7 @@
       "changes": "{{count}} 项更改",
       "title": "VLAN 到端口分配矩阵",
       "toggleHint": "点击单元格切换：",
-      "untagged": "无标记（原生）",
+      "untagged": "无标记（本征）",
       "tagged": "已标记",
       "emptyExcluded": "空 = 排除",
       "portColumn": "端口",
@@ -709,6 +700,6 @@
   },
   "ReadState": {
     "loading": "正在加载…",
-    "notServed": "此控制器不提供此数据。"
+    "notServed": "FreeSDN 无法从此控制器读取此内容。"
   }
 }

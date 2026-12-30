@@ -61,6 +61,27 @@ function renderPage(path = '/sla') {
   return user;
 }
 
+it('names an organization policy by its scope only: it has no target', async () => {
+  // Every organization policy read "Organization: -".
+  const org = policy({ id: 'p-2', name: 'All sites', scope: 'organization', scope_id: null, scope_name: null, current_compliance_percent: 90 });
+  vi.mocked(slaApi.listPolicies).mockResolvedValue({ data: { policies: [policy({}), org], total: 2 } } as never);
+  vi.mocked(slaApi.getSummary).mockResolvedValue({ data: summary({ worst_policy: org }) } as never);
+  renderPage();
+  expect(await screen.findByText('Site: HQ Campus')).toBeInTheDocument();
+  await waitFor(() => expect(screen.getAllByText('Organization')).toHaveLength(2));
+  expect(screen.queryByText('Organization: -')).toBeNull();
+});
+
+it('says that a later refresh failed, and keeps what was read', async () => {
+  const user = renderPage();
+  await screen.findAllByText('HQ health');
+  expect(screen.queryByText(/could not be refreshed|last read/i)).not.toBeInTheDocument();
+  vi.mocked(slaApi.listPolicies).mockRejectedValue(new Error('502'));
+  await user.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await screen.findByRole('button', { name: /Try again|Retry/ })).toBeInTheDocument();
+  expect(screen.getAllByText('HQ health').length).toBeGreaterThan(0);
+});
+
 async function openNew() {
   const user = renderPage();
   await user.click(await screen.findByRole('button', { name: 'New policy' }));
@@ -233,7 +254,7 @@ it('offers no breach change to an account that may only look', async () => {
   try {
     vi.mocked(slaApi.listBreaches).mockResolvedValue({ data: { breaches: [breach({})], total: 1 } } as never);
     renderPage('/sla/breaches');
-    expect(await screen.findByRole('button', { name: 'Acknowledge' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: /^Acknowledge HQ health/ })).toBeDisabled();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
   } finally {
     useAuthStore.setState({ user: before });
@@ -268,5 +289,52 @@ describe('SLAPage after a change', () => {
     await user.click(await screen.findByRole('button', { name: 'Delete' }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Delete/ }));
     await waitFor(() => expect(slaApi.listBreaches).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('SLAPage says what it did', () => {
+  const before = useAuthStore.getState().user;
+  beforeEach(() => {
+    useAuthStore.setState({ user: { id: 'u-1', is_org_admin: true, permissions: ['config:*'] } as unknown as User });
+  });
+  afterEach(() => { useAuthStore.setState({ user: before }); });
+
+  // "Evaluate now" answered "Policies (4) · Active breaches: +1 / -2".
+  it('tells the result of an evaluation in words', async () => {
+    vi.mocked(slaApi.evaluate).mockResolvedValue({ data: { policies_evaluated: 4, breaches_created: 1, breaches_resolved: 2 } } as never);
+    const user = renderPage();
+    await screen.findAllByText('HQ health');
+    await user.click(screen.getByRole('button', { name: 'Evaluate now' }));
+    expect(await screen.findByText('Policies evaluated: 4. New breaches: 1. Resolved breaches: 2.')).toBeInTheDocument();
+  });
+
+  // Several deletions answered "1 ✓ / 1 ✗": which one is left, and why, was nowhere.
+  it('names the policy that could not be deleted, and why', async () => {
+    vi.mocked(slaApi.listPolicies).mockResolvedValue({ data: { policies: [policy({}), policy({ id: 'p-2', name: 'Branch health' })], total: 2 } } as never);
+    vi.mocked(slaApi.deletePolicy).mockImplementation(async (id: string) => {
+      if (id === 'p-2') throw { isAxiosError: true, response: { status: 409, data: { error: { code: 409, message: 'The policy is in use' } } } };
+      return { data: undefined } as never;
+    });
+    const user = renderPage('/sla/policies');
+    await screen.findByText('Branch health');
+    await user.click(screen.getAllByRole('checkbox')[0]);
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Delete/ }));
+    expect(await screen.findByText('Branch health: The policy is in use')).toBeInTheDocument();
+  });
+
+  // The server writes who acknowledged a breach, and when, over what is there.
+  it('acknowledges only the breaches that nobody acknowledged yet, and names the breach on its button', async () => {
+    vi.mocked(slaApi.acknowledgeBreach).mockResolvedValue({ data: {} } as never);
+    vi.mocked(slaApi.listBreaches).mockResolvedValue({ data: { breaches: [breach({}), breach({ id: 'b-2', status: 'acknowledged' })], total: 2 } } as never);
+    const user = renderPage('/sla/breaches');
+    expect(await screen.findByRole('button', { name: /^Acknowledge HQ health \(.+\)$/ })).toBeEnabled();
+    await user.click(screen.getAllByRole('checkbox')[0]);
+    await user.click(await screen.findByRole('button', { name: 'Acknowledge' }));
+    await waitFor(() => expect(slaApi.acknowledgeBreach).toHaveBeenCalled());
+    expect(vi.mocked(slaApi.acknowledgeBreach).mock.calls.map((c) => c[0])).toEqual(['b-1']);
+    // Nothing left to acknowledge: the button does not offer it.
+    await user.click(screen.getAllByRole('checkbox')[2]);
+    expect(await screen.findByRole('button', { name: 'Acknowledge' })).toBeDisabled();
   });
 });

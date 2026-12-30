@@ -364,7 +364,7 @@ export function RecordingTimeline({
             <div className="flex items-center rounded-md border text-muted-foreground">
               <button
                 type="button" onClick={zoomOut} disabled={presetIdx >= PRESET_KEYS.length - 1}
-                className="px-1.5 py-1 hover:bg-muted disabled:opacity-30 rounded-l-md"
+                className="min-h-6 px-1.5 py-1 hover:bg-muted disabled:opacity-30 rounded-l-md"
                 aria-label={t('RecordingTimeline.zoomOut')} title={t('RecordingTimeline.zoomOut')}
               >
                 <ZoomOut className="h-3.5 w-3.5" />
@@ -374,7 +374,7 @@ export function RecordingTimeline({
               </span>
               <button
                 type="button" onClick={zoomIn} disabled={presetIdx <= 0}
-                className="px-1.5 py-1 hover:bg-muted disabled:opacity-30 rounded-r-md"
+                className="min-h-6 px-1.5 py-1 hover:bg-muted disabled:opacity-30 rounded-r-md"
                 aria-label={t('RecordingTimeline.zoomIn')} title={t('RecordingTimeline.zoomIn')}
               >
                 <ZoomIn className="h-3.5 w-3.5" />

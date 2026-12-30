@@ -36,7 +36,7 @@ from app.adapters.grandstream.exceptions import GrandstreamLoginRefusedError
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.device_slot import normalize_host, pbx_slot_key, phone_slot_key
 from app.core.owned_async import complete_before_stop
-from app.core.tls_errors import failure_name
+from app.core.tls_errors import failure_in_words, failure_name
 from app.core.url_secrets import reply_text
 from app.modules.voip.adapter_factory import DEFAULT_FREEPBX_USERNAME, pbx_username
 from app.modules.voip.schemas import (
@@ -238,6 +238,14 @@ def _queue_row(row: dict[str, Any]) -> dict[str, Any]:
         talk_time=_ami_number(ami.get("talktime")),
         settings=_ami_rest(row, "queue", "loggedin", "callers", "holdtime", "talktime"),
     ).model_dump(exclude_unset=True)
+
+
+def _new_voicemails(boxes: list[dict[str, Any]] | None) -> int | None:
+    """The new messages of the boxes a sync read; None when none did."""
+    if boxes is None:
+        return None
+    counts = (_voicemail_box_row(box).get("new_messages") for box in boxes)
+    return sum(_ami_number(str(count or 0)) for count in counts)
 
 
 def _voicemail_box_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -1719,7 +1727,7 @@ class VoIPService:
                 exc,
                 exc_info=True,
             )
-            raise VoIPError(f"Reboot failed: {failure_name(exc)}") from exc
+            raise VoIPError(f"Reboot failed: {failure_in_words(exc)}") from exc
         if ok:
             phone.last_reboot = datetime.now(UTC)
             await self.db.commit()
@@ -1782,7 +1790,7 @@ class VoIPService:
                 exc,
                 exc_info=True,
             )
-            raise VoIPError(f"Factory reset failed: {failure_name(exc)}") from exc
+            raise VoIPError(f"Factory reset failed: {failure_in_words(exc)}") from exc
         if ok:
             # Clear the linkage — the phone has no SIP config any more.
             phone.last_reboot = datetime.now(UTC)
@@ -1859,7 +1867,7 @@ class VoIPService:
                 phone.ip_address,
                 exc,
             )
-            raise VoIPError(f"Live status failed: {failure_name(exc)}") from exc
+            raise VoIPError(f"Live status failed: {failure_in_words(exc)}") from exc
 
         # Normalise. Each GS endpoint returns a slightly different shape.
         phone_state = phone_state_resp.get("body") if isinstance(phone_state_resp, dict) else None
@@ -2147,7 +2155,7 @@ class VoIPService:
                 exc,
                 exc_info=True,
             )
-            raise VoIPError(f"Phone push failed: {failure_name(exc)}") from exc
+            raise VoIPError(f"Phone push failed: {failure_in_words(exc)}") from exc
 
         # Update last_provisioned_at so the UI reflects the operation.
         if ok:
@@ -3642,7 +3650,7 @@ class VoIPService:
 
     async def get_pbx_dashboard(self, pbx_id: UUID) -> dict[str, Any]:
         """Get comprehensive PBX dashboard combining DB + optional adapter data."""
-        from app.modules.voip.models import CallLog, Extension, RingGroup, VoicemailMessage
+        from app.modules.voip.models import CallLog, Extension, RingGroup
 
         pbx = await self.get_pbx(pbx_id)
 
@@ -3700,18 +3708,7 @@ class VoIPService:
         )
         calls_today = calls_today_q.scalar_one()
 
-        # Voicemail stats
-        vm_q = await self.db.execute(
-            select(
-                func.count(VoicemailMessage.id).label("total"),
-                func.sum(func.cast(~VoicemailMessage.is_read, Integer)).label("unread"),
-            ).where(
-                VoicemailMessage.pbx_id == pbx_id,
-                VoicemailMessage.deleted_at.is_(None),
-            )
-        )
-        vm_row = vm_q.one()
-
+        cache = (pbx.settings or {}).get("synced_cache", {})
         dashboard = {
             "pbx_id": str(pbx.id),
             "name": pbx.name,
@@ -3728,7 +3725,9 @@ class VoIPService:
             "active_calls": 0,
             "calls_today": calls_today,
             "voicemail_boxes": 0,
-            "unread_voicemails": int(vm_row.unread or 0),
+            # The new messages in the boxes the last sync read, unknown before it. It was
+            # counted in FreeSDN's own list of messages, which nothing fills (E1763).
+            "unread_voicemails": _new_voicemails(cache.get("voicemail_boxes")),
             "ring_groups": total_ring_groups,
             "queues": 0,
             "ivrs": 0,
@@ -3737,7 +3736,9 @@ class VoIPService:
             "ari_connected": False,
             "rest_available": False,
             "asterisk_version": None,
-            "last_sync": pbx.last_seen.isoformat() if pbx.last_seen else None,
+            "last_sync": cache.get("synced_at"),
+            # When the PBX last answered; ``last_sync`` said this time (E1763).
+            "last_seen": pbx.last_seen.isoformat() if pbx.last_seen else None,
             # Set when a staged config change is applied to the FreePBX DB but
             # not yet reloaded into the running Asterisk; cleared on reload.
             # Drives the "Apply Config to activate" banner on the PBX page.
@@ -3745,7 +3746,6 @@ class VoIPService:
         }
 
         # Populate counts from synced_cache (always available after sync)
-        cache = (pbx.settings or {}).get("synced_cache", {})
         if cache:
             dashboard["total_trunks"] = len(cache.get("trunks", []))
             dashboard["queues"] = len(cache.get("queues", []))
@@ -4589,6 +4589,16 @@ class VoIPService:
             return [_voicemail_box_row(box) for box in result.data or []]
 
         return await self._with_adapter(pbx_id, "list_voicemail_boxes", _op)
+
+    async def voicemail_boxes_read(self, pbx_id: UUID) -> dict[str, Any]:
+        """When the boxes of :meth:`list_pbx_voicemail_boxes` were read, for the page to
+        say: their message counts are as old as that. When the last sync could not read
+        them its error is there instead, and the boxes are those of an earlier one."""
+        cache = ((await self.get_pbx(pbx_id)).settings or {}).get("synced_cache", {})
+        if cache.get("voicemail_boxes") is None:
+            return {"read_at": datetime.now(UTC).isoformat(), "read_error": None}
+        error = (cache.get("section_errors") or {}).get("voicemail_boxes")
+        return {"read_at": None if error else cache.get("synced_at"), "read_error": error}
 
     # ── New rich-data list methods ────────────────────────────
 

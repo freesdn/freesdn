@@ -43,7 +43,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
   return <div className="space-y-4">
     <div className="flex items-center justify-between gap-2">
       <h2 className="flex items-center gap-2 font-semibold"><Network className="h-5 w-5" />{t('SdnInspection.title')}</h2>
-      <Button variant="outline" disabled={!controllerId || snapshot.isFetching} onClick={() => void snapshot.refetch()}>
+      <Button variant="outline" disabled={!controllerId} busy={snapshot.isFetching} onClick={() => void snapshot.refetch()}>
         <RefreshCw className="mr-2 h-4 w-4" />{t('SdnInspection.refresh')}
       </Button>
     </div>
@@ -77,7 +77,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
                 <Badge variant="outline">{t(`SdnInspection.status.${observation.status}`)}</Badge>
                 {observation.status === 'available' && observation.items != null && <>
                   {observation.items.length === 0 && <p>{t('SdnInspection.empty')}</p>}
-                  {observation.items.map((row, index) => <pre key={index} className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{JSON.stringify(row, null, 2)}</pre>)}
+                  {observation.items.map((row, index) => <pre key={index} className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere rounded bg-muted p-2 text-xs">{JSON.stringify(row, null, 2)}</pre>)}
                   {observation.omitted_fields > 0 && <p className="text-muted-foreground">{t('SdnInspection.omitted', { count: observation.omitted_fields })}</p>}
                 </>}
                 <p className="text-xs text-muted-foreground">{formatDateTime(new Date(observation.observed_at))}</p>
@@ -96,7 +96,7 @@ function SdnInspectionPanel({ controllerId }: { controllerId: string }) {
         <Label htmlFor="sdn-preview-node">{t('SdnInspection.node')}</Label>
         <div className="flex gap-2">
           <Input verbatim id="sdn-preview-node" value={node} onChange={event => { setNode(event.target.value); setRequestedNode(''); }} placeholder="pve1" maxLength={63} />
-          <Button variant="outline" disabled={!controllerId || !validNode || preview.isFetching} onClick={() => {
+          <Button variant="outline" disabled={!controllerId || !validNode} busy={preview.isFetching} onClick={() => {
             if (requestedNode === node) void preview.refetch(); else setRequestedNode(node);
           }}>{t('SdnInspection.preview')}</Button>
         </div>

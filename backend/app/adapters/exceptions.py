@@ -255,6 +255,22 @@ class CapabilityNotSupportedError(AdapterError):
         super().__init__(message, adapter_id)
         self.capability = capability
 
+    @property
+    def refusal_words(self) -> str | None:
+        """What a staged change that ends in it says: an adapter raises it before it sends
+        anything, with a sentence of its own, and the page showed the class's name (E1723)."""
+        return str(self) or None
+
+
+def connection_test_code(exc: BaseException) -> str | None:
+    """The code of a connection test that ended in ``exc``: a page says "check credentials"
+    or "check host and port" by it, and without one only that the test failed (E1724)."""
+    if isinstance(exc, AdapterAuthenticationError):
+        return "AUTH_FAILED"
+    if isinstance(exc, AdapterTimeoutError):
+        return "TIMEOUT"
+    return "CONN_FAILED" if isinstance(exc, AdapterConnectionError) else None
+
 
 class DeviceNotFoundError(AdapterNotFoundError):
     """Raised when device is not found.

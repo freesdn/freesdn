@@ -3,7 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GatewayBackupsTab, type GatewayBackupsTabProps } from '../GatewayBackupsTab';
 import { signInAs } from '@/pages/voip/__tests__/viewOnly';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+// The key, and the values a sentence is filled with.
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) => {
+  if (key === 'GatewayWords.row.named') return `${values?.action}: ${values?.name}`;
+  const said = ['added', 'removed', 'shown', 'timestamp'].filter((k) => values && k in values).map((k) => `${k}=${values![k]}`);
+  return said.length ? `${key} ${said.join(' ')}` : key;
+} }) }));
 
 const prefix = 'GatewayBackupsTab.diff.';
 const complete = {
@@ -88,7 +93,21 @@ describe('gateway configuration comparison availability', () => {
         : null,
     } } });
     expect(screen.getByText(prefix + 'noChanges')).toBeInTheDocument();
-    expect(screen.queryByText(prefix + 'comparedWith') !== null).toBe(named);
+    const said = screen.queryByText((text) => text.startsWith(prefix + 'comparedWith'));
+    expect(said !== null).toBe(named);
+    // The date as the list above shows it, not the raw 2026-12-05T20:03:43+00:00.
+    if (said) expect(said).not.toHaveTextContent('2026-12-05T20:03:43+00:00');
+  });
+
+  it.each([true, false])('says when the comparison was cut, cut=%s', (cut) => {
+    // The server sends at most 5000 lines and counts only those: "4998 additions, 0 deletions" read like the whole change.
+    show({ configDiffData: { data: {
+      ...complete, has_changes: true, truncated: cut, summary: '2 additions, 1 deletions',
+      diff_lines: ['--- config-1.xml', '+++ Running Config', '@@ -1 +1 @@', '-old', '+new', '+newer'],
+    } } });
+    expect(screen.getByText(prefix + 'lines added=2 removed=1')).toBeInTheDocument();
+    expect(screen.queryByText('2 additions, 1 deletions')).not.toBeInTheDocument();
+    expect(screen.queryByText(prefix + 'cut shown=6') !== null).toBe(cut);
   });
 
   it('allows an explicit retry without triggering a device write', () => {
@@ -113,6 +132,13 @@ describe('gateway backup list', () => {
     expect(screen.getByTitle(row.timestamp).textContent).toMatch(/2026/);
     expect(screen.queryByText(/48,213 B/)).not.toBeInTheDocument();
     expect(screen.getByText('47.1 KB')).toBeInTheDocument();
+  });
+
+  it('names every button after its backup', () => {
+    show({ backups: [row, { ...row, filename: 'config-1764990001.xml' }] });
+    for (const name of ['config-1764990000.xml', 'config-1764990001.xml']) {
+      expect(screen.getByRole('button', { name: `GatewayBackupsTab.actions.revert: ${name}` })).toBeEnabled();
+    }
   });
 
   it('shows a timestamp that is not a date as sent', () => {

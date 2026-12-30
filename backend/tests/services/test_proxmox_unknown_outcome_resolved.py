@@ -190,18 +190,31 @@ async def test_one_lost_answer_does_not_let_a_running_restore_go(cluster, page, 
     cluster.guest.task_status = "running"
     assert await read(change) == "running"
     assert (await _resolve(page, change)).status_code == 409
-    assert await read(change, LOST) == "unknown"
-    assert (await _resolve(page, change)).status_code == 409
+    for _ in range(2):
+        assert await read(change, LOST) == "unknown"
+        assert (await _resolve(page, change)).status_code == 409
 
     assert await read(change, LOST) == "unknown"
     assert (await _resolve(page, change)).status_code == 200
 
 
+async def test_a_task_is_read_again_soon_after_one_lost_answer(cluster, read):
+    """E1658: a snapshot was done, and one slow answer held its guest for five minutes more."""
+    change = await _row(cluster, "proxmox.snapshot.create", RUNNING)
+    for answer, minutes in ((LOST, 1), (LOST, 5), (LOST, 5)):
+        began = datetime.now(UTC)
+        assert await read(change, answer) == "unknown"
+        async with cluster.sessions() as db:
+            due = (await db.get(AdapterPendingChange, change)).provider_task_next_poll_at
+        assert timedelta(0) <= due - began - timedelta(minutes=minutes) < timedelta(seconds=30)
+
+
 async def test_a_task_proxmox_no_longer_knows_can_be_resolved(cluster, page, read):
     """E981: no read of it will ever succeed."""
     change = await _row(cluster, "proxmox.vm.clone", RUNNING)
-    assert await read(change, FORGOTTEN) == "unknown"
-    assert (await _resolve(page, change)).status_code == 409
+    for _ in range(2):
+        assert await read(change, FORGOTTEN) == "unknown"
+        assert (await _resolve(page, change)).status_code == 409
     assert await read(change, FORGOTTEN) == "unknown"
     assert (await _resolve(page, change)).status_code == 200
 

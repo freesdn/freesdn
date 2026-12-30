@@ -39,6 +39,7 @@ from app.adapters.exceptions import (
 )
 from app.adapters.recorder_clock import RecorderClock, clock_headers, read_recorder_clock
 from app.core.access_changes import note_access_change
+from app.core.asked_state import LockedBody, asked_state
 from app.core.crypto import decrypt_credential, encrypt_credential
 from app.core.dependencies import (
     CurrentUser,
@@ -54,6 +55,7 @@ from app.core.dependencies import (
 from app.core.device_slot import host_slot_key, normalize_host, nvr_slot_key
 from app.core.http_client import build_async_client
 from app.core.query import MAX_PAGE
+from app.core.required_fields import refuse_null
 from app.core.site_access import (
     assert_can_access_site,
     assert_can_probe_unsaved,
@@ -70,7 +72,7 @@ from app.modules.cameras import restream
 from app.modules.cameras.config_write import staged_camera_write
 from app.modules.cameras.host_guard import CameraHostRefused, refuse_a_public_camera_host
 from app.modules.cameras.models import NVR as NVRModel
-from app.modules.cameras.models import CameraAccessGrant
+from app.modules.cameras.models import Camera, CameraAccessGrant
 from app.modules.cameras.schemas import (
     # Two-way Audio
     AudioSessionResponse,
@@ -206,6 +208,7 @@ from app.modules.cameras.schemas import (
     NVRRecordingStatusResponse as NVRRecStatusResponse,
 )
 from app.modules.cameras.service import (
+    CameraAlreadyImported,
     CameraError,
     CameraEventService,
     CameraLoginWouldMove,
@@ -222,6 +225,7 @@ from app.modules.cameras.service import (
     StreamError,
     StreamService,
     camera_web_port,
+    footage_adapter_vendor,
     group_cameras,
     group_members,
     known_rtsp_port,
@@ -1421,6 +1425,7 @@ async def get_camera(
             camera_id, organization_id=org_scope_or_platform(current_user)
         )
         assert_can_access_site(current_user, cam.site_id, detail="Camera not found")
+        await service.attach_nvr_refs([cam])
         return cam
     except CameraNotFoundError:
         raise HTTPException(
@@ -1441,6 +1446,22 @@ def _owning_org(current_user: Any) -> UUID:
             status_code=status.HTTP_403_FORBIDDEN, detail="Organization context required"
         )
     return cast(UUID, org)
+
+
+def _record_org(current_user: Any, about: Any = None) -> UUID | None:
+    """Whose an audit entry or an event is: the organization of the camera, the recorder or
+    whatever it is about, else the caller's own.
+
+    ``org_scope_or_platform`` is a filter for reading. For the first administrator of an
+    installation it says None, "every organization": what they did with a camera was
+    recorded under no organization, which its administrators do not see, and no rule or
+    webhook of the organization ever saw the event (E1759).
+    """
+    return (
+        getattr(about, "organization_id", None)
+        or org_scope_or_platform(current_user)
+        or current_user.organization_id
+    )
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED, response_model=CameraResponse)
@@ -1488,7 +1509,7 @@ async def create_camera(
         resource_type=ResourceType.CAMERA,
         resource_id=camera.id,
         resource_name=getattr(camera, "name", None),
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, camera),
         actor_id=current_user.id,
         changes={"name": {"old": None, "new": data.get("name")}},
     )
@@ -1511,6 +1532,7 @@ async def update_camera(
         assert_can_access_site(current_user, cam.site_id, detail="Camera not found")
         await _enforce_camera_access(service.db, current_user, camera_id, "configure")
         data = body.model_dump(exclude_unset=True)
+        refuse_null(data, Camera)
         await _refuse_public_addresses(data, cam)
         await _enforce_stream_address(service.db, current_user, cam, data)
 
@@ -1539,7 +1561,7 @@ async def update_camera(
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
             resource_name=getattr(updated, "name", None),
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, cam),
             actor_id=current_user.id,
             # CONV2-005: rtsp_*_stream URLs embed credentials (rtsp://user:pass@host).
             # The audit sanitizer is key-name based and would store these verbatim in
@@ -1586,7 +1608,7 @@ async def delete_camera(
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
             resource_name=getattr(cam, "name", None),
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, cam),
             actor_id=current_user.id,
         )
     except CameraNotFoundError:
@@ -1642,7 +1664,7 @@ async def get_stream_url(
                     action=AuditAction.READ,
                     resource_type=ResourceType.CAMERA,
                     resource_id=camera_id,
-                    organization_id=org_scope_or_platform(current_user),
+                    organization_id=_record_org(current_user),
                     actor_id=current_user.id,
                     extra_metadata={
                         "action": "rtsp_stream_url_issued",
@@ -2187,7 +2209,7 @@ async def get_camera_timeline(
 
     s_iso, e_iso = start.isoformat(), end.isoformat()
     # Of the recorder the camera is reached through, if that names one (E1198).
-    vendor = recorder_adapter_vendor(await _camera_nvr(camera, session))
+    vendor = footage_adapter_vendor(await _camera_nvr(camera, session))
     vendor = (vendor or getattr(camera, "vendor", "") or "").lower() or "hikvision"
     host, port, username, password = await _resolve_credentials(camera, session, vendor=vendor)
     await _camera_turn(camera, session)
@@ -2463,7 +2485,9 @@ async def live_mse_ws(
             _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for t in pending:
                 t.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            # The one that ended too: a picture sent to a page that was just closed fails,
+            # and an error nobody read went to the log with its traceback (E1762).
+            await asyncio.gather(*tasks, return_exceptions=True)
     except Exception as exc:  # pragma: no cover - network/relay teardown
         logger.debug("MSE proxy ended for camera %s: %s", camera_id, exc)
     finally:
@@ -2586,7 +2610,7 @@ async def _record_ptz(
                 action=AuditAction.UPDATE,
                 resource_type=ResourceType.CAMERA,
                 resource_id=camera_id,
-                organization_id=org_scope_or_platform(current_user),
+                organization_id=_record_org(current_user),
                 actor_id=current_user.id,
                 extra_metadata=move,
                 tags=["ptz"],
@@ -2706,7 +2730,7 @@ async def control_ptz(
             f"ptz_{action}",
             camera_id=camera_id,
             adapter_id=adapter_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user),
             outcome=outcome,
             priority=EventPriority.HIGH,
             ptz_action=action,
@@ -2731,7 +2755,8 @@ async def search_recordings(
     limit: int = Query(100, ge=1, le=1000),
     site_id: UUID | None = Query(None),
 ) -> Any:
-    """Search for recordings."""
+    """Search the list of recordings FreeSDN holds itself. Nothing fills it yet, so it is
+    empty: ``/cameras/{camera_id}/timeline`` asks the recorder."""
     # R5 site-grant: restrict a site-limited caller to recordings whose parent
     # camera lives in a granted site (covers both the explicit camera_id param
     # and the org-wide search). No-op for super/org-admin.
@@ -2788,9 +2813,11 @@ async def lock_recording(
     # watch it could take that away.
     current_user: Annotated[CurrentUser, Depends(require_permissions("cameras.manage"))],
     service: Annotated[RecordingService, Depends(get_recording_service)],
-    locked: bool = True,
+    locked: bool | None = None,
+    body: LockedBody | None = None,
 ) -> Any:
-    """Lock or unlock a recording."""
+    """Lock a recording, or with ``locked`` false (in the address or in the body) unlock it."""
+    locked = asked_state("locked", locked, body.locked if body else None) is not False
     # R5 site-grant: a site-limited caller may only (un)lock a recording whose
     # parent camera lives in a granted site. No-op for super/org-admin.
     _sites = reachable_site_ids(current_user)
@@ -2811,7 +2838,7 @@ async def lock_recording(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.RECORDING,
         resource_id=recording_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user),
         actor_id=current_user.id,
         changes={"locked": {"new": locked}},
     )
@@ -2873,7 +2900,7 @@ async def set_ptz_preset(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user),
             actor_id=current_user.id,
             extra_metadata={"action": "ptz_preset_set", "preset": preset, "name": name},
         )
@@ -3010,7 +3037,7 @@ async def set_ptz_tour(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             actor_id=current_user.id,
             extra_metadata={"config": "ptz_tour", "tour_id": tour_id},
         )
@@ -3065,7 +3092,7 @@ async def delete_ptz_tour(
             action=AuditAction.DELETE,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             actor_id=current_user.id,
             extra_metadata={"config": "ptz_tour", "tour_id": tour_id},
         )
@@ -3801,7 +3828,7 @@ async def set_motion_detection(
             "set_motion_detection",
             camera_id=camera_id,
             adapter_id=(getattr(camera, "vendor", None) or "onvif").lower(),
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             outcome=outcome,
             channel=channel,
         )
@@ -4308,7 +4335,7 @@ async def set_recording_schedule(
             "set_recording_schedule",
             camera_id=camera_id,
             adapter_id=(getattr(camera, "vendor", None) or "onvif").lower(),
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             outcome=outcome,
             channel=channel,
         )
@@ -4541,7 +4568,7 @@ async def export_video_clip(
             action=AuditAction.READ,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             actor_id=current_user.id,
             extra_metadata={
                 "action": "video_export",
@@ -4571,6 +4598,8 @@ async def export_video_clip(
             clock_details["recorder_clock_shift_s"],
             clock_details["recorder_clock_measured_at"],
         ),
+        # Which offset its clock had then, and what may make the hour doubtful (E1747).
+        "X-Export-Recorder-Clock-Note": _header_text(clock_details["recorder_clock_note"]),
         "X-Export-Watermarked": "true" if body.watermark else "false",
     }
 
@@ -4878,7 +4907,7 @@ async def create_nvr(
         resource_type=ResourceType.NVR,
         resource_id=nvr.id,
         resource_name=getattr(nvr, "name", None),
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, nvr),
         actor_id=current_user.id,
     )
     # Sync to device registry
@@ -4906,6 +4935,7 @@ async def update_nvr(
         await _enforce_nvr_configure(service.db, current_user, nvr_id)
 
         data = body.model_dump(exclude_unset=True)
+        refuse_null(data, NVRModel)
         await _refuse_public_addresses(data, nvr_existing)
         # Encrypt password before storing
         if "password" in data:
@@ -4933,7 +4963,7 @@ async def update_nvr(
             resource_type=ResourceType.NVR,
             resource_id=nvr_id,
             resource_name=getattr(nvr, "name", None),
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, nvr),
             actor_id=current_user.id,
             changes={
                 k: {"new": v}
@@ -4987,7 +5017,7 @@ async def delete_nvr(
             resource_type=ResourceType.NVR,
             resource_id=nvr_id,
             resource_name=getattr(nvr_obj, "name", None),
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user),
             actor_id=current_user.id,
         )
     except NVRNotFoundError:
@@ -5257,7 +5287,7 @@ async def import_standalone_camera(
     await _refuse_blocked_names({"host": body.host})
     try:
         result = await service.import_standalone_camera(
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_owning_org(current_user),
             site_id=body.site_id,
             host=body.host,
             port=body.port,
@@ -5271,7 +5301,7 @@ async def import_standalone_camera(
             resource_type=ResourceType.CAMERA,
             resource_id=result.get("camera_id"),
             resource_name=body.name or body.host,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user),
             actor_id=current_user.id,
             extra_metadata={"host": body.host, "type": "standalone"},
         )
@@ -5279,11 +5309,14 @@ async def import_standalone_camera(
     except CameraHostRefused as exc:
         raise _host_refused(exc) from None
     except CameraError as exc:
+        # A camera that did not answer was said to be registered already (E1773).
         logger.warning("Standalone camera import failed: %s", exc)
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Camera import failed — the device may already be registered",
-        )
+            status_code=status.HTTP_409_CONFLICT
+            if isinstance(exc, CameraAlreadyImported)
+            else status.HTTP_400_BAD_REQUEST,
+            detail=reply_text(f"Camera import failed: {exception_text(exc)}"),
+        ) from exc
 
 
 def _taken_over(result: dict[str, Any]) -> dict[str, int]:
@@ -5320,7 +5353,7 @@ async def sync_nvr(
             action=AuditAction.SYNC,
             resource_type=ResourceType.NVR,
             resource_id=nvr_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user),
             actor_id=current_user.id,
             extra_metadata=_taken_over(result),
         )
@@ -5621,11 +5654,7 @@ async def search_nvr_recordings(
         )
         clock = await read_recorder_clock(adapter)
         # Also build playback URL for convenience
-        playback_url = adapter.get_playback_url(
-            channel=channel,
-            start_time=start_time.replace("-", "").replace(":", ""),
-            end_time=end_time.replace("-", "").replace(":", ""),
-        )
+        playback_url = await adapter.get_recorded_address(channel, start_time, end_time)
         # recordings list may include vendor metadata
         # — mask sensitive fields before returning.
         from app.core.redaction import redact_secrets
@@ -5752,7 +5781,7 @@ async def reboot_nvr(
             "reboot",
             nvr_id=nvr_id,
             adapter_id=(getattr(nvr, "vendor", None) or "hikvision").lower(),
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, nvr),
             outcome=outcome,
             priority=EventPriority.CRITICAL,
         )
@@ -5819,11 +5848,22 @@ async def get_playback_stream(
 
     # Build the playback URL — the frontend can use this with an RTSP player
     # or we can proxy frames (for now return the URL + metadata)
-    playback_url = adapter.get_playback_url(
-        channel=channel,
-        start_time=start_time.replace("-", "").replace(":", "").replace("Z", ""),
-        end_time=end_time.replace("-", "").replace(":", "").replace("Z", ""),
-    )
+    if adapter_has(adapter, "get_recorded_address"):
+        # Its times are the recorder's own, so its clock is read for it (E1740).
+        try:
+            await adapter.connect()
+            playback_url = await adapter.get_recorded_address(channel, start_time, end_time)
+        except Exception as exc:
+            logger.warning("Playback address on NVR %s failed: %s", nvr_id, exc)
+            raise HTTPException(status_code=502, detail="The recorder did not answer") from None
+        finally:
+            await _close_quietly(adapter)
+    else:
+        playback_url = adapter.get_playback_url(
+            channel=channel,
+            start_time=start_time.replace("-", "").replace(":", "").replace("Z", ""),
+            end_time=end_time.replace("-", "").replace(":", "").replace("Z", ""),
+        )
 
     return {
         "data": {
@@ -6007,7 +6047,7 @@ async def set_nvr_holidays(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA,
             resource_id=nvr_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, nvr),
             site_id=getattr(nvr, "site_id", None),
             actor_id=current_user.id,
             extra_metadata={"config": "nvr_holidays"},
@@ -6145,7 +6185,7 @@ async def acknowledge_event(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA_EVENT,
             resource_id=event_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user),
             actor_id=current_user.id,
             changes={"acknowledged": {"old": False, "new": True}},
         )
@@ -6165,10 +6205,10 @@ async def bulk_acknowledge_events(
 ) -> Any:
     """Bulk acknowledge camera events."""
     # R5 site-grant: a site-limited caller may only acknowledge events whose
-    # parent camera lives in a granted site (others are silently filtered out).
+    # parent camera lives in a granted site (the others are counted as left out).
     # No-op for super/org-admin.
     _sites = reachable_site_ids(current_user)
-    count = await service.bulk_acknowledge(
+    count, left_out = await service.bulk_acknowledge(
         body.event_ids,
         current_user.id,
         organization_id=org_scope_or_platform(current_user),
@@ -6180,12 +6220,12 @@ async def bulk_acknowledge_events(
     await audit.log(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.CAMERA_EVENT,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user),
         actor_id=current_user.id,
         extra_metadata={"bulk_count": count, "event_ids": [str(e) for e in body.event_ids[:20]]},
         changes={"acknowledged": {"old": False, "new": True}},
     )
-    return {"status": "ok", "acknowledged_count": count}
+    return {"status": "ok", "acknowledged_count": count, "left_out": left_out}
 
 
 # =============================================================================
@@ -6254,7 +6294,7 @@ async def push_subscribe(
     svc = PushService(session)
     await svc.subscribe(
         user_id=current_user.id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_owning_org(current_user),
         endpoint=payload.endpoint,
         p256dh=payload.keys.p256dh,
         auth=payload.keys.auth,
@@ -6274,7 +6314,7 @@ async def push_unsubscribe(
 
     svc = PushService(session)
     removed = await svc.unsubscribe(
-        endpoint=payload.endpoint, organization_id=org_scope_or_platform(current_user)
+        endpoint=payload.endpoint, organization_id=_owning_org(current_user)
     )
     return PushActionResponse(success=True, removed=removed)
 
@@ -6416,7 +6456,7 @@ async def create_evidence_hold(
     from app.modules.cameras.models import EvidenceArchive
 
     arch = EvidenceArchive(
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=camera.organization_id,
         camera_id=body.camera_id,
         camera_name=getattr(camera, "name", None),
         start_time=body.start_time,
@@ -6434,7 +6474,7 @@ async def create_evidence_hold(
         action=AuditAction.CREATE,
         resource_type=ResourceType.CAMERA,
         resource_id=body.camera_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, arch),
         actor_id=current_user.id,
         extra_metadata={"action": "evidence_hold", "archive_id": str(arch.id)},
     )
@@ -6515,7 +6555,7 @@ async def create_evidence_batch(
     for cid in ids:
         cam = found[cid]
         arch = EvidenceArchive(
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=cam.organization_id,
             camera_id=cam.id,
             camera_name=cam.name,
             start_time=body.start_time,
@@ -6538,7 +6578,7 @@ async def create_evidence_batch(
         await audit.log(
             action=AuditAction.CREATE,
             resource_type=ResourceType.CAMERA,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user),
             site_id=site_id,
             actor_id=current_user.id,
             extra_metadata={
@@ -6613,7 +6653,7 @@ async def download_evidence_bundle(
         refusal="audit log unavailable; refusing evidence download",
         action=AuditAction.READ,
         resource_type=ResourceType.CAMERA,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user),
         actor_id=current_user.id,
         extra_metadata={"action": "evidence_bundle", "archive_ids": [str(r.id) for r in ready]},
     )
@@ -6637,6 +6677,7 @@ async def download_evidence_bundle(
             f"{arcname}\n"
             f"  camera : {r.camera_name}\n"
             f"  window : {r.start_time.isoformat()} -> {r.end_time.isoformat()}\n"
+            f"  clock  : {(r.recorder_clock or {}).get('recorder_clock_note') or 'not recorded'}\n"
             f"  sha256 : {r.sha256}\n"
             f"  bytes  : {r.file_size}\n"
             f"  sealed : {r.completed_at.isoformat() if r.completed_at else ''}\n"
@@ -6794,7 +6835,7 @@ async def download_evidence(
         action=AuditAction.READ,
         resource_type=ResourceType.CAMERA,
         resource_id=arch.camera_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, arch),
         actor_id=current_user.id,
         extra_metadata={"action": "evidence_download", "archive_id": str(arch.id)},
     )
@@ -6850,7 +6891,7 @@ async def delete_evidence(
         "action": AuditAction.DELETE,
         "resource_type": ResourceType.CAMERA,
         "resource_id": arch.camera_id,
-        "organization_id": org_scope_or_platform(current_user),
+        "organization_id": _record_org(current_user, arch),
         "actor_id": current_user.id,
         "extra_metadata": {"action": "evidence_delete", "archive_id": str(arch.id)},
     }
@@ -6938,7 +6979,7 @@ async def create_group(
         description=body.description,
         color=body.color,
         icon=body.icon,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_owning_org(current_user),
         created_by=current_user.id,
     )
     session.add(group)
@@ -6980,7 +7021,7 @@ async def create_group(
         resource_type=ResourceType.CAMERA_GROUP,
         resource_id=group.id,
         resource_name=group.name,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, group),
         actor_id=current_user.id,
     )
     return {
@@ -7057,6 +7098,23 @@ async def get_group(
         "cameras": members,
         "created_at": group.created_at.isoformat() if group.created_at else None,
     }
+
+
+async def _refuse_group_beyond_own_sites(
+    session: AsyncSession, current_user: CurrentUser, group_id: UUID, what: str
+) -> None:
+    """Refuse ``what`` ("delete it") to an account limited to sites while the group holds a
+    camera that it cannot see, or that it only reads. An empty group is anybody's."""
+    sites = set((await group_members(session, group_id)).values())
+    granted = reachable_site_ids(current_user, need="read")
+    if granted is not None and not sites <= granted:
+        raise HTTPException(
+            status_code=403,
+            detail="This group also holds cameras that you have no access to, so you cannot "
+            f"{what}. An organization administrator can.",
+        )
+    for site_id in sites:
+        assert_can_access_site(current_user, site_id)
 
 
 async def _refuse_own_group(
@@ -7184,7 +7242,9 @@ async def update_group(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
     """Update a camera group. ``add_camera_ids`` and ``remove_camera_ids`` change some of its
-    cameras; ``camera_ids`` replaces those of them that you can see."""
+    cameras; ``camera_ids`` replaces those of them that you can see. An account limited to
+    sites changes the name, description, color and icon only when every camera of the group is
+    at one of them."""
     from app.modules.cameras.models import CameraGroup
 
     result = await session.execute(
@@ -7200,14 +7260,26 @@ async def update_group(
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
 
-    if body.name is not None:
-        group.name = body.name
-    if body.description is not None:
-        group.description = body.description
-    if body.color is not None:
-        group.color = body.color
-    if body.icon is not None:
-        group.icon = body.icon
+    # What everybody who has the group sees of it. The page sends these with every change of
+    # the cameras, so only one that is really another asks for more (E852, owner decision
+    # 2026-12-29).
+    changed = {
+        field: value
+        for field in ("name", "description", "color", "icon")
+        # No description is null here and an empty text on the page, which also sends a text
+        # that was stored with spaces around it without them.
+        if (value := getattr(body, field)) is not None
+        and value.strip() != (getattr(group, field) or "").strip()
+    }
+    if changed:
+        await _refuse_group_beyond_own_sites(
+            session,
+            current_user,
+            group_id,
+            "rename it" if "name" in changed else f"change its {' and '.join(changed)}",
+        )
+    for field, value in changed.items():
+        setattr(group, field, value)
     group.updated_by = current_user.id
 
     if any(
@@ -7223,7 +7295,7 @@ async def update_group(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.CAMERA,
         resource_id=group_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, group),
         actor_id=current_user.id,
         extra_metadata={"resource": "camera_group", "name": group.name},
     )
@@ -7252,17 +7324,8 @@ async def delete_group(
     group = result.scalar_one_or_none()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
-    sites = set((await group_members(session, group_id)).values())
-    granted = reachable_site_ids(current_user, need="read")
-    if granted is not None and not sites <= granted:
-        # It took the group from the cameras of the other sites too (E835).
-        raise HTTPException(
-            status_code=403,
-            detail="This group also holds cameras that you have no access to, so you cannot "
-            "delete it. An organization administrator can.",
-        )
-    for site_id in sites:
-        assert_can_access_site(current_user, site_id)
+    # It took the group from the cameras of the other sites too (E835).
+    await _refuse_group_beyond_own_sites(session, current_user, group_id, "delete it")
     await _refuse_own_group(session, current_user, group_id)
 
     group.deleted_at = datetime.now(UTC)
@@ -7274,7 +7337,7 @@ async def delete_group(
         resource_type=ResourceType.CAMERA_GROUP,
         resource_id=group_id,
         resource_name=group.name,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, group),
         actor_id=current_user.id,
     )
 
@@ -7362,7 +7425,7 @@ async def create_view(
         camera_ids=validated_camera_ids,
         is_shared=body.is_shared,
         user_id=current_user.id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_owning_org(current_user),
         created_by=current_user.id,
     )
     session.add(view)
@@ -7374,7 +7437,7 @@ async def create_view(
         resource_type=ResourceType.CAMERA_VIEW,
         resource_id=view.id,
         resource_name=view.name,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, view),
         actor_id=current_user.id,
     )
     return {
@@ -7447,7 +7510,7 @@ async def update_view(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.CAMERA,
         resource_id=view_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, view),
         actor_id=current_user.id,
         extra_metadata={"resource": "camera_view", "name": view.name},
     )
@@ -7486,7 +7549,7 @@ async def delete_view(
         resource_type=ResourceType.CAMERA_VIEW,
         resource_id=view_id,
         resource_name=view.name,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, view),
         actor_id=current_user.id,
     )
 
@@ -7534,7 +7597,7 @@ async def create_template(
     from app.modules.cameras.models import RecordingScheduleTemplate
 
     tmpl = RecordingScheduleTemplate(
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_owning_org(current_user),
         name=body.name,
         description=body.description,
         schedule=body.schedule,
@@ -7549,7 +7612,7 @@ async def create_template(
         action=AuditAction.CREATE,
         resource_type=ResourceType.CAMERA,
         resource_id=tmpl.id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, tmpl),
         actor_id=current_user.id,
         extra_metadata={"config": "recording_template", "name": body.name},
     )
@@ -7589,7 +7652,7 @@ async def update_template(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.CAMERA,
         resource_id=template_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, tmpl),
         actor_id=current_user.id,
         extra_metadata={"config": "recording_template", "name": body.name},
     )
@@ -7624,7 +7687,7 @@ async def delete_template(
         action=AuditAction.DELETE,
         resource_type=ResourceType.CAMERA,
         resource_id=template_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, tmpl),
         actor_id=current_user.id,
         extra_metadata={"config": "recording_template"},
     )
@@ -7952,6 +8015,7 @@ async def update_access_grant(
     updates = body.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
+    refuse_null(updates, CameraAccessGrant)
     await _refuse_grant_change(session, current_user, grant_id, updates)
 
     grant = await service.update_grant(
@@ -8292,7 +8356,7 @@ async def start_playback_hls_stream(
         raise HTTPException(status_code=404, detail="Camera not found")
 
     # Of the recorder the camera is reached through, if that names one (E1198).
-    vendor = recorder_adapter_vendor(await _camera_nvr(camera, session))
+    vendor = footage_adapter_vendor(await _camera_nvr(camera, session))
     vendor = (vendor or getattr(camera, "vendor", "") or "").lower() or "hikvision"
     host, port, username, password = await _resolve_credentials(camera, session, vendor=vendor)
 
@@ -8561,7 +8625,8 @@ async def search_recordings_cross_site(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
 ) -> Any:
-    """Search recordings across all sites and NVRs within the organization."""
+    """Search the list of recordings FreeSDN holds itself, across all sites of the
+    organization. Nothing fills it yet, so it is empty."""
     from app.modules.cameras.models import Camera, Recording
 
     q = (
@@ -8743,7 +8808,7 @@ async def start_audio_session(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             actor_id=current_user.id,
             extra_metadata={"action": "audio_start"},
         )
@@ -8790,7 +8855,7 @@ async def stop_audio_session(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             actor_id=current_user.id,
             extra_metadata={"action": "audio_stop"},
         )
@@ -8953,7 +9018,7 @@ async def set_thermal_threshold(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.CAMERA,
         resource_id=camera_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, camera),
         actor_id=current_user.id,
         extra_metadata={"action": "thermal_threshold", "min": body.min_temp, "max": body.max_temp},
     )
@@ -9062,7 +9127,7 @@ async def set_lpr_config(
         action=AuditAction.UPDATE,
         resource_type=ResourceType.CAMERA,
         resource_id=camera_id,
-        organization_id=org_scope_or_platform(current_user),
+        organization_id=_record_org(current_user, camera),
         actor_id=current_user.id,
         extra_metadata={"action": "lpr_config_update"},
     )
@@ -9103,7 +9168,7 @@ async def recognize_plate(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             actor_id=current_user.id,
             extra_metadata={"action": "lpr_recognize"},
         )
@@ -9219,7 +9284,7 @@ async def analyze_scene(
             action=AuditAction.UPDATE,
             resource_type=ResourceType.CAMERA,
             resource_id=camera_id,
-            organization_id=org_scope_or_platform(current_user),
+            organization_id=_record_org(current_user, camera),
             actor_id=current_user.id,
             extra_metadata={"action": "scene_analyze"},
         )

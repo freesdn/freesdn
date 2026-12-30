@@ -96,7 +96,7 @@ async def test_a_vlan_whose_dhcp_was_not_sent_is_not_called_synced(
         assert name in created.controller_warning
     assert created.controller_warning_code is None
     row = await db_session.get(Network, UUID(created.id))
-    assert row.network_metadata == {"freesdn_created": True}
+    assert row.network_metadata["freesdn_created"] is True
 
     # The page sends the whole form with every edit: nothing new stayed behind.
     renamed = await _edit(site, db_session, created.id, name="cams", description="", **LAN_FORM)
@@ -121,6 +121,69 @@ async def test_a_vlan_that_was_sent_whole_is_synced(
 
     assert created.controller_synced is True and created.controller_warning is None
     assert renamed.controller_synced is True and renamed.controller_warning is None
+
+
+@pytest.mark.parametrize("form", [{}, {"name": "cameras", **LAN_FORM}], ids=["alone", "old-form"])
+async def test_an_edit_of_the_description_leaves_the_controllers_name(
+    db_session,
+    site,  # noqa: F811
+    mode,  # noqa: F811
+    omada,
+    form: dict[str, Any],
+) -> None:
+    """E1217: the VLAN was renamed on the controller since the last sync, and a new
+    description in FreeSDN sent the older name along: the VLAN had it back."""
+    vlan = (await _create(site, db_session, 52, **LAN_FORM)).id
+    omada.calls.clear()
+
+    edited = await _edit(site, db_session, vlan, **form, description="floor 2")
+
+    assert omada.calls == []
+    assert edited.controller_synced is True and edited.controller_warning is None
+    assert (edited.name, edited.description) == ("cameras", "floor 2")
+
+
+async def test_a_name_that_was_asked_for_is_sent_alone(
+    db_session,
+    site,  # noqa: F811
+    mode,  # noqa: F811
+    omada,
+) -> None:
+    """E1217: also the name of FreeSDN's own record, which can be older than the
+    controller's. No controller that takes the edit has a description of a VLAN."""
+    vlan = (await _create(site, db_session, 54)).id
+    omada.calls.clear()
+
+    await _edit(site, db_session, vlan, name="cameras", description="floor 2")
+
+    assert omada.calls == [("update_vlan", "54", {"name": "cameras"})]
+
+
+async def test_a_name_the_controller_did_not_take_goes_out_with_the_next_edit(
+    db_session,
+    site,  # noqa: F811
+    mode,  # noqa: F811
+    omada,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1217: with every edit sending only itself, a name that was refused would never
+    have reached the controller."""
+    vlan = (await _create(site, db_session, 53)).id
+
+    async def refuse(_vlan: str, _config: dict[str, Any]) -> AdapterResult:
+        return AdapterResult.fail("refused")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(omada, "update_vlan", refuse)
+        assert (await _edit(site, db_session, vlan, name="cams")).controller_synced is False
+    omada.calls.clear()
+
+    await _edit(site, db_session, vlan, description="floor 2")
+    await _edit(site, db_session, vlan, description="floor 3")
+
+    assert omada.calls == [("update_vlan", "53", {"name": "cams"})]
+    row = await db_session.get(Network, UUID(vlan))
+    assert row.network_metadata == {"freesdn_created": True}
 
 
 @pytest_asyncio.fixture

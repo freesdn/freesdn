@@ -43,7 +43,7 @@ async function renderTab() {
 
 it('stages an uninstall only after the dialog is confirmed', async () => {
   await renderTab();
-  fireEvent.click(screen.getByRole('button', { name: /^Uninstall$/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Uninstall: wireless' }));
   expect(await screen.findByText('Uninstall package wireless?')).toBeInTheDocument();
   expect(screen.getByRole('dialog')).toHaveTextContent(/at its next reboot, not now/);
   expect(mikrotikApi.uninstallPackage).not.toHaveBeenCalled();
@@ -53,7 +53,7 @@ it('stages an uninstall only after the dialog is confirmed', async () => {
 
 it('stages nothing when the disable dialog is cancelled', async () => {
   await renderTab();
-  fireEvent.click(screen.getByRole('button', { name: /^Disable$/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Disable: wireless' }));
   expect(await screen.findByText('Disable package wireless?')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(screen.queryByText('Disable package wireless?')).toBeNull());

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 from collections.abc import AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
 from typing import Annotated, Any
@@ -21,7 +22,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -32,6 +33,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
 )
 from app.core.http_client import build_async_client
+from app.core.kept_secrets import same_address, secret_would_move
 from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models.plugins import InstalledPlugin, PluginOrganizationState, PluginSetting
@@ -1656,6 +1658,19 @@ async def _verify_plugin_installed(session: AsyncSession, plugin_id: str) -> Non
         raise HTTPException(status_code=404, detail="Plugin not found")
 
 
+async def _stored_settings(
+    session: AsyncSession, plugin_id: str, organization_id: UUID
+) -> dict[str, Any]:
+    """An organization's settings of a plugin as they are stored, sealed secrets included."""
+    rows = await session.execute(
+        select(PluginSetting.key, PluginSetting.value).where(
+            PluginSetting.plugin_id == plugin_id,
+            PluginSetting.organization_id == organization_id,
+        )
+    )
+    return dict(rows.tuples().all())
+
+
 @router.get("/{plugin_id}/settings")
 async def get_plugin_settings(
     plugin_id: str,
@@ -1667,13 +1682,7 @@ async def get_plugin_settings(
     await _verify_plugin_installed(session, plugin_id)
     if not current_user.organization_id:
         return {"settings": {}}
-    result = await session.execute(
-        select(PluginSetting).where(
-            PluginSetting.plugin_id == plugin_id,
-            PluginSetting.organization_id == current_user.organization_id,
-        )
-    )
-    raw = {row.key: row.value for row in result.scalars().all()}
+    raw = await _stored_settings(session, plugin_id, current_user.organization_id)
 
     # Never return a stored secret, and never return the ciphertext either --
     # handing back "fernet:gAAAA..." would put it in logs and browser history
@@ -1748,6 +1757,79 @@ async def _secret_setting_keys(session: AsyncSession, plugin_id: str) -> set[str
     }
 
 
+async def _setting_specs(session: AsyncSession, plugin_id: str) -> dict[str, dict[str, Any]]:
+    """What the plugin's cached manifest says of each setting; empty on any doubt."""
+    node: Any = await session.scalar(
+        select(InstalledPlugin.manifest_cache).where(InstalledPlugin.plugin_id == plugin_id)
+    )
+    for step in ("settings_schema", "properties"):
+        node = node.get(step) if isinstance(node, dict) else None
+    specs = node if isinstance(node, dict) else {}
+    return {key: spec for key, spec in specs.items() if isinstance(spec, dict)}
+
+
+#: The last word of a setting's name that makes it an address: ``netbox_url``, ``host``.
+_ADDRESS_WORDS = frozenset(
+    {"url", "uri", "endpoint", "host", "hostname", "server", "address", "port"}
+)
+_WHOLE_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+")
+
+
+def _is_address(key: str, spec: dict[str, Any], *values: Any) -> bool:
+    """Whether a plugin's setting says where the plugin connects: by its name, by the
+    format its manifest gives it, or because it holds a URL and nothing else. A port
+    counts only by its bare name: ``snmp_port`` is a setting of the devices it reports."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key).lower().replace("-", "_").split("_")
+    if words[-1] in _ADDRESS_WORDS and (words[-1] != "port" or len(words) == 1):
+        return True
+    if str(spec.get("format", "")).lower() in {"uri", "url", "hostname"}:
+        return True
+    return any(isinstance(v, str) and _WHOLE_URL.fullmatch(v.strip()) for v in values)
+
+
+async def _hold_secrets_to_their_address(
+    session: AsyncSession, plugin_id: str, organization_id: UUID, sent: dict[str, Any]
+) -> None:
+    """Refuse a save that moves a plugin to another address and keeps a stored secret.
+
+    The page shows a stored token as its mask, and a save that sends the mask or leaves
+    the token out keeps it. An administrator who cannot read it could change only the
+    plugin's address, and its next run sent the token there (E1575; S4, as for a
+    notification provider). An address taken away goes nowhere and is let through; one
+    given after that is a move like any other. Only the secrets the manifest declares
+    count: one a plugin keeps for itself has no field to type it into again.
+
+    Two saves at once are taken one after the other: a move read no secret while the
+    save that stored it was still open."""
+    lock = func.hashtextextended(f"plugin-settings:{plugin_id}:{organization_id}", 0)
+    await session.execute(select(func.pg_advisory_xact_lock(lock)))
+    stored = await _stored_settings(session, plugin_id, organization_id)
+    specs = await _setting_specs(session, plugin_id)
+    secrets = await _secret_setting_keys(session, plugin_id)
+    moved = []
+    for key, value in sent.items():
+        if key in secrets and value == SECRET_MASK:
+            continue
+        spec = specs.get(key, {})
+        # What the plugin uses where nothing is set. An address that is a secret itself
+        # is stored sealed and matches nothing: typed again, it counts as a new one.
+        now = stored.get(key) or spec.get("default")
+        to = value or spec.get("default")
+        if to and not same_address(to, now) and _is_address(key, spec, now, to):
+            moved.append(key)
+    held = sorted(
+        key
+        for key in secrets
+        if (stored.get(f"{key}:encrypted") or stored.get(key))
+        and sent.get(key, SECRET_MASK) == SECRET_MASK
+    )
+    if moved and held:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=secret_would_move("plugin", sorted(moved), held),
+        )
+
+
 @router.put("/{plugin_id}/settings")
 async def update_plugin_settings(
     plugin_id: str,
@@ -1797,6 +1879,9 @@ async def update_plugin_settings(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"A secret has to be text, and an empty text clears it: {', '.join(not_text)}",
         )
+    await _hold_secrets_to_their_address(
+        session, plugin_id, current_user.organization_id, body.settings
+    )
     stored: dict[str, Any] = {}
 
     for key, value in body.settings.items():

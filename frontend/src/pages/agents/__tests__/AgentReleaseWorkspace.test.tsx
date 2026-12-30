@@ -120,10 +120,10 @@ it('preserves local publication form input across collapse without issuing a req
 });
 it('keeps an imported original intent across collapse and another workflow preparation', async () => {
   mount(); const pub = await importIntent('publication');
-  expect(pub.getByRole('button', { name: 'Execute reserve' })).toBeDisabled();
+  expect(pub.getByRole('button', { name: 'Run step: Reserve' })).toBeDisabled();
   collapse('publication'); preparePromotion(); collapse('promotion'); expand('publication');
   expect(pub.getByText(document.operation_id)).toBeVisible(); expect(pub.getByText(en.ReleaseIntentRecoveryPanel.verified)).toBeVisible();
-  expect(pub.getByRole('button', { name: 'Execute reserve' })).toBeDisabled(); expect(adapter).not.toHaveBeenCalled();
+  expect(pub.getByRole('button', { name: 'Run step: Reserve' })).toBeDisabled(); expect(adapter).not.toHaveBeenCalled();
 });
 it('does not share intent confirmation or local close state between publication and deletion recovery panels', async () => {
   mount(); const pub = await importIntent('publication'); const deletion = await importIntent('deletion');
@@ -161,10 +161,10 @@ it('preserves an uncertain mutation latch when recovery is collapsed and reopene
   mount(); const pub = await importIntent('publication');
   fireEvent.click(pub.getByRole('button', { name: en.ReleaseIntentRecoveryPanel.review })); await pub.findByText(en.ReleaseIntentRecoveryPanel.observation);
   fireEvent.change(pub.getByLabelText(en.ReleaseIntentRecoveryPanel.confirmation), { target: { value: document.operation_id } });
-  fireEvent.click(pub.getByRole('button', { name: 'Execute reserve' })); await pub.findByText(en.ReleaseIntentRecoveryPanel.uncertain);
+  fireEvent.click(pub.getByRole('button', { name: 'Run step: Reserve' })); await pub.findByText(en.ReleaseIntentRecoveryPanel.uncertain);
   collapse('publication'); expand('promotion'); expand('publication');
   expect(pub.getByText(en.ReleaseIntentRecoveryPanel.uncertain)).toBeVisible();
-  expect(pub.getByRole('button', { name: 'Execute reserve' })).toBeDisabled();
+  expect(pub.getByRole('button', { name: 'Run step: Reserve' })).toBeDisabled();
   expect(pub.queryByText(/synthetic-lost-acknowledgment/)).not.toBeInTheDocument(); expect(adapter).toHaveBeenCalledTimes(2);
 });
 it.each(['en', 'es', 'zh'] as const)('renders complete %s workflow labels and translated recovery actions without network', async language => {
@@ -175,6 +175,8 @@ it.each(['en', 'es', 'zh'] as const)('renders complete %s workflow labels and tr
   expect(screen.getByRole('heading', { name: labels.AgentReleasesWorkspace.title })).toBeVisible();
   expect(pub.getByRole('heading', { name: labels.ReleasePublicationWorkflow.title })).toBeVisible();
   expect(pub.getByLabelText(labels.ReleaseIntentRecoveryPanel.action)).toBeVisible();
+  // The kind of request came from the file as is, "publish", in every language.
+  expect(pub.getByText(labels.ReleaseIntentRecoveryPanel.intent).nextElementSibling).toHaveTextContent(new RegExp(`^${labels.ReleaseIntentRecoveryPanel.kinds.publish}$`));
   const button = labels.ReleaseIntentRecoveryPanel.execute.replace('{{action}}', labels.ReleaseIntentRecoveryPanel.actions.reserve);
   expect(pub.getByRole('button', { name: button })).toBeDisabled();
   expect(expand('deletion').getByLabelText(labels.ReleaseDeletionWorkflow.releaseId)).toBeVisible();

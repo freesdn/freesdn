@@ -122,8 +122,9 @@ class PersistentFirmwareService:
         count_q = select(func.count(FirmwareImage.id))
 
         if organization_id is not None:
-            q = q.where(FirmwareImage.organization_id == organization_id)
-            count_q = count_q.where(FirmwareImage.organization_id == organization_id)
+            own = FirmwareImage.organization_id == organization_id
+            q = q.where(own)
+            count_q = count_q.where(own)
 
         if vendor:
             escaped_vendor = escape_like(vendor)
@@ -159,6 +160,22 @@ class PersistentFirmwareService:
 
         result = await session.execute(select(FirmwareImage).where(FirmwareImage.id == fw_id))
         return result.scalars().first()
+
+    @staticmethod
+    async def in_catalog(
+        session: AsyncSession, organization_id: UUID, vendor: str, model: str, version: str
+    ) -> bool:
+        """Whether the organization has this version of this model already (E1679)."""
+        from app.models.firmware import FirmwareImage
+
+        q = select(FirmwareImage.id).where(FirmwareImage.organization_id == organization_id)
+        for column, value in (
+            (FirmwareImage.vendor, vendor),
+            (FirmwareImage.model, model),
+            (FirmwareImage.version, version),
+        ):
+            q = q.where(func.lower(func.trim(column)) == value.strip().lower())
+        return (await session.execute(q.limit(1))).first() is not None
 
     @staticmethod
     async def create_firmware(session: AsyncSession, data: dict[str, Any]) -> Any:
@@ -487,7 +504,8 @@ class PersistentFirmwareService:
         elif site_id:
             q = q.where(Device.site_id == site_id)
 
-        devices = (await session.execute(q)).scalars().all()
+        # In one order, so that two checks at a time do not wait for each other's rows.
+        devices = (await session.execute(q.order_by(Device.id))).scalars().all()
         checked = 0
 
         # Fetch the images once, not per device. The latest of a model is the one marked
@@ -910,6 +928,8 @@ class PersistentFirmwareService:
             for device_id in job.device_ids
         ]
         await session.flush()
+        # The flush expires updated_at, which the reply about this job reads (E1676).
+        await session.refresh(job)
         return {
             "job_id": str(job_id),
             "status": job.status,

@@ -1,38 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (C) 2024-2026 FreeSDN -->
 
-> **Existing database installations:** upgrading is an image-only update. The
-> database stays on the Debian runtime, so your existing volume is adopted in
-> place -- no logical migration, no new volume, no locale change.
-> [The database runtime guide](docker/postgres/UPGRADING) covers the exceptional
-> case where the entrypoint refuses a cluster it cannot safely serve.
-
-> **Existing site OpenVPN profiles:** older site create/update paths could store
-> profile content without encryption. Upgrade all writers and follow the
-> [profile credential audit and maintenance guide](docker/VPN-PROFILE-MAINTENANCE).
-> Rewriting current rows does not remove credentials from historical backups.
-
-
 # FreeSDN
-
-Every release is gated on acceptance that runs the
-real stack: a fresh install driven as a user, an in-place upgrade from the
-previously published release on a real volume, encrypted backup and restore into
-a clean target, a failover drill, and a vulnerability scan of all fifteen shipped
-images. The current version is whatever
-[the latest release](https://github.com/freesdn/freesdn/releases/latest) says it
-is; see the [changelog](CHANGELOG.md) for what changed. A version is not written
-into this paragraph on purpose, because a hand-maintained one drifts: this file
-spent a release cycle calling a published version "unreleased".
-
-> **Support scope:** Linux **amd64** only; ARM64 appliance releases are not
-> qualified. FreeSDN is maintained by its sole owner and developer: there is no
-> commercial support contract, no SLA, and no third-party security audit or
-> compliance certification. The HA overlay provides single-host service failover,
-> not host-loss protection. Proxmox SDN apply stays blocked, and scheduled reports
-> offer opt-in, authenticated SMTP notices (no attachments or external recipients).
-> Read the [support boundary](docker/RELEASE-SUPPORT) before planning a deployment
-> or an existing-site upgrade.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 [![CI](https://github.com/freesdn/freesdn/actions/workflows/ci.yml/badge.svg)](https://github.com/freesdn/freesdn/actions/workflows/ci.yml)
@@ -51,6 +20,15 @@ The core idea is simple: most real-world environments run gear from three or fou
 
 **Who it is for:** Homelabbers and small MSPs with mixed-vendor stacks who want one UI instead of eight. SMBs that have outgrown "log into each box" but cannot justify a five-figure commercial NMS. Infrastructure engineers who want to inspect how a vendor-agnostic abstraction layer is structured. If you are an enterprise buyer evaluating a commercial NMS, FreeSDN is probably not the right fit yet.
 
+> **Support scope:** Linux **amd64** only; ARM64 appliance releases are not
+> qualified. FreeSDN is maintained by its sole owner and developer: there is no
+> commercial support contract, no SLA, and no third-party security audit or
+> compliance certification. The HA overlay provides single-host service failover,
+> not host-loss protection. Proxmox SDN apply stays blocked, and scheduled reports
+> offer opt-in, authenticated SMTP notices (no attachments or external recipients).
+> Read the [support boundary](docker/RELEASE-SUPPORT) before planning a deployment
+> or an existing-site upgrade.
+
 > **Early software, honestly.** FreeSDN is built and maintained by its sole owner and developer, who runs it in production on a mixed-vendor stack (Omada, Hikvision, Proxmox, OPNsense, and more). It's young software, but not a toy -- the maintainer runs it on real hardware. This release includes automated tests and internal review, but no third-party security audit or certification is claimed, and it has limited field exposure beyond the maintainer's deployment. The vendor matrix below says for each adapter what was tried on a real device, for reading and for changing apart; "Verified" means tried on the maintainer's own test devices, not field-hardened across every model and version. Evaluate it carefully for your environment before you depend on it, and please file bugs.
 
 ---
@@ -62,14 +40,14 @@ FreeSDN is organized into 10 modules. Each module is an independently loadable d
 | Module | What it does |
 |---|---|
 | **Network** | Switches, APs, VLANs, LAGs, PoE, RF health, rogue-AP detection, config backup with diff viewer, cross-controller VLAN alignment, firmware lifecycle |
-| **Firewall** | Firewall rules, NAT, DHCP, DNS, VPN, IDS/IPS, routing, services, traffic shaper; VLAN distribution across sites (brain/limb Layer 2 orchestration); drift detection |
+| **Firewall** | Firewall rules, NAT, DHCP, DNS, VPN, IDS/IPS, routing, services, traffic shaper; VLAN distribution within a site, from its main gateway to its switch and WiFi controllers; drift detection |
 | **Cameras** | IP cameras and NVRs -- live MJPEG/snapshot streaming, PTZ, recording playback, motion/LPR events, forensic export, legal hold |
 | **VoIP** | PBX extensions, trunks, ring groups, queues, IVR, voicemail, CDR; SIP desk phone provisioning and fleet management |
 | **Hypervisor** | VMs, containers, snapshots, storage, cluster HA, SDN zones, Ceph, per-VM and node-level firewall rules |
-| **Backup** | Two tiers: `pg-backup` container for encrypted Postgres dumps with rclone off-site sync; in-app config-snapshot export (`.fsdn`) for instance migration and restore |
+| **Backup** | Two tiers: `pg-backup` container for encrypted Postgres dumps with rclone off-site sync; in-app configuration snapshots (`.fsdn`, restored on the same installation) and a full export sealed with a passphrase (`.fsdnvault`) for moving to another machine |
 | **Observability** | SNMP/syslog/NetFlow collector; real-time event stream; Prometheus metrics endpoint; importable Grafana dashboard and Prometheus alert rules |
 | **AI Assistant** | Multi-provider LLM chat with tool calling against live infrastructure data -- experimental, useful for triage |
-| **Access Control** *(coming soon)* | Data model, RBAC, and doors/readers schema ship, but the module is disabled by default and cannot be enabled yet -- physical door control has no adapter (endpoints return HTTP 501). |
+| **Access Control** *(coming soon)* | Data model, RBAC, and doors/readers schema ship, but the module is disabled by default and cannot be enabled yet -- physical door control has no adapter (its API refuses every request). |
 | **Fabric** | App-interconnect layer: operations/events catalog, n8n workflow bridge, plugin hooks. Makes automation scriptable without touching core code. |
 
 The architecture uses an organization -> site -> device hierarchy, application role and site-grant checks, credential encryption helpers, and staged adapter operations with explicit apply checks. These controls have operation-specific limits; they do not establish complete tenant isolation or universal device-write safety. Review [SECURITY.md](SECURITY.md) and the [release support boundary](docker/RELEASE-SUPPORT).
@@ -94,7 +72,7 @@ What FreeSDN reads from a device and what it changes on it are graded apart. The
 | TrueNAS (iXsystems) | **Verified** | **Proven** | Pools, datasets, snapshots, disks, temperatures, alerts, services, and a backup destination. FreeSDN deletes no pool or dataset and rolls back no snapshot. |
 | OpenWrt | **Experimental** | **Partly proven** | Interfaces, firewall, port forwards, NAT, DHCP, DNS, static routes, WireGuard, VLAN distribution. Smart queues and backups have no real-device proof yet. |
 | ONVIF generic | **Experimental** | **Partly proven** | Cameras of other makers: device, time, stream, image and motion settings, events. Tried on Hikvision cameras only. |
-| Door controllers | **Not implemented** | **Not implemented** | The `access_control` data model ships; no door can be opened (the lock and unlock endpoints answer HTTP 501). |
+| Door controllers | **Not implemented** | **Not implemented** | The `access_control` data model ships; no door can be opened (the API refuses the request). |
 
 Reads:
 - **Verified** -- compared with real devices.
@@ -110,13 +88,15 @@ The full per-adapter detail (what exactly works, what does not, route prefixes, 
 
 ## Quick start
 
-Full instructions with TLS, production hardening, and upgrade notes are at [docs.freesdn.org](https://docs.freesdn.org). The short version:
+Full instructions with TLS, production hardening, and upgrade notes are at [docs.freesdn.org](https://docs.freesdn.org). The short version, on a Linux machine (x86-64) with Docker, Docker Compose v2, Python 3 and Git:
 
 ```bash
 git clone https://github.com/freesdn/freesdn.git
 cd freesdn
-./install.sh
+./install.sh --domain 192.168.1.50
 ```
+
+Put the IP address of this machine there, as you will type it in the browser (a public DNS name works too, see below). Without `--domain` FreeSDN answers only as `https://localhost`, so only in a browser on the machine itself. At the end the installer prints the address and a one-time **setup code**, which the first page asks for.
 
 The installer generates random secrets in an owner-only environment file (mode 0600), preserves existing credentials on reruns, builds all images, brings up the stack, and waits for the edge health check. Edge health alone does not prove recovery or production readiness. `./install.sh` defaults to the `lite` tier; pick a tier with `--tier lite|pro|max`. For a production (SMB) deployment with a public domain and automatic Let's Encrypt TLS:
 
@@ -124,10 +104,9 @@ The installer generates random secrets in an owner-only environment file (mode 0
 ./install.sh --tier pro --domain freesdn.example.com --email you@example.com
 ```
 
-After boot, open the URL `install.sh` prints -- `https://localhost` (Caddy's internal CA, so the browser warns until you trust it) for a default install, or `https://<your-domain>` when you pass `--domain` -- and the first-run wizard walks through: admin account, organization, site, and initial controller configuration.
+After boot, open the URL `install.sh` prints. For an IP address or `localhost` the certificate comes from Caddy's internal CA, so the browser warns until you trust it. Enter the setup code, and the first-run wizard walks through: admin account, organization, site, and initial controller configuration.
 
-Access from another machine requires HTTPS with a certificate trusted by that client: production authentication uses Secure cookies. A default install answers only requests addressed to `localhost`, which in practice means a browser on the host itself; for other machines, install with `--domain` and the name or IP address they use (for example `./install.sh --domain 192.168.1.50`). See [installation and recovery acceptance](docker/INSTALL-ACCEPTANCE) for the supported rehearsal and its limits.
-
+Access from another machine requires HTTPS with a certificate trusted by that client: production authentication uses Secure cookies. See [installation and recovery acceptance](docker/INSTALL-ACCEPTANCE) for the supported rehearsal and its limits.
 
 FreeSDN **manages** your gear out of the box -- once you add a controller it can stage and apply configuration changes (behind login + RBAC; destructive actions need a confirmation), the same as the OPNsense, pfSense, Omada, or UniFi UIs once you're signed in. To kick the tires in **monitor-only** mode first, set `ADAPTER_READ_ONLY=true` in the file your installation reads (`.env.lite`, `.env.pro` or `.env.max`, by its tier) and run `./install.sh` again with the same options (FreeSDN reads and shows everything and refuses every configuration change; live operator controls such as camera PTZ and call control are refused too, while ping and traceroute keep working); flip it off when you're ready to let it manage.
 
@@ -143,15 +122,26 @@ FreeSDN runs as a Docker Compose stack on a Linux host (Docker Engine + Compose 
 
 | Tier | Use | Minimum | Recommended |
 |---|---|---|---|
-| `lite` | homelab / evaluation, single node | 2 vCPU, 4 GB RAM, 20 GB disk | 4 vCPU, 8 GB RAM, 40 GB SSD |
-| `pro` | small production (TLS, public domain) | 4 vCPU, 8 GB RAM, 40 GB SSD | 4 vCPU, 16 GB RAM, 80 GB SSD |
+| `lite` | homelab / evaluation, single node | 2 vCPU, 4 GB RAM, 40 GB disk | 4 vCPU, 8 GB RAM, 60 GB SSD |
+| `pro` | small production (TLS, public domain) | 4 vCPU, 8 GB RAM, 60 GB SSD | 4 vCPU, 16 GB RAM, 80 GB SSD |
 | `max` | larger / HA (Valkey Sentinel) | 8 vCPU, 16 GB RAM, 100 GB SSD | 8+ vCPU, 32 GB RAM, NVMe |
 
-Requirements scale with retention (metrics, events, camera footage) and device count; the defaults are tuned for roughly a 16 GB / 4-core host. These figures are planning starting points, not measured production capacity or retention guarantees. Full sizing guidance is at [docs.freesdn.org](https://docs.freesdn.org).
+Requirements scale with retention (metrics, events, camera footage) and device count; the defaults are tuned for roughly a 16 GB / 4-core host. The minimum of `lite` and `pro` holds for an update too: it builds the new images beside the running ones and took 15 GB more on `lite` and 21 GB more on `pro`. Most of that is Docker's build cache, which `docker builder prune` removes afterwards, also that of other software built on the machine. These figures are planning starting points, not measured production capacity or retention guarantees. Full sizing guidance is at [docs.freesdn.org](https://docs.freesdn.org).
 
 ---
 
 ## Backup, restore & upgrade
+
+> **Existing database installations:** upgrading is an image-only update. The
+> database stays on the Debian runtime, so your existing volume is adopted in
+> place -- no logical migration, no new volume, no locale change.
+> [The database runtime guide](docker/postgres/UPGRADING) covers the exceptional
+> case where the entrypoint refuses a cluster it cannot safely serve.
+
+> **Existing site OpenVPN profiles:** older site create/update paths could store
+> profile content without encryption. Upgrade all writers and follow the
+> [profile credential audit and maintenance guide](docker/VPN-PROFILE-MAINTENANCE).
+> Rewriting current rows does not remove credentials from historical backups.
 
 These essentials are kept in-repo so they are available offline and during an outage; the complete runbooks live at [docs.freesdn.org](https://docs.freesdn.org).
 
@@ -179,7 +169,6 @@ These essentials are kept in-repo so they are available offline and during an ou
 
 **Release build dependencies.** The shipped frontend Dockerfiles and CI use the qualified Node 24 LTS line (currently 24.22.2), with npm 12.2.2 and committed npm lockfiles. Node Current and prerelease versions are not release targets. Node is a build tool; the final frontend image serves static assets with Caddy (or the optional NGINX profile). Dependency updates belong in the release Dockerfiles, manifests and lockfiles, followed by fresh image builds, tests and vulnerability scans. Updating Docker or Node on the host does not patch already-built application images. LTS reduces migration risk; it does not mean an image is free of vulnerabilities.
 
-
 ---
 
 ## Technology stack
@@ -206,6 +195,16 @@ Key posture points, honestly stated:
 ---
 
 ## How this project works
+
+Every release is gated on acceptance that runs the
+real stack: a fresh install driven as a user, an in-place upgrade from the
+previously published release on a real volume, encrypted backup and restore into
+a clean target, a failover drill, and a vulnerability scan of every shipped
+image. The current version is whatever
+[the latest release](https://github.com/freesdn/freesdn/releases/latest) says it
+is; see the [changelog](CHANGELOG.md) for what changed. A version is not written
+into this paragraph on purpose, because a hand-maintained one drifts: this file
+spent a release cycle calling a published version "unreleased".
 
 **License:** The core (this repo) is [AGPL-3.0-only](LICENSE). The agent and the SDK are MIT. If you run a modified version of FreeSDN to provide a network service to others, you must offer those users the corresponding source. This is deliberate -- it prevents anyone from taking FreeSDN, closing it, and reselling it as a hosted or embedded product without contributing back.
 

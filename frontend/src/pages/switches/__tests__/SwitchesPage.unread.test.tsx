@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * Figures a switch did not report. The server used to send 0 for them, which the page printed as readings: "0%" CPU,
- * "0.0W of 0W budget". It sends null now: that is "-", without a bar, and a total counts only the switches that
+ * "0.0 W of 0 W budget". It sends null now: that is "-", without a bar, and a total counts only the switches that
  * answered and says how many did.
  */
 import { cleanup, screen, within } from '@testing-library/react';
@@ -54,14 +54,14 @@ describe('figures a switch did not report', { timeout: 20_000 }, () => {
   it('give no share of the budget when only the use or only the budget is known', async () => {
     await openSwitch({ poe_used: 12, poe_budget: null });
     for (const title of ['PoE power', 'PoE power analysis']) {
-      expect(cardOf(title)).toHaveTextContent('12.0W');
+      expect(cardOf(title)).toHaveTextContent('12.0 W');
       expect(cardOf(title)).not.toHaveTextContent(/budget \(|of\s+W|null|0%/);
       expect(bars(cardOf(title)), title).toBe(0);
     }
     cleanup();
     await openSwitch({ poe_used: null, poe_budget: 250 });
     for (const title of ['PoE power', 'PoE power analysis']) {
-      expect(cardOf(title)).toHaveTextContent('of 250W budget');
+      expect(cardOf(title)).toHaveTextContent('of 250 W budget');
       expect(cardOf(title)).not.toHaveTextContent(/0\.0|%/);
       expect(bars(cardOf(title)), title).toBe(0);
     }
@@ -71,13 +71,13 @@ describe('figures a switch did not report', { timeout: 20_000 }, () => {
     await openSwitch({ cpu_usage: 0, poe_used: 0, poe_budget: 250 });
     expect(cardOf('CPU')).toHaveTextContent('0%');
     expect(bars(cardOf('CPU'))).toBe(1);
-    expect(cardOf('PoE power')).toHaveTextContent('0.0W');
-    expect(cardOf('PoE power analysis')).toHaveTextContent('of 250W budget (0%)');
+    expect(cardOf('PoE power')).toHaveTextContent('0.0 W');
+    expect(cardOf('PoE power analysis')).toHaveTextContent('of 250 W budget (0%)');
   });
 
   it('are a dash in the row of the list', async () => {
     openList([{ ...SWITCH, ...UNREAD }]);
-    await userEvent.setup().click(await screen.findByTestId('switch-row-header'));
+    await userEvent.setup().click(await screen.findByRole('button', { name: /^Details of/ }));
     for (const label of ['Uptime', 'CPU', 'Memory']) {
       expect((await screen.findByText(label)).parentElement).toHaveTextContent(new RegExp(`^${label}-$`));
     }
@@ -87,15 +87,15 @@ describe('figures a switch did not report', { timeout: 20_000 }, () => {
   it('are left out of the total, which says how many switches answered', async () => {
     openList([{ ...SWITCH }, { ...SWITCH, id: 'sw-2', name: 'Annex', ...UNREAD }]);
     const card = (await screen.findByText('PoE power')).closest('[data-slot="card"]') as HTMLElement;
-    expect(card).toHaveTextContent('10.0W');
-    expect(card).toHaveTextContent('of 250W budget');
+    expect(card).toHaveTextContent('10.0 W');
+    expect(card).toHaveTextContent('of 250 W budget');
     expect(card).toHaveTextContent('1 of 2 PoE switches read');
   });
 
   it('do not count a switch without PoE ports as one that did not answer', async () => {
     openList([{ ...SWITCH }, { ...SWITCH, id: 'sw-2', name: 'Annex', ...UNREAD, poe_ports: 0 }]);
     const card = (await screen.findByText('PoE power')).closest('[data-slot="card"]') as HTMLElement;
-    expect(card).toHaveTextContent('10.0W');
+    expect(card).toHaveTextContent('10.0 W');
     expect(card).not.toHaveTextContent('switches read');
   });
 

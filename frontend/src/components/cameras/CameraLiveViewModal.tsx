@@ -8,7 +8,9 @@
 
 import { useState, useRef, useEffect, useCallback, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { statusText } from '@/lib/statusText';
+import { NotReportedBadge } from './NotReportedBadge';
 import { useQuery } from '@tanstack/react-query';
 import { camerasApi } from '@/lib/api';
 import {
@@ -68,6 +70,7 @@ interface CameraDevice {
   has_audio?: boolean;
   stream_url?: string;
   nvr_id?: string | null;
+  nvr?: { reports_camera_status?: boolean | null } | null;
   device_type?: string | null;
   rtsp_main_stream?: string | null;
 }
@@ -496,24 +499,26 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                   {t('CameraLiveViewModal.rec')}
                 </Badge>
               )}
-              <Badge
-                variant={camera.status === 'online' || camera.status === 'recording' ? 'default' : 'secondary'}
-                className={cn(
-                  'gap-1.5',
-                  (camera.status === 'online' || camera.status === 'recording') && 'bg-success hover:bg-success text-success-foreground',
-                  camera.status === 'offline' && 'bg-muted text-muted-foreground',
-                  camera.status === 'error' && 'bg-destructive hover:bg-destructive text-destructive-foreground',
-                )}
-              >
-                <span className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  (camera.status === 'online' || camera.status === 'recording') && 'bg-white animate-pulse',
-                  camera.status === 'offline' && 'bg-muted-foreground',
-                  camera.status === 'error' && 'bg-white',
-                  camera.status === 'unknown' && 'bg-muted-foreground',
-                )} />
-                {statusText(t, camera.status)}
-              </Badge>
+              {shownCameraStatus(camera) === NOT_REPORTED ? <NotReportedBadge /> : (
+                <Badge
+                  variant={camera.status === 'online' || camera.status === 'recording' ? 'default' : 'secondary'}
+                  className={cn(
+                    'gap-1.5',
+                    (camera.status === 'online' || camera.status === 'recording') && 'bg-success hover:bg-success text-success-foreground',
+                    camera.status === 'offline' && 'bg-muted text-muted-foreground',
+                    camera.status === 'error' && 'bg-destructive hover:bg-destructive text-destructive-foreground',
+                  )}
+                >
+                  <span className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    (camera.status === 'online' || camera.status === 'recording') && 'bg-white animate-pulse',
+                    camera.status === 'offline' && 'bg-muted-foreground',
+                    camera.status === 'error' && 'bg-white',
+                    camera.status === 'unknown' && 'bg-muted-foreground',
+                  )} />
+                  {statusText(t, camera.status)}
+                </Badge>
+              )}
             </div>
           </div>
         </DialogHeader>

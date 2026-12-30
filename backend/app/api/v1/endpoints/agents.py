@@ -41,7 +41,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
-from app.core.redaction import mask_config
+from app.core.redaction import REDACTED_MARK, mask_config
 from app.core.site_access import assert_can_access_site, reachable_site_ids, site_scope_filter
 from app.core.tenancy import tenant_filter
 from app.core.url_secrets import exception_text, reply_text
@@ -137,6 +137,30 @@ async def _verify_agent_org(
     return agent
 
 
+def _with_stored(sent: Any, stored: Any, shown: Any) -> Any:
+    """What the reply showed and gets back unchanged keeps its stored value, hidden or not.
+
+    A mask in a list that was changed has no value of its own: it is refused, where it
+    would have been saved as the login itself.
+    """
+    if sent == shown:
+        return stored
+    if isinstance(sent, dict):
+        old, seen = ({**v} if isinstance(v, dict) else {} for v in (stored, shown))
+        return {
+            key: _with_stored(value, old.get(key), seen.get(key)) for key, value in sent.items()
+        }
+    if isinstance(sent, list):
+        return [_with_stored(value, None, None) for value in sent]
+    if sent == REDACTED_MARK:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "A hidden value of these settings cannot be kept where the list around it was "
+            "changed. Enter it again.",
+        )
+    return sent
+
+
 def _agent_to_response(agent: Any) -> AgentResponse:
     """Convert DB model to response schema."""
     return AgentResponse(
@@ -148,7 +172,8 @@ def _agent_to_response(agent: Any) -> AgentResponse:
         platform=agent.platform,
         capabilities=agent.capabilities if isinstance(agent.capabilities, dict) else {},
         supported_vendors=agent.supported_vendors or [],
-        config=agent.config or {},
+        # Whatever a person put there, and every reader of agents is shown it (E1680).
+        config=mask_config(agent.config or {}, REDACTED_MARK),
         last_ip=agent.last_ip,
         last_hostname=agent.last_hostname,
         status=agent.status,
@@ -612,6 +637,11 @@ async def update_agent(
             update_data["notification_channels"],
             await stored_channels_held(session, RemoteAgent, stored.id) or {},
             context=str(stored.id),
+        )
+    if update_data.get("config") is not None:
+        kept = stored.config or {}
+        update_data["config"] = _with_stored(
+            update_data["config"], kept, mask_config(kept, REDACTED_MARK)
         )
     agent = await svc.update_agent(agent_id, **update_data)
     if not agent:
@@ -1092,7 +1122,9 @@ async def cancel_task(
     svc = PersistentAgentService(session)
     cancelled = await svc.cancel_task(task_id)
     if not cancelled:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(
+            status_code=409, detail="This task has already finished; there is nothing to cancel"
+        )
 
     await session.commit()
     return MessageResponse(message="Task cancelled")
@@ -1305,6 +1337,17 @@ async def run_fingerprint(
     registry.register_interactive_task(str(task.id))
     try:
         await connection.send_command(command, wait_result=False)
+    except AgentNotFoundError as exc:
+        # As for a scan: the agent's row said online, and no process has its socket (E1680).
+        registry.unregister_interactive_task(str(task.id))
+        task.status = "failed"
+        task.error_message = reply_text(exc)
+        task.completed_at = datetime.now(UTC)
+        await session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent disconnected before the fingerprint could be dispatched",
+        ) from exc
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = "failed"
@@ -1596,7 +1639,7 @@ async def _resolve_report_device(
     site_id: UUID | None = None,
 ) -> UUID | None:
     """Best-effort ``source_ip`` → ``Device.id`` for an agent-forwarded record. ``site_id``
-    is the agent's: a device of that site comes before one of another site."""
+    is the agent's: only a device of that site is named (E1576)."""
     global _agent_source_resolver
     if not source_ip or organization_id is None:
         return None
@@ -1753,7 +1796,9 @@ async def _store_snmp_trap(
             50,
         )
 
-    variables = payload.get("variables")
+    from app.modules.collector.services.snmp_trap import kept_variables
+
+    variables, note = kept_variables(payload.get("variables"))
     device_id = await _resolve_report_device(source_ip, organization_id, site_id)
 
     from app.db import async_session_factory
@@ -1768,12 +1813,12 @@ async def _store_snmp_trap(
                 device_id=device_id,
                 enterprise_oid=_clip(payload.get("enterprise"), 200),
                 trap_type=trap_type,
-                varbinds=variables if isinstance(variables, dict | list) else None,
+                varbinds=variables,
                 # The community string is a device credential and /collector/logs
                 # returns this message to any collector.logs.read holder. The
                 # agent never sends it (only its length), and this must not start
                 # reconstructing it.
-                message=f"SNMP {version} trap from {source_ip} (community=<redacted>)",
+                message=f"SNMP {version} trap from {source_ip} (community=<redacted>){note}",
                 timestamp=datetime.now(UTC),
                 raw_data=_unmapped(
                     payload,

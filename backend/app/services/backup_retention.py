@@ -19,7 +19,8 @@ A full backup (``.fsdnvault``) can lack a secret this instance could not open (E
 that has them all. A row without that key is from before 27.01, when a full backup was
 refused for such a secret, so it has them all too. No schedule makes full backups, so only
 the expiry date can remove one: the last whole one outlives it until there is a newer one
-that can be restored.
+that can be restored. One from before 27.01 may lack a module that had not loaded, which
+nothing recorded: it outlives its date too, and stands in for no other (E1559).
 
 A delete that a dead network mount never answered may still remove the file once the server
 is back, or never happen (``DELETE_UNANSWERED``). Nor is an archive to rely on that its remote
@@ -167,6 +168,7 @@ def newer_whole_vaults(backup: Backup) -> Select[Backup]:
             or_(Backup.site_id.is_(None), Backup.site_id == backup.site_id),
             tuple_(Backup.created_at, Backup.id) > (backup.created_at, backup.id),
             _is_whole_vault(),
+            _is_complete(),
             _can_be_restored(Backup),
         )
         .order_by(Backup.created_at.desc(), Backup.id.desc())

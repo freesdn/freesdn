@@ -83,7 +83,7 @@ describe('Import from brain', () => {
     });
     const user = userEvent.setup();
     open('reconciliation');
-    await user.click(await screen.findByRole('button', { name: /Import from Brain/ }));
+    await user.click(await screen.findByRole('button', { name: /Import from brain/ }));
     expect(await screen.findByText('Import failed')).toBeInTheDocument();
     expect(screen.getByText(/Nothing was imported: Timeout reading VLANs from brain/)).toBeInTheDocument();
     expect(screen.queryByText('Import complete')).not.toBeInTheDocument();
@@ -95,7 +95,7 @@ describe('Import from brain', () => {
     });
     const user = userEvent.setup();
     open('reconciliation');
-    await user.click(await screen.findByRole('button', { name: /Import from Brain/ }));
+    await user.click(await screen.findByRole('button', { name: /Import from brain/ }));
     expect(await screen.findByText('Import incomplete')).toBeInTheDocument();
     expect(screen.getByText(/4 unchanged. Problems: VLAN 30 is on the brain more than once/)).toBeInTheDocument();
     expect(screen.queryByText('Import failed')).not.toBeInTheDocument();
@@ -105,7 +105,7 @@ describe('Import from brain', () => {
     reply('post', /reconciliation\/.*\/import$/, { created: 2, updated: 1, unchanged: 4, vlans: [], errors: [] });
     const user = userEvent.setup();
     open('reconciliation');
-    await user.click(await screen.findByRole('button', { name: /Import from Brain/ }));
+    await user.click(await screen.findByRole('button', { name: /Import from brain/ }));
     expect(await screen.findByText('Import complete')).toBeInTheDocument();
     expect(screen.getByText(/2 created, 1 updated, 4 unchanged/)).toBeInTheDocument();
     expect(screen.queryByText(/Not on the brain/)).not.toBeInTheDocument();
@@ -118,7 +118,7 @@ describe('Import from brain', () => {
     });
     const user = userEvent.setup();
     open('reconciliation');
-    await user.click(await screen.findByRole('button', { name: /Import from Brain/ }));
+    await user.click(await screen.findByRole('button', { name: /Import from brain/ }));
     expect(await screen.findByText('Import complete')).toBeInTheDocument();
     expect(screen.getByText(/4 unchanged\. Not on the brain: VLAN 40 \(Guests\)\./)).toBeInTheDocument();
   });
@@ -132,7 +132,7 @@ describe('Distribute to limbs', () => {
     });
     const user = userEvent.setup();
     open('reconciliation');
-    await user.click(await screen.findByRole('button', { name: /Distribute to Limbs/ }));
+    await user.click(await screen.findByRole('button', { name: /Distribute to limbs/ }));
     expect(await screen.findByText('Distribution failed')).toBeInTheDocument();
     expect(screen.getByText(/Nothing was sent to the limbs: No limb devices assigned/)).toBeInTheDocument();
     expect(screen.queryByText(/0 failed/)).not.toBeInTheDocument();
@@ -151,7 +151,7 @@ describe('Distribute to limbs', () => {
     });
     const user = userEvent.setup();
     open('reconciliation');
-    await user.click(await screen.findByRole('button', { name: /Distribute to Limbs/ }));
+    await user.click(await screen.findByRole('button', { name: /Distribute to limbs/ }));
     expect(await screen.findByText('Distribution incomplete')).toBeInTheDocument();
     expect(screen.getByText('VLAN writes that landed and stay: 2. Not landed: 2. Reasons: the port profile is in use')).toBeInTheDocument();
     expect(screen.queryByText(/2 limb devices/)).not.toBeInTheDocument();
@@ -256,7 +256,7 @@ describe('Drift', () => {
     // The first counts are in: a refresh while they are still being read sends no second request.
     const total = (await screen.findByText('Total')).parentElement!;
     await waitFor(() => expect(within(total).queryByText('-')).not.toBeInTheDocument());
-    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('button', { name: /^Actions for / }));
     const before = calls('get', /\/drift\/summary$/).length;
     await user.click(await screen.findByRole('menuitem', { name: /Re-apply/ }));
     expect(await screen.findByText('Manually fixed')).toBeInTheDocument();
@@ -273,7 +273,7 @@ describe('Drift', () => {
     const user = userEvent.setup();
     open('drift');
     const reapply = async () => {
-      await user.click(await screen.findByRole('button', { name: 'More actions' }));
+      await user.click(await screen.findByRole('button', { name: /^Actions for / }));
       await user.click(await screen.findByRole('menuitem', { name: /Re-apply/ }));
       const dialog = await screen.findByRole('alertdialog', { name: /Continue anyway/ });
       expect(dialog).toHaveTextContent('it comes in by vlan30.');
@@ -297,7 +297,7 @@ describe('Drift', () => {
     open('drift');
     const menuOf = async (message: string) => {
       const row = (await screen.findByText(message)).closest('tr')!;
-      await user.click(within(row).getByRole('button', { name: 'More actions' }));
+      await user.click(within(row).getByRole('button', { name: /^Actions for / }));
       const names = (await screen.findAllByRole('menuitem')).map((item) => item.textContent?.trim());
       await user.keyboard('{Escape}');
       return names;
@@ -322,6 +322,45 @@ describe('Drift', () => {
   });
 });
 
+// The bar had no retry, and the dashboard has no refresh: only a reload of the browser brought the numbers back. It
+// also stayed when the reader went on to a tab whose own reads had all come.
+describe('some data failed to load', { timeout: 20_000 }, () => {
+  const bar = 'Some data failed to load. Results may be incomplete.';
+
+  it('reads again, on request, only what failed', async () => {
+    let down = true;
+    reply('get', /\/dashboard\/overview$/, () => (down ? new Refusal(503, 'Down') : { total_vlans: 41, total_role_maps: 1, total_distributions: 1, open_drift_events: 1 }));
+    const user = userEvent.setup();
+    open('');
+    expect(await screen.findByText(bar)).toBeInTheDocument();
+    down = false;
+    const drift = calls('get', /\/drift\/summary$/).length;
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('41')).toBeInTheDocument();
+    expect(screen.queryByText(bar)).toBeNull();
+    expect(calls('get', /\/drift\/summary$/)).toHaveLength(drift);
+  });
+
+  it('is not said on a tab whose own reads all came', async () => {
+    reply('get', /\/dashboard\/overview$/, () => new Refusal(503, 'Down'));
+    const user = userEvent.setup();
+    open('');
+    expect(await screen.findByText(bar)).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Templates/ }));
+    expect(await screen.findByRole('button', { name: /Create template/ })).toBeInTheDocument();
+    expect(screen.queryByText(bar)).toBeNull();
+  });
+});
+
+it('does not call a run that waits, or still runs, one that never started or ended', async () => {
+  const run = { ...distributions[0], resource_type: 'vlan', site_id: demoIds.hq, status: 'pending', started_at: null, completed_at: null };
+  reply('get', /\/firewall\/distribution$/, { items: [run], total: 1, limit: 100, offset: 0 });
+  open('distribution');
+  const row = (await screen.findByText('Pending')).closest('tr')!;
+  expect(row).not.toHaveTextContent('Never');
+  for (const button of within(row).queryAllByRole('button')) expect(button).not.toHaveAccessibleName(/Never/);
+});
+
 describe('Create VLAN', () => {
   async function fillVlan(user: ReturnType<typeof userEvent.setup>) {
     await user.click(await screen.findByRole('button', { name: /Create VLAN/ }));
@@ -333,6 +372,21 @@ describe('Create VLAN', () => {
     await fillIn(user, within(dialog).getByLabelText('Gateway IP'), '10.77.0.1');
     return dialog;
   }
+
+  // It started as 0: no VLAN has that number, it hid the example, and 30 typed in front of it became 300.
+  it.each([['vlans', /Create VLAN/], ['templates', /Create template/]] as const)('starts without a VLAN ID (%s)', async (tab, button) => {
+    const user = userEvent.setup();
+    open(tab);
+    await user.click(await screen.findByRole('button', { name: button }));
+    const dialog = await screen.findByRole('dialog');
+    const id = within(dialog).getByLabelText('VLAN ID');
+    expect(id).toHaveDisplayValue('');
+    await user.click(within(dialog).getByRole('button', { name: button }));
+    expect(await within(dialog).findByText('VLAN ID must be 1-4094')).toBeInTheDocument();
+    expect(calls('post', /^\/firewall\//)).toHaveLength(0);
+    await user.type(id, '30');
+    expect(id).toHaveValue(30);
+  }, 20_000);
 
   it('sends no DHCP range when DHCP is off', async () => {
     reply('post', /^\/firewall\/vlans$/, canonicalVlans[0]);
@@ -370,7 +424,7 @@ describe('Apply a template', () => {
     reply('post', /\/templates\/.*\/apply/, canonicalVlans[0]);
     const user = userEvent.setup();
     open('templates');
-    await user.click((await screen.findAllByRole('button', { name: 'More actions' }))[0]);
+    await user.click((await screen.findAllByRole('button', { name: /^Actions for / }))[0]);
     await user.click(await screen.findByRole('menuitem', { name: 'Apply to a site' }));
     const dialog = await screen.findByRole('dialog', { name: /Apply to a site/ });
     expect(within(dialog).getByText(/Nothing is sent to a device/)).toBeInTheDocument();
@@ -395,6 +449,19 @@ describe('Distribution log', () => {
     await user.click(screen.getByRole('button', { name: /Rollback/ }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(new RegExp(`${vlan.vlan_id} ${vlan.name}`))).toBeInTheDocument();
+  });
+
+  it('offers neither rollback nor retry on a run that was rolled back, and a retry on its failed removal', async () => {
+    const rows = [
+      { ...create, id: 'left', status: 'completed', rollback_executed: true },
+      { ...create, id: 'failed', status: 'failed', rollback_executed: true },
+      { ...create, id: 'undo', action: 'delete', status: 'failed', rollback_executed: false },
+    ];
+    reply('get', /\/firewall\/distribution$/, { items: rows, total: 3, limit: 200, offset: 0 });
+    open('distribution');
+    expect(await screen.findAllByRole('cell', { name: `${vlan.vlan_id} ${vlan.name}` })).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: /^Rollback / })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^Retry / })).toHaveLength(1);
   });
 
   it('says a deleted VLAN is deleted', async () => {
@@ -422,7 +489,7 @@ describe('Distribution log', () => {
     reply('get', /\/firewall\/distribution\/[^/]+$/, { ...create, plan: {}, step_results: [] });
     const user = userEvent.setup();
     open('distribution');
-    await user.click(await screen.findByRole('button', { name: 'Expand row' }));
+    await user.click(await screen.findByRole('button', { name: /^Steps of / }));
     expect(await screen.findByText('No steps recorded for this run.')).toBeInTheDocument();
   });
 });
@@ -499,7 +566,7 @@ it('brings the steps of an opened run into view, named by its VLAN: their card s
   try {
     open('distribution');
     const row = (await screen.findAllByText('30 Voice'))[0].closest('tr')!;
-    await user.click(within(row).getByRole('button', { name: 'Expand row' }));
+    await user.click(within(row).getByRole('button', { name: /^Steps of / }));
     expect(await screen.findByText('Step details · Update VLAN 30 Voice')).toBeInTheDocument();
     expect(shown[shown.length - 1] ?? 'nothing').toContain('Step details · Update VLAN 30 Voice');
   } finally {

@@ -5,7 +5,7 @@
  * err.message, which for an HTTP error is axios's own "Request failed with
  * status code 403", never what the backend said.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
@@ -76,4 +76,30 @@ it('offers no reboot to an account that may not reboot', () => {
   } finally {
     useAuthStore.setState({ user: before });
   }
+});
+
+describe('an account limited to sites', () => {
+  const before = useAuthStore.getState().user;
+  const limited = (access: Record<string, string>) => useAuthStore.setState({
+    user: { id: 'u-2', email: 'limited@example.com', is_superuser: false, permissions: ['device:read', 'device:reboot', 'device:admin'], site_access: access } as unknown as User,
+  });
+  afterEach(() => useAuthStore.setState({ user: before }));
+
+  it('may not reboot a device at a site where it only reads', () => {
+    limited({ s1: 'write', s2: 'read' });
+    const { unmount } = renderWithProviders(<DeviceDetailPanel node={{ ...node, site_id: 's2' }} graph={graph} onSelectNode={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
+    unmount();
+    renderWithProviders(<DeviceDetailPanel node={{ ...node, site_id: 's1' }} graph={graph} onSelectNode={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeEnabled();
+  });
+
+  // Restarting a firewall takes its site off the network: the server asks an administrator (E1532).
+  it('is told that a firewall needs an administrator', () => {
+    limited({ s1: 'write' });
+    const firewall = { ...node, site_id: 's1', device_type: 'firewall', manufacturer: 'OPNsense', controller_id: 'c-1' } as TopologyNode;
+    renderWithProviders(<DeviceDetailPanel node={firewall} graph={graph} onSelectNode={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
+    expect(screen.getByText('Restarting a firewall takes its site off the network, so it needs an administrator.')).toBeInTheDocument();
+  });
 });

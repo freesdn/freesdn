@@ -17,6 +17,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.required_fields import StoredDict
+
 # ==========================================================================
 # Site Groups
 # ==========================================================================
@@ -117,7 +119,7 @@ class DeviceGroupResponse(BaseModel):
     site_id: UUID
     name: str
     description: str | None
-    match_rules: dict[str, Any]
+    match_rules: StoredDict
     is_active: bool
     created_at: datetime
     updated_at: datetime

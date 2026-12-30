@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -31,6 +32,7 @@ from app.core.events import Event, EventCategory, get_event_bus
 from app.core.tls_errors import failure_name
 from app.modules.firewall.gateway_tables import with_interface_state
 from app.modules.firewall.models import (
+    SYNC_NOT_STORED,
     GatewayConnection,
     GatewaySyncLog,
     GatewaySyncStatus,
@@ -45,6 +47,9 @@ from app.modules.gateway.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The sections that a ``SYNC_NOT_STORED`` error names, each with the kind of the failure.
+_NOT_STORED = re.compile(r"(\w+) \(([^()]*)\)")
 
 #: The device reads of a full sync, in order: (imported-cache section, adapter method).
 _SECTIONS: tuple[tuple[str, str], ...] = (
@@ -652,6 +657,16 @@ class SyncService:
         elapsed = int((finished - t0).total_seconds() * 1000)
         gw.last_sync_duration_ms = elapsed
         failed = not reads.connected or reads.device_failure is not None
+        why = (reads.device_failure or "device unreachable")[:500] if failed else None
+        # What an earlier sync could not store, and this one did not get to: the rows are
+        # still the old ones, also when the next connection works again (E1584).
+        note = gw.last_sync_error or ""
+        earlier = _NOT_STORED.findall(note) if note.startswith(SYNC_NOT_STORED) else []
+        still = {
+            name: reason
+            for name, reason in earlier
+            if name not in synced and (failed or name in reads.errors)
+        }
         if failed:
             # The device did not answer (connect failed, or it stopped
             # answering part-way). Say so: this used to stamp SUCCESS and
@@ -660,19 +675,19 @@ class SyncService:
             # exception, so a firewall that timed out on everything looked
             # healthy and freshly synced.
             gw.sync_status = GatewaySyncStatus.FAILED
-            gw.last_sync_error = (reads.device_failure or "device unreachable")[:500]
+            gw.last_sync_error = why
             if not reads.connected:
                 gw.is_online = False
         else:
             gw.sync_status = GatewaySyncStatus.SUCCESS
             gw.last_sync_at = finished
             gw.last_sync_error = None
-        if unstored and not failed:
+        if still or unstored:
             # The device answered and FreeSDN could not keep it: the pages show the rows of
             # an earlier sync, or none. That read as a good sync, for good (E1482, E1483).
             gw.sync_status = GatewaySyncStatus.FAILED
-            named = ", ".join(f"{name} ({why})" for name, why in unstored.items())
-            gw.last_sync_error = f"read, but not stored: {named}"[:500]
+            named = ", ".join(f"{name} ({kind})" for name, kind in (still | unstored).items())
+            gw.last_sync_error = f"{SYNC_NOT_STORED}: {named}"[:500]
         reads.errors.update(unstored)
         if reads.connected:
             gw.is_online = True
@@ -684,6 +699,9 @@ class SyncService:
         details: dict[str, Any] = dict(synced)
         if reads.errors:
             details["errors"] = dict(reads.errors)
+        if unstored:
+            # Among ``errors`` as well: these were read, and FreeSDN could not keep them.
+            details["not_stored"] = sorted(unstored)
         self.db.add(
             GatewaySyncLog(
                 gateway_id=gw.id,
@@ -697,7 +715,7 @@ class SyncService:
                 # raised TypeError and EVERY periodic sync ended as failed
                 # after doing its work.
                 items_synced=sum(n for n in synced.values() if isinstance(n, int)),
-                error=gw.last_sync_error if failed else None,
+                error=why,
                 details=details,
             )
         )
@@ -726,7 +744,7 @@ class SyncService:
                 logger.debug("Failed to emit sync-failed event", exc_info=True)
             return {
                 "status": "failed",
-                "error": gw.last_sync_error,
+                "error": why,
                 "device_failure": True,
                 "synced": synced,
             }

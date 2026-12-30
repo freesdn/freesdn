@@ -27,7 +27,7 @@ function MiniScoreBar({ label, score }: { label: string; score: number | null })
   if (score === null || score === undefined) {
     return (
       <div className="space-y-0.5">
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span className="text-[10px] text-muted-foreground">{label}</span>
           <span className="text-[10px] text-muted-foreground">{t('Value.notAvailable')}</span>
         </div>
@@ -43,7 +43,7 @@ function MiniScoreBar({ label, score }: { label: string; score: number | null })
 
   return (
     <div className="space-y-0.5">
-      <div className="flex justify-between">
+      <div className="flex justify-between gap-2">
         <span className="text-[10px] text-muted-foreground">{label}</span>
         <span className={cn('text-[10px] font-medium', scoreColor(score))}>{score}</span>
       </div>
@@ -101,13 +101,13 @@ export function WANHealthPanel({ siteId }: WANHealthPanelProps) {
               <tbody>
                 {devices.map((device) => (
                   <tr key={device.device_id} className="border-b last:border-0 hover:bg-muted/50">
-                    <td className="py-2 pr-3">
+                    <td className="min-w-32 py-2 pr-3">
                       <div>
                         <span className="font-medium">{device.device_name}</span>
                         <span className="ml-2 text-xs text-muted-foreground">{typeLabel(device.device_type)}</span>
                       </div>
                     </td>
-                    <td className="py-2 pr-3 text-muted-foreground">{device.site_name}</td>
+                    <td className="py-2 pr-3 text-muted-foreground">{device.site_name ?? t('HealthDashboardPage.noSite')}</td>
                     <td className="py-2 pr-3 text-muted-foreground font-mono text-xs">{device.ip_address ?? '-'}</td>
                     <td className="py-2 pr-3">
                       <HealthGauge score={device.health_score} size="sm" />

@@ -4,7 +4,10 @@
  * A controller moved to a new host, port or scheme needs its secret again in the same save: the backend never sends
  * a stored secret to a new address and answers 409 without it (S4). The edit form had no secret field, so any move
  * of a controller with a stored secret failed. It now asks for the right one (password, cloud client secret or
- * Proxmox token secret) when the address changes, and sends it only then.
+ * Proxmox token secret) when the address changes.
+ *
+ * A password changed on the device could not be entered at all: the server had taken a new login for months, and the
+ * form offered none, so the only way was to delete the controller and add it again.
  */
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
@@ -59,7 +62,7 @@ describe('EditControllerModal', () => {
   it('asks for the password when the host changes, and sends it with the move', async () => {
     const user = userEvent.setup();
     renderWithProviders(<EditControllerModal controller={base} open onOpenChange={() => {}} />);
-    expect(screen.queryByLabelText('Password')).toBeNull();
+    expect(screen.getByLabelText('Password')).toHaveAttribute('aria-required', 'false');
     const host = screen.getByRole('textbox', { name: /Host/ });
     await user.clear(host);
     await user.type(host, '198.51.100.11');
@@ -132,6 +135,61 @@ describe('EditControllerModal', () => {
     if (requests === 1) expect(screen.getByRole('textbox', { name: /Host/ })).toHaveValue('203.0.113.9');
   }, 15_000);
 
+  it('takes a new login at the same address', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<EditControllerModal controller={base} open onOpenChange={() => {}} />);
+    const account = screen.getByRole('textbox', { name: 'Username' });
+    expect(account).toHaveValue('admin');
+    await user.clear(account);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/Enter the account this controller signs in with/)).toBeInTheDocument();
+    await user.type(account, 'freesdn');
+    expect(screen.getByLabelText('Password')).toHaveAccessibleDescription(/Leave empty to keep/);
+    await user.type(screen.getByLabelText('Password'), 'synthetic-pass');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ host: '198.51.100.10', username: 'freesdn', password: 'synthetic-pass' });
+  }, 15_000);
+
+  it.each([
+    ['opnsense', { username: 'key', password: '***REDACTED***' }, 'API key', 'API secret', 'username', 'password'],
+    ['truenas', { username: 'truenas_admin', password: '***REDACTED***' }, 'API key owner', 'API key', 'username', 'password'],
+  ])('names the login of %s and sends it under its own name', async (type, config, account, secret, accountKey, secretKey) => {
+    const user = userEvent.setup();
+    renderWithProviders(<EditControllerModal controller={{ ...base, controller_type: type, config }} open onOpenChange={() => {}} />);
+    await user.type(screen.getByRole('textbox', { name: account }), '2');
+    await user.type(screen.getByLabelText(secret), 'synthetic-pass');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ [accountKey]: `${Object.values(config)[0]}2`, [secretKey]: 'synthetic-pass' });
+  }, 15_000);
+
+  /** The server hides every field with "token" in its name, the ID too. The mask was shown as the ID, ready to be edited. */
+  it('leaves the hidden ID of an API token empty, and keeps it', async () => {
+    const user = userEvent.setup();
+    const config = { token_id: '***REDACTED***', token_secret: '***REDACTED***' };
+    renderWithProviders(<EditControllerModal controller={{ ...base, controller_type: 'proxmox', config }} open onOpenChange={() => {}} />);
+    const id = screen.getByRole('textbox', { name: 'API token ID' });
+    expect(id).toHaveValue('');
+    expect(id).toHaveAccessibleDescription(/Leave empty to keep/);
+    await user.type(screen.getByLabelText('API token secret'), 'synthetic-pass');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ token_secret: 'synthetic-pass' });
+    expect(patches[0]).not.toHaveProperty('token_id');
+  }, 15_000);
+
+  it('sends a new ID of an API token', async () => {
+    const user = userEvent.setup();
+    const config = { token_id: '***REDACTED***', token_secret: '***REDACTED***' };
+    renderWithProviders(<EditControllerModal controller={{ ...base, controller_type: 'proxmox', config }} open onOpenChange={() => {}} />);
+    await user.type(screen.getByRole('textbox', { name: 'API token ID' }), 'freesdn@pve!new');
+    await user.type(screen.getByLabelText('API token secret'), 'synthetic-pass');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toMatchObject({ token_id: 'freesdn@pve!new', token_secret: 'synthetic-pass' });
+  }, 15_000);
+
   it('saves a change that keeps the address without a secret', async () => {
     const user = userEvent.setup();
     renderWithProviders(<EditControllerModal controller={base} open onOpenChange={() => {}} />);
@@ -141,5 +199,6 @@ describe('EditControllerModal', () => {
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).not.toHaveProperty('password');
+    expect(patches[0]).not.toHaveProperty('username');
   });
 });

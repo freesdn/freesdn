@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { HypervisorDashboard } from '@/lib/api';
 import { useObservationFreshness } from './dashboardObservationState';
 import { formatDateTime } from '@/lib/formatLocale';
+import { relativeAge } from '@/lib/relativeTime';
 
 export type Observation = Pick<HypervisorDashboard, 'collection_started_at' | 'observed_at' | 'served_at' | 'observation_age_seconds' | 'stale_after_seconds' | 'coverage' | 'metric_coverage'>;
 
@@ -19,7 +20,7 @@ export function DashboardObservation({ data, fleet = false }: { data: Observatio
     <p className={freshness.state === 'current' && data.coverage === 'complete_visible' ? 'text-foreground' : 'text-warning'}>
       {t(`DashboardObservation.freshness.${freshness.state}`)} · {t(`DashboardObservation.coverage.${data.coverage}`)}
     </p>
-    {freshness.age !== null && <p className="text-xs text-muted-foreground">{t('DashboardObservation.collected', { count: Math.floor(freshness.age), time: formatDateTime(new Date(data.collection_started_at!)), age: Math.floor(freshness.age) })}</p>}
+    {freshness.age !== null && <p className="text-xs text-muted-foreground">{t('DashboardObservation.collected', { time: formatDateTime(new Date(data.collection_started_at!)), ago: relativeAge(freshness.age) })}</p>}
     <p className="text-xs text-muted-foreground">{t('DashboardObservation.visibleScope')}</p>
     <p className="text-xs text-muted-foreground">{t('DashboardObservation.storageScope')}</p>
     {fleet && <p className="text-xs text-warning">{t('DashboardObservation.registrationScope')}</p>}

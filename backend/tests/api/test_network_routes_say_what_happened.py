@@ -449,6 +449,59 @@ async def test_a_change_without_its_controller_is_not_synced(db_session: Any, wo
         assert record.deleted_at is not None
 
 
+@pytest.mark.parametrize("known", ["no id", ""])
+async def test_a_wifi_the_controller_is_not_known_to_have(
+    db_session: Any, world: Any, known: str
+) -> None:
+    """E1630: its create failed, or the answer was lost. Switched off it was "synchronized"
+    with nothing sent, and it could not be deleted."""
+    world.wifi.external_id = None if known == "no id" else ""
+    await db_session.commit()
+    args = {"session": db_session, "_user": world.user}
+
+    off = await network.toggle_wifi(
+        str(world.wifi.id), network.WifiToggleIn(enabled=False), **args
+    )
+    edited = await network.update_wifi(
+        str(world.wifi.id), network.WifiNetworkUpdate(hidden=True), **args
+    )
+    assert (off.enabled, off.controller_synced, edited.controller_synced) == (True, False, False)
+    for answer in (off, edited):
+        assert "Synchronize the controller" in str(answer.controller_warning)
+
+    gone = await network.delete_wifi(str(world.wifi.id), local_only=False, **args)
+    assert (gone["success"], gone["controller_synced"]) == (True, False)
+    assert "only FreeSDN's record was removed" in gone["controller_warning"]
+    await db_session.refresh(world.wifi)
+    assert world.wifi.deleted_at is not None and world.box.calls == []
+
+
+async def test_a_change_the_controller_type_does_not_take_says_so(
+    db_session: Any, world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1630: "UniFiAdapter does not support 'update_ssid'" stood on the page."""
+
+    async def _none(*_args: Any, **_kwargs: Any) -> AdapterResult:
+        return AdapterResult.fail("UniFiAdapter does not support this", error_code="NOT_SUPPORTED")
+
+    for name in ("update_ssid", "toggle_ssid"):
+        monkeypatch.setattr(world.box, name, _none, raising=False)
+    args = {"session": db_session, "_user": world.user}
+
+    edited = await network.update_wifi(
+        str(world.wifi.id), network.WifiNetworkUpdate(hidden=True), **args
+    )
+    off = await network.toggle_wifi(
+        str(world.wifi.id), network.WifiToggleIn(enabled=False), **args
+    )
+
+    for answer in (edited, off):
+        assert answer.controller_synced is False
+        said = str(answer.controller_warning)
+        assert "on this type of controller" in said and "Adapter" not in said
+    assert off.enabled is True
+
+
 async def test_a_discovery_of_one_subnet_is_refused(world: Any, db_session: Any) -> None:
     """E395: the subnet was dropped and the whole site was discovered."""
     with pytest.raises(HTTPException) as refused:

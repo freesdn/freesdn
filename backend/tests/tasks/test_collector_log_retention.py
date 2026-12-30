@@ -19,7 +19,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -123,6 +123,50 @@ def test_logs_of_an_organization_without_settings_are_pruned(records: _Records) 
     assert (result["success"], result["complete"]) == (True, True)
     assert asyncio.run(records.left("unset")) == ([1, 20], [1])
     assert asyncio.run(records.left("saved")) == ([1, 20, 40], [1, 20, 40])
+
+
+@pytest.mark.parametrize("beside", [None, (365, 365)], ids=["alone", "beside-a-longer-one"])
+def test_a_retention_raised_during_the_run_keeps_the_rows(
+    records: _Records, beside: tuple[int, int] | None
+) -> None:
+    """E1271: the run went on with the settings it had read at its start, so what somebody
+    had just chosen to keep was deleted."""
+    asyncio.run(records.add("raised", [1, 8, 20, 40], keeps=(7, 7)))
+    asyncio.run(records.add("same", [1, 8, 20, 40], keeps=beside or (7, 7)))
+    raised = False
+
+    class _Raising(AsyncSession):
+        async def commit(self) -> None:
+            nonlocal raised
+            await super().commit()
+            if not raised:  # the settings are read, nothing is deleted yet
+                raised = True
+                async with CelerySessionLocal() as db:
+                    await db.execute(
+                        update(CollectorConfig)
+                        .where(CollectorConfig.organization_id == records.orgs["raised"])
+                        .values(log_retention_days=30, flow_retention_days=30)
+                    )
+                    await db.commit()
+
+    async def run() -> dict[str, Any]:
+        engine = create_async_engine(str(settings.DATABASE_URL), poolclass=NullPool)
+        try:
+            return await retention.prune_collector_history(
+                async_sessionmaker(engine, class_=_Raising, expire_on_commit=False)
+            )
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(run())["success"] is True
+    logs, flows = asyncio.run(records.left("raised"))
+    assert (logs[:3], flows[:3]) == ([1, 8, 20], [1, 8, 20])
+
+    # What is past the new one goes the next night at the latest.
+    prune_collector_logs.run()
+    assert asyncio.run(records.left("raised")) == ([1, 8, 20], [1, 8, 20])
+    left = [1, 8, 20, 40] if beside else [1]
+    assert asyncio.run(records.left("same")) == (left, left)
 
 
 def test_rows_of_no_organization_go_with_the_longest_retention(records: _Records) -> None:

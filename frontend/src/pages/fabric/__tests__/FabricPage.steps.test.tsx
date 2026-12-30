@@ -55,7 +55,7 @@ afterEach(() => { api.defaults.adapter = oldAdapter; useAuthStore.setState(oldAu
 /** Opens the connection and waits for the server's list. */
 async function openEdit(user: ReturnType<typeof userEvent.setup>) {
   renderWithProviders(<FabricPage />, { initialPath: '/fabric', routePath: '/fabric' });
-  await user.click(await screen.findByRole('button', { name: 'Edit' }));
+  await user.click(await screen.findByRole('button', { name: /^Edit: / }));
   const dialog = await screen.findByRole('dialog');
   await within(dialog).findByText(/\d compatible operations/);
   return dialog;
@@ -78,6 +78,22 @@ it('offers to store the file after a snapshot, and not before one', async () => 
   await user.click(second.get('storage.store_blob')!);
   expect(within(dialog).getByRole('combobox', { name: 'Step 2' })).toHaveTextContent('storage.store_blob');
   expect(within(dialog).queryByText(NO_FILE)).toBeNull();
+});
+
+// The flow map opens a step and adds one with a click only; the list under it does both with the keyboard.
+it('opens a step and adds one without a mouse', async () => {
+  const user = userEvent.setup();
+  const dialog = await openEdit(user);
+  const browse = () => within(dialog).getAllByRole('button', { name: /Browse compatible/i }).map((b) => b.getAttribute('aria-expanded'));
+  expect(browse()).toEqual(['true', 'false']);
+  const second = within(dialog).getByRole('combobox', { name: 'Step 2' }).closest<HTMLElement>('[tabindex="0"]')!;
+  second.focus();
+  await user.keyboard('{Enter}');
+  expect(browse()).toEqual(['false', 'true']);
+  const add = within(dialog).getByRole('button', { name: 'Add step' });
+  add.focus();
+  await user.keyboard('{Enter}');
+  expect(browse()).toEqual(['false', 'false', 'true']);
 });
 
 it('offers to send a notification at any step', async () => {

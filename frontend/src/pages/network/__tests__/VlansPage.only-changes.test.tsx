@@ -55,6 +55,33 @@ it('sends a new gateway without the name', async () => {
   })).toEqual({ gateway: '10.30.0.254' });
 });
 
+it('refuses what the server refuses: a gateway with a prefix, a mask that is none', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<VlansPage />, { initialPath: '/vlans' });
+  await user.click(await screen.findByRole('button', { name: /Actions for .*Cameras/ }));
+  await user.click(await screen.findByRole('menuitem', { name: /Edit/ }));
+  const dialog = await screen.findByRole('dialog');
+  const save = within(dialog).getByRole('button', { name: /Save/ });
+  const gateway = within(dialog).getByRole('textbox', { name: /Gateway/ });
+  await user.type(gateway, '/24');
+  expect(within(dialog).getByText('Use one IP address, without a prefix such as /24.')).toBeInTheDocument();
+  expect(save).toBeDisabled();
+  await user.type(gateway, '{Backspace}{Backspace}{Backspace}');
+  expect(save).toBeEnabled();
+  const mask = within(dialog).getByRole('textbox', { name: /Subnet mask/i });
+  await user.clear(mask);
+  await user.type(mask, '0.0.0.255');
+  expect(within(dialog).getByText('Use a netmask such as 255.255.255.0.')).toBeInTheDocument();
+  expect(save).toBeDisabled();
+});
+
+it('still renames a record whose old gateway would be refused today', async () => {
+  vlans.list.mockResolvedValue({ data: { items: [{ ...VLAN, gateway: '10.30.0.1/24' }], total: 1 } } as never);
+  expect(await edit(async (user, dialog) => {
+    await user.type(within(dialog).getByRole('textbox', { name: /Name/ }), ' 2');
+  })).toEqual({ name: 'Cameras 2' });
+});
+
 it('sends an emptied field as empty, and only that', async () => {
   expect(await edit(async (user, dialog) => {
     await user.clear(within(dialog).getByRole('textbox', { name: /Description/ }));

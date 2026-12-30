@@ -27,6 +27,7 @@ class _Omada:
         self.logs = logs
         self.sites_fail = sites_fail
         self.site = next(iter(logs))
+        self.holds = 0  # what the controller counts, when it is more than it answers
 
     async def connect(self) -> None:
         return None
@@ -42,10 +43,11 @@ class _Omada:
     def set_active_site(self, site_id: str) -> None:
         self.site = site_id
 
-    async def get_alerts(self, *, limit: int, strict: bool) -> list[dict[str, Any]]:
+    async def get_alerts(self, *, limit: int, strict: bool, counted: Any) -> list[dict[str, Any]]:
         answer = self.logs[self.site]
         if isinstance(answer, Exception):
             raise answer
+        counted.append(self.holds or len(answer))
         return answer
 
 
@@ -149,6 +151,23 @@ async def test_a_poll_announces_the_second_sites_alert_too(poll: _Poll) -> None:
     assert await poll() == ["a1", "b1"]
 
 
+async def test_a_page_shorter_than_the_log_is_not_the_whole_log(poll: _Poll) -> None:
+    """SORT row 67: a controller that answers fewer rows than it was asked for, of a log
+    that holds more. What it left out was forgotten, and announced again when it was back
+    on the page."""
+    logs = {"s1": [_alert("a1"), _alert("a2")]}
+    omada = _Omada(logs)
+    ctrl = poll.add(omada, "s1")
+    poll.saved[str(ctrl.id)] = {"reachable": True, "alert_ids": [], "alert_sites": ["s1"]}
+    assert await poll() == ["a1", "a2"]
+
+    omada.holds = 3
+    logs["s1"] = [_alert("a3"), _alert("a2")]
+    assert await poll() == ["a3"]
+    logs["s1"] = [_alert("a2"), _alert("a1")]  # a3 was cleared, a1 is on the page again
+    assert await poll() == []
+
+
 async def test_the_first_poll_after_the_upgrade_does_not_announce_a_further_sites_log(
     poll: _Poll,
 ) -> None:
@@ -213,7 +232,7 @@ class _Slow(_Omada):
         self.seconds = seconds
         self.read: list[str] = []
 
-    async def get_alerts(self, *, limit: int, strict: bool) -> list[dict[str, Any]]:
+    async def get_alerts(self, *, limit: int, strict: bool, counted: Any) -> list[dict[str, Any]]:
         await asyncio.sleep(self.seconds)
         self.read.append(self.site)
         return self.logs[self.site]

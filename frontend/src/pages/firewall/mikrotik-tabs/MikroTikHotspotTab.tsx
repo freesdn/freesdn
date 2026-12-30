@@ -66,6 +66,7 @@ import {
   type MikroTikHotspotUserProfile,
 } from '@/lib/api';
 import { getRouterId } from './_shared';
+import { formatDeviceSpan } from '@/lib/duration';
 import { flagOn } from '@/lib/vendorFlag';
 
 import { ListCut } from './_shared/ListCut';
@@ -455,7 +456,7 @@ export function MikroTikHotspotTab({
         <Button
           variant="outline"
           size="sm"
-          disabled={anyFetching}
+          busy={anyFetching}
           onClick={() => {
             servers.refetch();
             profiles.refetch();
@@ -474,8 +475,8 @@ export function MikroTikHotspotTab({
       {/* Servers */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Wifi className="h-4 w-4" /> {t('MikroTikHotspotTab.servers.title')}
               </CardTitle>
@@ -577,8 +578,8 @@ export function MikroTikHotspotTab({
       {/* User profiles */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Users className="h-4 w-4" /> {t('MikroTikHotspotTab.profiles.title')}
               </CardTitle>
@@ -711,7 +712,7 @@ export function MikroTikHotspotTab({
                         <td className="px-3 py-2 font-medium">{asStr(row.user)}</td>
                         <td className="px-3 py-2 font-mono">{asStr(row.address)}</td>
                         <td className="px-3 py-2 font-mono text-xs">{asStr(row['mac-address'])}</td>
-                        <td className="px-3 py-2">{asStr(row.uptime)}</td>
+                        <td className="px-3 py-2">{formatDeviceSpan(row.uptime, 'second')}</td>
                         <td className="px-3 py-2">{asStr(row.server)}</td>
                         <td className="px-3 py-2 text-right">
                           <Button
@@ -840,7 +841,7 @@ export function MikroTikHotspotTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-hp-rate">{t('MikroTikHotspotTab.fields.rateLimit')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-hp-rate"
                 value={profileForm.rateLimit}
                 onChange={(e) =>
@@ -919,7 +920,7 @@ export function MikroTikHotspotTab({
             <DialogTitle>{t('MikroTikHotspotTab.deleteDialog.title')}</DialogTitle>
             <DialogDescription>
               {t('MikroTikHotspotTab.deleteDialog.intro')}{' '}
-              <span className="font-mono">{deleteLabel}</span>.
+              <span className="font-mono">{deleteLabel}</span>{t('MikroTikHotspotTab.deleteDialog.suffix')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

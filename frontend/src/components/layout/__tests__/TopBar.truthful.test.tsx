@@ -37,7 +37,7 @@ vi.mock('../../../stores/authStore', () => ({
   useAuthStore: () => ({ user: mocks.user, logout: mocks.logout, isAuthenticated: false, hasPermission: () => true }),
 }));
 
-let rows: { id: string; title: string; severity: string }[];
+let rows: { id: string; title: string; severity: string; read?: boolean }[];
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.user = { id: 'u1', first_name: 'Ada', last_name: 'B', email: 'ada@example.com', is_org_admin: true, permissions: [] };
@@ -45,7 +45,7 @@ beforeEach(() => {
   mocks.list.mockImplementation(async (_unread: boolean, limit: number, offset: number) => ({
     data: {
       items: rows.slice(offset, offset + limit).map((r) => ({
-        ...r, body: 'text', category: 'system', action_url: null, read: false, created_at: new Date().toISOString(),
+        ...r, body: 'text', category: 'system', action_url: null, read: r.read ?? false, created_at: new Date().toISOString(),
       })),
       total: rows.length, limit, offset, unread_count: rows.length,
     },
@@ -163,6 +163,16 @@ describe('the notification bell', () => {
     expect(screen.queryByText('No notifications')).not.toBeInTheDocument();
   });
 
+  it('says in words what the dots say by colour, and names the notification that "dismiss" removes', async () => {
+    rows = [{ id: 'e', title: 'Backup failed', severity: 'error', read: false }, { id: 'r', title: 'Port up', severity: 'info', read: true }];
+    await openBell();
+    const row = async (title: string) => (await screen.findByText(title)).closest('[tabindex="0"]')!;
+    expect(await row('Backup failed')).toHaveTextContent('Error, unread');
+    expect(await row('Port up')).toHaveTextContent('Info');
+    expect(await row('Port up')).not.toHaveTextContent('unread');
+    expect(screen.getByRole('button', { name: 'Dismiss notification: Backup failed' })).toBeInTheDocument();
+  });
+
   it('marks the severities the server sends', async () => {
     rows = [{ id: 'e', title: 'Failed', severity: 'error' }, { id: 'w', title: 'Warned', severity: 'warning' }];
     await openBell();
@@ -170,4 +180,22 @@ describe('the notification bell', () => {
     expect(await icon('Failed')).toHaveClass('text-destructive');
     expect(await icon('Warned')).toHaveClass('text-warning');
   });
+});
+
+it('moves between the two notification lists with the arrow keys', async () => {
+  rows = [{ id: 'n1', title: 'Camera offline', severity: 'warning' }];
+  const user = userEvent.setup();
+  renderWithProviders(<TopBar connectionStatus="online" />);
+  await user.click(screen.getByRole('button', { name: /^Notifications/ }));
+  const active = await screen.findByRole('tab', { name: 'Active' });
+  const archive = screen.getByRole('tab', { name: 'Archive' });
+  expect(archive).toHaveAttribute('tabindex', '-1');
+  active.focus();
+  await user.keyboard('{ArrowRight}');
+  expect(archive).toHaveFocus();
+  expect(archive).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Archive');
+  await user.keyboard('{Home}');
+  expect(active).toHaveFocus();
+  expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Active');
 });

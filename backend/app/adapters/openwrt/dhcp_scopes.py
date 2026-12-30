@@ -57,6 +57,11 @@ def _range(section: dict[str, Any], net: dict[str, Any]) -> tuple[str | None, st
     return str(start), str(end)
 
 
+def usual_range(subnet: str) -> tuple[str | None, str | None]:
+    """The range a section gets in ``subnet`` where the VLAN has none of its own."""
+    return _range({}, {"ipaddr": subnet})
+
+
 #: UCI's spellings of a boolean, as OpenWrt's ``config_get_bool`` reads them; any
 #: other value is the option's default.
 _UCI_TRUE = frozenset({"1", "on", "true", "yes", "enabled"})
@@ -87,10 +92,19 @@ def answers(section: dict[str, Any]) -> bool:
 
 def serves(section: dict[str, Any]) -> bool:
     """Whether a UCI ``dhcp`` section hands out IPv4 leases from its range: it
-    :func:`answers`, and ``dynamicdhcp`` is not off (leases to static hosts only).
-    ``ignore "yes"`` and ``dynamicdhcp "0"`` were read as serving, and a create
-    reported the VLAN's range handed out."""
-    return answers(section) and _uci_bool(section, "dynamicdhcp", True)
+    :func:`answers`, and ``dynamicdhcp`` is not off (leases to static hosts only), nor
+    its ``dynamicdhcpv4``, which counts before it on newer versions. ``ignore "yes"`` and
+    ``dynamicdhcp "0"`` were read as serving, and a create reported the VLAN's range
+    handed out (gate 10,)."""
+    both = _uci_bool(section, "dynamicdhcp", True)
+    return answers(section) and _uci_bool(section, "dynamicdhcpv4", both)
+
+
+def _has_own_address(net: dict[str, Any]) -> bool:
+    """Whether the interface has a static IPv4 address. dnsmasq's init script passes over the
+    ``dhcp`` section of any other one, and of one that is not there: nothing is served. An
+    interface without a ``proto`` has none (netifd), so no address either."""
+    return net.get("proto") == "static" and bool(_one(net.get("ipaddr")))
 
 
 #: dnsmasq's names for the two options FreeSDN sets, as ``option:<name>`` spells them.
@@ -198,6 +212,33 @@ def _vlan_tag(device: str, devices: dict[str, dict[str, Any]]) -> int | None:
     return int(vlan.group(1)) if vlan else None
 
 
+def interfaces_on_vlan(
+    vlan_id: int,
+    interfaces: Iterable[tuple[str, dict[str, Any]]],
+    devices: Iterable[tuple[str, dict[str, Any]]],
+) -> list[str]:
+    """The interfaces whose device carries this VLAN, whatever they are called."""
+    by_device = {str(section.get("name") or ""): section for _, section in devices}
+    return sorted(
+        name
+        for name, net in interfaces
+        if _vlan_tag(_one(net.get("device") or net.get("ifname")), by_device) == vlan_id
+    )
+
+
+def other_range(section: dict[str, Any], subnet: str, asked: tuple[int, int]) -> str | None:
+    """The range a section hands out in ``subnet`` when it is not the one ``asked`` for
+    (``start``, an offset, and ``limit``, a count); None when it is."""
+    start, limit = str(section.get("start", "100")), str(section.get("limit", "150"))
+    if (start, limit) == (str(asked[0]), str(asked[1])):
+        return None
+    try:
+        begin = ipaddress.IPv4Network(subnet, strict=False).network_address + int(start)
+        return f"{begin}-{begin + max(int(limit), 1) - 1}"
+    except ValueError:
+        return f"another range (start {start}, limit {limit})"
+
+
 def scopes(
     dhcp_sections: list[tuple[str, dict[str, Any]]],
     interfaces: list[tuple[str, dict[str, Any]]],
@@ -206,7 +247,8 @@ def scopes(
     """One row per ``dhcp`` section. ``enabled``: it hands out leases from its range
     (:func:`serves`); ``answers``: a DHCP server runs on its interface at all
     (:func:`answers`), static hosts only included, which is what a suppression rule
-    keeps off."""
+    keeps off. Neither where the interface has no address of its own: the range there was
+    one that "could not be read", at every drift check."""
     nets = dict(interfaces)
     by_device = {str(section.get("name") or ""): section for _, section in devices}
     rows = []
@@ -219,14 +261,15 @@ def scopes(
         if tag is not None:
             names.add(f"vlan{tag}")
         start, end = _range(section, net)
+        # dnsmasq's init script skips a section without ``interface``, too.
+        runs = bool(interface) and _has_own_address(net)
         rows.append(
             {
                 "name": name,
                 "interface": interface,
                 "names": sorted(names),
-                # dnsmasq's init script skips a section without ``interface``.
-                "enabled": bool(interface) and serves(section),
-                "answers": bool(interface) and answers(section),
+                "enabled": runs and serves(section),
+                "answers": runs and answers(section),
                 "range_start": start,
                 "range_end": end,
                 "lease_time": section.get("leasetime"),

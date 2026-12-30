@@ -7,18 +7,26 @@
  * the two have to agree: a UI that offers an update the API then rejects with
  * 409 is worse than not offering one at all.
  *
- * Mirrors `_version_tuple` in `app/plugins/loader.py`, including its tolerance.
- * A trailing suffix like "1.2.0-beta" compares on its numeric head, and
- * anything with no leading number at all is "cannot judge" rather than zero --
- * treating an unparseable version as 0.0.0 would offer an update for every
- * plugin whose version string we do not recognise.
+ * Mirrors `version_order` in `app/plugins/loader.py`: the numbers first, then a
+ * pre-release before the version it leads to (1.2.0-beta.2, 1.2.0-beta.10,
+ * 1.2.0). What follows a "+" does not count. Anything with no leading number at
+ * all is "cannot judge" rather than zero -- treating an unparseable version as
+ * 0.0.0 would offer an update for every plugin whose version string we do not
+ * recognise.
  */
+
+/** The numbers of a version, and its pre-release part: null for a finished version. */
+function split(value: string): [numbers: string, pre: string | null] {
+  const version = value.trim().split('+', 1)[0];
+  const dash = version.indexOf('-');
+  return dash < 0 ? [version, null] : [version.slice(0, dash), version.slice(dash + 1)];
+}
 
 /** Dotted version to comparable numbers, or null when it cannot be judged. */
 export function versionTuple(value: string | null | undefined): number[] | null {
   if (!value) return null;
   const parts: number[] = [];
-  for (const chunk of String(value).trim().split('.')) {
+  for (const chunk of split(String(value))[0].split('.')) {
     let digits = '';
     for (const ch of chunk) {
       if (ch >= '0' && ch <= '9') digits += ch;
@@ -28,6 +36,20 @@ export function versionTuple(value: string | null | undefined): number[] | null 
     parts.push(Number(digits));
   }
   return parts.length ? parts : null;
+}
+
+/** Two pre-releases of one version: part by part, numbers as numbers and before words; the longer one is newer. */
+function comparePre(a: string, b: string): number {
+  const pa = a.split('.');
+  const pb = b.split('.');
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    const [x, y] = [pa[i], pb[i]];
+    const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    if (nx !== ny) return nx ? -1 : 1;
+    const [vx, vy] = nx ? [Number(x), Number(y)] : [x, y];
+    if (vx !== vy) return vx < vy ? -1 : 1;
+  }
+  return Math.sign(pa.length - pb.length);
 }
 
 /** -1, 0, 1 as `a` is older, equal, or newer than `b`. null if either is unjudgeable. */
@@ -45,7 +67,10 @@ export function compareVersions(
     const y = tb[i] ?? 0;
     if (x !== y) return x < y ? -1 : 1;
   }
-  return 0;
+  const pa = split(String(a))[1];
+  const pb = split(String(b))[1];
+  if (pa === null || pb === null) return pa === pb ? 0 : pa === null ? 1 : -1;
+  return comparePre(pa, pb);
 }
 
 /**

@@ -14,7 +14,7 @@ import {
 } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { enterpriseApi, type HealthDailySnapshotResponse } from '@/lib/api';
 import { formatLocale } from '@/lib/formatLocale';
@@ -60,7 +60,7 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
   const [range, setRange] = useRememberedState<RangeKey>('healthTrendRange', '7d');
 
   // Fetch daily snapshots from API
-  const { data: dailySnapshots, isLoading, isError, error: failure, refetch } = useQuery<HealthDailySnapshotResponse[]>({
+  const { data: dailySnapshots, isLoading, isError, error: failure, dataUpdatedAt, refetch } = useQuery<HealthDailySnapshotResponse[]>({
     queryKey: ['health', 'history', range, siteId],
     queryFn: () =>
       enterpriseApi.getHealthHistory({ range, site_id: siteId }).then((r) => r.data),
@@ -86,12 +86,13 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
               className="h-7 px-2 text-xs"
               onClick={() => setRange(r.label)}
             >
-              {r.label}
+              {t(`HealthTrendChart.ranges.${r.label}`)}
             </Button>
           ))}
         </div>
       </CardHeader>
       <CardContent>
+        <StaleReadBanner show={isError && !!dailySnapshots} updatedAt={dataUpdatedAt} onRetry={() => void refetch()} className="mb-3" />
         {isLoading ? (
           <Skeleton className="h-48" />
         ) : isError && !dailySnapshots ? (

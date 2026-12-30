@@ -4,8 +4,8 @@
  * FreeSDN, Gateway diagnostics API client
  * =========================================
  *
- * Talks to /api/v1/gateway-diagnostics/*. Live telemetry: trigger
- * speed-test, fetch result, session stats, active session list.
+ * Talks to /api/v1/gateway-diagnostics/*: start a speed test and read
+ * its result.
  * The trigger is non-staged (it doesn't change config, just starts
  * a short measurement).
  */
@@ -24,20 +24,4 @@ export const gatewayDiagnosticsApi = {
     siteId: string,
     mac: string,
   ) => api.get(`${prefix(controllerId, siteId, mac)}/speed-test`),
-
-  getSessionStats: (
-    controllerId: string,
-    siteId: string,
-    mac: string,
-  ) => api.get(`${prefix(controllerId, siteId, mac)}/sessions`),
-
-  listActiveSessions: (
-    controllerId: string,
-    siteId: string,
-    mac: string,
-    params?: { limit?: number },
-  ) =>
-    api.get(`${prefix(controllerId, siteId, mac)}/sessions/list`, {
-      params,
-    }),
 };

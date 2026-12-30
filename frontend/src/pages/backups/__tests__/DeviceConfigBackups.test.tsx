@@ -134,11 +134,11 @@ describe('DeviceConfigBackupsSection', () => {
     ]];
     renderWithClient(<DeviceConfigBackupsSection />);
     const row = async (name: string) => within((await screen.findByText(name)).closest('tr') as HTMLElement);
-    expect((await row('fw-write')).getByRole('button', { name: 'Back up now' })).toBeEnabled();
-    expect((await row('fw-write')).getByRole('button', { name: 'Schedule' })).toBeEnabled();
-    expect((await row('fw-read')).getByRole('button', { name: 'Back up now' })).toBeDisabled();
-    expect((await row('fw-read')).getByRole('button', { name: 'Schedule' })).toBeDisabled();
-    expect((await row('fw-read')).getByRole('button', { name: 'History' })).toBeEnabled();
+    expect((await row('fw-write')).getByRole('button', { name: 'Back up now: fw-write' })).toBeEnabled();
+    expect((await row('fw-write')).getByRole('button', { name: 'Schedule: fw-write' })).toBeEnabled();
+    expect((await row('fw-read')).getByRole('button', { name: 'Back up now: fw-read' })).toBeDisabled();
+    expect((await row('fw-read')).getByRole('button', { name: 'Schedule: fw-read' })).toBeDisabled();
+    expect((await row('fw-read')).getByRole('button', { name: 'History: fw-read' })).toBeEnabled();
   });
 
   it('lists devices and shows the REDACTED diff of the newest version', async () => {
@@ -176,6 +176,8 @@ describe('DeviceConfigBackupsSection', () => {
     const diff = await screen.findByTestId('config-diff');
     expect(diff.textContent).toContain('[redacted:bbbbbbbbbb]');
     expect(screen.getByText(/1 added, 1 removed/)).toBeTruthy();
+    // Which version is on screen was told by its background alone.
+    expect(within(screen.getByRole('list', { name: 'Versions' })).getAllByRole('button').filter((b) => b.getAttribute('aria-current') === 'true')).toHaveLength(1);
   });
 
   it('asks the server for one export and never retries on refusal', async () => {

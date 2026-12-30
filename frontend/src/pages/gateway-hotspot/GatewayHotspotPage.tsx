@@ -12,7 +12,6 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Wifi,
   Users,
-  MessageSquare,
   KeyRound,
   Clock,
 } from 'lucide-react';
@@ -49,11 +48,10 @@ import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
 import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
 import { controllerState } from '../gateway-firmware/controllerValue';
-import { ObjectView } from '@/components/object-view/ObjectView';
 import { statusText } from '@/lib/statusText';
 
 /** This page's tabs, first is the default (see useGatewayScope). */
-const SCOPE_TABS = ['operators', 'sms', 'free-auth', 'pending'] as const;
+const SCOPE_TABS = ['operators', 'free-auth', 'pending'] as const;
 
 export default function GatewayHotspotPage() {
   const { t } = useTranslation('gateway');
@@ -74,21 +72,14 @@ export default function GatewayHotspotPage() {
   // the manifest has loaded) so navigation doesn't flicker.
   const caps = useControllerCapabilities(controllerId);
   const showOperators = caps.has('hotspot.operators');
-  const showSms = caps.has('hotspot.sms_gateway');
   const showFreeAuth = caps.has('hotspot.free_auth');
   // The first tab, or the one in the address, may be one this controller does not have.
-  const shownTabs = SCOPE_TABS.filter((v) => ({ operators: showOperators, sms: showSms, 'free-auth': showFreeAuth, pending: true })[v]);
+  const shownTabs = SCOPE_TABS.filter((v) => ({ operators: showOperators, 'free-auth': showFreeAuth, pending: true })[v]);
   const openTab = shownTabs.includes(tab) ? tab : shownTabs[0];
 
   const operatorsQuery = useQuery({
     queryKey: ['gw-hotspot-operators', controllerId, siteId],
     queryFn: () => gatewayHotspotApi.listOperators(controllerId!, siteId!),
-    enabled: !!ready,
-  });
-
-  const smsQuery = useQuery({
-    queryKey: ['gw-hotspot-sms', controllerId, siteId],
-    queryFn: () => gatewayHotspotApi.getSmsGateway(controllerId!, siteId!),
     enabled: !!ready,
   });
 
@@ -155,11 +146,6 @@ export default function GatewayHotspotPage() {
                 <Users className="mr-2 h-4 w-4" /> {t('GatewayHotspotPage.tabs.operators')}
               </TabsTrigger>
             )}
-            {showSms && (
-              <TabsTrigger value="sms">
-                <MessageSquare className="mr-2 h-4 w-4" /> {t('GatewayHotspotPage.tabs.sms')}
-              </TabsTrigger>
-            )}
             {showFreeAuth && (
               <TabsTrigger value="free-auth">
                 <KeyRound className="mr-2 h-4 w-4" /> {t('GatewayHotspotPage.tabs.freeAuth')}
@@ -207,38 +193,6 @@ export default function GatewayHotspotPage() {
                         ?.items ?? []) as Array<Record<string, unknown>>
                     }
                   />
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="sms">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">
-                  {t('GatewayHotspotPage.sms.title')}
-                </CardTitle>
-                <CardDescription>
-                  {t('GatewayHotspotPage.sms.description')}
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {smsQuery.isLoading ? (
-                  <Skeleton className="h-32 w-full" />
-                ) : smsQuery.isError ? (
-                  <ErrorState
-                    error={smsQuery.error}
-                    message={
-                    isControllerUnreachable(smsQuery.error)
-                      ? t('GatewayControllerSitePicker.unreachable')
-                      : t('GatewayHotspotPage.sms.error')
-                  }
-                    onRetry={() => {
-                      smsQuery.refetch();
-                    }}
-                  />
-                ) : (
-                  <ObjectView value={(smsQuery.data?.data as { item?: unknown })?.item ?? {}} />
                 )}
               </CardContent>
             </Card>
@@ -327,7 +281,7 @@ function OperatorsTable({ items }: { items: Array<Record<string, unknown>> }) {
             <TableCell className="font-mono text-xs">
               {String(it.portalId ?? it.portal_id ?? '-')}
             </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
+            <TableCell className="min-w-[12rem] text-xs text-muted-foreground">
               {String(it.note ?? it.notes ?? '')}
             </TableCell>
           </TableRow>
@@ -368,7 +322,7 @@ function FreeAuthTable({ items }: { items: Array<Record<string, unknown>> }) {
                 {statusText(t, controllerState(it))}
               </Badge>
             </TableCell>
-            <TableCell className="text-xs text-muted-foreground max-w-md truncate">
+            <TableCell className="min-w-[16rem] max-w-md whitespace-normal break-words text-xs text-muted-foreground">
               {String(it.matchType ?? it.match ?? '-')}
             </TableCell>
             <TableCell className="font-mono text-xs">

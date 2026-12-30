@@ -14,6 +14,8 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -87,6 +89,58 @@ def _validate_site_grant(
     ``assert_can_access_site`` so site_id query/body params are uniformly guarded.
     """
     assert_can_access_site(user, site_id, detail=detail)
+
+
+async def _validate_targets(
+    session: AsyncSession, user: Any, site_id: UUID | None, device_ids: list[UUID] | None
+) -> None:
+    """404 for a site or a device that is not of the caller's organization, or not granted.
+
+    404 and not 403, to avoid an existence oracle for foreign ids.
+    """
+    if not site_id and not device_ids:
+        return
+    org_sites = (
+        (
+            await session.execute(
+                select(Site.id).where(
+                    Site.organization_id == _org_id(user), Site.deleted_at.is_(None)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if site_id:
+        if site_id not in org_sites:
+            raise HTTPException(status_code=404, detail="Site not found")
+        _validate_site_grant(user, site_id, detail="Site not found")
+    if device_ids:
+        from app.models.devices import Device
+
+        dev_q = select(Device.id).where(
+            Device.id.in_(device_ids),
+            Device.site_id.in_(org_sites),
+        )
+        if site_id:
+            dev_q = dev_q.where(Device.site_id == site_id)
+        grant_sites = site_ids_for_request(user)
+        if grant_sites is not None:
+            dev_q = dev_q.where(Device.site_id.in_(list(grant_sites)))
+        owned = set((await session.execute(dev_q)).scalars().all())
+        if set(device_ids) - owned:
+            raise HTTPException(status_code=404, detail="Device not found")
+
+
+async def _refuse_a_second_entry(session: AsyncSession, user: Any, new: FirmwareCreate) -> None:
+    from app.services.firmware import PersistentFirmwareService as svc
+
+    if await svc.in_catalog(session, _org_id(user), new.vendor, new.model, new.version):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{new.vendor} {new.model} {new.version} is in the catalogue already. "
+            "Delete that entry before you add it again.",
+        )
 
 
 def _refuse_catalog_schedule() -> None:
@@ -167,6 +221,7 @@ async def create_firmware(
     from app.services.firmware import PersistentFirmwareService as svc
 
     organization_id = _org_id(user)
+    await _refuse_a_second_entry(session, user, data)
     payload = data.model_dump(exclude_unset=True)
     payload["organization_id"] = organization_id
     fw = await svc.create_firmware(session, payload)
@@ -229,6 +284,15 @@ async def upload_firmware(
     from app.core.security_utils import MAX_FIRMWARE_UPLOAD_BYTES
     from app.services.firmware import PersistentFirmwareService as svc
 
+    try:
+        new = FirmwareCreate(vendor=vendor, model=model, version=version, release_type=release_type)
+    except ValidationError as exc:
+        # As for the same fields in a body: a blank vendor answered 500 (E1679).
+        raise RequestValidationError(
+            [{**error, "loc": ("query", *error["loc"])} for error in exc.errors()]
+        ) from None
+    await _refuse_a_second_entry(session, user, new)
+
     # Enforce file size limit — read in chunks to avoid unbounded memory
     chunks: list[bytes] = []
     total = 0
@@ -244,18 +308,27 @@ async def upload_firmware(
             )
         chunks.append(chunk)
     content = b"".join(chunks)
+    if not content:
+        raise HTTPException(status_code=422, detail="This file is empty. Choose another one.")
 
     organization_id = _org_id(user)
-    fw = await svc.upload_firmware(
-        session,
-        file_content=content,
-        filename=file.filename or "firmware.bin",
-        vendor=vendor,
-        model=model,
-        version=version,
-        release_type=release_type,
-        organization_id=organization_id,
-    )
+    try:
+        fw = await svc.upload_firmware(
+            session,
+            file_content=content,
+            filename=file.filename or "firmware.bin",
+            vendor=new.vendor,
+            model=new.model,
+            version=new.version,
+            release_type=new.release_type,
+            organization_id=organization_id,
+        )
+    except ValueError as exc:
+        # They name the stored file: one of dots or slashes alone leaves nothing of it.
+        raise HTTPException(
+            status_code=422,
+            detail="The vendor, the model, the version and the file name need a letter or a digit.",
+        ) from exc
     await session.commit()
     return fw
 
@@ -526,47 +599,10 @@ async def create_job(
 
     organization_id = _org_id(user)
     payload = data.model_dump(exclude_unset=True)
-    # Org sites are reused for site_id + device_id + firmware ownership checks.
-    org_sites = (
-        (
-            await session.execute(
-                select(Site.id).where(
-                    Site.organization_id == organization_id, Site.deleted_at.is_(None)
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    # Validate that the site_id (if provided) belongs to the user's org
-    site_id = payload.get("site_id")
-    if site_id:
-        if site_id not in org_sites:
-            raise HTTPException(status_code=404, detail="Site not found")
-        # a site-limited admin may only create a job
-        # targeting one of their granted sites.
-        _validate_site_grant(user, site_id, detail="Site not found")
-
     # Cross-tenant guard: every device_id must belong to a site in the caller's
     # org AND (for a site-limited admin) one of their granted sites. Otherwise a
     # job could be queued against foreign device IDs and dispatched to Celery.
-    device_ids = payload.get("device_ids") or []
-    if device_ids:
-        from app.models.devices import Device
-
-        dev_q = select(Device.id).where(
-            Device.id.in_(device_ids),
-            Device.site_id.in_(org_sites),
-        )
-        if site_id:
-            dev_q = dev_q.where(Device.site_id == site_id)
-        grant_sites = site_ids_for_request(user)
-        if grant_sites is not None:
-            dev_q = dev_q.where(Device.site_id.in_(list(grant_sites)))
-        owned = set((await session.execute(dev_q)).scalars().all())
-        if set(device_ids) - owned:
-            # 404 (not 403) to avoid an existence oracle for foreign device ids.
-            raise HTTPException(status_code=404, detail="Device not found")
+    await _validate_targets(session, user, payload.get("site_id"), payload.get("device_ids"))
 
     # Cross-tenant guard: firmware_id (if provided) must belong to the org.
     firmware_id = payload.get("firmware_id")
@@ -658,7 +694,7 @@ async def create_schedule(
 
     organization_id = _org_id(user)
     payload = data.model_dump(exclude_unset=True)
-    _validate_site_grant(user, payload.get("site_id"))
+    await _validate_targets(session, user, payload.get("site_id"), payload.get("device_ids"))
     _refuse_catalog_schedule()
     payload["organization_id"] = organization_id
     schedule = await svc.create_schedule(session, payload, user_id=user.id)
@@ -687,6 +723,15 @@ async def update_schedule(
     # their grants either.
     if "site_id" in payload:
         _validate_site_grant(user, payload.get("site_id"), detail="Schedule not found")
+    if payload.get("site_id") or payload.get("device_ids"):
+        # What the row already has may be sent back as it is, also when it is gone by now.
+        site_id = payload.get("site_id") or existing.site_id
+        kept = [UUID(str(v)) for v in existing.device_ids or []]
+        # An empty list is a choice too: the devices of the old site go (E1736).
+        sent = payload.get("device_ids")
+        device_ids = kept if sent is None else sent
+        if site_id != existing.site_id or set(device_ids) != set(kept):
+            await _validate_targets(session, user, site_id, device_ids)
     # Refused when the schedule is on after the save (kept or turned on); a save that
     # leaves it off, turning it off among them, is not.
     enabled = payload.get("is_enabled")
@@ -720,9 +765,21 @@ async def delete_schedule(
     await session.commit()
 
 
+class ScheduleToggleIn(BaseModel):
+    """The state a schedule is to have. Any other field is refused: a body was not read at
+    all, and ``{"is_enabled": false}`` switched a schedule on that was off (E1738)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_enabled: bool | None = Field(
+        default=None, description="On or off. Left out, the schedule is switched over"
+    )
+
+
 @router.post("/schedules/{schedule_id}/toggle")
 async def toggle_schedule(
     schedule_id: UUID,
+    body: ScheduleToggleIn | None = None,
     session: AsyncSession = Depends(get_session),
     user: Any = Depends(require_permissions("firmware:upgrade")),
 ) -> dict[str, Any]:
@@ -734,6 +791,8 @@ async def toggle_schedule(
         raise HTTPException(status_code=404, detail="Schedule not found")
     # site-grant boundary on toggling a schedule.
     _validate_site_grant(user, existing.site_id, detail="Schedule not found")
+    if body is not None and body.is_enabled is not None and body.is_enabled == existing.is_enabled:
+        return {"id": str(existing.id), "is_enabled": existing.is_enabled}
     if not existing.is_enabled:
         # Turning it on; turning it off is not refused.
         _refuse_catalog_schedule()

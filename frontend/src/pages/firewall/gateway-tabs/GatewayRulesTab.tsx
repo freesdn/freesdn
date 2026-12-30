@@ -8,7 +8,7 @@
  * label, and add/delete callbacks via props.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { CheckCircle, ChevronDown, ChevronRight, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
+import { ChevronDown, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMayWrite } from '@/components/auth/writeAccess';
@@ -22,6 +22,9 @@ import { useGatewayTableEmpty } from './useGatewayNotSupported';
 import { ruleActionVariant } from '@/lib/ruleAction';
 import { flagOn } from '@/lib/vendorFlag';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { YesNoIcon } from './YesNoIcon';
+import { endpointText, ruleName } from './gatewayRowNames';
+import { vendorWord } from './vendorWords';
 import { filledColumns } from '@/lib/filledColumns';
 
 export interface GatewayRulesTabProps {
@@ -69,7 +72,7 @@ export function GatewayRulesTab({
         }]
       : []),
     // pfSense REST API v2 names the action ``type`` and the description ``descr``.
-    { id: 'action', header: t('GatewayRulesTab.columns.action'), accessorFn: (r: any) => r.action ?? r.type, cell: (r: any) => {
+    { id: 'action', phoneLead: true, header: t('GatewayRulesTab.columns.action'), accessorFn: (r: any) => r.action ?? r.type, cell: (r: any) => {
       const action = r.action ?? r.type;
       return (
         <Badge variant={ruleActionVariant(action)} className="text-xs uppercase">
@@ -78,21 +81,21 @@ export function GatewayRulesTab({
       );
     }},
     { id: 'direction', header: t('GatewayRulesTab.columns.direction'), accessorFn: (r: any) => r.direction || 'in' },
-    { id: 'protocol', header: t('GatewayRulesTab.columns.protocol'), accessorFn: (r: any) => r.protocol || 'any' },
-    { id: 'source', header: t('GatewayRulesTab.columns.source'), cell: (r: any) => <span className="text-xs font-mono">{r.source_net || r.source || 'any'}{r.source_port ? `:${r.source_port}` : ''}{r.source_invert ? t('GatewayRulesTab.notSuffix') : ''}</span> },
-    { id: 'destination', header: t('GatewayRulesTab.columns.destination'), cell: (r: any) => <span className="text-xs font-mono">{r.destination_net || r.destination || 'any'}{r.destination_port ? `:${r.destination_port}` : ''}{r.destination_invert ? t('GatewayRulesTab.notSuffix') : ''}</span> },
+    { id: 'protocol', header: t('GatewayRulesTab.columns.protocol'), accessorFn: (r: any) => vendorWord(t, 'match', r.protocol || 'any') },
+    { id: 'source', header: t('GatewayRulesTab.columns.source'), cell: (r: any) => <span className="text-xs font-mono">{endpointText(t, r.source_net || r.source, r.source_port)}{r.source_invert ? t('GatewayRulesTab.notSuffix') : ''}</span> },
+    { id: 'destination', header: t('GatewayRulesTab.columns.destination'), cell: (r: any) => <span className="text-xs font-mono">{endpointText(t, r.destination_net || r.destination, r.destination_port)}{r.destination_invert ? t('GatewayRulesTab.notSuffix') : ''}</span> },
     { id: 'interface', header: t('GatewayRulesTab.columns.interface'), accessorFn: (r: any) => {
       const iface = r.interface_name || r.interface;
       return (Array.isArray(iface) ? iface.join(', ') : iface) || '-';
     }},
     { id: 'gateway', header: t('GatewayRulesTab.columns.gateway'), accessorFn: (r: any) => r.gateway || '-' },
-    { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayRulesTab.columns.description'), accessorFn: (r: any) => r.description || r.descr || '-' },
+    { id: 'description', phoneLead: true, className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayRulesTab.columns.description'), accessorFn: (r: any) => r.description || r.descr || '-' },
     { id: 'enabled', header: t('GatewayRulesTab.columns.enabled'), cell: (r: any) => {
       const enabled = flagOn(r.enabled, true) && !flagOn(r.disabled);
-      return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      return <YesNoIcon yes={enabled} />;
     }},
     { id: 'log', header: t('GatewayRulesTab.columns.log'), cell: (r: any) => {
-      return r.log ? <CheckCircle className="h-4 w-4 text-info" /> : <XCircle className="h-4 w-4 text-muted-foreground/30" />;
+      return <YesNoIcon yes={!!r.log} yesColor="text-info" noColor="text-muted-foreground/30" />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
       if (ordered && isReadOnlyGatewayRow(r) && !isAutomaticGatewayRow(r)) {
@@ -104,7 +107,7 @@ export function GatewayRulesTab({
       }
       const vid = gatewayRuleVendorId(vendor, r);
       if (!vid) return null;
-      const name = r.description || r.descr || r.comment || vid;
+      const name = ruleName(t, r);
       return (
         <div className="flex items-center justify-end gap-1">
           {onEditRule && (
@@ -119,8 +122,8 @@ export function GatewayRulesTab({
   return (
     <Card className="border-border/50">
       <CardHeader className="pb-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
             <CardTitle>{t('GatewayRulesTab.title')}</CardTitle>
             <CardDescription>
               {t('GatewayRulesTab.liveRulesFrom', { vendor: vendorLabel })}

@@ -29,3 +29,9 @@ it('finds a driver by the device type it shows', async () => {
   expect(await screen.findByText('Test driver')).toBeInTheDocument();
   expect(screen.queryByText('Phone driver')).not.toBeInTheDocument();
 });
+
+it('says which driver is chosen', async () => {
+  renderWithProviders(<DriverSelector drivers={[driver, { ...driver, id: 'd2', name: 'Other driver' }] as never} selectedDriverId="d1" onSelect={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: /Test driver/, pressed: true })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Other driver/, pressed: false })).toBeInTheDocument();
+});

@@ -90,12 +90,12 @@
       "failed": "同步失败",
       "complete": "同步完成",
       "completeDescription": "分机、中继、振铃组和 IVR 均已更新。",
-      "queuedConnecting": "同步已排队, 正在连接到 PBX…",
+      "queuedConnecting": "同步已排队，正在连接到 PBX…",
       "watchingProgress": "正在跟踪实时进度…",
       "connecting": "正在连接到 PBX…",
       "unknownError": "未知错误",
-      "queuedWaiting": "已排队, 正在等待工作进程…",
-      "syncingStep": "正在同步, 第 {{current}}/{{total}} 步",
+      "queuedWaiting": "已排队，正在等待工作进程…",
+      "syncingStep": "正在同步，第 {{current}}/{{total}} 步",
       "gaps": {
         "title": "同步已完成；部分内容无法读取",
         "message_one": "有 {{count}} 项无法读取。",
@@ -594,7 +594,7 @@
       "description": "设备操作",
       "testConnection": "测试话机连接",
       "pushSipTooltipLinked": "将分机 {{extension}} 的凭据下发到话机",
-      "pushSipTooltipUnlinked": "未关联到 PBX 分机, 请先运行自动关联",
+      "pushSipTooltipUnlinked": "未关联到 PBX 分机，请先运行自动关联",
       "pushSipConfig": "从 PBX 下发 SIP 配置",
       "reprovisionConfig": "重新下发配置",
       "rebootPhone": "重启话机",
@@ -624,7 +624,7 @@
       "pickSite": "选择一个站点…",
       "noOtherSites": "您的组织中没有其他站点。请先在设置 → 站点中创建一个。",
       "followLinks": "随迁 PBX/分机关联",
-      "followLinksHint": "尝试将话机重新绑定到新站点中等效的 PBX（按主机 + 分机号匹配）。默认关闭, 关联会被清除，以便自动关联选择正确的目标。",
+      "followLinksHint": "尝试将话机重新绑定到新站点中等效的 PBX（按主机 + 分机号匹配）。默认关闭，关联会被清除，以便自动关联选择正确的目标。",
       "planTitle": "迁移方案：",
       "fromTo": "从 → 到：",
       "shadowDeviceRow": "影子设备记录：",
@@ -647,7 +647,7 @@
     "factoryReset": {
       "title": "恢复此话机的出厂设置？",
       "destructive": "此操作具有破坏性。",
-      "description": "{{ip}} 处的话机将丢失全部配置, SIP 账户、线路按键、语音信箱 PIN、管理员密码。它将以默认设置重启，并需要重新纳管。"
+      "description": "{{ip}} 处的话机将丢失全部配置：SIP 账户、线路按键、语音信箱 PIN、管理员密码。它将以默认设置重启，并需要重新纳管。"
     },
     "onboard": {
       "title": "纳管设备",
@@ -737,7 +737,7 @@
       "status": "状态",
       "connection": "连接",
       "extensions": "分机",
-      "lastSynced": "上次同步"
+      "lastContact": "上次联系"
     },
     "rowActions": {
       "viewDashboard": "查看仪表板",
@@ -809,12 +809,11 @@
       "fields": {
         "pbxType": "PBX 类型",
         "displayName": "显示名称",
-        "ipAddress": "IP 地址 / 主机名",
+        "ipAddress": "IP 地址或主机名",
         "apiPort": "API 端口",
         "sipPort": "SIP 端口",
         "username": "用户名",
         "password": "密码",
-        "apiKey": "API 密钥（可选）",
         "clientId": "客户端 ID",
         "clientSecret": "客户端密钥",
         "description": "描述（可选）"
@@ -822,15 +821,15 @@
       "placeholders": {
         "displayName": "办公室 PBX",
         "username": "admin",
-        "apiKey": "如果您的 PBX 需要",
         "clientId": "来自 M2M 应用",
         "description": "简要描述"
       },
+      "loginHint": "FreeSDN 用此登录信息访问 PBX 的网页，也用于 AMI 和 ARI。请在 PBX 上创建名称和密码相同的 AMI 用户，否则 FreeSDN 无法显示和控制实时通话。",
       "oauth": {
         "heading": "OAuth2 机器对机器应用",
         "optional": "（FreePBX 16+，可选）",
         "createAt": "在此处创建：",
-        "whenSet": "设置后，适配器将使用经授权的 REST + GraphQL API 接口（78 个查询、105 个变更），而不是旧版 Web 会话认证。"
+        "whenSet": "填写后，FreeSDN 通过 PBX 的 API 读取和更改设置。不填写时，FreeSDN 通过 PBX 的网页读取，并拒绝更改。"
       },
       "tls": {
         "label": "允许自签名 / 已过期的 TLS 证书",
@@ -845,11 +844,12 @@
         "action": "删除 PBX 系统"
       },
       "delete": {
-        "title": "删除 {{name}}？",
+        "title": "删除“{{name}}”？",
         "action": "删除 PBX"
       }
     }
   },
+  "rowAction": "{{action}}：{{row}}",
   "ExtensionsPage": {
     "status": {
       "idle": "空闲",
@@ -926,7 +926,7 @@
       "delete": "删除"
     },
     "toasts": {
-      "accountsStay": "FreePBX 中可能仍保留其 User Manager 帐户。请在 FreePBX 的 Admin、User Management 中删除。",
+      "accountsStay": "FreePBX 中可能仍保留其 User Manager 账户。请在 FreePBX 的 Admin、User Management 中删除。",
       "bulkAction": "批量操作",
       "bulkDelete": "批量删除",
       "disableVoicemail": "已为 {{count}} 个分机禁用语音信箱。",
@@ -1020,14 +1020,14 @@
       "rightNow": "当前",
       "extensions": "分机",
       "sipTrunks": "SIP 中继",
-      "voicemails": "语音邮件",
+      "newVoicemails": "新语音留言",
+      "inMailboxes": "共 {{count}} 个信箱",
       "unreadMessages": "未读消息",
       "callsToday": "今日通话",
       "ringGroups": "振铃组",
       "queues": "队列",
       "ivrMenus": "IVR 菜单",
-      "dids": "DIDs",
-      "voicemailNotImported": "尚未导入",
+      "dids": "DID",
       "registeredCount": "{{count}} 个已注册",
       "lastSync": "来自上次同步",
       "needsAmi": "需要 AMI 连接"
@@ -1052,6 +1052,7 @@
       "sipPort": "SIP 端口",
       "asterisk": "Asterisk",
       "lastSync": "上次同步",
+      "lastContact": "上次联系",
       "never": "从不",
       "checking": "正在检查…",
       "notRead": "未读取"
@@ -1147,14 +1148,15 @@
     "fields": {
       "displayName": "显示名称",
       "description": "描述",
-      "ipAddress": "IP 地址 / 主机名",
+      "ipAddress": "IP 地址或主机名",
       "apiPort": "API 端口",
       "sipPort": "SIP 端口",
       "username": "用户名",
       "password": "密码"
     },
     "auth": {
-      "heading": "身份验证"
+      "heading": "身份验证",
+      "application": "更改分机、振铃组和呼入路由需要 API 应用。请在 FreePBX 的 Connectivity → API → Applications 中创建（Machine-to-Machine app）。两个字段都留空则保留已保存的应用。"
     },
     "actions": {
       "saveSettings": "保存设置",
@@ -1171,32 +1173,33 @@
   },
   "VoicemailPage": {
     "title": "语音信箱",
-    "subtitle": "{{total}} 条消息 · {{unread}} 条未读",
-    "dataLoadError": "部分数据加载失败，结果可能不完整。",
-    "unknown": "未知",
-    "urgent": "紧急",
-    "empty": "未存储语音留言。FreeSDN 目前尚不从 PBX 复制语音留言：请在话机或 FreePBX 中收听。",
-    "itemName": "语音留言",
-    "columns": {
-      "from": "来自",
-      "mailbox": "信箱",
-      "duration": "时长",
-      "date": "日期"
+    "mailboxCount": "{{count}} 个信箱",
+    "newCount": "{{count}} 条新留言",
+    "subtitlePending": "您的 PBX 上的信箱",
+    "itemName": "信箱",
+    "empty": "您的 PBX 上没有信箱。",
+    "notRead": "无法读取 {{names}} 的信箱。此处未列出这些信箱，计数中也不包括其留言。",
+    "oldCounts": "上次同步未能读取 {{name}} 的信箱。这些计数来自更早的一次同步。",
+    "notice": {
+      "title": "留言保留在 PBX 上",
+      "body": "这里列出每台 PBX 的信箱及其新旧留言数，以该 PBX 上次同步时为准。要收听留言，请使用话机或 PBX：FreeSDN 不会复制留言本身。"
     },
-    "actions": {
-      "markRead": "标记为已读",
-      "download": "下载",
-      "downloadUnavailable": "音频播放不可用，录音仅存储在 PBX 上。",
-      "delete": "删除"
+    "noPbx": {
+      "title": "未连接 PBX",
+      "description": "连接 PBX 后，即可查看其信箱以及每个信箱中的新留言数。",
+      "action": "前往 PBX 系统"
+    },
+    "columns": {
+      "mailbox": "信箱",
+      "new": "新",
+      "old": "旧",
+      "pbx": "PBX",
+      "read": "读取时间"
     },
     "stats": {
-      "totalMessages": "消息总数",
-      "unread": "未读",
-      "urgent": "紧急"
-    },
-    "collectionNotice": {
-      "title": "语音留言尚未导入",
-      "body": "FreeSDN 尚不会从 PBX 复制语音留言，因此即使有来电者留言，此收件箱也会保持为空。请在话机或 PBX 上收听留言。语音信箱本身列在“PBX 系统”中各 PBX 的“语音信箱”选项卡下。"
+      "mailboxes": "信箱",
+      "new": "新留言",
+      "old": "旧留言"
     }
   },
   "PBXExtensionsTab": {
@@ -1233,16 +1236,9 @@
     "empty": "未找到语音信箱或适配器未连接"
   },
   "VoIPPage": {
-    "toasts": {
-      "markReadFailed": "标记为已读失败",
-      "deleteVoicemailFailed": "删除语音留言失败"
-    },
     "confirm": {
-      "deleteVoicemail": "删除此语音留言？",
       "deletePbxTitle": "删除 PBX“{{name}}”？",
-      "deletePbxBody": "FreeSDN 将停止管理此 PBX 并移除其连接设置。PBX 本身不会有任何更改。",
-      "deleteVoicemailBody": "仅从 FreeSDN 中移除。该留言仍保留在 PBX 的语音信箱中。",
-      "deleteVoicemailAction": "删除语音留言"
+      "deletePbxBody": "FreeSDN 将停止管理此 PBX 并移除其连接设置。PBX 本身不会有任何更改。"
     },
     "ringGroupsTab": {
       "cardDescription": "配置如何将呼入呼叫分配到分机组",
@@ -1350,8 +1346,8 @@
       "menuFor": "{{name}} 的操作"
     },
     "itemName": {
-      "phones": "台话机",
-      "phone": "台话机"
+      "phones": "话机",
+      "phone": "话机"
     },
     "empty": {
       "title": "未找到话机",
@@ -1474,7 +1470,7 @@
         "action": "重启话机"
       },
       "delete": {
-        "title": "删除 {{name}}？",
+        "title": "删除“{{name}}”？",
         "action": "删除话机"
       },
       "decommission": {
@@ -1665,6 +1661,7 @@
       "subtitle": "{{count}} 个置备模板"
     },
     "actions": {
+      "menuFor": "{{name}} 的操作",
       "newTemplate": "新建模板",
       "edit": "编辑",
       "duplicate": "复制",
@@ -1848,7 +1845,7 @@
       "announcements": "公告",
       "certificates": "证书",
       "backupJobs": "备份任务",
-      "amiManagers": "AMI 管理器"
+      "amiManagers": "AMI 管理员"
     },
     "sectionErrors": {
       "title_one": "上次同步时有 {{count}} 个部分无法读取",

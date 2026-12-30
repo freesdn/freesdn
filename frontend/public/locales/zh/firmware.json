@@ -17,7 +17,7 @@
       "managedDevices": "受管设备",
       "upToDate": "已是最新",
       "updatesAvailable": "可用更新",
-      "devicesNeedUpdating": "台设备需要更新",
+      "devicesNeedUpdating": "需要更新的设备",
       "criticalUpdates": "关键更新",
       "securityUpdatesPending": "待处理的安全更新",
       "upToDatePercent": "占受管设备的 {{percent}}%"
@@ -73,11 +73,12 @@
       "upgradeNow": "立即升级",
       "versionHistory": "版本历史",
       "cancel": "取消",
-      "retryFailed": "重试失败项",
       "edit": "编辑",
       "runNow": "立即运行",
       "delete": "删除",
-      "close": "关闭"
+      "close": "关闭",
+      "menuFor": "{{name}} 的操作",
+      "rowAction": "{{action}}：{{name}}"
     },
     "table": {
       "device": "设备",
@@ -192,6 +193,7 @@
     },
     "scheduleDialog": {
       "title": "创建升级计划",
+      "editTitle": "编辑升级计划",
       "description": "设置自动固件更新",
       "name": "计划名称",
       "namePlaceholder": "例如：每周 AP 更新",
@@ -226,12 +228,19 @@
     },
     "toasts": {
       "operationFailed": "操作失败",
+      "scheduleCreated": "已创建升级计划",
+      "scheduleSaved": "已保存升级计划",
+      "scheduleStarted": "已启动升级计划",
+      "scheduleDeleted": "已删除升级计划",
+      "jobCancelled": "已取消升级",
+      "imageCached": "固件已下载到 FreeSDN",
+      "imageUploaded": "固件已上传",
       "validationError": "验证错误",
       "selectFirmware": "请选择固件版本",
       "upgradeFailed": "升级失败",
       "unknownError": "未知错误"
     },
-    "catalogExecutionUnavailable": "此目录存储固件镜像和任务历史记录。目录部署、自动备份和回滚尚不可用。请使用相应控制器的分阶段固件工作流程执行受支持的升级。历史目录任务的完成状态未经硬件验证。",
+    "catalogExecutionUnavailable": "此目录保存固件文件和任务历史记录。它不能安装固件、自动备份或回滚。对于受支持的升级，请在控制器的固件页面暂存更新。此处显示为已完成的任务未在设备上验证。",
     "confirm": {
       "deleteSchedule": {
         "title": "删除计划“{{name}}”？",

@@ -66,6 +66,7 @@ _PROFILE_TYPES: dict[str, dict[str, str]] = {
     },
     "ppsk_profiles": {
         "list": "list_ppsk_profiles",
+        "get": "get_ppsk_profile",
         "create": "create_ppsk_profile",
         "update": "update_ppsk_profile",
         "delete": "delete_ppsk_profile",

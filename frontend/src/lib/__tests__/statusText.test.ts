@@ -5,7 +5,23 @@ import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import i18n from 'i18next';
-import { asClause, auditActionText, keyLabel, resourceTypeText } from '../statusText';
+import { asClause, auditActionText, fieldLabel, keyLabel, resourceTypeText } from '../statusText';
+
+describe('names as a device writes them', () => {
+  it('reads a name written in one word like one with underscores', () => {
+    expect(keyLabel('channelWidth')).toBe('Channel width');
+    expect(keyLabel('macAddress')).toBe('MAC address');
+    expect(keyLabel('WireGuard')).toBe('WireGuard');
+    expect(keyLabel('wan_DHCP')).toBe('WAN DHCP');
+  });
+
+  it('looks a known field up in the reader language and falls back to its name', () => {
+    const t = ((key: string, o?: { defaultValue?: string }) => (key === 'common:fieldLabels.channel_width' ? 'Ancho de canal' : o?.defaultValue ?? key)) as never;
+    expect(fieldLabel(t, 'channelWidth')).toBe('Ancho de canal');
+    expect(fieldLabel(t, 'channel_width')).toBe('Ancho de canal');
+    expect(fieldLabel(t, 'num_queries')).toBe('Num queries');
+  });
+});
 
 describe('keyLabel', () => {
   it('reads a field name in sentence case', () => {

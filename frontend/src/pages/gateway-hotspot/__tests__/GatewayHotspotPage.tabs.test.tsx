@@ -17,7 +17,6 @@ const caps = (...capabilities: string[]) =>
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.spyOn(gatewayHotspotApi, 'listOperators').mockResolvedValue({ data: { items: [] } } as never);
-  vi.spyOn(gatewayHotspotApi, 'getSmsGateway').mockResolvedValue({ data: { item: {} } } as never);
   vi.spyOn(gatewayHotspotApi, 'listFreeAuthPolicies').mockResolvedValue({ data: { items: [] } } as never);
   vi.spyOn(gatewayHotspotApi, 'listPending').mockResolvedValue({ data: [] } as never);
 });
@@ -35,7 +34,7 @@ it('opens the first tab the controller has', async () => {
 
 it('leaves a tab of the address that the controller lacks', async () => {
   caps('hotspot.operators');
-  open('&tab=sms');
+  open('&tab=free-auth');
   expect(await screen.findByRole('tab', { name: /Operators/, selected: true })).toBeInTheDocument();
   expect(screen.getAllByRole('tab')).toHaveLength(2);
 });

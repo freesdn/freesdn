@@ -67,6 +67,9 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
   const mayOperate = useMayOperate();
   const [intent, setIntent] = useState<{ node: string; action: 'upload' | 'delete' | 'renew' } | null>(null);
 
+  // Several nodes and files have the same buttons; without the row they were all called "Renew" or "Upload".
+  const named = (action: string, c: CertInfo & { _node: string }) => t('HypervisorPage.rowAction', { action, name: [c.filename, c._node].filter(Boolean).join(', ') });
+
   // Fetch certs for all nodes
   const nodeQueryResults = useQueries({
     queries: nodes.map((n) => ({
@@ -134,33 +137,38 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
                 {allCerts.map((c, i) => (
                   <TableRow key={`${c._node}-${c.filename}-${i}`}>
                     <TableCell>
-                      <Badge variant="outline">{c._node}</Badge>
+                      <Badge variant="outline" className="whitespace-nowrap">{c._node}</Badge>
                     </TableCell>
                     <TableCell className="text-sm max-w-48 truncate" title={c.subject || undefined}>{c.subject || '-'}</TableCell>
-                    <TableCell className="text-sm">{formatCertDate(c.notafter)}</TableCell>
-                    <TableCell>{expiryBadge(c.notafter, t)}</TableCell>
+                    <TableCell className="text-sm whitespace-nowrap">{formatCertDate(c.notafter)}</TableCell>
+                    <TableCell className="whitespace-nowrap">{expiryBadge(c.notafter, t)}</TableCell>
                     <TableCell className="text-sm max-w-48 truncate text-muted-foreground" title={c.issuer || undefined}>{c.issuer || '-'}</TableCell>
                     <TableCell className="font-mono text-xs max-w-32 truncate" title={c.fingerprint || undefined}>{c.fingerprint || '-'}</TableCell>
-                    <TableCell className="text-sm">{formatCertDate(c.notbefore)}</TableCell>
+                    <TableCell className="text-sm whitespace-nowrap">{formatCertDate(c.notbefore)}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
                         {c.filename === 'pveproxy-ssl.pem' && <><Button
                           disabled={!mayOperate}
                           variant="ghost"
                           size="sm"
+                          aria-label={named(t('CertificatesTab.actions.renew'), c)}
+                          title={t('CertificatesTab.actions.renew')}
                           onClick={() => setIntent({ node: c._node, action: 'renew' })}
                         >
-                          <RefreshCw className="h-3 w-3 mr-1" />
-                          {t('CertificatesTab.actions.renew')}
-                        </Button><Button disabled={!mayOperate} variant="ghost" size="sm" onClick={() => setIntent({ node: c._node, action: 'delete' })}><Trash2 className="h-3 w-3 mr-1" />{t('CertificateOperationDialog.remove')}</Button></>}
+                          {/* Icons only below xl: the pinned column hid the certificates on a tablet. */}
+                          <RefreshCw className="h-3 w-3 xl:mr-1" />
+                          <span className="hidden xl:inline">{t('CertificatesTab.actions.renew')}</span>
+                        </Button><Button disabled={!mayOperate} variant="ghost" size="sm" aria-label={named(t('CertificateOperationDialog.remove'), c)} title={t('CertificateOperationDialog.remove')} onClick={() => setIntent({ node: c._node, action: 'delete' })}><Trash2 className="h-3 w-3 xl:mr-1" /><span className="hidden xl:inline">{t('CertificateOperationDialog.remove')}</span></Button></>}
                         <Button
                           disabled={!mayOperate}
                           variant="ghost"
                           size="sm"
+                          aria-label={named(t('CertificatesTab.actions.upload'), c)}
+                          title={t('CertificatesTab.actions.upload')}
                           onClick={() => setIntent({ node: c._node, action: 'upload' })}
                         >
-                          <Upload className="h-3 w-3 mr-1" />
-                          {t('CertificatesTab.actions.upload')}
+                          <Upload className="h-3 w-3 xl:mr-1" />
+                          <span className="hidden xl:inline">{t('CertificatesTab.actions.upload')}</span>
                         </Button>
                       </div>
                     </TableCell>

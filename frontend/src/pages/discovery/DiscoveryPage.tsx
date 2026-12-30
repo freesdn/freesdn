@@ -82,7 +82,7 @@ import { cn } from '@/lib/utils';
 import { textMatches } from '@/lib/search';
 import { PageHeader } from '@/components/layout';
 import { useMayWrite, useMayWriteAt, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
-import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, FailedRead, InlineErrorBanner } from '@/components/ui/empty-state';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { TypeBadge, typeLabel, typeTone, vendorLabel } from '@/components/ui/type-badge';
 import { useSiteStore } from '@/stores/siteStore';
@@ -102,7 +102,8 @@ import { isKnownHost, knownDevicesQuery } from '@/components/discovery/knownDevi
 import { SCAN_HISTORY_KEY } from '@/components/discovery/useScanHistory';
 import { deviceTypeText } from '@/components/discovery/driverText';
 import { adoptFailures } from '@/components/discovery/adoptFailures';
-import { isPbxPair } from '@/lib/pbxPair';
+import { adoptHosts } from '@/components/discovery/adoptHosts';
+import { isManagedUnderVoip, isPbxPair } from '@/lib/pbxPair';
 import { AgentDiscoveriesTab } from '@/components/discovery/AgentDiscoveriesTab';
 import { TopologyDiscoveryTab } from '@/components/discovery/TopologyDiscoveryTab';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -131,8 +132,8 @@ interface ControllerItem {
   config?: Record<string, unknown> | null;
 }
 
-/** The server starts nothing on a disabled one, and says so to nobody: the page waited for good. */
-const canDiscover = (c: ControllerItem) => c.is_active !== false;
+/** The server starts nothing on a disabled one or on a Grandstream entry, so no event comes: the page waited for good. */
+const canDiscover = (c: ControllerItem) => c.is_active !== false && !isManagedUnderVoip(c);
 
 function controllerStatusVariant(status: string): StatusVariant {
   switch (status) {
@@ -251,6 +252,7 @@ export default function DiscoveryPage() {
 
   // ── Wizard / View State ──
   const [wizardOpen, setWizardOpen] = useState(false);
+  const wizardButton = useRef<HTMLButtonElement>(null);
   const [viewMode, setViewMode] = useViewPreference('discovery', 'grid', ['grid', 'list'] as const);
   const [searchQuery, setSearchQuery] = useState('');
   const [controllerSearch, setControllerSearch] = useState('');
@@ -277,7 +279,8 @@ export default function DiscoveryPage() {
   // What a scan found is added to the site it was started for.
   const adoptSiteId = scanSiteId ?? selectedSiteId ?? '';
   const adoptSiteName = sites.find((s) => s.id === adoptSiteId)?.name;
-  const mayAdoptFound = mayWriteAt('discovery:write', adoptSiteId);
+  // The server adds no device without its site: with "All sites" in the header there is none yet.
+  const mayAdoptFound = !!adoptSiteId && mayWriteAt('discovery:write', adoptSiteId);
 
   const {
     data: controllersData,
@@ -413,7 +416,10 @@ export default function DiscoveryPage() {
     (scanId: string) => {
       if (progressPollRef.current) clearInterval(progressPollRef.current);
       let missing = 0;
+      let asking = false;
       progressPollRef.current = setInterval(async () => {
+        if (asking) return;
+        asking = true;
         try {
           const res = await discoveryApi.getScanProgress(scanId);
           const p = res.data;
@@ -421,12 +427,13 @@ export default function DiscoveryPage() {
           setScanProgress(p);
 
           if (p.status === 'completed' || p.status === 'failed' || p.status === 'cancelled') {
-            clearInterval(progressPollRef.current!);
+            // Read before the poll ends: when this fails it is asked again, or what the scan found was never shown.
+            const resultsRes = await discoveryApi.getScanResults(scanId);
+            if (!progressPollRef.current) return;
+            clearInterval(progressPollRef.current);
             progressPollRef.current = null;
             setIsScanning(false);
             queryClient.invalidateQueries({ queryKey: SCAN_HISTORY_KEY });
-
-            const resultsRes = await discoveryApi.getScanResults(scanId);
             setScanResults(resultsRes.data);
 
             if (p.status === 'completed') {
@@ -435,6 +442,12 @@ export default function DiscoveryPage() {
                 description: t('DiscoveryPage.toast.scanComplete.description', {
                   count: resultsRes.data.total_discovered,
                 }),
+              });
+            } else if (p.status === 'failed') {
+              toast({
+                title: t('DiscoveryPage.toast.scanFailed.title'),
+                description: (resultsRes.data as { errors?: string[] }).errors?.join('\n'),
+                variant: 'destructive',
               });
             }
           }
@@ -446,6 +459,8 @@ export default function DiscoveryPage() {
           progressPollRef.current = null;
           setIsScanning(false);
           toast({ title: t('DiscoveryPage.toast.scanFailed.title'), description: getApiErrorMessage(err), variant: 'destructive' });
+        } finally {
+          asking = false;
         }
       }, 1500);
     },
@@ -471,7 +486,12 @@ export default function DiscoveryPage() {
       setScanResults(null);
       startProgressPolling(data.scan_id);
       queryClient.invalidateQueries({ queryKey: SCAN_HISTORY_KEY });
-      toast({ title: t('DiscoveryPage.toast.scanStarted.title'), description: data.message });
+      // The server's own sentence (discovery.py, start_scan) is English in every language. Any other is shown as it is.
+      const count = Number(/^Scan started for (\d+) targets$/.exec(data.message)?.[1]);
+      toast({
+        title: t('DiscoveryPage.toast.scanStarted.title'),
+        description: count ? t('DiscoveryPage.toast.scanStarted.description', { count }) : data.message,
+      });
     },
     onError: (err: any) => {
       toast({
@@ -612,8 +632,7 @@ export default function DiscoveryPage() {
         site_id: adoptSiteId,
         device_type: d.device_type || 'unknown',
       }));
-      const res = await discoveryApi.bulkAdoptDevices(requests);
-      return res.data;
+      return adoptHosts(requests);
     },
     onSuccess: (data) => {
       toast({
@@ -622,7 +641,8 @@ export default function DiscoveryPage() {
           succeeded: data.succeeded,
           failed: data.failed,
         }), adoptFailures(data.results)].filter(Boolean).join('\n'),
-        ...(data.failed > 0 && { variant: 'destructive', duration: 10_000 }),
+        // Stays as long as the reasons take to read.
+        variant: data.failed > 0 ? 'destructive' : undefined,
       });
       setSelectionMode(false);
       setSelectedDevices(new Set());
@@ -733,9 +753,11 @@ export default function DiscoveryPage() {
       if (site?.subnets?.length) {
         // A one-line field: it drops line breaks.
         setScanTargets(site.subnets.map((s) => s.cidr).join(', '));
+      } else if (site) {
+        toast({ title: t('DiscoveryPage.toast.noTargets.title'), description: t('DiscoveryPage.networkScan.noSubnets', { site: site.name }) });
       }
     },
-    [sites],
+    [sites, toast, t],
   );
 
   // ── Device actions ──
@@ -838,12 +860,9 @@ export default function DiscoveryPage() {
       <ViewOnlyNote show={!mayScan && !mayAdopt} />
 
       {hasQueryError && (
-        <Card className="border-destructive">
-          <CardContent noOffset className="p-4 flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
-            <span className="text-sm">{t('DiscoveryPage.errors.partialLoad')}</span>
-          </CardContent>
-        </Card>
+        <InlineErrorBanner onRetry={() => void queryClient.refetchQueries({ type: 'active', predicate: (query) => query.state.status === 'error' })}>
+          {t('DiscoveryPage.errors.partialLoad')}
+        </InlineErrorBanner>
       )}
 
       {/* Discovery Stats */}
@@ -885,7 +904,10 @@ export default function DiscoveryPage() {
               controllers={allControllers.filter(canDiscover)}
               onStartScan={handleWizardScan}
               onStartControllerScan={handleWizardControllerScan}
-              onCancel={() => setWizardOpen(false)}
+              onCancel={() => {
+                setWizardOpen(false);
+                requestAnimationFrame(() => wizardButton.current?.focus());
+              }}
               isLoading={startScanMutation.isPending || discoverControllerMutation.isPending}
             />
           ) : (
@@ -950,6 +972,7 @@ export default function DiscoveryPage() {
                   )}
 
                   <Button
+                    ref={wizardButton}
                     variant="outline"
                     disabled={!mayScan}
                     onClick={() => setWizardOpen(true)}
@@ -977,7 +1000,7 @@ export default function DiscoveryPage() {
                   </label>
                   <span className="text-muted-foreground">
                     {t('DiscoveryPage.networkScan.ports')}{' '}
-                    <code className="text-xs bg-muted px-1 py-0.5 rounded break-all">{scanPorts}</code>
+                    <code className="text-xs bg-muted px-1 py-0.5 rounded wrap-anywhere">{scanPorts}</code>
                   </span>
                 </div>
               </CardContent>
@@ -1040,7 +1063,7 @@ export default function DiscoveryPage() {
                         {t('DiscoveryPage.results.devicesTitle', { count: filteredDevices.length })}
                       </CardTitle>
                       {!mayAdoptFound ? (
-                        <CardDescription>{t('DiscoveryPage.results.adoptNeeds')}</CardDescription>
+                        <CardDescription>{t(`DiscoveryPage.results.${mayAdopt && !adoptSiteId ? 'adoptNeedsSite' : 'adoptNeeds'}`)}</CardDescription>
                       ) : adoptSiteName && (
                         <CardDescription>{t('DiscoveryPage.results.adoptsTo', { site: adoptSiteName })}</CardDescription>
                       )}
@@ -1096,7 +1119,7 @@ export default function DiscoveryPage() {
 
                 {/* Bulk action bar */}
                 {selectionMode && shownSelection.length > 0 && (
-                  <div className="mx-6 mb-4 p-3 rounded-lg bg-primary/5 border border-primary/20 flex items-center justify-between">
+                  <div className="mx-6 mb-4 p-3 rounded-lg bg-primary/5 border border-primary/20 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-medium">
                       {shownSelection.length === 1
                         ? t('DiscoveryPage.results.selectedOne', { count: shownSelection.length })
@@ -1153,7 +1176,7 @@ export default function DiscoveryPage() {
                           device={device}
                           siteId={adoptSiteId}
                           onViewDetails={handleViewDetails}
-                          onAdopt={handleAdoptClick}
+                          onAdopt={adoptSiteId ? handleAdoptClick : undefined}
                           selectionMode={selectionMode}
                           selected={selectedDevices.has(device.ip)}
                           onSelectionChange={handleSelectionChange}
@@ -1326,7 +1349,7 @@ export default function DiscoveryPage() {
               </div>
 
               {controllerProgressMsg && (
-                <div className="mt-4 p-4 bg-muted rounded-lg flex items-center gap-3">
+                <div role="status" className="mt-4 p-4 bg-muted rounded-lg flex items-center gap-3">
                   {controllerDiscoveryStatus === 'running' && (
                     <Loader2 className="h-5 w-5 animate-spin text-primary" />
                   )}
@@ -1345,7 +1368,11 @@ export default function DiscoveryPage() {
           {/* Controllers Table */}
           <Card>
             <CardHeader>
-              <CardTitle>{t('DiscoveryPage.controllersTable.title', { count: filteredControllers.length })}</CardTitle>
+              <CardTitle>
+                {controllersData
+                  ? t('DiscoveryPage.controllersTable.title', { count: filteredControllers.length })
+                  : t('DiscoveryPage.tabs.controllers')}
+              </CardTitle>
             </CardHeader>
             <CardContent>
               {controllersLoading ? (
@@ -1404,7 +1431,7 @@ export default function DiscoveryPage() {
                               : t('DiscoveryPage.controllersTable.never')}
                           </TableCell>
                           <TableCell className="text-right">
-                            <Button aria-label={t('DiscoveryPage.controllerDiscovery.startDiscovery')}
+                            <Button aria-label={t('DiscoveryPage.actionOn', { action: t('DiscoveryPage.controllerDiscovery.startDiscovery'), name: controller.name })}
                               size="sm"
                               variant="ghost"
                               onClick={() => discoverOne(controller.id)}
@@ -1644,6 +1671,7 @@ export default function DiscoveryPage() {
             description: t('DiscoveryPage.toast.deviceAdopted.description', { ip: adoptDevice?.ip }),
           });
           queryClient.invalidateQueries({ queryKey: ['devices'] });
+          queryClient.invalidateQueries({ queryKey: ['discovered-hosts'] });
         }}
       />
 
@@ -1653,10 +1681,10 @@ export default function DiscoveryPage() {
         siteId={adoptSiteId}
         open={detailsOpen}
         onOpenChange={setDetailsOpen}
-        onAdopt={(d: DiscoveredDevice) => {
+        onAdopt={adoptSiteId ? (d: DiscoveredDevice) => {
           setDetailsOpen(false);
           handleAdoptClick(d);
-        }}
+        } : undefined}
       />
     </div>
   );

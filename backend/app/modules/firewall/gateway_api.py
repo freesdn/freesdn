@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.asked_state import EnabledBody, asked_state
 from app.core.dependencies import (
     CurrentUser,
     changes_nothing,
@@ -967,7 +968,14 @@ async def create_source_nat_rule(
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     confirm_cut_off: ConfirmCutOff = False,
 ):
-    """Create a source NAT rule on the gateway."""
+    """Create a source NAT rule on the gateway. ``interface`` has to be named; what else is
+    left out matches everything."""
+    if "interface" not in body.model_fields_set or not body.interface.strip():
+        # An empty body made a rule that was on, on WAN, from any to any (E1717).
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Name the interface of the source NAT rule. Nothing was written",
+        )
     try:
         return await svc.create_live_source_nat_rule(
             gateway_id,
@@ -1151,6 +1159,9 @@ async def create_wireguard_peer(
 ):
     """Create a WireGuard peer."""
     try:
+        await svc.refuse_bad_wireguard_key(
+            gateway_id, current_user.organization_id, body.model_dump(), new=True
+        )
         return await svc.create_live_wireguard_peer(
             gateway_id,
             current_user.organization_id,
@@ -2105,17 +2116,25 @@ async def toggle_firewall_rule(
     vendor_rule_id: str,
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
-    enabled: bool = Query(True, description="Set rule enabled (true) or disabled (false)"),
+    enabled: bool | None = Query(
+        None,
+        description=(
+            "Set rule enabled (true) or disabled (false), here or in the body; enabled when "
+            "neither says"
+        ),
+    ),
     confirmed: Confirmed = False,
     confirm_cut_off: ConfirmCutOff = False,
+    body: EnabledBody | None = None,
 ):
     """Toggle (enable/disable) a firewall rule by vendor ID."""
+    asked = asked_state("enabled", enabled, body.enabled if body else None)
     try:
         return await svc.toggle_live_firewall_rule(
             gateway_id,
             current_user.organization_id,
             vendor_rule_id,
-            enabled=enabled,
+            enabled=asked is not False,
             confirmed=confirmed,
             confirm_cut_off=confirm_cut_off,
         )
@@ -2238,6 +2257,12 @@ async def update_wireguard_peer(
 ):
     """Update a WireGuard peer."""
     try:
+        await svc.refuse_bad_wireguard_key(
+            gateway_id,
+            current_user.organization_id,
+            body.model_dump(exclude_unset=True),
+            new=False,
+        )
         return await svc.update_live_wireguard_peer(
             gateway_id,
             current_user.organization_id,
@@ -2415,10 +2440,16 @@ async def toggle_ids_rule(
     current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     svc: Annotated[GatewayService, Depends(get_gateway_service)],
     enabled: bool | None = Query(
-        None, description="Target state (true enables, false disables); omitted flips the rule"
+        None,
+        description=(
+            "Target state (true enables, false disables), here or in the body; omitted flips "
+            "the rule"
+        ),
     ),
+    body: EnabledBody | None = None,
 ):
     """Enable, disable or flip an IDS rule by SID."""
+    enabled = asked_state("enabled", enabled, body.enabled if body else None)
     try:
         return await svc.toggle_live_ids_rule(
             gateway_id, current_user.organization_id, sid, enabled=enabled

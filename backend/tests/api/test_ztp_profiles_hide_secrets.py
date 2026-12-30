@@ -81,12 +81,14 @@ async def test_the_mark_is_never_stored(db_session: Any, admin: CurrentUser) -> 
         db_session,
         admin,
     )
-    # As in a template: an edit leaves out one that hides nothing stored.
-    await ztp.update_profile(
-        made["id"], ztp.ProfileUpdate(config_payload=marked), db_session, admin
-    )
+    # An edit too: it answered that it worked, and left the key out (E1688).
+    with pytest.raises(HTTPException) as refused:
+        await ztp.update_profile(
+            made["id"], ztp.ProfileUpdate(config_payload=marked), db_session, admin
+        )
+    assert refused.value.status_code == 422
     stored = await db_session.get(ProvisioningProfile, made["id"])
-    assert stored.config_payload == {"wifi": [{"ssid": "office"}]}
+    assert stored.config_payload == {}
 
 
 def test_reading_them_needs_the_right_to_read_configurations() -> None:

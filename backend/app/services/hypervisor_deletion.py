@@ -117,7 +117,9 @@ async def apply_deletion(domain: Any, change: Any) -> AdapterResult:
             plan["node"], plan["vmid"], plan["vm_type"], confirmed=True, force=True
         )
         if not result.success:
-            return AdapterResult.fail("Provider rejected guest deletion")
+            # The reason in words, where there is one; else it is only a class name.
+            why = result.error if " " in (result.error or "") else None
+            return AdapterResult.fail(why or "Provider rejected guest deletion")
         upid = result.data.get("upid") if isinstance(result.data, dict) else None
         if not matches_task(upid, plan):
             raise AdapterOutcomeUnknownError(

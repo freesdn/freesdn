@@ -321,9 +321,9 @@ async def _settle_cut_off(gateway_id: Any, adapter: Any) -> None:
 async def _brain_offline_events(session: Any, gateway_ids: set[Any]) -> list[Any]:
     """``gateway.brain.offline`` for those of these gateways that are a site's brain.
 
-    The event was offered as an automation trigger and could not fire (E119): its one
-    publisher waited for a DEVICE's status change and looked the device's id up among
-    the role maps' gateways. This poll is what sees a gateway stop answering.
+    This poll is what sees a gateway stop answering, and the only one that says it. A role
+    map names a gateway, not a device: the status change of a device tells nothing here
+    (E119, E1595).
     """
     from sqlalchemy.orm import selectinload
 

@@ -525,6 +525,20 @@ class FirewallService:
         result = await self.db.execute(query)
         return list(result.scalars().all()), total
 
+    async def sites_of_devices(self, device_ids: set[UUID]) -> dict[UUID, UUID]:
+        """The site of each of these firewalls, those of the organization only."""
+        from app.modules.firewall.models import FirewallDevice
+
+        # freesdn:include-deleted: the alerts of a deleted firewall stay in the list and can
+        # be acknowledged there.
+        rows = await self.db.execute(
+            select(FirewallDevice.id, FirewallDevice.site_id).where(
+                FirewallDevice.id.in_(device_ids),
+                FirewallDevice.id.in_(select(self._devices_for_org().c.id)),
+            )
+        )
+        return dict(rows.tuples().all())
+
     async def acknowledge_alert(self, alert_id: UUID, user_id: UUID) -> Any:
         """Acknowledge an IDS alert."""
         from app.modules.firewall.models import IDSAlert

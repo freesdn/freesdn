@@ -1,4 +1,11 @@
 {
+  "CheckFirst": {
+    "title": "删除前先检查",
+    "body": "FreeSDN 会先读取路由器，并告诉您这次删除可能切断哪些连接。这一步不会更改任何内容，最多可能需要 30 秒。",
+    "action": "在路由器上检查",
+    "working": "正在路由器上检查…",
+    "nothingChanged": "未做任何更改"
+  },
   "PendingChangesPage": {
     "header": {
       "title": "待处理更改",
@@ -27,7 +34,7 @@
         "discarded": "没有已丢弃的更改"
       },
       "noneWaiting": "没有等待应用的更改。",
-      "noneInReadSources": "可读取的来源中没有变更",
+      "noneInReadSources": "可读取的来源中没有更改",
       "offline": "离线：连接恢复后将加载待处理更改"
     },
     "list": {
@@ -48,8 +55,12 @@
     },
     "actions": {
       "discardTooltip": "丢弃此更改",
+      "discardNamed": "丢弃此更改：{{name}}",
       "applyTooltip": "应用到实时控制器",
-      "apply": "应用"
+      "apply": "应用",
+      "applyNamed": "应用 {{name}}",
+      "resolveNamed": "标记为已解决：{{name}}",
+      "notAllowed": "您的权限不允许应用或丢弃此更改。"
     },
     "confirmApply": {
       "title": "应用到实时控制器？",
@@ -81,10 +92,10 @@
     "errors": {
       "loadFailed": "加载待处理更改失败",
       "firewallsFailed": "无法加载防火墙，因此它们不在控制器列表中。",
-      "someSourcesFailed_one": "{{total}} 个变更来源中有 {{failed}} 个无法读取，此列表可能不完整。",
-      "someSourcesFailed_other": "{{total}} 个变更来源中有 {{failed}} 个无法读取，此列表可能不完整。",
-      "someSourcesForbidden_one": "{{total}} 个变更来源中有 {{count}} 个未显示：您的角色无权读取。",
-      "someSourcesForbidden_other": "{{total}} 个变更来源中有 {{count}} 个未显示：您的角色无权读取。"
+      "someSourcesFailed_one": "{{total}} 个更改来源中有 {{failed}} 个无法读取，此列表可能不完整。",
+      "someSourcesFailed_other": "{{total}} 个更改来源中有 {{failed}} 个无法读取，此列表可能不完整。",
+      "someSourcesForbidden_one": "{{total}} 个更改来源中有 {{count}} 个未显示：您的角色无权读取。",
+      "someSourcesForbidden_other": "{{total}} 个更改来源中有 {{count}} 个未显示：您的角色无权读取。"
     }
   }
 }

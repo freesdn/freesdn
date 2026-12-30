@@ -2,7 +2,7 @@
   "DiscoveryPage": {
     "header": {
       "title": "Descubrimiento de dispositivos",
-      "subtitle": "Escanea tu red, consulta controladores o despacha sondas de agente para encontrar y adoptar dispositivos"
+      "subtitle": "Escanea tu red, consulta los controladores o deja que un agente escanee para encontrar y adoptar dispositivos"
     },
     "status": {
       "live": "En vivo",
@@ -37,13 +37,14 @@
       "wizard": "Asistente",
       "probeServices": "Sondear servicios",
       "resolveHostnames": "Resolver nombres de host",
-      "ports": "Puertos:"
+      "ports": "Puertos:",
+      "noSubnets": "{{site}} no tiene subredes. Agrégalas en la página del sitio o ingresa aquí las direcciones."
     },
     "scanProgress": {
       "scanning": "Escaneando…"
     },
     "results": {
-      "adoptsTo": "Los dispositivos adoptados se añaden a {{site}}",
+      "adoptsTo": "Los dispositivos adoptados se agregan a {{site}}",
       "adoptNeeds": "Tu acceso te permite ver lo que encuentra un escaneo aquí, pero no adoptarlo.",
       "discovered": "Descubiertos",
       "manageable": "Administrables",
@@ -56,7 +57,9 @@
       "selectedOther": "{{count}} dispositivos seleccionados",
       "bulkAdopt": "Adoptar en lote",
       "emptyTitle": "No se encontraron dispositivos",
-      "emptyDescription": "No se encontraron dispositivos que coincidan con tus criterios. Intenta ajustar los filtros o ejecutar un nuevo escaneo."
+      "emptyDescription": "No se encontraron dispositivos que coincidan con tus criterios. Intenta ajustar los filtros o ejecutar un nuevo escaneo.",
+      "adoptNeedsSite": "Elige un sitio en la parte superior de la página: los dispositivos adoptados se agregan a él.",
+      "probeNeeds": "Para sondear un host necesitas permiso para cambiar agentes."
     },
     "ready": {
       "title": "Listo para escanear",
@@ -91,8 +94,8 @@
       }
     },
     "drivers": {
-      "title": "Controladores disponibles ({{count}})",
-      "description": "Controladores de dispositivos compatibles para el descubrimiento de controladores"
+      "title": "Drivers de dispositivo disponibles ({{count}})",
+      "description": "Drivers de dispositivo compatibles con este descubrimiento"
     },
     "agentScan": {
       "title": "Escaneo profundo basado en agente",
@@ -102,7 +105,7 @@
       "agentPlaceholder": "Selecciona un agente en línea…",
       "noAgentsTitle": "No hay agentes en línea",
       "noAgentsDescription": "Los escaneos de agente requieren un agente en línea. Instala y conecta un agente para este sitio e inténtalo de nuevo.",
-      "dispatch": "Despachar escaneo de agente",
+      "dispatch": "Iniciar escaneo de agente",
       "inProgress": "Escaneo de agente en curso",
       "taskId": "ID de tarea: {{id}}",
       "l2Probes": {
@@ -125,7 +128,9 @@
         "description_one": "Se descubrió {{count}} dispositivo"
       },
       "scanStarted": {
-        "title": "Escaneo iniciado"
+        "title": "Escaneo iniciado",
+        "description": "Se escanean {{count}} direcciones",
+        "description_one": "Se escanea {{count}} dirección"
       },
       "scanFailed": {
         "title": "Error en el escaneo",
@@ -144,7 +149,7 @@
       },
       "agentScanFailed": {
         "title": "Error en el escaneo de agente",
-        "description": "No se pudo despachar el escaneo de agente"
+        "description": "No se pudo iniciar el escaneo de agente"
       },
       "agentScanComplete": {
         "title": "Escaneo de agente completado",
@@ -166,6 +171,7 @@
         "title": "Dispositivo adoptado",
         "description": "{{ip}} adoptado correctamente"
       }
-    }
+    },
+    "actionOn": "{{action}}: {{name}}"
   }
 }

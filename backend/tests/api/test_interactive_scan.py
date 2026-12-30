@@ -60,7 +60,7 @@ class TestInteractiveScanRequest:
 
         # E321: the agent ends every scan after 600 s (test_valid_full asks for that).
         with pytest.raises(ValidationError):
-            InteractiveScanRequest(timeout_seconds=601)
+            InteractiveScanRequest(timeout_seconds=1801)
 
     def test_valid_full(self) -> None:
         from app.schemas.agents import InteractiveScanRequest
@@ -68,10 +68,10 @@ class TestInteractiveScanRequest:
         req = InteractiveScanRequest(
             scan_type="full",
             targets=["192.168.1.0/24", "10.0.0.0/24"],
-            timeout_seconds=600,
+            timeout_seconds=1800,
         )
         assert req.scan_type == "full"
-        assert req.timeout_seconds == 600
+        assert req.timeout_seconds == 1800
         assert req.targets == ["192.168.1.0/24", "10.0.0.0/24"]
 
 
@@ -420,6 +420,22 @@ class TestWhatTheAgentReportsIsCounted:
 
         task = scan_task_fixture["task"]
         assert (task.status, task.error_message, task.progress) == ("completed", None, 100)
+
+    @pytest.mark.parametrize("finished", [True, False])
+    async def test_a_result_after_the_server_gave_up_says_what_became_of_the_scan(
+        self, db_session: AsyncSession, scan_task_fixture, finished: bool
+    ) -> None:
+        """E1586: a completed scan kept "Task timed out" from the clean-up."""
+        task = scan_task_fixture["task"]
+        task.status, task.error_message = "failed", "Task timed out after 30 minutes"
+        await db_session.commit()
+        how = {} if finished else {"status": "failed", "error": "ports: stopped"}
+
+        await self._report(db_session, scan_task_fixture, "scan_result", {"devices": [], **how})
+
+        assert (task.status, task.error_message) == (
+            ("completed", None) if finished else ("failed", "ports: stopped")
+        )
 
     async def test_the_agents_counters_move_once_per_task(
         self, db_session: AsyncSession, scan_task_fixture

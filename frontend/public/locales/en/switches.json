@@ -12,11 +12,12 @@
       "create": "Create",
       "delete": "Delete",
       "manage": "Manage",
+      "manageNamed": "Manage {{name}}",
       "export": "Export",
       "addSwitch": "Add switch"
     },
     "menu": {
-      "configureStp": "Configure STP",
+      "viewStp": "View STP settings",
       "viewMacTable": "View MAC table"
     },
     "capabilities": {
@@ -32,7 +33,7 @@
       "ports": "Ports",
       "portsDownDisabled": "{{down}} down, {{disabled}} disabled",
       "poePower": "PoE power",
-      "ofBudget": "of {{budget}}W budget",
+      "ofBudget": "of {{budget}} W budget",
       "cpu": "CPU",
       "memory": "Memory",
       "uptime": "Uptime"
@@ -148,7 +149,7 @@
       "activePorts": "Active ports",
       "portsUpTotal": "Ports up / total",
       "poePower": "PoE power",
-      "ofBudget": "of {{budget}}W budget",
+      "ofBudget": "of {{budget}} W budget",
       "poeAnswered_one": "{{answered}} of {{total}} PoE switch read",
       "poeAnswered_other": "{{answered}} of {{total}} PoE switches read",
       "portProfiles": "Port profiles",
@@ -160,6 +161,7 @@
       "description": "No switches have been discovered or configured yet. Run a discovery scan or add a controller to populate this list."
     },
     "list": {
+      "detailsOf": "Details of {{name}}",
       "portsUp": "{{up}}/{{total}} ports up",
       "portsUp_one": "{{up}}/{{total}} port up",
       "uptime": "Uptime",
@@ -286,7 +288,7 @@
       "close": "Close"
     },
     "diff": {
-      "title": "Config Diff: v{{a}} → v{{b}}",
+      "title": "Config diff: v{{a}} → v{{b}}",
       "summary": "+{{added}} added, -{{removed}} removed",
       "sections": " • Sections: {{sections}}",
       "noChanges": "No changes between these versions."
@@ -295,8 +297,6 @@
   "ConfigTab": {
     "common": {
       "status": "Status",
-      "on": "On",
-      "off": "Off",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "active": "Active",
@@ -313,16 +313,6 @@
       "maxAge": "Max age",
       "rootBridge": "Root bridge",
       "loading": "Loading STP configuration…"
-    },
-    "igmp": {
-      "title": "IGMP snooping",
-      "description": "Multicast group management",
-      "enabled": "Enabled",
-      "version": "Version",
-      "fastLeave": "Fast leave",
-      "querier": "Querier",
-      "queryInterval": "Query interval",
-      "loading": "Loading IGMP configuration…"
     },
     "qos": {
       "title": "QoS configuration",
@@ -391,6 +381,7 @@
   },
   "LagsTab": {
     "actions": {
+      "menuFor": "Actions for {{name}}",
       "delete": "Delete"
     },
     "empty": {
@@ -489,7 +480,7 @@
     "poe": {
       "title": "PoE power analysis",
       "description": "Budget utilization & distribution",
-      "ofBudget": "of {{budget}}W budget ({{pct}}%)",
+      "ofBudget": "of {{budget}} W budget ({{pct}}%)",
       "delivering": "Delivering",
       "idle": "Idle",
       "off": "PoE off",
@@ -727,6 +718,6 @@
   },
   "ReadState": {
     "loading": "Loading…",
-    "notServed": "This controller does not serve this."
+    "notServed": "FreeSDN cannot read this from this controller."
   }
 }

@@ -128,6 +128,10 @@ async def test_a_dhcp_or_dns_update_or_delete_whose_restart_was_refused_says_so(
     a deleted DNS override went on answering while FreeSDN said it was deleted.
     """
     adapter, api = _adapter(dnsmasq=REFUSED)
+    # The row, until it is deleted: a delete looks whether it is gone (E1596).
+    held = {"cfg01": {".type": "host" if "static" in write else "domain"}}
+    api.uci_get_all.side_effect = lambda _config: {n: dict(s) for n, s in held.items()}
+    api.uci_delete.side_effect = lambda _config, name: held.pop(name) and None
     result = await getattr(adapter, write)("id-1", *args, uci_name="cfg01")
     assert result.success, result.error
     api.restart_service.assert_awaited_with("dnsmasq")

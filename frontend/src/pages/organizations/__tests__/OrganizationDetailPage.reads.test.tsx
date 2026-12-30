@@ -103,3 +103,33 @@ it('leaves the devices nobody has asked yet out of the share online', async () =
   open('overview');
   expect(await screen.findByText('100% online · 2 unknown')).toBeInTheDocument();
 });
+
+it('a page that could not be read still has its heading', async () => {
+  failing = [`/organizations/${ORG}/dashboard`];
+  open('overview');
+  await screen.findByRole('button', { name: 'Try again' });
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Organizations');
+});
+
+it('says at the field why the settings cannot be saved', async () => {
+  const user = userEvent.setup();
+  open('settings');
+  const name = await screen.findByRole('textbox', { name: 'Organization name' });
+  await user.clear(name);
+  expect(name).toBeInvalid();
+  expect(name).toHaveAccessibleDescription('Enter a name.');
+  await fillIn(user, name, 'Branch office');
+  expect(name).toBeValid();
+
+  const email = screen.getByRole('textbox', { name: 'Owner email' });
+  await fillIn(user, email, 'ana at example.com');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(email).toHaveAccessibleDescription('Enter an email address, for example ana@example.com.');
+  expect(email).toHaveFocus();
+  expect(patches).toEqual([]);
+  await user.clear(email);
+  await fillIn(user, email, 'ana@example.com');
+  expect(email).toBeValid();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(patches).toHaveLength(1));
+});

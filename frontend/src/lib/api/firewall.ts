@@ -55,18 +55,4 @@ export const firewallApi = {
 
   deleteVPNTunnel: (id: string) =>
     api.delete(`/firewall/vpn/${id}`),
-
-  // IDS/IPS Alerts
-  getAlerts: (params?: { device_id?: string; severity?: string; is_acknowledged?: boolean; start_time?: string; end_time?: string; site_id?: string; limit?: number }) =>
-    api.get('/firewall/ids/alerts', { params }),
-
-  getAlertStats: (params?: { start_time?: string; end_time?: string; site_id?: string }) =>
-    api.get('/firewall/ids/alerts/stats', { params }),
-
-  acknowledgeAlert: (id: string) =>
-    api.post(`/firewall/ids/alerts/${id}/acknowledge`),
-
-  // Firewall Logs
-  getLogs: (params?: { device_id?: string; action?: string; source_ip?: string; dest_ip?: string; start_time?: string; end_time?: string; site_id?: string; limit?: number }) =>
-    api.get('/firewall/logs', { params }),
 };

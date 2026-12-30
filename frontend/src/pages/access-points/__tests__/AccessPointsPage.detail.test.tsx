@@ -65,6 +65,16 @@ describe('access point: what could not be read', { timeout: 20_000 }, () => {
     expect(screen.queryByText('Disabled')).toBeNull();
   });
 
+  it('claims no missing location when the detail read failed', async () => {
+    aps.getAccessPoint.mockRejectedValueOnce(new Error('Controller error'));
+    const { unmount } = open('config');
+    expect(await screen.findByText(/Controller error/)).toBeInTheDocument();
+    expect(screen.queryByText('No location set')).toBeNull();
+    unmount();
+    open('config');
+    expect(await screen.findByText('No location set')).toBeInTheDocument();
+  });
+
   it('tells overrides that were not read from an access point without any, and stored values from live ones', async () => {
     aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, ssid_overrides: null, is_live: false } } as never);
     const { unmount } = open();
@@ -111,6 +121,16 @@ describe('access point: what could not be read', { timeout: 20_000 }, () => {
   });
 });
 
+// "Online" was blue here and green in the list this page opens from; degraded was grey.
+it.each([['online', 'Online', 'text-success'], ['degraded', 'Degraded', 'text-warning'], ['offline', 'Offline', 'text-destructive']])(
+  'gives the state in its header the colour of the list (%s)', async (status, text, tone) => {
+    aps.listAccessPoints.mockResolvedValue({ data: { items: [{ ...AP, status }] } } as never);
+    aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, status } } as never);
+    open();
+    await screen.findByRole('heading', { level: 1, name: 'Lobby' });
+    expect(screen.getAllByText(text)[0]).toHaveClass(tone);
+  });
+
 describe('access point: radio values the server does not know', { timeout: 20_000 }, () => {
   it('shows a width in MHz, for a code of the controller too, and a dash for a code nobody knows', async () => {
     aps.getAccessPoint.mockResolvedValue({ data: { ...DETAIL, radios: [
@@ -129,8 +149,8 @@ describe('access point: radio values the server does not know', { timeout: 20_00
     const user = userEvent.setup();
     open('radios');
     // The list's radio (2.4 GHz) stands there until the detail is read.
-    await screen.findByText('5 GHz Radio');
-    await user.click(screen.getByRole('button', { name: 'Configure' }));
+    await screen.findByText('5 GHz radio');
+    await user.click(screen.getByRole('button', { name: 'Configure 5 GHz radio' }));
     const dialog = await screen.findByRole('dialog');
     const channel = within(dialog).getByRole('combobox', { name: 'Channel' });
     expect(channel).toHaveTextContent('-');
@@ -187,7 +207,8 @@ describe('access point: radios', { timeout: 20_000 }, () => {
   it('offers the channel in use and sends only what was changed', async () => {
     const user = userEvent.setup();
     open('radios');
-    await user.click(await screen.findByRole('button', { name: 'Configure' }));
+    // One button per radio: each says which.
+    await user.click(await screen.findByRole('button', { name: 'Configure 2.4 GHz radio' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('combobox', { name: 'Channel' })).toHaveTextContent('Channel 3');
     const apply = within(dialog).getByRole('button', { name: 'Apply' });
@@ -267,6 +288,8 @@ it('offers an account only what the server takes from it', { timeout: 30_000 }, 
     await user.click(screen.getByRole('button', { name: 'More actions' }));
     expect(await screen.findByRole('menuitem', { name: 'Upgrade firmware' })).toHaveAttribute('data-disabled');
     expect(screen.getByRole('menuitem', { name: 'Rename' })).not.toHaveAttribute('data-disabled');
+    // The page has no view-only note for this account, so the menu says why one entry is grey.
+    expect(within(screen.getByRole('menu')).getByText('Your access does not include the actions that are off.')).toBeInTheDocument();
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }
@@ -298,6 +321,24 @@ describe('adoption of an access point', () => {
   });
 });
 
+describe('access point: channel values', { timeout: 20_000 }, () => {
+  const row = (ap: string, utilization: number | null, clients: number | null) => ({
+    ap_mac: ap, ap_name: ap, band: '5g', channel: 36, channel_width: 80, noise_floor_dbm: null,
+    utilization_percent: utilization, interference_percent: null, client_count: clients,
+  });
+
+  it('shows a dash for a value the controller did not report, and leaves it out of the mean', async () => {
+    vi.mocked(controllersApi.getChannelUtilization).mockResolvedValue({ data: [row('Hall', 60, 4), row('Yard', null, null)] } as never);
+    open('rf-health');
+    const cells = async (name: string) => within((await screen.findByRole('cell', { name })).closest('tr')!).getAllByRole('cell').map((c) => c.textContent);
+    expect(await cells('Yard')).toEqual(['Yard', '5 GHz', '36', '80 MHz', '-', '-', '-', '-']);
+    expect((await cells('Hall')).slice(4)).toEqual(['60%', '-', '-', '4']);
+    // The card of the band: 60 % is the mean of what was reported (30 % with the missing one as 0), and no channel is idle.
+    expect(screen.queryByText('30%')).toBeNull();
+    expect(screen.queryByText('0%')).toBeNull();
+  });
+});
+
 describe('access point: what its controller does not offer', { timeout: 20_000 }, () => {
   const reads = [
     ['rf-health', 'getChannelUtilization'], ['rogue-aps', 'getRogueAps'], ['radio-settings', 'getRadioSettings'],
@@ -307,7 +348,7 @@ describe('access point: what its controller does not offer', { timeout: 20_000 }
   it.each(reads)('says so on the tab %s, with no error and no retry', async (tab, read) => {
     vi.mocked(controllersApi[read]).mockRejectedValue(refused(501, 'Operation not supported by omada controller'));
     open(tab);
-    expect(await screen.findByText('This controller does not serve this.')).toBeInTheDocument();
+    expect(await screen.findByText('FreeSDN cannot read this from this controller.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
   });
@@ -315,7 +356,7 @@ describe('access point: what its controller does not offer', { timeout: 20_000 }
   it('says so for the clients too', async () => {
     aps.getClients.mockRejectedValue(refused(501, 'This controller does not list the clients of an access point'));
     open('clients');
-    expect(await screen.findByText('This controller does not serve this.')).toBeInTheDocument();
+    expect(await screen.findByText('FreeSDN cannot read this from this controller.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('button', { name: /try again|retry/i })).toBeNull();
     expect(screen.queryByText(/No clients/)).toBeNull();
@@ -326,7 +367,7 @@ describe('access point: what its controller does not offer', { timeout: 20_000 }
     open(tab);
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /try again|retry/i })).toBeInTheDocument();
-    expect(screen.queryByText('This controller does not serve this.')).toBeNull();
+    expect(screen.queryByText('FreeSDN cannot read this from this controller.')).toBeNull();
   });
 
   it.each(reads)('shows nothing of another access point’s controller on the tab %s when it has none', async (tab, read) => {

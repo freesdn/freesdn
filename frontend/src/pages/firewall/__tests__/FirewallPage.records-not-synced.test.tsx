@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * The NAT, VPN, IDS and Logs tabs read FreeSDN's own tables, which a gateway sync does not fill. Their "No VPN
- * tunnels" and the cards' "VPN up 0", "IDS alerts 0" read as a fact about the gateways. The page says what the lists
- * are, and a card without any record shows no number. Its Refresh left three of the reads out.
+ * The NAT and VPN tabs read FreeSDN's own tables, which a gateway sync does not fill. Their "No VPN tunnels" and the
+ * cards' "VPN up 0" read as a fact about the gateways. The page says what the lists are, and a card without any record
+ * shows no number. The IDS and Logs tabs read two tables that nothing fills at all: they are gone since 2026-12-29
+ * (owner: such a list must never look like an all clear), and their old links open the dashboard.
  */
 import { beforeEach, expect, it, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
@@ -19,14 +20,12 @@ vi.mock('@/lib/api', async () => {
     gatewayApi: { getAll: vi.fn(), getSummary: vi.fn() },
     firewallApi: {
       getRules: vi.fn(), getNATRules: vi.fn(), getVPNTunnels: vi.fn(), getVPNStats: vi.fn(),
-      getAlerts: vi.fn(), getAlertStats: vi.fn(), getLogs: vi.fn(),
     },
     sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) },
   };
 });
 
 const NOTE = /These are FreeSDN's own records\. A gateway sync does not fill this list/;
-const noAlerts = { total: 0, critical: 0, high: 0, medium: 0, low: 0, unacknowledged: 0 };
 
 beforeEach(() => {
   vi.mocked(gatewayApi.getAll).mockReset().mockResolvedValue({ data: [
@@ -38,33 +37,38 @@ beforeEach(() => {
   vi.mocked(firewallApi.getNATRules).mockReset().mockResolvedValue({ data: { items: [], total: 0 } } as never);
   vi.mocked(firewallApi.getVPNTunnels).mockReset().mockResolvedValue({ data: { items: [], total: 0 } } as never);
   vi.mocked(firewallApi.getVPNStats).mockReset().mockResolvedValue({ data: { total: 0, up: 0, down: 0, error: 0 } } as never);
-  vi.mocked(firewallApi.getAlerts).mockReset().mockResolvedValue({ data: { items: [], total: 0 } } as never);
-  vi.mocked(firewallApi.getAlertStats).mockReset().mockResolvedValue({ data: noAlerts } as never);
-  vi.mocked(firewallApi.getLogs).mockReset().mockResolvedValue({ data: { items: [], total: 0 } } as never);
 });
 
 const cards = (title: string) =>
   screen.getAllByText(title, { selector: 'p' }).map((p) => p.closest('[data-testid="stat-card-body"]')?.textContent ?? '');
 
-it.each(['nat-rules', 'vpn', 'ids', 'logs'])('the %s tab says that a sync does not fill it, and leads to the gateways', async (tab) => {
+it.each(['nat-rules', 'vpn'])('the %s tab says that a sync does not fill it, and leads to the gateways', async (tab) => {
   renderWithProviders(<FirewallPage />, { initialPath: `/firewall/${tab}` });
   expect(await screen.findByText(NOTE)).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'To see what a gateway has, open it from Gateways.' }));
   await waitFor(() => expect(screen.getByRole('tab', { name: /Gateways/ })).toHaveAttribute('aria-selected', 'true'));
 });
 
-it('keeps every tab', async () => {
-  renderWithProviders(<FirewallPage />, { initialPath: '/firewall' });
-  for (const name of ['NAT', 'VPN', 'IDS', 'Logs']) {
-    expect(await screen.findByRole('tab', { name: new RegExp(name) })).toBeInTheDocument();
-  }
+it.each(['ids', 'logs'])('an old link to the %s tab opens the dashboard, which says where the live reading is', async (tab) => {
+  renderWithProviders(<FirewallPage />, { initialPath: `/firewall/${tab}` });
+  expect(await screen.findByText(/Open a gateway to see its live logs and IDS alerts/)).toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'Dashboard' })).toHaveAttribute('aria-selected', 'true');
 });
 
-it('shows no bare 0 for tunnels and alerts when there is no record at all', async () => {
+it('has no tab, tile or word about IDS alerts and logs that nobody collects', async () => {
   renderWithProviders(<FirewallPage />, { initialPath: '/firewall' });
   await screen.findAllByText('Edge A');
-  await waitFor(() => expect(firewallApi.getAlertStats).toHaveBeenCalled());
-  for (const title of ['VPN up', 'VPN connected', 'IDS alerts']) {
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(
+    [expect.stringMatching(/^Dashboard/), expect.stringMatching(/^Gateways/), 'Rules', 'NAT', 'VPN', 'Orchestration'],
+  );
+  expect(screen.queryByText(/^IDS alerts$|^Recent alerts$|^Recent traffic$/)).not.toBeInTheDocument();
+});
+
+it('shows no bare 0 for tunnels when there is no record at all', async () => {
+  renderWithProviders(<FirewallPage />, { initialPath: '/firewall' });
+  await screen.findAllByText('Edge A');
+  await waitFor(() => expect(firewallApi.getVPNStats).toHaveBeenCalled());
+  for (const title of ['VPN up', 'VPN connected']) {
     await waitFor(() => expect(cards(title).length).toBeGreaterThan(0));
     for (const card of cards(title)) {
       expect(card).not.toMatch(/\d/);
@@ -93,7 +97,7 @@ it('Refresh reads every list and counter of the page again', async () => {
   await screen.findAllByText('Edge A');
   const reads = [
     gatewayApi.getAll, gatewayApi.getSummary, firewallApi.getRules, firewallApi.getNATRules, firewallApi.getVPNTunnels,
-    firewallApi.getVPNStats, firewallApi.getAlerts, firewallApi.getAlertStats, firewallApi.getLogs,
+    firewallApi.getVPNStats,
   ];
   await waitFor(() => reads.forEach((read) => expect(read).toHaveBeenCalledTimes(1)));
   await userEvent.click(screen.getAllByRole('button', { name: 'Refresh' })[0]);

@@ -3,9 +3,10 @@
  *
  * Responsibilities:
  *   1. Make the SPA installable + usable offline: precache the app shell and
- *      serve a cached index.html for navigations when the network is down.
- *   2. Runtime-cache the hashed build assets (/assets/*) cache-first, they are
- *      content-hashed so they never go stale within a build.
+ *      serve the cached start page for navigations when the network is down.
+ *   2. Runtime-cache the hashed build assets (/assets/*, in the public demo
+ *      /demo-files/*) cache-first, they are content-hashed so they never go stale
+ *      within a build.
  *   3. WebPush: render `push` notifications and route `notificationclick` to the
  *      right in-app URL (focusing an existing tab when possible).
  *
@@ -17,6 +18,7 @@
 const CACHE_VERSION = 'freesdn-v1';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
+const ASSET_FOLDERS = ['/assets/', '/demo-files/'];
 const SHELL_URLS = ['/', '/index.html', '/favicon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -50,7 +52,22 @@ self.addEventListener('message', (event) => {
 });
 
 function isAsset(url) {
-  return url.origin === self.location.origin && url.pathname.startsWith('/assets/');
+  return (
+    url.origin === self.location.origin &&
+    ASSET_FOLDERS.some((folder) => url.pathname.startsWith(folder))
+  );
+}
+
+// What the app reads before it shows anything, under names that stay the same from build to build. Without the texts
+// a page that opens from the cache stays blank.
+function isStartFile(url) {
+  return url.pathname.startsWith('/locales/') || url.pathname === '/theme-init.js' || url.pathname === '/favicon.svg';
+}
+
+// A server that answers the start page for a missing file says 200. Kept here, that page
+// would stand in for the script on every later visit.
+function isBuildFile(resp) {
+  return resp.ok && !(resp.headers.get('content-type') || '').includes('text/html');
 }
 
 self.addEventListener('fetch', (event) => {
@@ -71,8 +88,26 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request).catch(() =>
-        caches.match('/index.html').then((cached) => cached || caches.match('/')),
+        // "/" first: Cloudflare Pages, which serves the public demo, sends /index.html on to "/", and a browser
+        // refuses such a redirected answer for a page.
+        caches.match('/').then((cached) => cached || caches.match('/index.html')),
       ),
+    );
+    return;
+  }
+
+  // Network-first, so that a new build's texts show at once; the last copy only stands in without a network.
+  if (isStartFile(url)) {
+    event.respondWith(
+      fetch(request)
+        .then((resp) => {
+          if (isBuildFile(resp)) {
+            const copy = resp.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy)).catch(() => {/* no room: only shown online */});
+          }
+          return resp;
+        })
+        .catch(() => caches.match(request)),
     );
     return;
   }
@@ -85,7 +120,7 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         const network = fetch(request)
           .then((resp) => {
-            if (resp.ok) cache.put(request, resp.clone());
+            if (isBuildFile(resp)) cache.put(request, resp.clone());
             return resp;
           })
           .catch(() => cached);

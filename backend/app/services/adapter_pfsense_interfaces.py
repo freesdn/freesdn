@@ -31,7 +31,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_pfsense_opened import PfsenseStagedService
 from app.services.adapter_redaction import redact_secrets
 
 # (feature, operation) → bound client method name.
@@ -43,7 +43,22 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
-class GatewayPfsenseInterfacesService(GatewayServiceBase):
+def _vlan_tag(operation: str, target_id: Any) -> int:
+    if not target_id:
+        raise HTTPException(
+            400,
+            detail=f"{operation} on pfsense.interfaces.vlan requires target_id (VLAN id)",
+        )
+    try:
+        return int(target_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            400,
+            detail="pfsense.interfaces.vlan target_id must be a numeric VLAN id",
+        ) from exc
+
+
+class GatewayPfsenseInterfacesService(PfsenseStagedService):
     """Live reads + staged writes for pfSense interface config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
@@ -85,6 +100,13 @@ class GatewayPfsenseInterfacesService(GatewayServiceBase):
             "fetched_at": datetime.now(UTC),
         }
 
+    # ── Stage path ───────────────────────────────────────────────────
+
+    async def staged_object(
+        self, client: Any, feature: str, operation: str, target_id: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return dict(await client.get_vlan(_vlan_tag(operation, target_id)))
+
     # ── Apply path ───────────────────────────────────────────────────
 
     def build_applier(self, change: Any) -> Any:
@@ -121,24 +143,10 @@ class GatewayPfsenseInterfacesService(GatewayServiceBase):
                 if c.operation == "create":
                     return await method(payload, force=True)
                 if c.operation in ("update", "delete"):
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                f"{c.operation} on pfsense.interfaces.vlan "
-                                "requires target_id (VLAN id)"
-                            ),
-                        )
-                    try:
-                        vlan_id = int(target_id)
-                    except (TypeError, ValueError) as exc:
-                        raise HTTPException(
-                            400,
-                            detail=("pfsense.interfaces.vlan target_id must be a numeric VLAN id"),
-                        ) from exc
+                    vlan_id = _vlan_tag(c.operation, target_id)
                     if c.operation == "update":
                         return await method(vlan_id, payload, force=True)
                     return await method(vlan_id, force=True)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
-        return _apply
+        return self.unless_changed(_apply)

@@ -90,9 +90,6 @@ SSO_SESSION_TTL = timedelta(minutes=10)
 # its signature were wrong (E957). An expired token is taken this much longer, no more.
 ID_TOKEN_LEEWAY_SECONDS = 30
 
-# Default access token expiry (seconds)
-ACCESS_TOKEN_TTL_SECONDS = 1800
-
 
 # ---------------------------------------------------------------------------
 # Timing-safe dummy hash
@@ -510,6 +507,24 @@ def _directory_id(entry: Any) -> str | None:
         if isinstance(value, bytes) and len(value) == 16:
             return f"objectguid={UUID(bytes_le=value)}"
     return None
+
+
+def _in_directory_since(entry: Any) -> datetime | None:
+    """When the directory made an entry, or None from one that does not tell."""
+    raw = getattr(entry, "entry_raw_attributes", None) or {}
+    times = {str(name).lower(): list(values or []) for name, values in raw.items()}
+    for name in ("createtimestamp", "whencreated"):  # RFC 4512, Active Directory
+        for value in times.get(name, [])[:1]:
+            text = value.decode("ascii", "ignore") if isinstance(value, bytes) else str(value)
+            with contextlib.suppress(ValueError):
+                made = datetime.strptime(text.split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")
+                if text.endswith("Z"):
+                    return made.replace(tzinfo=UTC)
+    return None
+
+
+#: How much the clocks of a directory and of this server may differ.
+_DIRECTORY_CLOCK_SLACK = timedelta(hours=1)
 
 
 async def _ldap_checked_handshake(provider: Any) -> str:
@@ -1536,6 +1551,7 @@ class SSOService:
                 verified_provider_state=verified_provider_state,
                 wait_until=wait_until,
                 lasting_subject=_directory_id(user_entry),
+                in_directory_since=_in_directory_since(user_entry),
             )
             return await self._issue_tokens(user, provider)
         except SSOAuthError as e:
@@ -1790,12 +1806,18 @@ class SSOService:
         flow_expires_at: datetime | None = None,
         wait_until: float | None = None,
         lasting_subject: str | None = None,
+        in_directory_since: datetime | None = None,
     ) -> User:
         """Resolve a verified external binding or create an explicitly allowed JIT user.
 
         ``lasting_subject`` is the id a directory gives a person for good. It comes before the
         subject in the claims, their name in the directory; an account that is still bound to
         the name is bound to the id from this sign-in on (E1353).
+
+        A name says little about who has it now: somebody left, and a new colleague got it.
+        An entry made (``in_directory_since``) after the last sign-in of the account is
+        another person's. And before the account goes over to an id, its address has to be
+        the one in the directory; else an administrator decides (E1548).
 
         ``wait_until`` (monotonic) is for a caller that holds no row lock: a directory
         sign-in, which has no SSO state row.
@@ -1833,13 +1855,38 @@ class SSOService:
             .limit(3)
         )
 
+        def of_somebody_before(user: User) -> bool:
+            if in_directory_since is None or user.external_id == lasting_subject:
+                return False
+            seen = user.last_login or user.created_at
+            return in_directory_since > seen + _DIRECTORY_CLOCK_SLACK
+
         def of_the_person(found: Any) -> list[User]:
             """The account bound to the id, else the one bound to the name: another person can
             have had this name before."""
             rows = list(found)
-            return next(
-                (own for s in subjects if (own := [u for u in rows if u.external_id == s])), []
-            )
+            own = next((o for s in subjects if (o := [u for u in rows if u.external_id == s])), [])
+            theirs = [u for u in own if not of_somebody_before(u)]
+            if own and not theirs and lasting_subject is None:
+                # Nothing but the name to bind a new account to, and that one has it.
+                raise SSOAuthError(
+                    "The account bound to this directory name is from before the person's entry "
+                    "was made. An administrator has to delete it first.",
+                    why="account_of_somebody_before",
+                )
+            if theirs and lasting_subject and theirs[0].external_id != lasting_subject:
+                email = str(user_attrs.get("email") or "").strip().lower()
+                known = "@" in email
+                if (known and email != theirs[0].email.lower()) or not (
+                    known or in_directory_since
+                ):
+                    raise SSOAuthError(
+                        "The account bound to this directory name has another email address than "
+                        "the person in the directory. If it is theirs, an administrator gives it "
+                        "the address of the directory; if not, they delete it.",
+                        why="account_address_differs",
+                    )
+            return theirs
 
         with self.db.no_autoflush:
             matches = of_the_person(
@@ -1856,7 +1903,12 @@ class SSOService:
             self._require_account_current(matches[0])
         else:
             with self.db.no_autoflush:
-                await self._new_account_profile(provider, user_attrs, own_subjects=subjects)
+                # An account that somebody before had under this name is a collision too.
+                await self._new_account_profile(
+                    provider,
+                    user_attrs,
+                    own_subjects=subjects if in_directory_since is None else subjects[:1],
+                )
         # Existing users share the global lifecycle gate, then lock only their
         # own account. New JIT bindings use the exclusive creation gate. Never
         # wait on lifecycle while retaining the callback's SSO state row.
@@ -2163,11 +2215,15 @@ class SSOService:
         auth_provider_name = user.auth_provider or (
             provider.protocol.value if provider is not None else "local"
         )
+        from app.core.config import settings
+
         return SSOCallbackResponse(
             access_token=access_token,
             refresh_token=refresh_token,
             token_type="bearer",
-            expires_in=ACCESS_TOKEN_TTL_SECONDS,
+            # What ``create_access_token`` gives it, as after a sign-in with a password. It
+            # said 1800 seconds while the token lived 3600 (E1687).
+            expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
             user=SSOUserInfo(
                 id=user.id,
                 email=user.email,

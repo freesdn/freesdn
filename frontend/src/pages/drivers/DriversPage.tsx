@@ -34,7 +34,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
+import { ErrorState, NoResultsState, StaleReadBanner } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Select,
@@ -329,6 +329,7 @@ export default function DriversPage() {
             label: t('DriversPage.actions.export'),
             icon: Download,
             onClick: () => exportToCsv(filteredDrivers),
+            disabled: filteredDrivers.length === 0,
           },
         ]}
       />
@@ -419,10 +420,13 @@ export default function DriversPage() {
         columns={columns}
         isLoading={isLoading}
         selectable
+        selectedRows={selectedRows}
         onSelectionChange={setSelectedRows}
         searchable={false}
         itemName={t('DriversPage.itemNamePlural')}
         getRowId={(d) => d.id}
+        getRowLabel={(d) => d.name}
+        emptyState={hasActiveFilters ? <NoResultsState searchQuery={searchQuery || undefined} onClear={handleClearFilters} /> : undefined}
         onRowClick={(d) => handleViewDetails(d)}
       />
 
@@ -507,7 +511,9 @@ export default function DriversPage() {
                 {driverDetails.description && (
                   <div>
                     <h3 className="text-sm font-medium mb-2">{t('DriversPage.overview.descriptionHeading')}</h3>
-                    <p className="text-sm text-muted-foreground">{driverDetails.description}</p>
+                    <p className="text-sm text-muted-foreground">
+                      {t(`DriversPage.descriptions.${driverDetails.id}`, { defaultValue: driverDetails.description })}
+                    </p>
                   </div>
                 )}
 

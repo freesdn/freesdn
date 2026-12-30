@@ -13,8 +13,7 @@
       "allTriggers": "Todos los disparadores",
       "allStatus": "Todos los estados",
       "enabled": "Habilitado",
-      "disabled": "Deshabilitado",
-      "refresh": "Actualizar"
+      "disabled": "Deshabilitado"
     },
     "triggerTypes": {
       "event": "Evento",
@@ -43,7 +42,10 @@
       "notifySlack": "Notificar a Slack",
       "notifyInApp": "Notificación en la app",
       "scriptRun": "Ejecutar script",
-      "apiCall": "Llamada API"
+      "apiCall": "Llamada API",
+      "llmClassify": "Clasificar con IA",
+      "llmExtract": "Extraer datos con IA",
+      "llmSummarize": "Resumir con IA"
     },
     "status": {
       "active": "Activa",
@@ -64,11 +66,12 @@
         "edit": "Editar",
         "runNow": "Ejecutar ahora",
         "delete": "Eliminar"
-      }
+      },
+      "moreActionsNamed": "Más acciones para {{name}}"
     },
     "executionRow": {
-      "success": "correcto",
-      "failed": "fallido",
+      "success": "Correcto",
+      "failed": "Fallido",
       "deletedRule": "Regla eliminada",
       "actionsCount_one": "{{n}} acción",
       "actionsCount_other": "{{n}} acciones"
@@ -103,7 +106,7 @@
       "fields": {
         "name": {
           "label": "Nombre de la regla *",
-          "placeholder": "p. ej. Reiniciar APs desconectados"
+          "placeholder": "p. ej. Avisar al equipo cuando un AP se desconecte"
         },
         "description": {
           "label": "Descripción",
@@ -122,7 +125,7 @@
           "label": "Tiempo de espera (segundos)"
         },
         "eventPattern": {
-          "label": "Evento disparador",
+          "label": "Evento disparador *",
           "placeholder": "Elige el evento que activa esta regla",
           "advanced": "Avanzado",
           "all": "* (todos los eventos, mucho volumen)"
@@ -137,7 +140,7 @@
         "add": "Agregar acción",
         "target": {
           "url": "URL del webhook",
-          "to": "Enviar a (correo)",
+          "to": "Enviar a (correo) *",
           "channel": "Canal de Slack"
         },
         "placeholder": {
@@ -149,10 +152,11 @@
         "hiddenHint": "El valor guardado está oculto porque funciona como una clave. Escribe uno nuevo para reemplazarlo.",
         "inAppHint": "Avisa al autor de la regla en FreeSDN.",
         "optionalHint": {
-          "url": "Opcional. Si se deja vacío, se usa el canal webhook configurado en Notificaciones.",
-          "channel": "Opcional. Si se deja vacío, se usa el canal de Slack configurado en Notificaciones."
+          "url": "Opcional. El mensaje va a esta dirección tal cual, sin los encabezados ni la firma de un proveedor. Si se deja vacío, se usa el webhook configurado en Proveedores de notificaciones.",
+          "channel": "Opcional. Si se deja vacío, se usa el canal de Slack configurado en Proveedores de notificaciones."
         }
-      }
+      },
+      "editTitle": "Editar regla de automatización"
     },
     "toast": {
       "runFailed": "La regla se ejecutó, pero una acción falló",

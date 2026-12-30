@@ -49,3 +49,23 @@ it('a tab counts only a list that was read', async () => {
   expect(await tab(/^Storage$/)).toBeInTheDocument();
   expect(await tab(/^Backup$/)).toBeInTheDocument();
 });
+
+it.each([['storage', 'No storage pools found'], ['tasks', 'No recent tasks'], ['pbs', 'No backup storage found']])('without the node list the tab "%s" says that it failed, not that there is nothing', async (value, none) => {
+  state.answers[`GET ${API}/nodes`] = new Fail();
+  mount(value);
+  expect(await screen.findByText('Failed to load nodes')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  expect(screen.queryByText(none)).not.toBeInTheDocument();
+});
+
+it('a node list that could not be read again does not take the tab away', async () => {
+  state.answers[`GET ${API}/nodes/pve1/storage`] = [store('vmdata', 'images')];
+  const user = userEvent.setup();
+  mount('storage');
+  await screen.findByText('vmdata');
+  state.answers[`GET ${API}/nodes`] = new Fail();
+  state.answers[`GET ${API}/nodes/pve1/storage`] = [store('vmdata-new', 'images')];
+  await user.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await screen.findByText('vmdata-new')).toBeInTheDocument();
+  expect(screen.queryByText('Failed to load nodes')).not.toBeInTheDocument();
+});

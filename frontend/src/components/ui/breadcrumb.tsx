@@ -74,7 +74,8 @@ export function Breadcrumb({
       aria-label={t('Breadcrumb.ariaLabel')}
       className={cn('flex items-center text-sm', className)}
     >
-      <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+      {/* min-w-0: without it a long name moved the page sideways on a phone, and the last part never got its "...". */}
+      <ol className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
         {showHome && (
           <>
             <li>

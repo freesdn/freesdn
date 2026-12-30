@@ -50,8 +50,16 @@ _SCAN_BLOCKED_IP_PROPERTIES = (
 _SCAN_METADATA_IPS = {"169.254.169.254", "fd00:ec2::254", "100.100.100.200", "192.0.0.192"}
 
 
+def _unmapped_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """``::ffff:192.0.2.1`` is the host 192.0.2.1."""
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
 def _reject_unsafe_scan_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
     """Raise ValueError if ``ip`` is an SSRF-sensitive address for scanning."""
+    ip = _unmapped_ip(ip)
     if str(ip) in _SCAN_METADATA_IPS:
         raise ValueError(f"scan target {ip} is a cloud-metadata address")
     for prop in _SCAN_BLOCKED_IP_PROPERTIES:
@@ -133,6 +141,41 @@ def _validate_scan_target(value: str) -> str:
     _reject_unsafe_scan_ip(network.network_address)
     _reject_unsafe_scan_ip(network.broadcast_address)
     return str(network)
+
+
+def _validate_agent_scan_target(value: str) -> str:
+    """:func:`_validate_scan_target` for a scan that an agent does: it asks every address of
+    a network or a range, so a cloud-metadata address inside one is refused as well. The
+    server's own scan leaves such an address out by itself (E1552)."""
+    target = _validate_scan_target(value)
+    first, last = _target_ends(target)
+    for literal in sorted(_SCAN_METADATA_IPS):
+        inside = ipaddress.ip_address(literal)
+        if first.version == inside.version and int(first) <= int(inside) <= int(last):
+            raise ValueError(
+                f"scan target {target} includes the cloud-metadata address {literal}. "
+                "Name the addresses before and after it instead."
+            )
+    return target
+
+
+def _target_ends(
+    target: str,
+) -> tuple[
+    ipaddress.IPv4Address | ipaddress.IPv6Address, ipaddress.IPv4Address | ipaddress.IPv6Address
+]:
+    """The first and the last address of a target :func:`_validate_scan_target` took."""
+    if "-" in target and "/" not in target:
+        left, _, right = target.partition("-")
+        first = ipaddress.ip_address(left)
+        if "." not in right and ":" not in right:
+            last = ipaddress.ip_address((int(first) & ~0xFF) | int(right))
+        else:
+            last = ipaddress.ip_address(right)
+    else:
+        network = ipaddress.ip_network(target, strict=False)
+        first, last = network.network_address, network.broadcast_address
+    return _unmapped_ip(first), _unmapped_ip(last)
 
 
 def _estimate_target_hosts(value: str) -> int:
@@ -223,6 +266,25 @@ class ScanRequestSchema(BaseSchema):
     def _validate_targets(cls, values: list[str]) -> list[str]:
         """Reject over-large CIDRs."""
         return [_validate_scan_target(v) for v in values]
+
+    @field_validator("scan_methods")
+    @classmethod
+    def _known_methods(cls, values: list[str]) -> list[str]:
+        # One nobody knows was left out in silence, and the scan ran by the others (E1681).
+        from app.services.scanner import ScanMethod
+
+        for value in values:
+            if value not in set(ScanMethod):
+                raise ValueError(f'unknown scan method "{value}": use {", ".join(ScanMethod)}')
+        return values
+
+    @field_validator("tcp_ports")
+    @classmethod
+    def _real_ports(cls, values: list[int]) -> list[int]:
+        for port in values:
+            if not 1 <= port <= 65535:
+                raise ValueError(f"invalid TCP port {port}: must be 1-65535")
+        return values
 
     @model_validator(mode="after")
     def _check_total_host_count(self) -> "ScanRequestSchema":

@@ -106,7 +106,6 @@ export interface PBXSystem {
   status?: string;
   extension_count?: number;
   last_seen?: string;
-  last_synced?: string;
   api_username?: string;
   settings?: Record<string, unknown>;
 }
@@ -127,7 +126,8 @@ export interface PBXDashboard {
   active_calls: number;
   calls_today: number;
   voicemail_boxes: number;
-  unread_voicemails: number;
+  /** New messages in the boxes of the last sync; null before the first one. */
+  unread_voicemails: number | null;
   ring_groups: number;
   queues: number;
   ivrs: number;
@@ -135,7 +135,9 @@ export interface PBXDashboard {
   ami_connected: boolean;
   ari_connected: boolean;
   rest_available: boolean;
-  last_sync?: string;
+  last_sync?: string | null;
+  /** The last time the PBX answered at all. */
+  last_seen?: string | null;
   /** A staged config change applied to the FreePBX DB but not yet reloaded
    * into the running Asterisk; drives the "Apply Config to activate" banner. */
   needs_reload?: boolean;
@@ -523,30 +525,6 @@ export interface CallLog {
   end_time?: string;
   recording_path?: string;
   pbx_system_name?: string;
-}
-
-// =============================================================================
-// Voicemail
-// =============================================================================
-
-export interface VoicemailMessage {
-  id: string;
-  pbx_id?: string;
-  extension_id?: string;
-  extension?: string;
-  mailbox?: string;
-  extension_number: string;
-  caller_id: string;
-  caller_name?: string;
-  duration: number;
-  message_date: string;
-  created_at?: string;
-  is_read: boolean;
-  is_urgent: boolean;
-  transcription?: string;
-  file_path?: string;
-  audio_url?: string;
-  folder?: string;
 }
 
 // =============================================================================

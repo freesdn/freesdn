@@ -37,7 +37,7 @@ def _no_other_record_holds_the_vlan(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _no_lock(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(ep, "_vlan_writer_elsewhere", _none)
+    monkeypatch.setattr(ep.vlan_records, "writer_elsewhere", _none)
     monkeypatch.setattr(ep.vlan_records, "lock_controller", _no_lock)
 
 
@@ -159,6 +159,11 @@ async def test_distribute_keeps_the_listed_id_too(monkeypatch) -> None:
 
     async def _adapter_for(_ctrl: Any) -> _Listing:
         return adapter
+
+    async def _no_record(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ep.vlan_records, "record_on", _no_record)
 
     monkeypatch.setattr(ep, "_org_id", lambda _user: uuid4())
     monkeypatch.setattr(ep, "_verify_site_grant", lambda *_a, **_k: None)

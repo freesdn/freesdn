@@ -66,6 +66,7 @@ class GatewayMikrotikDNSService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"mikrotik.dns.settings"})
 
     def prepare_staged_change(
         self,

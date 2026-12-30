@@ -67,6 +67,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
 from app.adapters.exceptions import (
+    AdapterNotFoundError,
     AdapterOutcomeUnknownError,
     AdapterPartlyDoneError,
     AdapterRefusedError,
@@ -236,8 +237,10 @@ _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 
 
 def storable_text(text: str) -> str:
-    """``text`` with what PostgreSQL refuses replaced by U+FFFD."""
-    return _UNSTORABLE.sub("\ufffd", text)
+    """``text`` with what PostgreSQL refuses replaced by U+FFFD; one that was judged part by
+    part stays so."""
+    storable = _UNSTORABLE.sub("\ufffd", text)
+    return JudgedText(storable) if isinstance(text, JudgedText) else storable
 
 
 def _failure_reason(why: BaseException | str) -> str:
@@ -247,6 +250,30 @@ def _failure_reason(why: BaseException | str) -> str:
     list of what to set by hand (E587)."""
     said = reply_text(why)
     return storable_text(said if isinstance(said, JudgedText) else said[:1000])
+
+
+def _said_or_name(exc: BaseException, sent: frozenset[str] = frozenset()) -> str:
+    """Why a write failed, for its row and its reply: the words an error has for the page,
+    else the name of its class. A change of a group said only the name (E1692). ``sent``:
+    the secrets of the change, masked where a device's words repeat one."""
+    if isinstance(exc, AdapterRefusedError):
+        # The device answered with its reason for saying no, in text meant
+        # for its own user ("Alias in use"): keep that, not the class name.
+        return _failure_reason(exc)
+    # "UniFiAPIError", "OmadaApiError" and "MikroTikAPIError" told nobody why (E1631,
+    # E1638, E1723).
+    words = getattr(exc, "refusal_words", None)
+    if not isinstance(words, str):
+        return type(exc).__name__
+    from app.core.redaction import without_values
+
+    return _failure_reason(str(without_values(words, sent)))
+
+
+def _names_nothing(exc: BaseException) -> bool:
+    """Whether the device has nothing with the id the change is for: a 404, as the same
+    write made in the request answers, not a fault of the controller (E1724, E1729)."""
+    return isinstance(exc, AdapterNotFoundError) or getattr(exc, "no_such_item", False) is True
 
 
 def _storable(value: Any) -> Any:
@@ -412,6 +439,9 @@ _MAX_PENDING_PER_ORG = 2000
 #: ``discard(force=True)`` after verifying the device, or a future sweep
 #: reconciles it with a controller read-back.
 STATUS_RECONCILIATION_REQUIRED = "reconciliation_required"
+#: How the reason of a change begins whose apply was stopped: the sweep closed it, at least
+#: ``APPLYING_TTL_SECONDS`` after it was sent.
+APPLY_STOPPED = "apply timed out in the 'applying' state"
 
 
 #: Transport failures that happen AFTER the request is on the wire. The device
@@ -892,6 +922,52 @@ def _refuse_a_hidden_value(feature: str, payload: dict[str, Any], *, record: boo
         )
 
 
+#: The changes that give somebody a login on a device, with the fields its password is in.
+#: Not MikroTik's hotspot users: a guest's account without a password is a usual one.
+_LOGIN_PASSWORDS: dict[str, tuple[str, ...]] = {
+    "mikrotik.security.user": ("password",),
+    "mikrotik.security.snmp.v3_user": ("authentication-password", "auth-password"),
+    "mikrotik.ppp.secret": ("password",),
+    "system.admin": ("password",),
+    "hotspot.operator": ("password",),
+    "vpn.openvpn.user": ("password",),
+    "vpn.l2tp.user": ("password",),
+    "vpn.pptp.user": ("password",),
+    "vpn.sslvpn.user": ("password",),
+    "unifi.radius.create_user": ("x_password",),
+    "unifi.radius.update_user": ("x_password",),
+    "unifi.hotspot.create_operator": ("x_password",),
+}
+
+
+def _refuse_an_empty_password(feature: str, operation: str, payload: dict[str, Any]) -> None:
+    """422 for a login whose password is sent empty (E1570). A form sends its empty field
+    for "not changed", and RouterOS takes that for a login without a password; whoever
+    applied it saw the same asterisks as for a real one. A new user of the router that
+    names none has none either."""
+    data = payload.get("data")  # where a UniFi change may have its fields
+    fields = data if isinstance(data, dict) else payload
+    new = operation == "create"
+    for name in _LOGIN_PASSWORDS.get(feature, ()):
+        if name in fields and fields[name] in (None, ""):
+            keep = "" if new else ", or leave the field out to keep the one it has"
+            raise HTTPException(
+                422,
+                detail=(
+                    f"{name} was sent empty, which would leave this login without one; "
+                    f"nothing was changed. Send a value{keep}."
+                ),
+            )
+    if new and feature == "mikrotik.security.user" and "password" not in fields:
+        raise HTTPException(
+            422,
+            detail=(
+                "A new user of the router needs a password: without one, anybody who knows "
+                "the name could sign in. Nothing was changed."
+            ),
+        )
+
+
 def redact_for_ledger(value: Any, _depth: int = 0) -> Any:
     """``redact_secrets``, plus any key whose name contains a secret marker."""
     from app.core.redaction import redact_secrets
@@ -1139,7 +1215,7 @@ class AdapterStagingService:
             .values(
                 status=STATUS_RECONCILIATION_REQUIRED,
                 failure_reason=(
-                    "apply timed out in the 'applying' state: the outcome on the "
+                    f"{APPLY_STOPPED}: the outcome on the "
                     "controller is UNKNOWN. Verify the device before re-staging - "
                     "the change may already have been applied."
                 ),
@@ -1561,6 +1637,7 @@ class AdapterStagingService:
             # A same-request row is the ledger's own masked copy (apply_now asked before it
             # was masked); a delete sends no values.
             _refuse_a_hidden_value(feature, payload or {})
+            _refuse_an_empty_password(feature, operation, payload or {})
         if _own:
             payload = {**(payload or {}), **_own}
         from app.services.adapter_proxmox_payload import refuse_two_guests, refuse_unknown_keys
@@ -1793,7 +1870,30 @@ class AdapterStagingService:
         stmt = stmt.order_by(AdapterPendingChange.created_at.desc()).limit(limit)
 
         result = await self.db.execute(stmt)
-        return list(result.scalars().all())
+        rows = list(result.scalars().all())
+        if controller_id is not None and not rows:
+            # Nothing waits for a gateway FreeSDN does not have, but an empty list said that
+            # it is there (E1722). Changes of one that was deleted are still listed.
+            await self.refuse_unknown_device(controller_id, organization_id, prefixes)
+        return rows
+
+    async def refuse_unknown_device(
+        self, device_id: UUID, organization_id: UUID | None, prefixes: list[str]
+    ) -> None:
+        """404 unless ``device_id`` is a controller, gateway or phone system the caller sees."""
+        from app.services.adapter_base import GatewayServiceBase
+        from app.services.adapter_freepbx_base import FreePBXServiceBase
+
+        of_a_pbx = bool(prefixes) and all(p.startswith("pbx.") for p in prefixes)
+        if of_a_pbx and organization_id is not None:
+            # A phone system has a controller row only once a change was staged for it.
+            await FreePBXServiceBase(self.db)._load_pbx(device_id, organization_id)
+            return
+        await GatewayServiceBase(self.db)._resolve_controller_or_gateway(
+            device_id,
+            organization_id,
+            is_superuser=getattr(current_user_var.get(), "is_superuser", False) is True,
+        )
 
     async def get(self, change_id: UUID) -> AdapterPendingChange | None:
         change = await self.db.get(AdapterPendingChange, change_id)
@@ -2249,6 +2349,7 @@ class AdapterStagingService:
         ):
             # Asked at staging too, but not for a change that waits since an earlier version.
             _refuse_a_hidden_value(change.feature, change.payload or {})
+            _refuse_an_empty_password(change.feature, change.operation, change.payload or {})
         # Apply-time confirmation (all vendors): the destructive-op pre-flights
         # below refuse unless the change carries ``confirmed=true``. Confirmation is
         # an apply-time decision made in the Pending-Changes drawer (the single
@@ -2321,6 +2422,7 @@ class AdapterStagingService:
             refuse_scripts,
         )
         from app.services.adapter_mikrotik_preflight import enforce_mikrotik_preflight
+        from app.services.adapter_mikrotik_reach import asked_with_its_reason
         from app.services.adapter_pfsense_preflight import enforce_pfsense_preflight
         from app.services.adapter_proxmox_payload import refuse_unknown_keys
 
@@ -2330,7 +2432,11 @@ class AdapterStagingService:
         refuse_other_ports(change.feature or "", change.payload or {}, staged=False)
         refuse_unknown_keys(change.feature or "", change.payload or {}, staged=False)
         enforce_pfsense_preflight(change.feature, change.operation, preflight_payload)
-        enforce_mikrotik_preflight(change.feature, change.operation, preflight_payload)
+        # The delete of a rule, an address list entry or a route is asked about below, once
+        # the router was read: the question then says what it could cut off (E1571).
+        asks_with_the_reason = not confirmed and asked_with_its_reason(change)
+        if not asks_with_the_reason:
+            enforce_mikrotik_preflight(change.feature, change.operation, preflight_payload)
         # Vendor pre-flight (UniFi): same op-aware checkpoint. UniFi features carry
         # a ``unifi.`` prefix so the gate keys on it (no-op for others). Closes the
         # asymmetry where the devices applier (unifi.devices.restart/.disable)
@@ -2384,9 +2490,13 @@ class AdapterStagingService:
             payload_confirmed,
         )
 
-        if change_requires_confirmation(
-            change.feature, change.operation, change.payload, change.target_id
-        ) and not payload_confirmed(preflight_payload):
+        if (
+            change_requires_confirmation(
+                change.feature, change.operation, change.payload, change.target_id
+            )
+            and not payload_confirmed(preflight_payload)
+            and not asks_with_the_reason
+        ):
             raise confirmation_required(
                 f"{change.feature} ({change.operation}) is a destructive operation; re-apply "
                 "with confirmed=true (the Pending-Changes drawer's typed-APPLY step).",
@@ -2410,6 +2520,16 @@ class AdapterStagingService:
             await self._ask_before_cutting_off(
                 change, confirmed=confirmed, actor_id=actor_id, ask_first=ask_first
             )
+            if asks_with_the_reason:
+                # The router's rows gave no reason: the question every delete asks. By the
+                # raise below no unconfirmed one gets past here.
+                enforce_mikrotik_preflight(change.feature, change.operation, preflight_payload)
+                raise confirmation_required(
+                    f"{change.feature} ({change.operation}) is a destructive operation; "
+                    "re-apply with confirmed=true (the Pending-Changes drawer's "
+                    "typed-APPLY step).",
+                    confirm_with="confirmed",
+                )
         except BaseException:
             await turn.release()
             raise
@@ -2491,6 +2611,8 @@ class AdapterStagingService:
         known_outcome = False
         # It refused a write of the change, so something was sent.
         refused_a_write = False
+        # The secrets an applier opened to send them.
+        opened: set[str] = set()
         feature = change.feature or ""
         try:
             # Open the approved staged-apply window so adapter clients that gate
@@ -2822,11 +2944,8 @@ class AdapterStagingService:
                     change_id,
                     change.feature,
                 )
-            short = type(exc).__name__
-            if isinstance(exc, AdapterRefusedError):
-                # The device answered with its reason for saying no, in text meant
-                # for its own user ("Alias in use"): keep that, not the class name.
-                short = _failure_reason(exc)
+            secrets = ledger_secrets(change.payload) | _sent_secrets | frozenset(opened)
+            short = _said_or_name(exc, secrets)
             # A transport failure AFTER the request was sent (read timeout,
             # connection reset mid-response) does NOT mean the controller
             # rejected the change -- the device may have applied it and only the
@@ -2884,7 +3003,7 @@ class AdapterStagingService:
                 extra={"failure_reason": change.failure_reason},
             )
             answered = HTTPException(
-                502,
+                404 if not unknown and _names_nothing(exc) else 502,
                 detail=(
                     reply_text(
                         change.failure_reason
@@ -3675,14 +3794,14 @@ class AdapterStagingService:
                 elif undone.status == STATUS_RECONCILIATION_REQUIRED:
                     undo_unknown.append(member.key)
                     existing.status = STATUS_RECONCILIATION_REQUIRED
-                    existing.reason = (
+                    existing.reason = JudgedText(
                         f"undoing it after {stopped.key} failed has an unknown outcome "
-                        f"({undone.reason}); verify the device"
-                    )[:500]
+                        f"({reply_text(undone.reason)}); verify the device"
+                    )
                 else:
                     still_applied.append(member.key)
-                    existing.reason = (
-                        f"still applied: undoing it failed ({undone.reason}); "
+                    existing.reason = JudgedText(
+                        f"still applied: undoing it failed ({reply_text(undone.reason)}); "
                         "check the device and undo it there if needed"
                     )
             if (
@@ -4016,19 +4135,29 @@ class AdapterStagingService:
             reason = (
                 adapter_result_field(results[0], "error")
                 if results
-                else (f"{type(raised[0]).__name__}" if raised else None)
+                else (_said_or_name(raised[0], ledger_secrets(member.payload)) if raised else None)
             ) or str(exc.detail)
+            reason = reply_text(str(reason))
+            if raised and row_status == "failed" and row is not None and row.failure_reason:
+                # The row's own words: "the device did not answer; nothing was sent" was the
+                # error's class name here (review of 12-29).
+                reason = reply_text(row.failure_reason)
             if row_status == STATUS_RECONCILIATION_REQUIRED and row is not None:
                 # Keep the instruction to verify the device, not just the error's name.
-                told = row.failure_reason or ""
-                reason = f"{reason}: {told}" if told and told != reason else (told or reason)
+                # Each part is judged by itself: a ":" after the words "preshared key"
+                # hid the whole of it (E1619).
+                told = reply_text(row.failure_reason or "")
+                if told.startswith(reason):
+                    reason = told
+                elif told:
+                    reason = JudgedText(f"{reason}: {told}")
             return MemberOutcome(
                 member.key,
                 change_id,
                 "reconciliation_required"
                 if row_status == STATUS_RECONCILIATION_REQUIRED
                 else "failed",
-                reason=reply_text(str(reason))[:500],
+                reason=reply_text(JudgedText(reason[:500])),
                 result=results[0] if results else None,
             )
         except Exception as exc:  # noqa: BLE001 - classified from the durable row below

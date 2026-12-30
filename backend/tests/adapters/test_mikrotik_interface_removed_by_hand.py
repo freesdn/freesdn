@@ -182,6 +182,30 @@ async def test_addresses_that_cannot_be_read_keep_no_vlan_from_being_made() -> N
     api.add_ip_address.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("on", "tag", "said"),
+    [("bridge", "3992", True), ("ether2", "3992", False), ("bridge", "3993", False)],
+    ids=["made again", "on another parent", "another VLAN"],
+)
+async def test_an_undo_says_that_the_vlan_is_there_again(on: str, tag: str, said: bool) -> None:
+    """E1641 (lab, 2026-12-29): the interface was removed by hand and a drift reapply made
+    it again. Rolling back the first distribution read as done, with the VLAN still there."""
+    from app.modules.gateway.services.distribution_service import _left_in_place
+
+    adapter, api = _router([], [])
+    made_again = {".id": "*B", "name": "fsdn-vlan", "vlan-id": tag, "interface": on}
+    api.get_vlan_interfaces = AsyncMock(return_value=[made_again])
+    result = await adapter.delete_vlan_interface(3992, iface_id="*a", parent="bridge")
+    assert result.success, result.error
+    assert result.data["already_absent"] is True
+    api.delete_vlan_interface.assert_not_called()
+    note = _left_in_place(result)  # what the step shows as its reason
+    if said:
+        assert note and "VLAN 3992 again (fsdn-vlan)" in note and "roll that one back" in note
+    else:
+        assert note is None
+
+
 async def test_an_undo_takes_the_addresses_of_the_removed_interface() -> None:
     other = {".id": "*1", "address": "192.0.2.14/24", "interface": "*B"}
     adapter, api = _router([], [other, ADDRESS])

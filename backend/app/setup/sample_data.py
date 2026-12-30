@@ -275,6 +275,10 @@ def _ip(base: str = "10.10") -> str:
 # ---------------------------------------------------------------------------
 
 
+#: The short names of the sites it brings (``_create_extra_sites``).
+SAMPLE_SITE_SLUGS = ("dc1", "branch-1")
+
+
 async def install_sample_data(
     db: AsyncSession,
     organization_id: UUID,

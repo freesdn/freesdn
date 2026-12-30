@@ -9,7 +9,7 @@
  * destructive one asks for a typed word. The single dashboard for "what writes are queued for the live controllers".
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { canResolveUnknownOutcome, payloadForDisplay, stagedOperationKind } from '@/lib/stagedOperation';
 import { olderChangeFirst } from '@/lib/applyOrder';
@@ -19,6 +19,7 @@ import { statusText } from '@/lib/statusText';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Inbox,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   ShieldOff,
@@ -68,7 +69,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
 import { useSiteStore } from '@/stores/siteStore';
 import { gatewayApi } from '@/lib/api/gateway';
-import { listDeviceChanges, type GatewayVendor } from '@/lib/api/pendingChanges';
+import { checkedOnTheRouter, listDeviceChanges, type GatewayVendor } from '@/lib/api/pendingChanges';
+import { isOutcomeUnknown } from '@/lib/api/errors';
 import { gatewayVpnApi } from '@/lib/api/gatewayVpn';
 import { gatewayFirmwareApi } from '@/lib/api/gatewayFirmware';
 import { gatewayProfilesApi } from '@/lib/api/gatewayProfiles';
@@ -88,6 +90,7 @@ import { everyController } from '@/lib/api/everyRow';
 import {
   isCatastrophic,
   noteOf,
+  NothingChanged,
   ServerQuestion,
   StagedChangeSummary,
   TYPED_APPLY,
@@ -170,6 +173,8 @@ export default function PendingChangesPage() {
   const mayWriteAt = useMayWriteAt();
   const mayChange = (change: PendingChangeResponse) => mayWriteAt(applyPermission(change.feature), change.site_id);
   const { controllerId, setControllerId, siteId, setSiteId } = useGatewayScope(NO_TABS);
+  // The note under the header covers an account that can change nothing here; else a row says why its buttons are off.
+  const viewOnly = !APPLY_PERMISSIONS.some((p) => mayWriteAt(p, siteId));
   const [statusFilter, setStatusFilter] = useRememberedState<ChangeStatus>('statusFilter', 'pending');
   const [confirmApply, setConfirmApply] = useState<PendingChangeResponse | null>(
     null,
@@ -181,6 +186,8 @@ export default function PendingChangesPage() {
   // only that one goes out ``confirmed`` for it. An earlier one is not answered with ``confirmed``.
   const [askedNow, setAskedNow] = useState<{ id: string; question: string } | null>(null);
   const question = askedNow !== null && askedNow.id === confirmApply?.id ? askedNow.question : null;
+  // The device was busy (503): what the server said, with the change it is about, until the next try.
+  const [notSent, setNotSent] = useState<{ id: string; text: string } | null>(null);
   const [resolveTarget, setResolveTarget] = useState<PendingChangeResponse | null>(null);
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -332,6 +339,8 @@ export default function PendingChangesPage() {
   const closeDialogOf = (change: PendingChangeResponse) =>
     setConfirmApply((shown) => (shown?.id === change.id ? null : shown));
 
+  // A second press before the button is off sends nothing.
+  const sending = useRef(false);
   const applyMut = useMutation({
     mutationFn: ({ change, confirmed }: { change: PendingChangeResponse; confirmed: boolean }) =>
       gatewayVpnApi.applyChange(change.id, {
@@ -365,7 +374,7 @@ export default function PendingChangesPage() {
       invalidateLists();
     },
     onError: (e, { change, confirmed }) => {
-      const { asks } = describeApplyError(e);
+      const { asks, status, message } = describeApplyError(e);
       if (asks && !confirmed) {
         // Not applied and not failed: the dialog stays open with the question.
         setAsked((all) => ({ ...all, [change.id]: asks }));
@@ -373,10 +382,17 @@ export default function PendingChangesPage() {
         setConfirmText('');
         return;
       }
+      const checked = checkedOnTheRouter(change) && !isOutcomeUnknown(e);
+      if (checked && status === 503) {
+        setNotSent({ id: change.id, text: message });
+        invalidateLists();
+        return;
+      }
       closeDialogOf(change);
       invalidateLists(); // the change may be failed or waiting for verification now
       toast({
-        title: t('PendingChangesPage.toasts.applyRefused.title'),
+        // Unconfirmed, the server never carries out such a delete, whatever it answers.
+        title: t(checked && !confirmed ? 'CheckFirst.nothingChanged' : 'PendingChangesPage.toasts.applyRefused.title'),
         description: getApiErrorMessage(
           e,
           t('PendingChangesPage.toasts.applyRefused.title'),
@@ -384,9 +400,12 @@ export default function PendingChangesPage() {
         variant: 'destructive',
       });
     },
+    onSettled: () => { sending.current = false; },
   });
 
-  const needsTypedConfirm = confirmApply !== null && (isCatastrophic(confirmApply) || question !== null);
+  // The first request only has the server look at the router (see checkedOnTheRouter).
+  const checksFirst = confirmApply !== null && question === null && checkedOnTheRouter(confirmApply);
+  const needsTypedConfirm = confirmApply !== null && (question !== null || (isCatastrophic(confirmApply) && !checksFirst));
   const items = aggregateQuery.data?.items ?? [];
   const unreadSources = aggregateQuery.data?.unread ?? 0;
   const forbiddenSources = aggregateQuery.data?.forbidden ?? 0;
@@ -404,7 +423,7 @@ export default function PendingChangesPage() {
         icon={Inbox}
       />
 
-      <ViewOnlyNote show={!APPLY_PERMISSIONS.some((p) => mayWriteAt(p, siteId))} />
+      <ViewOnlyNote show={viewOnly} />
 
       <Card>
         <CardHeader>
@@ -571,6 +590,9 @@ export default function PendingChangesPage() {
                   {items.map((it) => {
                     const task = it.status === 'applied' ? it.provider_task : null;
                     const note = it.status === 'applied' ? noteOf(it) : undefined;
+                    const name = [it.feature, it.target_id].filter(Boolean).join(' ');
+                    const open = it.status === 'pending' || it.status === 'reconciliation_required' || canResolveUnknownOutcome(it);
+                    const refused = open && !mayChange(it) ? t('PendingChangesPage.actions.notAllowed') : undefined;
                     return (
                     <TableRow key={it.id}>
                       <TableCell className="font-mono text-xs">
@@ -581,7 +603,7 @@ export default function PendingChangesPage() {
                           {t(`common:PendingChangesDrawer.operations.${stagedOperationKind(it.feature, it.operation)}`, { defaultValue: it.operation })}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-[160px] whitespace-normal break-all font-mono text-xs">
+                      <TableCell className="max-w-[160px] whitespace-normal wrap-anywhere font-mono text-xs">
                         {it.target_id ?? '-'}
                       </TableCell>
                       <TableCell className="min-w-[160px] max-w-[280px] whitespace-normal break-words text-xs text-muted-foreground">
@@ -616,6 +638,7 @@ export default function PendingChangesPage() {
                               t('common:PendingChangesDrawer.sections.reconciliation.unknownOutcome')}
                           </p>
                         ) : null}
+                        {refused && !viewOnly ? <p className="mt-1 max-w-[280px] text-xs text-muted-foreground">{refused}</p> : null}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right space-x-1">
                         {it.status === 'pending' && (
@@ -634,7 +657,9 @@ export default function PendingChangesPage() {
                                 if (ok) discardMut.mutate(it.id);
                               }}
                               disabled={!mayChange(it) || discardMut.isPending}
-                              aria-label={t('PendingChangesPage.actions.discardTooltip')} title={t('PendingChangesPage.actions.discardTooltip')}
+                              aria-label={t('PendingChangesPage.actions.discardNamed', { name })}
+                              title={refused ?? t('PendingChangesPage.actions.discardTooltip')}
+                              aria-description={refused}
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
@@ -651,11 +676,13 @@ export default function PendingChangesPage() {
                                   onClick={() => {
                                     setConfirmText('');
                                     setAskedNow(null);
+                                    setNotSent(null);
                                     setConfirmApply(it);
                                   }}
                                   disabled={!mayChange(it) || heldBy !== null}
-                                  title={held ?? t('PendingChangesPage.actions.applyTooltip')}
-                                  aria-description={held ?? undefined}
+                                  aria-label={t('PendingChangesPage.actions.applyNamed', { name })}
+                                  title={refused ?? held ?? t('PendingChangesPage.actions.applyTooltip')}
+                                  aria-description={refused ?? held ?? undefined}
                                 >
                                   <ShieldCheck className="mr-1 h-4 w-4" />
                                   {t('PendingChangesPage.actions.apply')}
@@ -670,6 +697,9 @@ export default function PendingChangesPage() {
                             variant="outline"
                             onClick={() => setResolveTarget(it)}
                             disabled={!mayChange(it) || resolveMut.isPending}
+                            aria-label={t('PendingChangesPage.actions.resolveNamed', { name })}
+                            title={refused}
+                            aria-description={refused}
                           >
                             {t('common:PendingChangesDrawer.actions.resolve')}
                           </Button>
@@ -694,10 +724,10 @@ export default function PendingChangesPage() {
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
               <ShieldOff className="h-5 w-5 text-destructive" />
-              {t('PendingChangesPage.confirmApply.title')}
+              {t(checksFirst ? 'CheckFirst.title' : 'PendingChangesPage.confirmApply.title')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('PendingChangesPage.confirmApply.description')}
+              {t(checksFirst ? 'CheckFirst.body' : 'PendingChangesPage.confirmApply.description')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {confirmApply && <StagedChangeSummary change={confirmApply} />}
@@ -708,6 +738,7 @@ export default function PendingChangesPage() {
             </pre>
           )}
           {question && <ServerQuestion text={question} />}
+          {notSent && notSent.id === confirmApply?.id && <NothingChanged text={notSent.text} />}
           {needsTypedConfirm && (
             <TypedApplyConfirm
               value={confirmText}
@@ -715,6 +746,7 @@ export default function PendingChangesPage() {
               asked={question !== null}
             />
           )}
+          {checksFirst && <p role="status" className="sr-only">{applyMut.isPending ? t('CheckFirst.working') : ''}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>
               {t('PendingChangesPage.confirmApply.cancel')}
@@ -723,11 +755,15 @@ export default function PendingChangesPage() {
               onClick={(e) => {
                 // Stays open until the answer: the server may ask for the typed confirmation first.
                 e.preventDefault();
-                if (confirmApply) applyMut.mutate({ change: confirmApply, confirmed: needsTypedConfirm });
+                if (!confirmApply || sending.current) return;
+                sending.current = true;
+                setNotSent(null);
+                applyMut.mutate({ change: confirmApply, confirmed: needsTypedConfirm });
               }}
               disabled={applyMut.isPending || (needsTypedConfirm && confirmText !== TYPED_APPLY)}
             >
-              {t('PendingChangesPage.confirmApply.apply')}
+              {checksFirst && applyMut.isPending ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
+              {checksFirst ? t(applyMut.isPending ? 'CheckFirst.working' : 'CheckFirst.action') : t('PendingChangesPage.confirmApply.apply')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

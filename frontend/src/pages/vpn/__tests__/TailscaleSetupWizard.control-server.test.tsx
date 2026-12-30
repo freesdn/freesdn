@@ -75,7 +75,7 @@ describe('TailscaleSetupWizard control server', () => {
     const user = userEvent.setup();
     renderWithProviders(<TailscaleSetupWizard />);
     await user.type(await screen.findByPlaceholderText('tskey-auth-...'), 'tskey-auth-example');
-    await user.click(screen.getByRole('button', { name: /Advanced options/ }));
+    await user.click(screen.getByRole('button', { name: /advanced options/ }));
     const server = await screen.findByLabelText('Control server (optional)');
 
     await user.type(server, 'headscale.example.com');

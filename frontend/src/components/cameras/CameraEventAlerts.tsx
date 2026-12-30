@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { camerasApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { formatDateTime } from '@/lib/formatLocale';
 import { relativeTime } from '@/lib/relativeTime';
 
 import { ReadProblem } from '@/components/ui/empty-state';
@@ -31,6 +32,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useToast } from '@/hooks/use-toast';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { cameraEventLabel } from './cameraEventTypes';
 
@@ -124,6 +126,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
   useMinuteTick();
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [showAcknowledged, setShowAcknowledged] = useState(false);
 
   const read = useQuery({
@@ -152,9 +155,11 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
 
   const bulkAckMutation = useMutation({
     mutationFn: (ids: string[]) => camerasApi.bulkAcknowledgeEvents(ids),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['camera-events'] });
       queryClient.invalidateQueries({ queryKey: ['camera-event-count'] });
+      const leftOut = res.data?.left_out ?? 0;
+      if (leftOut > 0) toast({ title: t('CameraEventAlerts.feed.leftOut', { count: leftOut }) });
     },
   });
 
@@ -164,7 +169,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
   return (
     <Card className={cn('flex flex-col', className)}>
       <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base flex items-center gap-2">
             <Bell className="h-4 w-4" />
             {t('CameraEventAlerts.feed.title')}
@@ -252,8 +257,8 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <span title={cameraEventLabel(t, event.event_type)} className="font-medium truncate">{cameraEventLabel(t, event.event_type)}</span>
-                  <span className="text-xs text-muted-foreground flex-shrink-0">
-                    {(relativeTime(event.timestamp) ?? '-')}
+                  <span title={formatDateTime(new Date(event.timestamp))} className="text-xs text-muted-foreground flex-shrink-0">
+                    {(relativeTime(event.timestamp, { timeOfDay: true }) ?? '-')}
                   </span>
                 </div>
                 {event.description && (

@@ -135,7 +135,8 @@ async def list_roaming_events(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("device:read")),
 ) -> Any:
-    """List paginated roaming events for the organisation."""
+    """List paginated roaming events for the organisation. Nothing in FreeSDN records them
+    yet, so the list is empty."""
     org_id = _org_id(user)
     service = RoamingAnalyticsService(db)
     events, total = await service.list_roaming_events(
@@ -163,7 +164,8 @@ async def get_roaming_stats(
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("device:read")),
 ) -> Any:
-    """Get aggregate roaming statistics."""
+    """Get aggregate roaming statistics. Nothing in FreeSDN records roaming yet: a zero does
+    not say that no client roamed."""
     org_id = _org_id(user)
     service = RoamingAnalyticsService(db)
     stats = await service.get_roaming_stats(org_id, hours=hours)

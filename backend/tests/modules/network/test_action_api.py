@@ -71,7 +71,9 @@ class TestActionEndpoints:
             "_resolve_control_device_id",
             AsyncMock(return_value=control_device_id),
         ), patch.object(network_api, "DeviceControlService", return_value=control_service):
-            payload = await network_api.reboot_device(device_id, mock_db, current_user)
+            payload = await network_api.reboot_device(
+                device_id, mock_db, current_user, confirm=True
+            )
 
         assert payload["status"] == "accepted"
         assert payload["device_id"] == str(device_id)
@@ -107,7 +109,9 @@ class TestActionEndpoints:
             AsyncMock(return_value=control_device_id),
         ), patch.object(network_api, "DeviceControlService", return_value=control_service):
             with pytest.raises(HTTPException) as err:
-                await network_api.reboot_device(device_id, mock_db, current_user)
+                await network_api.reboot_device(
+                    device_id, mock_db, current_user, confirm=True
+                )
 
         assert err.value.status_code == 503
 

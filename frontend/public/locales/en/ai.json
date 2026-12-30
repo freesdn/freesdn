@@ -12,6 +12,7 @@
     },
     "conversation": {
       "untitled": "New conversation",
+      "deleteNamed": "Delete {{name}}",
       "empty": "No conversations yet",
       "loadError": "Failed to load conversation",
       "gone": "This conversation no longer exists.",
@@ -50,7 +51,7 @@
       "setUpProvider": "Set one up"
     },
     "deleteDialog": {
-      "title": "Delete conversation?",
+      "title": "Delete \"{{name}}\"?",
       "description": "This will permanently delete the conversation and all its messages.",
       "cancel": "Cancel",
       "confirm": "Delete"

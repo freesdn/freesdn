@@ -30,6 +30,16 @@ describe('FleetActivityPanel', () => {
     });
   });
 
+  it('the reason of a failed run can be read whole', async () => {
+    const why = 'Scan failed: no route to 10.20.0.0/24 from the interface the agent was told to use';
+    (agentFleetApi.runs as any).mockResolvedValue({ data: [{
+      id: 'r2', schedule_id: 's1', schedule_name: 'nightly', agent_id: 'a1', agent_name: 'lab-agent', site_id: 'site-1', site_name: 'Lab',
+      status: 'failed', device_count: 0, duration_seconds: null, error_message: why, started_at: new Date().toISOString(), completed_at: null,
+    }] });
+    renderWithProviders(<FleetActivityPanel />);
+    expect(await screen.findByText(why)).toHaveAttribute('title', why);
+  });
+
   it('renders run rows with site + schedule labels', async () => {
     (agentFleetApi.runs as any).mockResolvedValue({
       data: [
@@ -53,6 +63,7 @@ describe('FleetActivityPanel', () => {
     renderWithProviders(<FleetActivityPanel />);
 
     expect(await screen.findByText('Test Lab')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh: Recent activity' })).toBeInTheDocument();
     expect(screen.getByText('nightly-quick')).toBeInTheDocument();
     expect(screen.getByText('lab-agent')).toBeInTheDocument();
     expect(screen.getByText('21')).toBeInTheDocument(); // device count

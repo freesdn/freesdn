@@ -7,6 +7,7 @@
  * controllers configured.
  */
 
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -18,8 +19,9 @@ import {
 } from '@/components/ui/select';
 import { usePageSite } from '@/components/auth/writeAccess';
 import { useSiteStore } from '@/stores/siteStore';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { everySite } from '@/lib/api/everyRow';
 
 interface ControllerLite {
   id: string;
@@ -55,6 +57,10 @@ export function GatewayControllerSitePicker({
 }: Props) {
   const { t } = useTranslation('gateway');
   const sites = useSiteStore((s) => s.sites);
+  // The header reads the sites for the whole app (SiteSelector). This only watches how that read went: "none" is not
+  // true while it runs or after it failed.
+  const sitesRead = useQuery({ queryKey: ['sites', 'selector'], queryFn: everySite, enabled: false });
+  const sitesLoading = sites.length === 0 && sitesRead.isFetching;
 
   // Every page with this picker changes the chosen controller.
   usePageSite(controllers.find((c) => c.id === controllerId)?.site_id);
@@ -108,13 +114,13 @@ export function GatewayControllerSitePicker({
         >
           <SelectTrigger aria-label={t('GatewayControllerSitePicker.site.label')}>
             <SelectValue
-              placeholder={t('GatewayControllerSitePicker.site.placeholder')}
+              placeholder={sitesLoading ? t('common:loading') : t('GatewayControllerSitePicker.site.placeholder')}
             />
           </SelectTrigger>
           <SelectContent>
             {sites.length === 0 ? (
               <div className="p-3 text-xs text-muted-foreground">
-                {t('GatewayControllerSitePicker.site.empty')}
+                {sitesLoading ? t('common:loading') : sitesRead.isError ? getApiErrorMessage(sitesRead.error) : t('GatewayControllerSitePicker.site.empty')}
               </div>
             ) : (
               sites.map((s) => (
@@ -127,6 +133,7 @@ export function GatewayControllerSitePicker({
         </Select>
       </div>}
     </div>
+    {showSite && sites.length === 0 && <FailedRead read={sitesRead} />}
     {failed && (
       <ErrorState
         variant="compact"

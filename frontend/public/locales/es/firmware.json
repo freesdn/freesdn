@@ -14,13 +14,13 @@
     },
     "stats": {
       "totalDevices": "Total de dispositivos",
-      "managedDevices": "dispositivos gestionados",
+      "managedDevices": "Dispositivos gestionados",
       "upToDate": "Actualizados",
       "updatesAvailable": "Actualizaciones disponibles",
-      "devicesNeedUpdating": "dispositivos requieren actualización",
+      "devicesNeedUpdating": "Dispositivos por actualizar",
       "criticalUpdates": "Actualizaciones críticas",
-      "securityUpdatesPending": "actualizaciones de seguridad pendientes",
-      "upToDatePercent": "{{percent}} % de los dispositivos gestionados"
+      "securityUpdatesPending": "Actualizaciones de seguridad pendientes",
+      "upToDatePercent": "{{percent}}% de los dispositivos gestionados"
     },
     "banner": {
       "upgradeInProgress": "Actualización de firmware en curso",
@@ -74,11 +74,12 @@
       "upgradeNow": "Actualizar ahora",
       "versionHistory": "Historial de versiones",
       "cancel": "Cancelar",
-      "retryFailed": "Reintentar fallidos",
       "edit": "Editar",
       "runNow": "Ejecutar ahora",
       "delete": "Eliminar",
-      "close": "Cerrar"
+      "close": "Cerrar",
+      "menuFor": "Acciones para {{name}}",
+      "rowAction": "{{action}}: {{name}}"
     },
     "table": {
       "device": "Dispositivo",
@@ -196,6 +197,7 @@
     },
     "scheduleDialog": {
       "title": "Crear programación de actualización",
+      "editTitle": "Editar programación de actualización",
       "description": "Configura actualizaciones automáticas de firmware",
       "name": "Nombre de la programación",
       "namePlaceholder": "p. ej., Actualizaciones semanales de AP",
@@ -230,12 +232,19 @@
     },
     "toasts": {
       "operationFailed": "La operación falló",
+      "scheduleCreated": "Programación de actualización creada",
+      "scheduleSaved": "Programación de actualización guardada",
+      "scheduleStarted": "Programación de actualización iniciada",
+      "scheduleDeleted": "Programación de actualización eliminada",
+      "jobCancelled": "Actualización cancelada",
+      "imageCached": "Firmware descargado en FreeSDN",
+      "imageUploaded": "Firmware subido",
       "validationError": "Error de validación",
       "selectFirmware": "Selecciona una versión de firmware",
       "upgradeFailed": "La actualización falló",
       "unknownError": "Error desconocido"
     },
-    "catalogExecutionUnavailable": "Este catálogo almacena imágenes de firmware e historial de trabajos. La implementación desde el catálogo, la copia de seguridad automática y la reversión no están disponibles. Para las actualizaciones compatibles, utiliza el flujo de firmware con cambios preparados del controlador. Las finalizaciones históricas del catálogo no se verificaron en el hardware.",
+    "catalogExecutionUnavailable": "Este catálogo guarda archivos de firmware y el historial de trabajos. No puede instalar firmware, hacer copias de seguridad automáticas ni volver a la versión anterior. Para las actualizaciones compatibles, prepara la actualización en la página de firmware del controlador. Los trabajos que aquí aparecen como completados no se comprobaron en el dispositivo.",
     "confirm": {
       "deleteSchedule": {
         "title": "¿Eliminar la programación \"{{name}}\"?",

@@ -346,8 +346,8 @@ async def test_both_kinds_are_listed_edited_and_deleted() -> None:
     rows = {r["target"]: r["id"] for r in _ok(await adapter.get_static_routes())["routes"]}
     _ok(await adapter.delete_static_route(rows["2001:db8:1::/48"]))
     assert [s[".type"] for s in fake.packages["network"]] == ["interface", "route"]
-    again = _ok(await adapter.delete_static_route(rows["2001:db8:1::/48"]))
-    assert again["already_absent"] is True
+    again = await adapter.delete_static_route(rows["2001:db8:1::/48"])
+    assert not again.success and again.error_code == "NOT_FOUND"
 
 
 async def test_a_route_does_not_change_its_address_family() -> None:
@@ -365,14 +365,15 @@ async def test_the_firewall_log_is_the_newest_lines(monkeypatch: pytest.MonkeyPa
     """E273: the log runs from old to new and the first ``limit`` lines were taken, so on
     a busy router the page stood still at the oldest ones."""
     adapter, _ = _openwrt()
-    lines = [{"message": f"DROP {n}"} for n in range(10)] + [{"message": "sshd: login"}]
+    packet = "kernel: drop wan in: IN=eth1 OUT= SRC=192.0.2.7"
+    lines = [{"message": f"{packet} ID={n}"} for n in range(10)] + [{"message": "sshd: login"}]
 
     async def log(limit: int = 100) -> AdapterResult:
         return AdapterResult.ok(data={"logs": lines, "count": len(lines)})
 
     monkeypatch.setattr(adapter, "get_system_log", log)
     shown = _ok(await adapter.get_firewall_log(limit=3))
-    assert [e["message"] for e in shown["logs"]] == ["DROP 7", "DROP 8", "DROP 9"]
+    assert [e["message"] for e in shown["logs"]] == [f"{packet} ID={n}" for n in (7, 8, 9)]
     assert shown["count"] == 3
 
 

@@ -11,6 +11,7 @@
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useUIStore } from '@/stores';
 import { useSiteStore } from '@/stores/siteStore';
@@ -60,6 +61,13 @@ it('adds a phone to the selected site', async () => {
   await user.click(within(dialog).getByRole('button', { name: /Add phone/ }));
   await waitFor(() => expect(writes()).toHaveLength(1));
   expect(writes()[0]).toMatchObject({ path: '/voip/phones', body: { name: 'Lobby', site_id: SITE_ID } });
+});
+
+it('opens "Add phone" once for an address that asks for it, not again after a reload', async () => {
+  const Address = () => <output>{useLocation().search || 'plain'}</output>;
+  renderWithProviders(<><Address /><PhonesListPage /></>, { initialPath: '/voip/phones?action=add&lifecycle=managed' });
+  expect(await screen.findByRole('dialog', { name: /Add phone/i })).toBeInTheDocument();
+  expect(await screen.findByText('?lifecycle=managed')).toBeInTheDocument();
 });
 
 it('asks before Re-provision, which reboots the phone', async () => {

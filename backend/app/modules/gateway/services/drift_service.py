@@ -11,6 +11,8 @@ device state.  Creates DriftEvent records for mismatches.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ipaddress
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -23,6 +25,7 @@ from sqlalchemy import ColumnElement, Select, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import io_policy
+from app.adapters.openwrt.dhcp_scopes import usual_range
 from app.adapters.vlan_tag import vlan_tag
 from app.modules.firewall.gateway_tables import table_rows
 from app.modules.firewall.models import GatewayConnection
@@ -53,8 +56,11 @@ _DriftKey = tuple[str, str, str, str]
 def _drift_key(event: Any) -> _DriftKey:
     """What makes two drift events the same drift: the device, the kind and the
     resource, by its id, or by the message for a drift with no canonical resource
-    (DHCP left on where a rule suppresses it names its interface there)."""
+    (DHCP left on where a rule suppresses it names its interface there). For a DHCP range
+    by both: the message names the two ranges, and another range by hand is news."""
     resource = str(event.resource_id) if event.resource_id else str(event.message)
+    if _is_other_range(event) and event.resource_id:
+        resource += f" {event.message}"
     return (str(event.device_id), str(event.drift_type), str(event.resource_type), resource)
 
 
@@ -71,6 +77,14 @@ def _still_there_key(device_id: Any, resource_type: str, resource_id: Any) -> _D
 def _switched_off_key(device_id: Any, resource_id: Any) -> _DriftKey:
     """The key of "this VLAN is there, switched off" (``_drift_key``)."""
     return (str(device_id), str(DriftType.RESOURCE_MODIFIED), "vlan", str(resource_id))
+
+
+def _is_other_range(event: Any) -> bool:
+    """Whether an event says that a DHCP scope hands out another range than the VLAN's."""
+    return (
+        str(event.drift_type) == str(DriftType.RESOURCE_MODIFIED)
+        and event.resource_type == "dhcp_scope"
+    )
 
 
 class DriftEventNotFoundError(ValueError):
@@ -144,6 +158,63 @@ def _scope_names(scope: dict[str, Any]) -> set[str]:
     if scope.get("interface"):
         names.add(str(scope["interface"]))
     return names
+
+
+_Span = tuple[ipaddress.IPv4Address, ipaddress.IPv4Address]
+
+
+def _addresses(start: Any, end: Any) -> _Span | None:
+    """A DHCP range's first and last address; None where it cannot be read."""
+    try:
+        return ipaddress.IPv4Address(start or ""), ipaddress.IPv4Address(end or "")
+    except ValueError:
+        return None
+
+
+def _other_ranges(
+    there: list[dict[str, Any]],
+    start: str,
+    end: str,
+    *,
+    records: Sequence[tuple[str, str]] = (),
+    openwrt_net: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """The ranges the scopes ``there`` hand out on a VLAN's interface beside ``start`` to
+    ``end``, and whether every range could be read. One that could not is not known: it was
+    taken for the VLAN's, and closed the event of a range changed by hand. So did any other
+    range beside the VLAN's own. ``records``: the ranges of all the VLAN's scope records,
+    which may be there together. ``openwrt_net``: the VLAN's network on OpenWrt, whose
+    adapter leaves its first address to the router."""
+
+    def as_sent(first: str, last: str) -> set[_Span]:
+        span = _addresses(first, last)
+        if span is None:
+            return set()
+        with contextlib.suppress(ValueError):
+            if openwrt_net and span[0] in (net := ipaddress.IPv4Network(openwrt_net, strict=False)):
+                return {span, (max(span[0], net.network_address + 2), span[1])}
+        return {span}
+
+    wanted = as_sent(start, end)
+    if not wanted:
+        return [], False
+    handed = [
+        (scope.get("interface"), _addresses(*span))
+        for scope in there
+        for span in (
+            (scope.get("range_start"), scope.get("range_end")),
+            *(scope.get("more_ranges") or []),
+        )
+    ]
+    # The same tag on another interface of the device can be another segment's.
+    if own := {interface for interface, has in handed if has in wanted}:
+        handed = [(interface, has) for interface, has in handed if interface in own]
+        wanted = wanted.union(*(as_sent(*span) for span in records))
+    others = {has: interface for interface, has in handed if has and has not in wanted}
+    return [
+        {"interface": others[has], "range_start": str(has[0]), "range_end": str(has[1])}
+        for has in sorted(others)
+    ], all(has for _, has in handed)
 
 
 def _answers_dhcp(scope: dict[str, Any]) -> bool:
@@ -230,11 +301,14 @@ def _managed_vlans(role_map: SiteRoleMap) -> Select[CanonicalVLAN]:
     return _site_vlans(role_map, ManagementState.MANAGED, ManagementState.ADOPTED)
 
 
+def _named(vlans: Sequence[CanonicalVLAN]) -> str:
+    named = ", ".join(f"{v.vlan_id} ({v.name})" for v in vlans[:_NAMED])
+    return named + (f" and {len(vlans) - _NAMED} more" if len(vlans) > _NAMED else "")
+
+
 def _only_monitored(vlans: Sequence[CanonicalVLAN]) -> str:
     """Why these VLANs were not compared, for the operator."""
-    named = ", ".join(f"{v.vlan_id} ({v.name})" for v in vlans[:_NAMED])
-    more = f" and {len(vlans) - _NAMED} more" if len(vlans) > _NAMED else ""
-    return f"FreeSDN only monitors VLAN {named}{more} and does not compare it with the gateway"
+    return f"FreeSDN only monitors VLAN {_named(vlans)} and does not compare it with the gateway"
 
 
 class DriftService:
@@ -247,6 +321,9 @@ class DriftService:
         # The devices whose DHCP servers this run read: a server a rule keeps off that
         # is not among its events is off, or gone.
         self._dhcp_read: set[str] = set()
+        # The DHCP scopes, by device and record, whose ranges this run read, all of them: one
+        # that is not among its events with another range hands out the VLAN's, or none.
+        self._ranges_read: set[tuple[str, str]] = set()
         # What the last ``check_site`` could not compare, and why: no events meant "no
         # drift" just the same when nothing had been read at all (E446).
         self.not_checked: list[dict[str, Any]] = []
@@ -306,6 +383,7 @@ class DriftService:
         events: list[DriftEvent] = []
         self._cleared = set()
         self._dhcp_read = set()
+        self._ranges_read = set()
         events.extend(await self._check_brain_vlans(role_map))
         events.extend(await self._check_limb_vlans(role_map))
         events.extend(await self._check_brain_dhcp(role_map))
@@ -350,6 +428,11 @@ class DriftService:
                 or (
                     row.drift_type == DriftType.SUPPRESSION_VIOLATED
                     and str(row.device_id) in self._dhcp_read
+                    and _drift_key(row) not in found
+                )
+                or (
+                    _is_other_range(row)
+                    and (str(row.device_id), str(row.resource_id)) in self._ranges_read
                     and _drift_key(row) not in found
                 )
             ]
@@ -626,19 +709,25 @@ class DriftService:
         # made with a range has a scope record, one given its range later (PATCH) or by a
         # template has it on the VLAN alone. Those were not looked at, and nothing said so.
         # With DHCP off, a VLAN that has neither is the gateway's own business (an import
-        # does not know its DHCP).
+        # does not know its DHCP). With DHCP on, OpenWrt gives it its usual range, once it is
+        # distributed there: an import before 27.01 stored DHCP as on for VLANs whose DHCP it
+        # had not read. To any other gateway such a VLAN is not distributed (``_dhcp_answers``).
         scoped = {cs.vlan_id for cs in canonical_scopes}
-        vlan_result = await self.db.execute(
-            _managed_vlans(role_map).where(
-                or_(
-                    CanonicalVLAN.id.in_(scoped),
-                    and_(
-                        CanonicalVLAN.dhcp_range_start != "",
-                        CanonicalVLAN.dhcp_range_end != "",
-                    ),
-                ),
+        compared = [
+            CanonicalVLAN.id.in_(scoped),
+            and_(CanonicalVLAN.dhcp_range_start != "", CanonicalVLAN.dhcp_range_end != ""),
+        ]
+        if gw is not None and gw.vendor == "openwrt":
+            step = {"action": "create_dhcp_scope", "status": "success", "device_id": str(gw.id)}
+            distributed = select(DistributionRecord.resource_id).where(
+                DistributionRecord.site_id == role_map.site_id,
+                DistributionRecord.resource_type == "vlan",
+                DistributionRecord.step_results.contains([step]),
             )
-        )
+            compared.append(
+                and_(CanonicalVLAN.dhcp_enabled.is_(True), CanonicalVLAN.id.in_(distributed))
+            )
+        vlan_result = await self.db.execute(_managed_vlans(role_map).where(or_(*compared)))
         vlans = list(vlan_result.scalars().all())
         if not canonical_scopes and not vlans:
             return []
@@ -672,10 +761,15 @@ class DriftService:
                 scopes_result = await adapter.get_dhcp_scopes()
                 if not scopes_result.success:
                     return skipped(_why_unread(scopes_result))
-                serving: dict[str, dict[str, Any]] = {}
+                serving: dict[str, list[dict[str, Any]]] = {}
+                # A server that runs for its static hosts only was "missing" (OpenWrt), or
+                # one whose range could not be read, on every check (MikroTik).
+                static_only: dict[str, list[dict[str, Any]]] = {}
                 for s in table_rows(scopes_result.data or {}, "scopes"):
-                    if s.get("enabled"):
-                        serving |= dict.fromkeys(_scope_names(s), s)
+                    if _answers_dhcp(s):
+                        for name in _scope_names(s):
+                            by_name = serving if s.get("enabled") else static_only
+                            by_name.setdefault(name, []).append(s)
 
                 # Each canonical scope has a matching device scope, or none with DHCP off:
                 # that one was reported as missing (E647).
@@ -684,14 +778,35 @@ class DriftService:
                     for cs in canonical_scopes
                     if cs.vlan_id in vlan_map
                 ]
-                wanted += [
-                    (v, v, str(v.dhcp_range_start), str(v.dhcp_range_end))
-                    for v in vlans
-                    if v.id not in scoped
-                ]
+                usual: set[UUID] = set()  # the VLANs that get OpenWrt's usual range
+                for v in vlans:
+                    if v.id in scoped:
+                        continue
+                    first, last = v.dhcp_range_start, v.dhcp_range_end
+                    if not (first and last):
+                        first, last = usual_range(v.subnet)
+                        usual.add(v.id)
+                    wanted.append((v, v, first or "", last or ""))
+                unread: list[CanonicalVLAN] = []
                 for cs, vlan, range_start, range_end in wanted:
                     expected_iface = f"vlan{vlan.vlan_id}"
                     there = serving.get(expected_iface)
+                    static = None if there else static_only.get(expected_iface)
+                    others, read = (
+                        _other_ranges(
+                            there,
+                            range_start,
+                            range_end,
+                            records=[(s, e) for _, v, s, e in wanted if v.id == vlan.id],
+                            openwrt_net=vlan.subnet if gw.vendor == "openwrt" else None,
+                        )
+                        if there and vlan.dhcp_enabled
+                        else ([], True)
+                    )
+                    if read:
+                        self._ranges_read.add((str(brain.gateway_id), str(cs.id)))
+                    else:
+                        unread.append(vlan)
                     # What was answered to either drift is used up, but for the one this run
                     # finds (``check_site``).
                     self._cleared |= {
@@ -706,7 +821,12 @@ class DriftService:
                         "resource_id": cs.id,
                         "severity": DriftSeverity.WARNING,
                     }
-                    if vlan.dhcp_enabled and there is None:
+                    its_range = (
+                        "the router's usual range, which a VLAN without one gets"
+                        if vlan.id in usual
+                        else "the VLAN's range"
+                    ) + f", {range_start}-{range_end}"
+                    if vlan.dhcp_enabled and there is None and static is None:
                         events.append(
                             DriftEvent(
                                 **common,
@@ -724,14 +844,14 @@ class DriftService:
                                 ),
                             )
                         )
-                    elif not vlan.dhcp_enabled and there is not None:
+                    elif not vlan.dhcp_enabled and (on := there or static):
                         events.append(
                             DriftEvent(
                                 **common,
                                 drift_type=DriftType.RESOURCE_ADDED,
                                 expected_value={"interface": expected_iface, "dhcp_enabled": False},
                                 actual_value={
-                                    key: there.get(key)
+                                    key: on[0].get(key)
                                     for key in ("interface", "range_start", "range_end")
                                 },
                                 message=(
@@ -741,6 +861,52 @@ class DriftService:
                                 ),
                             )
                         )
+                    # Only that a scope is there was looked at: one whose range was changed on
+                    # the device by hand was no drift (E1603). Each range is an event of its
+                    # own, which stays as long as that range does.
+                    changed = [
+                        (
+                            other,
+                            f"The brain device hands out {other['range_start']}-"
+                            f"{other['range_end']} on {expected_iface}, which is not {its_range}. "
+                            "If you changed the VLAN, distribute it; if the device was "
+                            "changed, set the range back or remove it there, or take it "
+                            "over in the VLAN",
+                        )
+                        for other in others
+                    ]
+                    if vlan.dhcp_enabled and static:
+                        changed.append(
+                            (
+                                {
+                                    "interface": static[0].get("interface"),
+                                    "range_start": None,
+                                    "range_end": None,
+                                },
+                                f"The brain device hands out addresses on {expected_iface} to "
+                                f"its static hosts only, and not {its_range}. Set the range "
+                                "back there, or accept the event if that is meant",
+                            )
+                        )
+                    for actual, message in changed:
+                        events.append(
+                            DriftEvent(
+                                **common,
+                                drift_type=DriftType.RESOURCE_MODIFIED,
+                                expected_value={
+                                    "interface": expected_iface,
+                                    "range_start": range_start,
+                                    "range_end": range_end,
+                                },
+                                actual_value=actual,
+                                message=message,
+                            )
+                        )
+                if unread:
+                    skipped(
+                        f"Not every DHCP range the gateway has for VLAN {_named(unread)} could "
+                        "be read, so they were not all compared"
+                    )
         except Exception as exc:
             logger.warning("DHCP drift check failed for brain %s: %s", gw.id, exc)
             skipped(_why_failed(exc))
@@ -1040,7 +1206,7 @@ class DriftService:
         itself, or the VLAN a DHCP scope belongs to. None for other resources, and for
         a scope or VLAN that is gone or belongs to another site. None too for DHCP that is
         still there: a distribution takes no scope away (E647). Nor does it switch on a
-        VLAN that is there."""
+        VLAN that is there, or take back a range that was changed on the device."""
         if event.drift_type in (DriftType.RESOURCE_ADDED, DriftType.RESOURCE_MODIFIED):
             return None
         vlan_id = event.resource_id
@@ -1144,6 +1310,12 @@ class DriftService:
             # VLAN that is gone) FreeSDN cannot push: it was marked fixed with nothing
             # sent (E114).
             cv = await self._vlan_to_reapply(event) if event.resource_id else None
+            if cv is None and event.drift_type == DriftType.RESOURCE_MODIFIED:
+                raise ValueError(
+                    "FreeSDN cannot put this back: it can send again what is missing on the "
+                    "device, and this is there but was changed. Nothing was sent and the event "
+                    "stays open. Change it back on the device, or accept or ignore the event."
+                )
             if cv is None:
                 raise ValueError(
                     "FreeSDN cannot put this back: only a VLAN it still has, or the DHCP "

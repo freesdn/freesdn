@@ -78,10 +78,11 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
 
   const actionMutation = useMutation({
     retry: false, // Inspect durable receipts before submitting another intent.
-    mutationFn: (action: string) =>
-      hypervisorApi.bulkAction(controllerId, {
-        targets: selectedTargets.map((t) => ({ node: t.node, vm_type: t.vm_type, vmid: t.vmid })),
-        action,
+    // Cluster and guests come with the call: the question is drawn outside the page and can outlive the cluster shown.
+    mutationFn: (params: { cluster: string; targets: BulkActionBarProps['selectedTargets']; action: string }) =>
+      hypervisorApi.bulkAction(params.cluster, {
+        targets: params.targets.map((t) => ({ node: t.node, vm_type: t.vm_type, vmid: t.vmid })),
+        action: params.action,
       }),
     onSuccess: (resp) => {
       const data = resp.data || [];
@@ -154,7 +155,7 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
       destructive: action !== 'start',
     });
     if (!ok) return;
-    actionMutation.mutate(action);
+    actionMutation.mutate({ cluster: controllerId, targets: selectedTargets, action });
   };
 
   return (

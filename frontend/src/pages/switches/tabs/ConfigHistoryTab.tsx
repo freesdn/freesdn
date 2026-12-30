@@ -138,8 +138,8 @@ export function ConfigHistoryTab({
           {diffVersions && (
             <Card>
               <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 basis-40">
                     <CardTitle>{t('ConfigHistoryTab.diff.title', { a: diffVersions.aLabel, b: diffVersions.bLabel })}</CardTitle>
                     {configDiff && (
                       <CardDescription>

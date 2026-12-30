@@ -5,13 +5,13 @@ import { passedTestToast, testResultLine } from '../gatewayTestResultLine';
 
 describe('gateway connection test line', () => {
   it('reads host, version (model) and latency', () => {
-    expect(testResultLine({ hostname: 'fw-01.example.test', version: '26.7', model: 'DEC850', latency_ms: 12 })).toBe('fw-01.example.test · 26.7 (DEC850) · 12ms');
+    expect(testResultLine({ hostname: 'fw-01.example.test', version: '26.7', model: 'DEC850', latency_ms: 12 })).toBe('fw-01.example.test · 26.7 (DEC850) · 12 ms');
   });
 
   it('leaves out what the gateway did not report, with no stray dot, "null" or 0', () => {
     expect(testResultLine({ hostname: 'fw-01.example.test', version: null, model: null, latency_ms: null })).toBe('fw-01.example.test');
     expect(testResultLine({ hostname: 'fw-01.example.test', model: 'DEC850' })).toBe('fw-01.example.test · DEC850');
-    expect(testResultLine({ hostname: 'fw-01.example.test', version: '26.7', latency_ms: 0 })).toBe('fw-01.example.test · 26.7 · 0ms');
+    expect(testResultLine({ hostname: 'fw-01.example.test', version: '26.7', latency_ms: 0 })).toBe('fw-01.example.test · 26.7 · 0 ms');
   });
 
   it('warns with what the server adds to a test that passed, and stays short without it', () => {

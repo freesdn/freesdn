@@ -22,6 +22,11 @@
   "confirm": "Confirmar",
   "cancel": "Cancelar",
   "save": "Guardar",
+  "changesSaved": "Cambios guardados",
+  "nameCreated": "\"{{name}}\" se creó",
+  "nameDeleted": "\"{{name}}\" se eliminó",
+  "exportDone": "Exportación descargada",
+  "reviewSent": "Reseña enviada",
   "delete": "Eliminar",
   "edit": "Editar",
   "create": "Crear",
@@ -97,7 +102,27 @@
     "username": "agarcia",
     "fullName": "Ana García"
   },
+  "NotReportedBadge": {
+    "why": "Este grabador no informa si una cámara está en línea."
+  },
+  "fieldLabels": {
+    "status": "Estado",
+    "enabled": "Activado",
+    "type": "Tipo",
+    "mode": "Modo",
+    "name": "Nombre",
+    "version": "Versión",
+    "interface": "Interfaz",
+    "gateway": "Puerta de enlace",
+    "channel": "Canal",
+    "channel_width": "Ancho de canal",
+    "tx_power": "Potencia de transmisión",
+    "tx_power_mode": "Modo de potencia de transmisión",
+    "tx_power_level": "Nivel de potencia de transmisión",
+    "radio_enable": "Radio activada"
+  },
   "statusValues": {
+    "not_reported": "No informado",
     "io-error": "Error de E/S",
     "internal-error": "Error interno",
     "fence": "Aislando",
@@ -240,17 +265,7 @@
   },
   "alertTypes": {
     "threshold": "Umbral",
-    "backup_job_failed": "Copia de seguridad fallida",
-    "camera_motion_detected": "Movimiento detectado",
-    "firmware_update_available": "Actualización de firmware disponible",
-    "hypervisor_node_memory": "Memoria del nodo",
-    "network_device_offline": "Dispositivo sin conexión",
-    "network_rf_utilization": "Uso del canal",
-    "network_uplink_flap": "Enlace ascendente inestable",
-    "network_wan_latency": "Latencia de la WAN",
-    "power_poe_budget": "Presupuesto de PoE",
-    "storage_pool_capacity": "Capacidad del pool",
-    "voip_registration_lost": "Registro perdido"
+    "pattern": "Patrón"
   },
   "notificationCategories": {
     "system": "Sistema",
@@ -390,7 +405,7 @@
         "other": "Otro"
       },
       "rtspPort": "Puerto RTSP",
-      "rtspPortHint": "Donde la cámara transmite el vídeo, normalmente 554.",
+      "rtspPortHint": "Donde la cámara transmite el video, normalmente 554.",
       "webPort": "Puerto web",
       "webPortPlaceholder": "Sin definir",
       "webPortHint": "Donde FreeSDN accede a la API web de la cámara (Hikvision ISAPI, ONVIF), a menudo 80. Vacío: 80 para Hikvision; si no, el puerto RTSP."
@@ -492,7 +507,7 @@
   },
   "DetectionConfigPanel": {
     "slotsInUse": "La cámara tiene un número fijo de estos elementos y todos están activos. Desactiva uno para usarlo en otra zona.",
-    "noSlots": "La cámara no muestra ninguno y FreeSDN no puede añadirlo.",
+    "noSlots": "La cámara no muestra ninguno y FreeSDN no puede agregarlo.",
     "title": "Detección y análisis",
     "save": "Guardar",
     "loading": "Cargando…",
@@ -525,7 +540,7 @@
       "enableDescription": "Alerta cuando los objetos cruzan un límite de línea virtual.",
       "noRules": "No hay reglas configuradas en esta cámara.",
       "rule": "Regla {{id}}",
-      "addRule": "Añadir línea",
+      "addRule": "Agregar línea",
       "editTitle": "Dibujar línea de cruce",
       "direction": {
         "any": "Ambos sentidos",
@@ -542,7 +557,7 @@
       "noZones": "No hay zonas de intrusión configuradas en esta cámara.",
       "zone": "Zona {{id}}",
       "timeThreshold": "Umbral de tiempo (s)",
-      "addRule": "Añadir zona",
+      "addRule": "Agregar zona",
       "editTitle": "Dibujar zona de intrusión"
     },
     "privacy": {
@@ -552,7 +567,7 @@
       "region": "Región {{id}}",
       "points": "{{count}} ptos",
       "points_one": "{{count}} pto",
-      "addRegion": "Añadir máscara",
+      "addRegion": "Agregar máscara",
       "editTitle": "Dibujar máscara de privacidad"
     },
     "face": {
@@ -573,7 +588,7 @@
     "toast": {
       "cancelRequested": "Cancelación del escaneo solicitada",
       "cancelFailed": "Error al cancelar",
-      "dispatched": "Escaneo enviado",
+      "dispatched": "Escaneo enviado al agente",
       "dispatchedDescription": "Escaneo {{scanType}} ejecutándose en {{agentName}}",
       "failedToStart": "No se pudo iniciar el escaneo"
     },
@@ -583,7 +598,8 @@
       "scanTypeFilterNote": "Filtrado por las capacidades anunciadas de este agente.",
       "targetsLabel": "Objetivos (opcional, uno por línea o separados por comas)",
       "targetsHint": "Déjalo vacío para escanear las interfaces detectadas automáticamente por el agente.",
-      "timeoutLabel": "Tiempo de espera (segundos)"
+      "timeoutLabel": "Tiempo de espera (segundos)",
+      "fullScanTime": "Un escaneo completo tarda unos 4 minutos por cada red /24, y más de 8 con un agente anterior a la versión 1.0.7. Calcula unos 300 segundos por /24 (600 con un agente más antiguo), 1800 como máximo."
     },
     "result": {
       "discoveredHostsPrefix": "Los hosts descubiertos se envían a",
@@ -629,8 +645,8 @@
       "networkInfo": "Información de red",
       "classification": "Clasificación",
       "openPorts": "Puertos abiertos",
-      "driverMatch": "Coincidencia de controlador",
-      "allDriverMatches": "Todas las coincidencias de controlador",
+      "driverMatch": "Coincidencia de driver",
+      "allDriverMatches": "Todas las coincidencias de driver",
       "suggestions": "Sugerencias"
     },
     "fields": {
@@ -647,7 +663,7 @@
     },
     "empty": {
       "noOpenPorts": "No se detectaron puertos abiertos",
-      "noDriverMatch": "No se encontró coincidencia de controlador"
+      "noDriverMatch": "No se encontró coincidencia de driver"
     },
     "copyValue": "Copiar {{label}}"
   },
@@ -670,7 +686,7 @@
     "needsManage": "Requiere permiso para gestionar cámaras"
   },
   "CameraNotOffered": {
-    "recorder": "Esta grabadora no ofrece esta función.",
+    "recorder": "Este grabador no ofrece esta función.",
     "text": "Esta cámara no ofrece esta función."
   },
   "CameraHealthPanel": {
@@ -825,6 +841,61 @@
   "ContextActionsMenu": {
     "loading": "Cargando…"
   },
+  "ControllerLogin": {
+    "apiKey": "Clave de API *",
+    "apiSecret": "Secreto de API *",
+    "apiKeyOwner": "Propietario de la clave de API *",
+    "hint": {
+      "omada": "Usa una cuenta de administrador del propio controlador, no tu TP-Link ID.",
+      "openwrt": "El usuario root funciona. Otro usuario necesita antes un archivo de permisos (ACL de rpcd) en el router; consulta la página de OpenWrt en la documentación.",
+      "proxmox": "Escribe el usuario sin su dominio: root para root@pam. También sirve un token de API, de cualquier dominio: su ID (user@realm!name) aquí y su secreto como contraseña.",
+      "opnsense": "Crea la clave en OPNsense, en System → Access → Users. La contraseña con la que inicias sesión allí no funciona aquí.",
+      "truenas": "Crea la clave en TrueNAS, en API Keys. El propietario es la cuenta a la que pertenece, por ejemplo truenas_admin.",
+      "pfsense": "Instala primero el paquete REST API en pfSense. Después introduce un usuario local de pfSense.",
+      "unifi": "Usa una cuenta local del controlador UniFi, no tu cuenta de la nube de Ubiquiti.",
+      "mikrotik": "Necesita RouterOS 7.1 o posterior. Activa antes su servicio web: /ip/service/enable www-ssl"
+    },
+    "port": {
+      "omada": "Puerto: 8043 para el software Omada, 443 para un controlador físico como el OC200",
+      "unifi": "Puerto: 8443 para una UniFi Network Application propia, 443 para una consola UniFi como UDM o Cloud Key"
+    }
+  },
+  "ConnectionReason": {
+    "auth": "Se rechazó el inicio de sesión. Revisa el usuario y la contraseña, y que la cuenta tenga los permisos que FreeSDN necesita.",
+    "authOpnsense": "OPNsense rechazó el inicio de sesión. Revisa la clave de API y su secreto, y que el usuario de la clave tenga los permisos que FreeSDN necesita.",
+    "authTruenas": "TrueNAS rechazó el inicio de sesión. Revisa la clave de API y su propietario: la cuenta a la que pertenece la clave, que debe poder iniciar sesión.",
+    "authProxmox": "Proxmox rechazó el inicio de sesión. Con un token de API, revisa su ID (user@realm!name) y su secreto; con una contraseña, el usuario, la contraseña y el dominio (pam o pve).",
+    "deniedProxmox": "Proxmox denegó el acceso. Al usuario o al token de API le faltan permisos: para leer necesita al menos el rol PVEAuditor.",
+    "authCloud": "La nube de Omada rechazó el inicio de sesión. Revisa el ID de cliente, el secreto de cliente y el ID del controlador Omada.",
+    "unreachable": "Sin conexión. Revisa la dirección, el puerto y que FreeSDN pueda llegar a esa red.",
+    "unreachableCloud": "Sin conexión con la nube de Omada. Revisa la región de la nube y que FreeSDN pueda abrir conexiones HTTPS (puerto 443) a internet.",
+    "timeout": "No hubo respuesta a tiempo. Revisa la dirección y el puerto. También es posible que el dispositivo esté ocupado.",
+    "failed": "Sin conexión. Revisa la dirección, el puerto y el inicio de sesión.",
+    "failedLog": "Sin conexión. Revisa la dirección, el puerto y el inicio de sesión. El registro del servidor tiene el motivo exacto.",
+    "unexpected": "Ocurrió un error inesperado. El registro del servidor tiene el motivo exacto.",
+    "blockedAddress": "FreeSDN no se conecta a esta dirección: pertenece al propio servidor o a un servicio de metadatos de la nube.",
+    "noAddress": "Este nombre de host no tiene dirección. Revisa cómo está escrito o introduce la dirección IP.",
+    "operation": "La última solicitud a este controlador falló. Revisa la conexión, el inicio de sesión y la configuración.",
+    "discovery": "No se pudieron leer los dispositivos. Revisa la conexión y la configuración.",
+    "detailsNotRead": "Se leyeron los dispositivos, pero no sus puertos, redes, Wi-Fi y clientes. La próxima sincronización lo intenta de nuevo.",
+    "nothingContacted": "No se contactó con nada. Los teléfonos se agregan en VoIP, no como controlador.",
+    "proxmox": "Proxmox respondió con un error.",
+    "proxmoxStatus": "Proxmox respondió con un error (HTTP {{status}}).",
+    "loginLimit": "La consola solo permite unos pocos inicios de sesión por minuto, así que FreeSDN espera antes de volver a entrar. Tu usuario y tu contraseña no son la causa.",
+    "defaultUser": "No se escribió ningún usuario, así que la prueba entró como \"{{user}}\". Escribe el usuario de AMI y de la página web si es otro.",
+    "certificate": "No se aceptó el certificado del dispositivo: {{reason}}. Instala en él un certificado de confianza o desactiva la comprobación del certificado para este dispositivo.",
+    "certificateReason": {
+      "issuer": "se desconoce su emisor",
+      "notYet": "todavía no es válido",
+      "expired": "ha caducado",
+      "selfSigned": "es autofirmado",
+      "selfSignedChain": "su cadena termina en un certificado autofirmado",
+      "revoked": "fue revocado",
+      "otherName": "se emitió para otro nombre de host",
+      "otherAddress": "se emitió para otra dirección IP",
+      "unverified": "no se pudo verificar"
+    }
+  },
   "AddControllerModal": {
     "title": {
       "omada": "Agregar controlador Omada",
@@ -832,7 +903,7 @@
     },
     "description": {
       "omada": "Conecta un controlador Omada y asigna sus sitios a los sitios de FreeSDN.",
-      "default": "Conecta un controlador SDN para administrar dispositivos de red. Para firewalls, cámaras, PBX o hipervisores usa sus páginas dedicadas."
+      "default": "Conecta un controlador de red o un gateway. Las cámaras, PBX, hipervisores y almacenamiento tienen sus propias páginas."
     },
     "submitLabel": "Agregar controlador",
     "steps": {
@@ -969,7 +1040,8 @@
       "tabArchive": "Archivo",
       "empty": "Sin notificaciones",
       "emptyArchive": "Sin notificaciones archivadas",
-      "dismissAria": "Descartar notificación",
+      "dismissAria": "Descartar notificación: {{title}}",
+      "unread": "sin leer",
       "loadMore": "Cargar más"
     },
     "userMenu": {
@@ -1123,12 +1195,12 @@
     },
     "status": {
       "adopted": "Adoptado",
-      "matched": "Controlador coincidente",
+      "matched": "Driver coincidente",
       "ignored": "Ignorado",
       "discovered": "Descubierto"
     },
     "morePorts": "+{{count}} más",
-    "driverLabel": "Controlador:",
+    "driverLabel": "Driver:",
     "manageable": "Administrable",
     "deviceAdopted": "Dispositivo adoptado",
     "toast": {
@@ -1165,7 +1237,7 @@
   },
   "vendorSupport": {
     "tiers": {
-      "native": "Nativo, soporte completo",
+      "native": "Integrado, soporte completo",
       "onvif": "ONVIF (genérico), solo vista en vivo"
     },
     "addHint": "En esta versión solo Hikvision tiene soporte nativo (vivo, grabaciones, reproducción, zonas). Otros fabricantes se conectan mediante ONVIF genérico, solo vista en vivo; las grabaciones, la reproducción y las zonas aún no están disponibles.",
@@ -1231,8 +1303,8 @@
     },
     "viewAll": "Ver todas las {{count}} alertas",
     "viewAll_one": "Ver {{count}} alerta",
-    "acknowledge": "Confirmar",
-    "acknowledgeAlert": "Confirmar alerta: {{title}}",
+    "acknowledge": "Reconocer",
+    "acknowledgeAlert": "Reconocer alerta: {{title}}",
     "unreadable": {
       "title": "No se pudieron leer las alertas",
       "description": "Abre Alertas para ver qué está activo."
@@ -1729,9 +1801,9 @@
       "live": "EN VIVO",
       "rec": "GRAB",
       "snapshotUnavailable": "Instantánea no disponible",
-      "liveLimit": "Límite de vídeo en vivo alcanzado ({{count}})",
-      "liveLimitHint": "Solo {{count}} mosaicos muestran vídeo en vivo a la vez. Cambia a capturas para ver esta cámara.",
-      "liveLimitHint_one": "Solo {{count}} mosaico muestra vídeo en vivo a la vez. Cambia a capturas para ver esta cámara."
+      "liveLimit": "Límite de video en vivo alcanzado ({{count}})",
+      "liveLimitHint": "Solo {{count}} mosaicos muestran video en vivo a la vez. Cambia a capturas para ver esta cámara.",
+      "liveLimitHint_one": "Solo {{count}} mosaico muestra video en vivo a la vez. Cambia a capturas para ver esta cámara."
     },
     "actions": {
       "enlarge": "Ampliar",
@@ -1816,8 +1888,14 @@
     },
     "error": {
       "title": "Error",
+      "pageTitle": "No se pudo cargar esta página",
       "description": "Algo salió mal",
       "retry": "Intentar de nuevo"
+    },
+    "notOffered": {
+      "title": "No disponible aquí",
+      "description": "FreeSDN no puede leer esto de este controlador o dispositivo.",
+      "omadaVersion": "FreeSDN no puede leer esto de esta versión del controlador Omada."
     },
     "inlineError": {
       "retry": "Reintentar"
@@ -2081,7 +2159,7 @@
     }
   },
   "ForgotPasswordPage": {
-    "tagline": "Gestión de red independiente del proveedor",
+    "tagline": "Gestión de redes independiente del proveedor",
     "title": "¿Olvidaste tu contraseña?",
     "subtitle": "Ingresa tu correo electrónico y te enviaremos un enlace para restablecerla",
     "emailLabel": "Correo electrónico",
@@ -2148,6 +2226,8 @@
     "feed": {
       "title": "Eventos de cámara",
       "ackAll": "Confirmar todo",
+      "leftOut_one": "Se dejó fuera {{count}}: no puedes cambiarlo o ya no existe.",
+      "leftOut_other": "Se dejaron fuera {{count}}: no puedes cambiarlos o ya no existen.",
       "hideAcknowledged": "Ocultar confirmados",
       "hideAcknowledgedAria": "Ocultar eventos confirmados",
       "showAllEvents": "Mostrar todos los eventos",
@@ -2296,33 +2376,33 @@
     }
   },
   "SameDevice": {
-    "bodyMoved": "{{name}} cambia de {{from}} a {{ip}} y conserva todo lo demás. No se añade ningún dispositivo nuevo. Confírmalo solo si el dispositivo ha cambiado de dirección: un router tiene la misma dirección MAC en todas las redes y un repetidor responde por los equipos que hay detrás.",
+    "bodyMoved": "{{name}} cambia de {{from}} a {{ip}} y conserva todo lo demás. No se agrega ningún dispositivo nuevo. Confírmalo solo si el dispositivo ha cambiado de dirección: un router tiene la misma dirección MAC en todas las redes y un repetidor responde por los equipos que hay detrás.",
     "doneMoved": "{{name}} tiene ahora la dirección IP {{ip}}",
     "action": "Este host es {{name}}…",
     "title": "¿Este host es {{name}}?",
-    "body": "{{name}} recibe la dirección MAC ({{mac}}) y la dirección IP ({{ip}}) de este host y conserva todo lo demás. No se añade ningún dispositivo nuevo. La dirección MAC no se puede retirar después.",
+    "body": "{{name}} recibe la dirección MAC ({{mac}}) y la dirección IP ({{ip}}) de este host y conserva todo lo demás. No se agrega ningún dispositivo nuevo. La dirección MAC no se puede retirar después.",
     "confirm": "Sí, es el mismo dispositivo",
     "done": "{{name}} tiene ahora la dirección MAC {{mac}}",
     "failed": "El dispositivo no se modificó"
   },
   "AdoptDeviceDialog": {
-    "taken": "La dirección {{ip}} ya pertenece a {{names}} en este sitio, así que este host no se puede añadir como dispositivo nuevo.",
+    "taken": "La dirección {{ip}} ya pertenece a {{names}} en este sitio, así que este host no se puede agregar como dispositivo nuevo.",
     "title": "Adoptar dispositivo · {{ip}}",
     "submitLabel": "Adoptar dispositivo",
     "defaultCredentialName": "Credencial de {{ip}}",
     "steps": {
-      "driver": "Controlador",
+      "driver": "Driver",
       "credentials": "Credenciales",
       "confirm": "Confirmar"
     },
     "validation": {
-      "selectDriver": "Selecciona un controlador",
+      "selectDriver": "Selecciona un driver",
       "selectCredential": "Selecciona una credencial",
       "usernameRequired": "El nombre de usuario es obligatorio",
       "passwordRequired": "La contraseña es obligatoria"
     },
     "errors": {
-      "driverNotSelected": "No se seleccionó ningún controlador"
+      "driverNotSelected": "No se seleccionó ningún driver"
     },
     "actions": {
       "back": "Atrás",
@@ -2330,7 +2410,7 @@
     },
     "fields": {
       "deviceName": "Nombre del dispositivo",
-      "selectDriver": "Seleccionar controlador",
+      "selectDriver": "Seleccionar driver",
       "nameOptional": "Nombre (opcional)",
       "namePlaceholder": "p. ej., Admin del switch principal",
       "username": "Nombre de usuario",
@@ -2338,8 +2418,8 @@
     },
     "credentials": {
       "none": "Sin credencial",
-      "optional": "El controlador genérico solo registra el dispositivo, así que no necesita credencial. Puedes asignarle una después en la página del dispositivo.",
-      "notListed": "Tu cuenta no puede ver las credenciales guardadas. El dispositivo se añade sin credencial, y un administrador puede asignarla después en la página del dispositivo.",
+      "optional": "El driver genérico solo registra el dispositivo, así que no necesita credencial. Puedes asignarle una después en la página del dispositivo.",
+      "notListed": "Tu cuenta no puede ver las credenciales guardadas. El dispositivo se agrega sin credencial, y un administrador puede asignarla después en la página del dispositivo.",
       "useExisting": "Usar existente",
       "createNew": "Crear nueva",
       "selectPlaceholder": "Selecciona una credencial…",
@@ -2348,12 +2428,12 @@
     "review": {
       "device": "Dispositivo",
       "name": "Nombre",
-      "driver": "Controlador",
+      "driver": "Driver",
       "credentials": "Credenciales",
       "vendor": "Fabricante",
       "newCredential": "Nueva: {{name}}",
       "autoNamed": "Nombre automático",
-      "info": "El dispositivo se adoptará en tu sitio y el controlador seleccionado se usará para la supervisión y la gestión."
+      "info": "El dispositivo se adoptará en tu sitio y el driver seleccionado se usará para la supervisión y la gestión."
     }
   },
   "WallToolbar": {
@@ -2820,7 +2900,7 @@
     "copyValue": "Copiar {{label}}"
   },
   "RegisterPage": {
-    "tagline": "Gestión de red independiente del proveedor",
+    "tagline": "Gestión de redes independiente del proveedor",
     "heading": "Crear cuenta",
     "subheading": "Esto solo funciona si el registro está activado en este servidor (ajuste del servidor ALLOW_REGISTRATION, desactivado de forma predeterminada). Si no, pide una cuenta a un administrador.",
     "submit": "Crear cuenta",
@@ -2932,6 +3012,12 @@
       "portRange": "El puerto debe estar entre 1 y 65535",
       "minSeconds": "Mínimo 60 segundos"
     },
+    "account": {
+      "username": "Usuario",
+      "client_id": "ID de cliente",
+      "token_id": "ID del token de API",
+      "required": "Introduce la cuenta con la que se inicia sesión en este controlador"
+    },
     "secret": {
       "label": {
         "password": "Contraseña",
@@ -2939,6 +3025,7 @@
         "token_secret": "Secreto del token de API"
       },
       "description": "Una dirección nueva necesita el secreto otra vez: el guardado nunca se envía a una dirección nueva.",
+      "keep": "Déjalo vacío para conservar el guardado.",
       "required": "Introduce el secreto para guardar la nueva dirección"
     }
   },
@@ -3069,8 +3156,8 @@
     }
   },
   "DriverSelector": {
-    "searchPlaceholder": "Buscar controladores…",
-    "empty": "No se encontraron controladores",
+    "searchPlaceholder": "Buscar drivers…",
+    "empty": "No se encontraron drivers",
     "recommended": "Recomendado"
   },
   "Breadcrumb": {
@@ -3178,7 +3265,7 @@
       "Security Audit": "Auditoría de seguridad",
       "Plugins": "Complementos",
       "Marketplace": "Mercado",
-      "Drivers": "Controladores de dispositivo"
+      "Drivers": "Drivers de dispositivo"
     }
   },
   "organizations": {
@@ -3260,7 +3347,7 @@
     "needsPtz": "Mover esta cámara e ir a un preajuste requieren el permiso cameras.ptz, que tienen los operadores y los roles superiores.",
     "needsPtzTour": "Iniciar y detener recorridos de patrulla requiere el permiso cameras.ptz, que tienen los operadores y los roles superiores.",
     "needsManagePtzTour": "Editar y eliminar recorridos de patrulla requiere el permiso cameras.manage_ptz, que tienen los administradores de sitio y los roles superiores.",
-    "readOnlyLive": "El modo de solo lectura está activado: se rechazan mover la cámara, ir a un preajuste e iniciar una patrulla. Detener sigue funcionando.",
+    "readOnlyLive": "El modo de solo lectura está activado: no se permite mover la cámara, ir a un preajuste ni iniciar una patrulla. Detener sigue funcionando.",
     "readOnlyTour": "El modo de solo lectura está activado: se rechaza iniciar una patrulla. Detener sigue funcionando."
   },
   "LiveRead": {
@@ -3311,8 +3398,8 @@
     "sources_other": "{{count}} orígenes",
     "operations_one": "{{count}} operación",
     "operations_other": "{{count}} operaciones",
-    "addedLines_one": "{{count}} línea añadida",
-    "addedLines_other": "{{count}} líneas añadidas",
+    "addedLines_one": "{{count}} línea agregada",
+    "addedLines_other": "{{count}} líneas agregadas",
     "removedLines_one": "{{count}} línea eliminada",
     "removedLines_other": "{{count}} líneas eliminadas",
     "events_one": "{{count}} evento",
@@ -3342,10 +3429,10 @@
   },
   "FlowLabels": {
     "overlayOffline": "{{provider}} (sin conexión)",
-    "nodeDescription": "Pulsa Intro o Espacio para seleccionar un nodo. Pulsa Supr para quitarlo y Esc para cancelar.",
-    "nodeDescriptionKeyboard": "Pulsa Intro o Espacio para seleccionar un nodo. Después puedes moverlo con las flechas. Pulsa Supr para quitarlo y Esc para cancelar.",
+    "nodeDescription": "Pulsa Intro o Espacio para seleccionar un nodo y Esc para cancelar.",
+    "nodeDescriptionKeyboard": "Pulsa Intro o Espacio para seleccionar un nodo. Después puedes moverlo con las flechas. Pulsa Esc para cancelar.",
     "nodeMoved": "Nodo seleccionado movido. Nueva posición, x: {{x}}, y: {{y}}",
-    "edgeDescription": "Pulsa Intro o Espacio para seleccionar un enlace. Después puedes pulsar Supr para quitarlo o Esc para cancelar.",
+    "edgeDescription": "Pulsa Intro o Espacio para seleccionar un enlace y Esc para cancelar.",
     "controls": "Controles del mapa",
     "zoomIn": "Acercar",
     "zoomOut": "Alejar",
@@ -3361,7 +3448,8 @@
     "docs": "Documentación",
     "getFreeSDN": "Obtener FreeSDN",
     "blockedTitle": "Demo de solo lectura",
-    "blockedMessage": "Modo demo: los cambios están desactivados"
+    "blockedMessage": "Modo demo: los cambios están desactivados",
+    "notHere": "Esto no está disponible en la demo."
   },
   "DemoStart": {
     "title": "Un solo lugar para equipos de distintos fabricantes",
@@ -3466,6 +3554,9 @@
     "camera": "Cámara"
   },
   "netInput": {
+    "hostAddress": "Usa una sola dirección IP, sin prefijo como /24.",
+    "netmask": "Usa una máscara de red como 255.255.255.0.",
+    "networkList": "Usa redes como 192.0.2.0/24, separadas por comas.",
     "address": "No es una dirección IP o red válida.",
     "port": "Usa un puerto del 1 al 65535 o un rango como 8000-8080.",
     "mac": "Usa una dirección MAC como 02:00:00:aa:bb:cc.",
@@ -3520,7 +3611,9 @@
     "ahead": "El reloj del grabador va {{amount}} por delante del de FreeSDN; la reproducción lo compensa, así que las horas mostradas son las de FreeSDN.",
     "measured": "Medido el {{when}}.",
     "notMeasured": "El reloj del grabador no se ha medido; las horas mostradas son las del propio grabador.",
-    "holdWindow": "Según el reloj del grabador: {{window}} (desplazado {{amount}})"
+    "holdWindow": "Según el reloj del grabador: {{window}} (desplazado {{amount}})",
+    "daylightUnread": "No se ha podido leer el horario de verano del grabador. Las grabaciones anteriores al último cambio de hora pueden tener una hora de diferencia: compara el reloj que aparece en la imagen.",
+    "shownTwice": "El reloj del grabador se atrasó esa noche. El clip también puede contener grabaciones de la misma hora de antes o de después."
   },
   "IntegerInput": {
     "range": "Usa un número entero de {{min}} a {{max}}.",
@@ -3557,7 +3650,7 @@
     "intrusion": "Intrusión",
     "face": "Rostro",
     "tamper": "Sabotaje",
-    "videoLoss": "Pérdida de vídeo",
+    "videoLoss": "Pérdida de video",
     "licensePlate": "Matrícula",
     "diskError": "Error de disco",
     "diskFull": "Disco lleno",

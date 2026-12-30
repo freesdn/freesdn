@@ -300,6 +300,10 @@ def brain_site_networks(interfaces: Any, routes: Any = None) -> tuple[list[str],
     return found, bool(uplinks)
 
 
+class BrainNotFoundError(ValueError):
+    """There is no such controller, or it is not the caller's to see: a 404 (E1711)."""
+
+
 class BrainVPNService:
     """
     Service for discovering and importing VPN configs from brain controllers.
@@ -310,12 +314,8 @@ class BrainVPNService:
 
     # ── Controller helpers ──────────────────────────────────────
 
-    async def get_brain_controller(
-        self,
-        controller_id: UUID,
-        org_id: UUID,
-    ) -> Controller:
-        """Fetch a brain-capable controller with org-scoping."""
+    async def get_controller(self, controller_id: UUID, org_id: UUID) -> Controller:
+        """Fetch a controller with org-scoping and the caller's site grant."""
         ctrl = (
             await self.session.execute(
                 select(Controller)
@@ -330,7 +330,7 @@ class BrainVPNService:
         ).scalar_one_or_none()
 
         if not ctrl:
-            raise ValueError("Controller not found")
+            raise BrainNotFoundError("Controller not found")
 
         # Site-grant chokepoint: a brain controller
         # belongs to exactly one site, so enforce the request caller's per-user
@@ -339,12 +339,20 @@ class BrainVPNService:
         # the discover/sync endpoints (which never thread current_user) without
         # editing them. Reads the request-scoped contextvar; no-op for
         # super_admin / org_admin / grant-less callers and in background context.
-        # Raise the SAME "Controller not found" ValueError used for a missing /
-        # unowned controller (→ identical 400 at the endpoint) so a site-limited
+        # Raise the SAME "Controller not found" error used for a missing /
+        # unowned controller (→ identical 404 at the endpoint) so a site-limited
         # caller gets no existence oracle for a sibling-site controller.
         if not _request_can_access_site(ctrl.site_id):
-            raise ValueError("Controller not found")
+            raise BrainNotFoundError("Controller not found")
+        return ctrl
 
+    async def get_brain_controller(
+        self,
+        controller_id: UUID,
+        org_id: UUID,
+    ) -> Controller:
+        """Fetch a brain-capable controller with org-scoping."""
+        ctrl = await self.get_controller(controller_id, org_id)
         if ctrl.controller_type not in BRAIN_CAPABLE_TYPES:
             raise ValueError("Controller does not support VPN gateway capability")
         return ctrl

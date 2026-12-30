@@ -43,7 +43,7 @@ it('Refresh reads the settings again after they could not be read', async () => 
   expect(await screen.findByText(/Some data failed to load/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Configure' })).toBeDisabled();
   down = null;
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).not.toHaveAttribute('aria-busy'));
   await user.click(screen.getByRole('button', { name: 'Refresh' }));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Configure' })).toBeEnabled());
 });

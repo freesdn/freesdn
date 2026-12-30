@@ -428,6 +428,13 @@ celery_app.conf.update(
             "schedule": crontab(hour=3, minute=20),
             "options": {"queue": "default"},
         },
+        # Reports, notifications, runs, resolved alerts (HISTORY_RETENTION_DAYS) - daily
+        # at 3:40 AM.
+        "cleanup-old-history": {
+            "task": "app.tasks.maintenance.cleanup_old_history",
+            "schedule": crontab(hour=3, minute=40),
+            "options": {"queue": "default"},
+        },
         # Cleanup stale task progress - hourly
         "cleanup-task-progress": {
             "task": "app.tasks.maintenance.cleanup_stale_progress",
@@ -990,6 +997,7 @@ from celery.signals import (
     task_failure,
     task_postrun,
     task_prerun,
+    worker_init,
     worker_process_init,
     worker_process_shutdown,
     worker_ready,
@@ -1018,6 +1026,21 @@ def configure_celery_logging(**_: Any) -> None:
         level=settings.LOG_LEVEL,
         json_format=(settings.LOG_FORMAT.lower() == "json"),
     )
+
+
+@worker_init.connect  # type: ignore[untyped-decorator]
+def configure_models_before_the_first_task(**_: Any) -> None:
+    """Relate the database models to each other once, before the worker processes are made.
+
+    SQLAlchemy does it at the first query, which here was inside a task. On a machine short of
+    memory that took until the task's time limit; the error stayed with the models, and every
+    later task of that process failed on it while the worker counted as healthy (E1783).
+    """
+    from sqlalchemy.orm import configure_mappers
+
+    import app.models  # noqa: F401
+
+    configure_mappers()
 
 
 @worker_process_init.connect  # type: ignore[untyped-decorator]

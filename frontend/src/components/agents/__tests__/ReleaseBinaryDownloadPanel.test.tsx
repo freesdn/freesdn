@@ -72,7 +72,7 @@ afterEach(() => { cleanup(); api.defaults.adapter = originalAdapter; vi.restoreA
 
 it('requests verified server bytes only on a deliberate download click, never the stored URL', async () => {
   mount(); expect(click).not.toHaveBeenCalled(); load(); await screen.findByText('visible-version-900');
-  expect(click).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole('button', { name: en.ReleaseCataloguePanel.download }));
+  expect(click).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole('button', { name: /^Download visible-version/ }));
   expect(click).toHaveBeenCalledOnce(); const url = new URL(destinations[0]);
   expect(url.pathname).toBe(`/api/v1/agents/releases/${identity()}/binary`);
   expect(url.searchParams.get('release_actor')).toBe(actor); expect(url.searchParams.get('release_organization')).toBe(organization);
@@ -81,40 +81,45 @@ it('requests verified server bytes only on a deliberate download click, never th
   expect(document.querySelectorAll('a')).toHaveLength(0);
 });
 it('does not offer binary actions before an observation exists', () => {
-  mount(); expect(screen.queryByRole('button', { name: en.ReleaseCataloguePanel.download })).not.toBeInTheDocument();
+  mount(); expect(screen.queryByRole('button', { name: /^Download visible-version/ })).not.toBeInTheDocument();
   expect(fetchMock).not.toHaveBeenCalled(); expect(click).not.toHaveBeenCalled();
 });
 it.each(['user', 'organization', 'permission', 'logout', 'cycle'])('clears download actions and dispatch notices on %s change', async kind => {
-  mount(); load(); await screen.findByText('visible-version-900'); fireEvent.click(screen.getByRole('button', { name: en.ReleaseCataloguePanel.download }));
+  mount(); load(); await screen.findByText('visible-version-900'); fireEvent.click(screen.getByRole('button', { name: /^Download visible-version/ }));
   expect(click).toHaveBeenCalledOnce(); act(() => transition(kind));
-  expect(screen.queryByRole('button', { name: en.ReleaseCataloguePanel.download })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Download visible-version/ })).not.toBeInTheDocument();
   expect(screen.queryByText(en.ReleaseCataloguePanel.downloadNotices.requested)).not.toBeInTheDocument();
   expect(click).toHaveBeenCalledOnce(); expect(fetchMock).toHaveBeenCalledOnce();
 });
 it('refuses a saved row handler during an A-B-A transition before React commits the cleared display', async () => {
-  mount(); load(); await screen.findByText('visible-version-900'); const button = screen.getByRole('button', { name: en.ReleaseCataloguePanel.download });
+  mount(); load(); await screen.findByText('visible-version-900'); const button = screen.getByRole('button', { name: /^Download visible-version/ });
   act(() => { transition('cycle'); fireEvent.click(button); });
   expect(click).not.toHaveBeenCalled(); expect(screen.queryByText(en.ReleaseCataloguePanel.downloadNotices.requested)).not.toBeInTheDocument();
 });
 it('preserves explicit download after unrelated store notification', async () => {
   mount(); load(); await screen.findByText('visible-version-900'); act(() => useAuthStore.setState({ isLoading: false }));
-  fireEvent.click(screen.getByRole('button', { name: en.ReleaseCataloguePanel.download })); expect(click).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: /^Download visible-version/ })); expect(click).toHaveBeenCalledOnce();
+});
+it('names the release on its download and on its details, so that rows can be told apart without seeing them', async () => {
+  mount(); load(); await screen.findByText('visible-version-900');
+  expect(screen.getByRole('button', { name: 'Download visible-version-900 linux daemon' })).toHaveTextContent('Download');
+  expect(screen.getByLabelText('Show details of visible-version-900 linux daemon')).toBeVisible();
 });
 it.each(['en', 'es', 'zh'] as const)('renders %s native-download labels and dispatch caveats', async language => {
   await i18n.changeLanguage(language); mount(); const labels = locales[language].ReleaseCataloguePanel;
   fireEvent.click(screen.getByRole('button', { name: labels.loadFirst })); await screen.findByText('visible-version-900');
-  fireEvent.click(screen.getByRole('button', { name: labels.download }));
+  fireEvent.click(screen.getByRole('button', { name: labels.downloadNamed.replace('{{name}}', 'visible-version-900 linux daemon') }));
   expect(screen.getByText(labels.downloadNotices.requested)).toBeVisible(); expect(click).toHaveBeenCalledOnce();
 });
 it('does not restore a prior-context status when the native dispatch boundary changes account', async () => {
   click.mockImplementation(() => transition('user')); mount(); load(); await screen.findByText('visible-version-900');
-  fireEvent.click(screen.getByRole('button', { name: en.ReleaseCataloguePanel.download }));
+  fireEvent.click(screen.getByRole('button', { name: /^Download visible-version/ }));
   expect(click).toHaveBeenCalledOnce(); expect(screen.queryByText(en.ReleaseCataloguePanel.downloadNotices.requested)).not.toBeInTheDocument();
   expect(screen.queryByText('visible-version-900')).not.toBeInTheDocument();
 });
 it('reports uncertainty without retry or private exception content after a dispatch fault', async () => {
   click.mockImplementation(() => { throw new Error('synthetic-private-dispatch-failure'); });
-  mount(); load(); await screen.findByText('visible-version-900'); fireEvent.click(screen.getByRole('button', { name: en.ReleaseCataloguePanel.download }));
+  mount(); load(); await screen.findByText('visible-version-900'); fireEvent.click(screen.getByRole('button', { name: /^Download visible-version/ }));
   expect(screen.getByText(en.ReleaseCataloguePanel.downloadNotices.unconfirmed)).toBeVisible(); expect(click).toHaveBeenCalledOnce();
   expect(screen.queryByText(/synthetic-private-dispatch-failure/)).not.toBeInTheDocument(); expect(fetchMock).toHaveBeenCalledOnce();
 });

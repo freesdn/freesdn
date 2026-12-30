@@ -530,6 +530,26 @@ def _assert_wireguard_config_safe(v: str | None) -> str | None:
     return v
 
 
+_WIREGUARD_KEY_RE = re.compile(r"[A-Za-z0-9+/]{43}=")
+
+
+def wireguard_without_key(text: str) -> str | None:
+    """What is wrong with a wg-quick config that has no private key of its own, or None:
+    WireGuard does not start such a tunnel (E1703). An empty text is no config (E1735)."""
+    if not text.strip():
+        return None
+    section = ""
+    for raw in text.splitlines():
+        line = raw.partition("#")[0].strip()
+        if line.startswith("["):
+            section = line.lower()
+        name, _, value = line.partition("=")
+        if section == "[interface]" and name.strip().lower() == "privatekey":
+            if _WIREGUARD_KEY_RE.fullmatch(value.strip()):
+                return None
+    return "needs a PrivateKey in its [Interface] section: 44 characters, as wg genkey makes it"
+
+
 # Free-form extra_data must not become a back door for write-only secrets: a key
 # ending in one of these has a dedicated, ENCRYPTED column (setup key / config
 # text / private key) and storing it in extra_data would leak it to vpn:read users
@@ -963,7 +983,7 @@ class SiteVPNConfigResponse(TimestampSchema):
     vpn_port: int | None = None
     # Health
     health_check_ip: str | None = None
-    health_check_interval: int = 60
+    health_check_interval: int = Field(default=60, description="Stored, but has no effect.")
     remote_subnets: list[str] | None = None
     local_subnets: list[str] | None = None
     # OpenVPN

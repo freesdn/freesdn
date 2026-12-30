@@ -7,11 +7,14 @@ FreeSDN - Firmware Management Schemas
 Pydantic schemas for firmware management API request/response validation.
 """
 
+import re
 from datetime import datetime
+from pathlib import PurePath
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 # =============================================================================
 # Base
@@ -22,6 +25,23 @@ class BaseSchema(BaseModel):
     model_config = {"from_attributes": True}
 
 
+def _not_blank(v: str | None) -> str:
+    """Also an explicit null, which an update dropped while it answered "saved"."""
+    if v is None or not v.strip():
+        raise ValueError("This field needs a value.")
+    return v.strip()
+
+
+def _web_address(v: str | None) -> str | None:
+    """A page shows it as a link, and the download opens it: "javascript:" and "file:" were
+    stored (E1679)."""
+    if v and v.strip():
+        parts = urlsplit(v.strip())
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("Enter a web address that begins with https:// or http://.")
+    return v
+
+
 # =============================================================================
 # Firmware Image
 # =============================================================================
@@ -30,9 +50,9 @@ class BaseSchema(BaseModel):
 class FirmwareCreate(BaseSchema):
     """Create a new firmware image entry."""
 
-    vendor: str
-    model: str
-    version: str
+    vendor: str = Field(max_length=100)
+    model: str = Field(max_length=100)
+    version: str = Field(max_length=50)
     device_type: str | None = None
     release_type: str = "stable"
     display_name: str | None = None
@@ -48,6 +68,26 @@ class FirmwareCreate(BaseSchema):
     min_version: str | None = None
     max_version: str | None = None
     compatible_models: list[str] | None = None
+
+    _names = field_validator("vendor", "model", "version")(_not_blank)
+    _addresses = field_validator("download_url", "release_notes_url")(_web_address)
+
+    @field_validator("release_type")
+    @classmethod
+    def _known_release(cls, v: str) -> str:
+        from app.models.firmware import ReleaseType
+
+        if v not in list(ReleaseType):
+            raise ValueError(f"Unknown release type. Use one of: {', '.join(ReleaseType)}.")
+        return v
+
+    @field_validator("checksum_md5", "checksum_sha256")
+    @classmethod
+    def _checksum(cls, v: str | None, info: ValidationInfo) -> str | None:
+        digits = 32 if info.field_name == "checksum_md5" else 64
+        if v and not re.fullmatch(rf"[0-9a-fA-F]{{{digits}}}", v.strip()):
+            raise ValueError(f"This checksum has {digits} characters, each 0 to 9 or a to f.")
+        return v.strip() if v else v
 
 
 class FirmwareUpdate(BaseSchema):
@@ -66,6 +106,8 @@ class FirmwareUpdate(BaseSchema):
     min_version: str | None = None
     max_version: str | None = None
     compatible_models: list[str] | None = None
+
+    _addresses = field_validator("download_url", "release_notes_url")(_web_address)
 
 
 class FirmwareResponse(BaseSchema):
@@ -102,6 +144,12 @@ class FirmwareResponse(BaseSchema):
     organization_id: UUID | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @field_validator("file_path")
+    @classmethod
+    def _file_name(cls, v: str | None) -> str | None:
+        """Without the folder: where this server keeps its files is not the reader's (E1679)."""
+        return PurePath(v).name if v else v
 
 
 class FirmwareListResponse(BaseSchema):
@@ -238,13 +286,15 @@ class ScheduleCreate(BaseSchema):
     maintenance_window_end: str | None = None
     backup_before: bool = True
     rollback_on_failure: bool = True
-    max_concurrent: int = 5
-    batch_size: int = 5
-    delay_between_batches: int = 30
+    max_concurrent: int = Field(default=5, ge=1, le=100)
+    batch_size: int = Field(default=5, ge=1, le=100)
+    delay_between_batches: int = Field(default=30, ge=0, le=3600)
     notify_before: bool = False
-    notify_before_hours: int = 24
+    notify_before_hours: int = Field(default=24, ge=0, le=720)
     notify_on_complete: bool = True
     notify_on_failure: bool = True
+
+    _name = field_validator("name")(_not_blank)
 
 
 class ScheduleUpdate(BaseSchema):
@@ -271,13 +321,15 @@ class ScheduleUpdate(BaseSchema):
     maintenance_window_end: str | None = None
     backup_before: bool | None = None
     rollback_on_failure: bool | None = None
-    max_concurrent: int | None = None
-    batch_size: int | None = None
-    delay_between_batches: int | None = None
+    max_concurrent: int | None = Field(default=None, ge=1, le=100)
+    batch_size: int | None = Field(default=None, ge=1, le=100)
+    delay_between_batches: int | None = Field(default=None, ge=0, le=3600)
     notify_before: bool | None = None
-    notify_before_hours: int | None = None
+    notify_before_hours: int | None = Field(default=None, ge=0, le=720)
     notify_on_complete: bool | None = None
     notify_on_failure: bool | None = None
+
+    _name = field_validator("name")(_not_blank)
 
 
 class ScheduleResponse(BaseSchema):

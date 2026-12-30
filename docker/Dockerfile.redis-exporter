@@ -16,6 +16,7 @@ ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY redis-exporter-build/go.mod redis-exporter-build/go.sum ./
 RUN go mod download all && go mod verify
+ARG GOFLAGS
 RUN go build -mod=readonly -trimpath \
         -ldflags="-s -w -X main.BuildVersion=1.97.0-freesdn" \
         -o /out/redis_exporter github.com/oliver006/redis_exporter

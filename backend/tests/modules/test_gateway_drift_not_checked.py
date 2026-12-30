@@ -31,6 +31,8 @@ from app.modules.gateway.models import (
     CanonicalDHCPScope,
     CanonicalDNSRecord,
     CanonicalVLAN,
+    DistributionRecord,
+    DistributionStatus,
     DriftEvent,
     DriftResolution,
     DriftType,
@@ -69,7 +71,13 @@ class _Brain:
         return self._answer("leases", [])
 
     async def get_dhcp_scopes(self) -> AdapterResult:
-        scope = {"interface": "vlan40", "names": ["vlan40"], "enabled": True}
+        scope = {
+            "interface": "vlan40",
+            "names": ["vlan40"],
+            "enabled": True,
+            "range_start": "10.40.0.100",
+            "range_end": "10.40.0.200",
+        }
         return self._answer("scopes", {"scopes": [scope]})
 
     async def get_dns_overrides(self) -> AdapterResult:
@@ -293,6 +301,145 @@ async def test_a_range_on_the_vlan_itself_is_checked(db_session, world) -> None:
 
 
 _NO_SCOPES = {"scopes": AdapterResult.ok(data={"scopes": []})}
+
+
+def _handing_out(start: str, end: str) -> dict[str, AdapterResult]:
+    row = {"interface": "vlan40", "names": ["vlan40"], "enabled": True}
+    return {
+        "scopes": AdapterResult.ok(
+            data={"scopes": [{**row, "range_start": start, "range_end": end}]}
+        )
+    }
+
+
+async def _open(db: Any) -> list[DriftEvent]:
+    return [e for e in await _events(db) if e.resolution == DriftResolution.PENDING]
+
+
+async def test_openwrts_usual_range_is_compared(db_session, world) -> None:
+    """Review of 12-29: a VLAN with DHCP on and no range of its own gets the router's usual
+    one on OpenWrt (start 100, limit 150). It was compared with nothing, so a range changed
+    by hand, and a scope that was gone, were no drift."""
+    vlan, scope, _record = world.kept
+    await db_session.delete(scope)
+    vlan.dhcp_enabled = True
+    world.gw.vendor = "openwrt"
+    await db_session.commit()
+    # An import before 27.01 stored DHCP as on for a VLAN whose DHCP it had not read: only
+    # what a distribution set on this gateway is compared. Each check was a false drift.
+    for refused in (_NO_SCOPES, _handing_out("10.40.0.10", "10.40.0.20")):
+        world.brain.refused = refused
+        assert await _check(db_session, world) == (0, [])
+    step = {"action": "create_dhcp_scope", "status": "failed", "device_id": str(world.gw.id)}
+    run = DistributionRecord(
+        organization_id=world.org.id,
+        site_id=world.site.id,
+        resource_type="vlan",
+        resource_id=vlan.id,
+        action="create",
+        status=DistributionStatus.COMPLETED,
+        plan={},
+        step_results=[step],
+    )
+    db_session.add(run)
+    await db_session.commit()
+    assert await _check(db_session, world) == (0, [])
+    run.step_results = [{**step, "status": "success"}]
+    await db_session.commit()
+
+    usual = _handing_out("10.40.0.100", "10.40.0.249")
+    world.brain.refused = usual
+    assert await _check(db_session, world) == (0, [])
+
+    world.brain.refused = _handing_out("10.40.0.100", "10.40.0.119")
+    assert await _check(db_session, world) == (1, [])
+    assert await _check(db_session, world) == (0, [])  # the same one, still open
+    [event] = await _events(db_session)
+    assert (event.drift_type, event.resource_id) == (DriftType.RESOURCE_MODIFIED, vlan.id)
+    assert "hands out 10.40.0.100-10.40.0.119 on vlan40" in event.message
+    assert "usual range" in event.message and "10.40.0.100-10.40.0.249" in event.message
+
+    world.brain.refused = _NO_SCOPES
+    assert await _check(db_session, world) == (1, [])
+    [event] = await _open(db_session)
+    assert "vlan40 (10.40.0.100-10.40.0.249) missing" in event.message
+
+    world.brain.refused = usual
+    assert await _check(db_session, world) == (0, [])
+    assert {e.resolution for e in await _events(db_session)} == {DriftResolution.AUTO_FIXED}
+
+
+async def test_no_other_gateway_has_a_usual_range(db_session, world) -> None:
+    """A distribution to any other gateway refuses a VLAN with DHCP on and no range: there is
+    none to compare what somebody set there with."""
+    vlan, scope, _record = world.kept
+    await db_session.delete(scope)
+    vlan.dhcp_enabled = True
+    await db_session.commit()
+    for vendor in ("mikrotik", "opnsense", "pfsense"):
+        world.gw.vendor = vendor
+        await db_session.commit()
+        assert await _check(db_session, world) == (0, [])
+
+
+def _static_only(vendor: str) -> dict[str, AdapterResult]:
+    """VLAN 40's DHCP server set to static hosts only, as the vendor's adapter lists it."""
+    from app.adapters.mikrotik import dhcp_scopes as routeros
+    from app.adapters.openwrt import dhcp_scopes as openwrt
+
+    if vendor == "mikrotik":
+        rows = routeros.scopes(
+            [
+                {
+                    ".id": "*1",
+                    "name": "FreeSdn_vlan40",
+                    "interface": "iot",
+                    "address-pool": "static-only",
+                    "disabled": "false",
+                }
+            ],
+            [{".id": "*1", "name": "FreeSdn_vlan40_pool", "ranges": "10.40.0.100-10.40.0.200"}],
+            [{".id": "*2", "name": "iot", "vlan-id": "40"}],
+        )
+    else:
+        rows = openwrt.scopes(
+            [("dhcp_vlan40", {"interface": "vlan40", "dynamicdhcp": "0"})],
+            [("vlan40", {"proto": "static", "ipaddr": "10.40.0.1", "netmask": "255.255.255.0"})],
+        )
+    return {"scopes": AdapterResult.ok(data={"scopes": rows})}
+
+
+@pytest.mark.parametrize("vendor", ["mikrotik", "openwrt"])
+async def test_a_server_for_static_hosts_only_is_a_drift_that_says_so(
+    db_session, world, vendor: str
+) -> None:
+    """Review of 12-29: a MikroTik server set to "static-only" was "could not be read" on
+    every check. It is read, and hands out no range. On OpenWrt the scope was "missing",
+    and the reapply this offered was refused by the section that is there."""
+    world.gw.vendor = vendor
+    await db_session.commit()
+    world.brain.refused = _static_only(vendor)
+    assert await _check(db_session, world) == (1, [])
+    assert await _check(db_session, world) == (0, [])  # said once
+    [event] = await _events(db_session)
+    assert event.drift_type == DriftType.RESOURCE_MODIFIED
+    assert "to its static hosts only" in event.message
+    assert "10.40.0.100-10.40.0.200" in event.message
+    with pytest.raises(ValueError, match="this is there but was changed"):
+        await DriftService(db_session).resolve_event(event.id, "reapply")
+
+    world.brain.refused = {}
+    assert await _check(db_session, world) == (0, [])
+    [event] = await _events(db_session)
+    assert event.resolution == DriftResolution.AUTO_FIXED
+
+    # With DHCP off for the VLAN, a DHCP server that runs there is still one too many.
+    world.kept[0].dhcp_enabled = False
+    await db_session.commit()
+    world.brain.refused = _static_only(vendor)
+    assert await _check(db_session, world) == (1, [])
+    [event] = await _open(db_session)
+    assert event.drift_type == DriftType.RESOURCE_ADDED
 
 
 async def _events(db: Any) -> list[DriftEvent]:

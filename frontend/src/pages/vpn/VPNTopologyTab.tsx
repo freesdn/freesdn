@@ -89,7 +89,7 @@ function SiteNode({ data }: NodeProps<SiteFlowNode>) {
         className="!w-2 !h-2 !bg-border !border-0 !opacity-0"
       />
       <div
-        className={`px-4 py-3 rounded-lg border-2 shadow-sm bg-card text-card-foreground min-w-[140px] ${
+        className={`px-4 py-3 rounded-lg border-2 shadow-sm bg-card text-card-foreground min-w-[140px] max-w-[220px] ${
           data.hasError ? 'border-destructive' : data.hasActive ? 'border-success' : 'border-border'
         }`}
       >
@@ -372,6 +372,8 @@ function VPNTopologyInner() {
             edges={labelFlowEdges(edges, nodes)}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
+            // Backspace took the selected site off the map, and out of the count above it.
+            deleteKeyCode={null}
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.3 }}

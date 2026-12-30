@@ -16,6 +16,8 @@ export {
   type BandwidthLevel,
   LAYOUT_CELL_COUNT,
   LAYOUT_LABELS,
+  putWallLayout,
+  wallLayoutFrom,
   REFRESH_TIERS,
   getRefreshInterval,
   getRefreshLabel,

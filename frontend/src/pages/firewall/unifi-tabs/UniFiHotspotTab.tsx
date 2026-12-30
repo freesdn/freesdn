@@ -44,6 +44,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 type HotspotKind = 'voucher' | 'operator';
@@ -109,6 +110,7 @@ interface Props {
 
 export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_hotspot.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -197,7 +199,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -332,7 +334,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
         )}
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiHotspotTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiHotspotTab.unknownError'))}
           </div>
@@ -369,7 +371,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
                         : r._id}
                     </div>
                   </div>
-                  <Button aria-label={t('common:delete')}
+                  <Button {...named(t('common:delete'), label)}
                     size="sm"
                     variant="ghost"
                     onClick={() =>

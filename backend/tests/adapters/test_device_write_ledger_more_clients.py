@@ -276,6 +276,24 @@ async def test_a_hikvision_write_is_counted_by_the_cameras_status(status, counte
     assert (ledger.accepted, ledger.refused, ledger.lost) == counted
 
 
+@pytest.mark.parametrize(
+    ("code", "counted"),
+    [(code, (0, 1) if code in "456" else (1, 0)) for code in "1234567"],
+)
+async def test_a_refusal_in_a_hikvision_answer_made_nothing(code, counted) -> None:
+    """E1562: the camera refuses with HTTP 200 and says so in the body. Counted as a write it
+    took, the change was recorded as one whose outcome is unknown."""
+    body = f"<ResponseStatus><statusCode>{code}</statusCode></ResponseStatus>"
+
+    async def sent(*_args: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(status_code=200, text=body)
+
+    with apply_window(), counting_device_writes() as ledger:
+        await _hikvision(SimpleNamespace(put=sent))._http.put("http://192.0.2.21/ISAPI/x")
+
+    assert (ledger.accepted, ledger.refused) == counted
+
+
 async def test_a_hikvision_recording_search_is_a_read() -> None:
     sent = AsyncMock(return_value=httpx.Response(200, text="<CMSearchResult/>"))
     adapter = _hikvision(SimpleNamespace(post=sent))

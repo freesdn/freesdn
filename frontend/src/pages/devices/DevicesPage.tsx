@@ -29,19 +29,8 @@ import {
   MemoryStick,
   Trash2,
   RefreshCw,
-  Loader2,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { useConfirm } from '@/hooks';
 import { failureText, useBulkRun } from '@/hooks/useBulkRun';
@@ -94,7 +83,8 @@ import { keyLabel } from '@/lib/statusText';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
 import { readAllPages } from '@/lib/api/readAllPages';
-import { deviceAnswers } from './deviceAnswers';
+import { runningFigure } from '@/lib/runningFigure';
+import { restartOff } from './deviceAnswers';
 
 
 /* ============================================================
@@ -272,8 +262,7 @@ export default function DevicesPage() {
     const { permission, need } = restartPermission(d);
     return mayWriteAt(permission, d.site_id, need);
   }, [mayWriteAt]);
-  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const mayRemove = (d: Device) => mayWriteAt('device:delete', d.site_id);
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const selectSite = useSiteStore((s) => s.selectSite);
   // "Devices at this site" links from a site page arrive as /devices?site=<id>. The list follows the header's
@@ -321,10 +310,13 @@ export default function DevicesPage() {
   const confirm = useConfirm();
   const bulkRun = useBulkRun();
   // Asked first, by name. "Initiated" was said before any answer, also when every one was refused.
-  const reboot = useCallback(async (devices: Device[]) => {
+  const reboot = useCallback(async (devices: Device[], leftOut = 0) => {
     const ok = await confirm({
       title: t('DevicesPage.actions.reboot'),
-      description: t('DevicesPage.bulkReboot.confirm', { count: devices.length, n: devices.length }),
+      description: [
+        t('DevicesPage.bulkReboot.confirm', { count: devices.length, n: devices.length }),
+        leftOut > 0 && t('DevicesPage.bulkReboot.leftOut', { count: leftOut }),
+      ].filter(Boolean).join(' '),
       items: devices.map((d) => d.name || d.ip_address || d.id),
       confirmLabel: t('DevicesPage.actions.reboot'),
       destructive: true,
@@ -340,8 +332,8 @@ export default function DevicesPage() {
 
   // ── Bulk action handlers ──
   const handleBulkReboot = useCallback(() => {
-    const answering = selectedDevices.filter((d) => deviceAnswers(d.status));
-    if (answering.length === 0) {
+    const eligible = selectedDevices.filter((d) => !restartOff(d));
+    if (eligible.length === 0) {
       toast({
         title: t('DevicesPage.toasts.noRebootEligible.title'),
         description: t('DevicesPage.toasts.noRebootEligible.description'),
@@ -349,30 +341,37 @@ export default function DevicesPage() {
       });
       return;
     }
-    void reboot(answering);
+    void reboot(eligible, selectedDevices.length - eligible.length);
   }, [selectedDevices, reboot, toast, t]);
 
   const handleBulkDelete = useCallback(async () => {
-    if (selectedDevices.length === 0) return;
-    setIsBulkDeleting(true);
+    const n = selectedDevices.length;
+    const nameOf = (d: Device) => d.name || d.ip_address || d.id;
+    // By name: ticked devices can be on another page of the list.
+    const yes = await confirm({
+      title: t('DevicesPage.bulkDelete.confirmTitle', { count: n, n }),
+      description: t('DevicesPage.bulkDelete.confirmDescription', { count: n, n }),
+      items: selectedDevices.map(nameOf),
+      confirmLabel: t('common:delete'),
+      destructive: true,
+    });
+    if (!yes) return;
+    setSelectedDevices([]);
     const results = await Promise.allSettled(
       selectedDevices.map((d) => devicesApi.delete(d.id)),
     );
     const ok = results.filter((r) => r.status === 'fulfilled').length;
     const failed = results.length - ok;
-    setIsBulkDeleting(false);
-    setBulkDeleteOpen(false);
     forgetDeviceLists(queryClient);
     // The result used to reuse the filter bar's "Showing X of Y" string.
     toast({
       title: failed > 0
         ? t('DevicesPage.bulkDelete.partialTitle', { count: results.length, failed, total: results.length })
         : t('DevicesPage.bulkDelete.doneTitle', { count: ok, n: ok }),
-      description: [failureText(selectedDevices, results, (d) => d.name || d.ip_address || d.id), t('DevicesPage.bulkDelete.resyncNote')].filter(Boolean).join('\n'),
+      description: [failureText(selectedDevices, results, nameOf), ok > 0 && t('DevicesPage.bulkDelete.resyncNote')].filter(Boolean).join('\n'),
       variant: failed > 0 ? 'destructive' : undefined,
     });
-    setSelectedDevices([]);
-  }, [selectedDevices, queryClient, toast, t]);
+  }, [confirm, selectedDevices, queryClient, toast, t]);
 
   // ---- Derived ----
   // One entry per vendor whatever its case (SORT E90); the filter matches without case too.
@@ -395,8 +394,10 @@ export default function DevicesPage() {
     let totalCpu = 0, cpuCount = 0, totalMem = 0, memCount = 0;
     for (const d of devices) {
       if (d.is_managed) managed++;
-      if (d.cpu_usage_percent != null) { totalCpu += d.cpu_usage_percent; cpuCount++; }
-      if (d.memory_usage_percent != null) { totalMem += d.memory_usage_percent; memCount++; }
+      const cpu = runningFigure(d, d.cpu_usage_percent);
+      const mem = runningFigure(d, d.memory_usage_percent);
+      if (cpu != null) { totalCpu += cpu; cpuCount++; }
+      if (mem != null) { totalMem += mem; memCount++; }
     }
 
     // Headline counts come from the org/site-wide aggregate when available so
@@ -573,6 +574,7 @@ export default function DevicesPage() {
     },
     {
       id: 'name',
+      phoneLead: true,
       header: t('DevicesPage.columns.device'),
       accessorFn: (d) =>
         `${d.name} ${d.mac_address ?? ''} ${d.ip_address ?? ''} ${d.model ?? ''} ${d.manufacturer ?? ''}`,
@@ -645,9 +647,9 @@ export default function DevicesPage() {
     {
       id: 'uptime',
       header: t('DevicesPage.columns.uptime'),
-      accessorFn: (d) => d.uptime_seconds ?? -1,
+      accessorFn: (d) => runningFigure(d, d.uptime_seconds) ?? -1,
       cell: (d) =>
-        d.uptime_seconds ? (
+        runningFigure(d, d.uptime_seconds) ? (
           <span className="text-sm font-mono tabular-nums">{formatUptime(d.uptime_seconds)}</span>
         ) : (
           <span className="text-xs text-muted-foreground">-</span>
@@ -656,15 +658,15 @@ export default function DevicesPage() {
     {
       id: 'cpu',
       header: t('DevicesPage.columns.cpu'),
-      accessorFn: (d) => d.cpu_usage_percent ?? -1,
-      cell: (d) => <MetricBar value={d.cpu_usage_percent} />,
+      accessorFn: (d) => runningFigure(d, d.cpu_usage_percent) ?? -1,
+      cell: (d) => <MetricBar value={runningFigure(d, d.cpu_usage_percent)} />,
     },
     {
       id: 'memory',
       header: t('DevicesPage.columns.memory'),
       defaultHidden: true,
-      accessorFn: (d) => d.memory_usage_percent ?? -1,
-      cell: (d) => <MetricBar value={d.memory_usage_percent} />,
+      accessorFn: (d) => runningFigure(d, d.memory_usage_percent) ?? -1,
+      cell: (d) => <MetricBar value={runningFigure(d, d.memory_usage_percent)} />,
     },
     {
       id: 'ports',
@@ -725,12 +727,12 @@ export default function DevicesPage() {
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => void reboot([d])}
-                disabled={!mayRestart(d) || !deviceAnswers(d.status)}
+                disabled={!mayRestart(d) || !!restartOff(d)}
               >
                 <Power className="mr-2 h-4 w-4" /> {t('DevicesPage.actions.reboot')}
               </DropdownMenuItem>
-              {mayWriteAt('device:reboot', d.site_id) && !mayRestart(d) && (
-                <p className="px-2 pb-1.5 text-xs text-muted-foreground">{t('DevicesPage.actions.restartNeedsAdmin')}</p>
+              {mayWriteAt('device:reboot', d.site_id) && (!mayRestart(d) || restartOff(d)) && (
+                <p className="px-2 pb-1.5 text-xs text-muted-foreground">{t(`DevicesPage.actions.${mayRestart(d) ? restartOff(d) : 'restartNeedsAdmin'}`)}</p>
               )}
             </DropdownMenuContent>
           </DropdownMenu>
@@ -859,14 +861,14 @@ export default function DevicesPage() {
               <CardTitle className="text-base font-medium">{t('DevicesPage.cards.healthOverview')}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-4">
                 <HealthRing
                   value={stats.online}
                   max={stats.total}
                   size="lg"
                   label={t('DevicesPage.metrics.online')}
                 />
-                <div className="space-y-1">
+                <div className="min-w-0 flex-1 basis-28 space-y-1">
                   <p className="text-2xl font-bold tabular-nums">
                     {stats.online}
                     <span className="text-sm text-muted-foreground font-normal">
@@ -897,7 +899,7 @@ export default function DevicesPage() {
                 <div className="space-y-3 pt-2 border-t border-border">
                   {stats.avgCpu != null && (
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-sm">
+                      <div className="flex items-center justify-between gap-2 text-sm">
                         <span className="flex items-center gap-2 text-muted-foreground">
                           <Cpu className="h-3.5 w-3.5" /> {t('DevicesPage.metrics.avgCpu')}
                         </span>
@@ -908,7 +910,7 @@ export default function DevicesPage() {
                   )}
                   {stats.avgMem != null && (
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-sm">
+                      <div className="flex items-center justify-between gap-2 text-sm">
                         <span className="flex items-center gap-2 text-muted-foreground">
                           <MemoryStick className="h-3.5 w-3.5" /> {t('DevicesPage.metrics.avgMemory')}
                         </span>
@@ -1068,6 +1070,7 @@ export default function DevicesPage() {
         defaultPageSize={25}
         pageSizeOptions={[25, 50, 100]}
         getRowId={(d) => d.id}
+        getRowLabel={(d) => d.name}
       />
         </TabsContent>
       </Tabs>
@@ -1080,37 +1083,14 @@ export default function DevicesPage() {
         actions={[
           { label: t('DevicesPage.bulkActions.reboot'), icon: RefreshCw, onClick: handleBulkReboot, disabled: !selectedDevices.every(mayRestart) },
           { label: t('DevicesPage.bulkActions.export'), icon: Download, onClick: handleBulkExport },
-          { label: t('DevicesPage.bulkActions.delete'), icon: Trash2, variant: 'destructive', onClick: () => setBulkDeleteOpen(true), disabled: !selectedDevices.every((d) => mayWriteAt('device:delete', d.site_id)) },
+          { label: t('DevicesPage.bulkActions.delete'), icon: Trash2, variant: 'destructive', onClick: () => void handleBulkDelete(), disabled: !selectedDevices.every(mayRemove) },
         ]}
-      />
-
-      {/* Bulk delete confirmation */}
-      <AlertDialog open={bulkDeleteOpen} pending={isBulkDeleting} onOpenChange={setBulkDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('DevicesPage.bulkDelete.confirmTitle', { count: selectedDevices.length, n: selectedDevices.length })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('DevicesPage.bulkDelete.confirmDescription', { count: selectedDevices.length, n: selectedDevices.length })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground"
-              disabled={isBulkDeleting}
-              onClick={(e) => {
-                e.preventDefault();
-                void handleBulkDelete();
-              }}
-            >
-              {isBulkDeleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {t('common:delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      >
+        {/* Who may do neither reads it at the top of the page. */}
+        {((mayReboot && !selectedDevices.every(mayRestart)) || (mayDelete && !selectedDevices.every(mayRemove))) && (
+          <span className="px-2 text-xs max-sm:whitespace-normal">{t('DevicesPage.bulkActions.notAll')}</span>
+        )}
+      </BulkActionsBar>
     </div>
   );
 }

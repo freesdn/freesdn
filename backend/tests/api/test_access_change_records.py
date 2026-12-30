@@ -101,6 +101,8 @@ async def test_a_change_of_the_own_sign_in_is_recorded(
             code = pyotp.TOTP(setup["secret"]).now()
             answer = await client.post("/api/v1/auth/mfa/enable", json={"code": code})
         elif change == "mfa_off":
+            admin.mfa_enabled = True  # switching off what is off is refused (E1687)
+            await db_session.commit()
             answer = await client.post("/api/v1/auth/mfa/disable", json={"password": PASSWORD})
         else:
             answer = await client.post("/api/v1/auth/logout-all")

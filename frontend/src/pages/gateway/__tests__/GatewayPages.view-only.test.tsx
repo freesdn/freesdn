@@ -4,7 +4,7 @@
  * Orchestration for accounts that may not change it: every button was usable and ended in a 403. The server asks for
  * one permission per part (gateway.manage_vlans, .distribute, .import, .drift).
  */
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AxiosResponse } from 'axios';
@@ -47,9 +47,9 @@ it('a viewer can add no VLAN', async () => {
 it('a site admin adds VLANs, but does not import or send them to devices', async () => {
   signInAs('site_admin', ['gateway.view', 'gateway.manage_vlans', 'gateway.drift']);
   open('reconciliation');
-  await screen.findByRole('button', { name: 'Import from Brain' }, WAIT);
+  await screen.findByRole('button', { name: 'Import from brain' }, WAIT);
   expect(screen.queryByText(VIEW_ONLY_NOTE)).not.toBeInTheDocument();
-  expectDisabled(['Import from Brain', 'Distribute to Limbs']);
+  expectDisabled(['Import from brain', 'Distribute to limbs']);
   expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
 });
 
@@ -60,9 +60,24 @@ it.each([
 ])('with %j a drift event can be reapplied: %s', async (permissions, allowed) => {
   signInAs('site_admin', permissions);
   open('drift');
-  await userEvent.setup().click((await screen.findAllByRole('button', { name: 'More actions' }, WAIT))[0]);
+  await userEvent.setup().click((await screen.findAllByRole('button', { name: /^Actions for / }, WAIT))[0]);
   const items = await screen.findAllByRole('menuitem');
   expect(items.map((item) => item.getAttribute('aria-disabled') !== 'true')).toEqual([allowed, true, true]);
+});
+
+// An operator holds gateway.drift, so the page has no view-only note; the buttons of the other tabs were off without a word.
+it.each([
+  ['vlans', ['gateway.view', 'gateway.drift'], true],
+  ['templates', ['gateway.view', 'gateway.drift'], true],
+  ['reconciliation', ['gateway.view', 'gateway.manage_vlans', 'gateway.drift'], true],
+  ['templates', ['gateway.view', 'gateway.manage_vlans'], false],
+  ['nat', ['gateway.view', 'gateway.drift'], false],
+])('%s with %j says that some actions are off: %s', async (tab, permissions, said) => {
+  signInAs('operator', permissions);
+  open(tab);
+  await screen.findByRole('tab', { selected: true }, WAIT);
+  expect(screen.queryByText(VIEW_ONLY_NOTE)).not.toBeInTheDocument();
+  expect(screen.queryAllByText('Your access does not include the actions that are off.')).toHaveLength(said ? 1 : 0);
 });
 
 it('the import wizard says so before a site is chosen', async () => {
@@ -102,7 +117,7 @@ describe('all sites on screen, for an account that may change one of two', () =>
     const user = userEvent.setup();
     open(tab);
     const usable = async (row: number) => {
-      await user.click((await screen.findAllByRole('button', { name: 'More actions' }, WAIT))[row]);
+      await user.click((await screen.findAllByRole('button', { name: /^Actions for / }, WAIT))[row]);
       const items = (await screen.findAllByRole('menuitem')).map((i) => i.getAttribute('aria-disabled') !== 'true');
       await user.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByRole('menuitem')).not.toBeInTheDocument());
@@ -112,9 +127,22 @@ describe('all sites on screen, for an account that may change one of two', () =>
     expect(await usable(1)).toEqual([false, false, false]);
   });
 
+  it.each(['vlans', 'drift'])('%s: the menu of the other row says why it is off', async (tab) => {
+    const user = userEvent.setup();
+    open(tab);
+    const said = async (row: number) => {
+      await user.click((await screen.findAllByRole('button', { name: /^Actions for / }, WAIT))[row]);
+      const found = within(await screen.findByRole('menu')).queryByText('Your access does not include the actions that are off.') !== null;
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+      return found;
+    };
+    expect([await said(0), await said(1)]).toEqual([false, true]);
+  });
+
   it('distribution: only the run of its own site can be retried or rolled back', async () => {
     open('distribution');
-    const usable = (await screen.findAllByRole('button', { name: /^(Retry|Rollback)$/ }, WAIT)).map((b) => !(b as HTMLButtonElement).disabled);
+    const usable = (await screen.findAllByRole('button', { name: /^(Retry|Rollback) / }, WAIT)).map((b) => !(b as HTMLButtonElement).disabled);
     expect(usable).toEqual([true, true, false, false]);
   });
 

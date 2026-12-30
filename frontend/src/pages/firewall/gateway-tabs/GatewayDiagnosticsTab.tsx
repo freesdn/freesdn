@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/input';
 import { useGatewayTableEmpty } from './useGatewayNotSupported';
 import { DiagnosticResult } from '@/components/diagnostics/DiagnosticResult';
 import { formatBytes } from '@/lib/bytes';
+import { formatLocale } from '@/lib/formatLocale';
 
 export interface DiagnosticMutation {
   data?: any;
@@ -50,6 +51,9 @@ export function GatewayDiagnosticsTab({
   const mayTest = useMayWrite('firewall.view', undefined, 'write');
   const tableEmpty = useGatewayTableEmpty();
   const [diagHost, setDiagHost] = useState('');
+  const connections: any[] = connectionsData?.data?.connections || [];
+  const cut = connectionsData?.data?.truncated === true;
+  const total = new Intl.NumberFormat(formatLocale()).format(connectionsData?.data?.count ?? 0);
 
   return (
     <>
@@ -118,19 +122,21 @@ export function GatewayDiagnosticsTab({
         <CardHeader className="pb-4">
           <CardTitle>{t('GatewayDiagnosticsTab.connections.title')}</CardTitle>
           <CardDescription>{t('GatewayDiagnosticsTab.connections.description')}</CardDescription>
-          {connectionsData?.data?.truncated === true && (
+          {cut && connections.length > 0 && (
             <p className="text-sm text-muted-foreground" role="status">
               {t('GatewayDiagnosticsTab.connections.truncated', {
-                shown: connectionsData.data.connections?.length ?? 0,
-                count: connectionsData.data.count ?? 0,
+                shown: new Intl.NumberFormat(formatLocale()).format(connections.length),
+                total,
               })}
             </p>
           )}
         </CardHeader>
         <DataTable
-          data={connectionsData?.data?.connections || []} emptyState={tableEmpty('connections')}
+          data={connections}
+          // Only their number came (an OpenWrt login that may not read the list): that is not "none".
+          emptyState={cut ? <p className="py-8 text-center text-sm text-muted-foreground">{t('GatewayDiagnosticsTab.connections.notListed', { total })}</p> : tableEmpty('connections')}
           isLoading={connectionsLoading}
-          columns={connectionColumns(t, connectionsData?.data?.connections || [])}
+          columns={connectionColumns(t, connections)}
           searchable
           searchPlaceholder={t('GatewayDiagnosticsTab.connections.searchPlaceholder')}
           embedded

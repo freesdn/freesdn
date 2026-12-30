@@ -14,8 +14,10 @@ const ScrollArea = React.forwardRef<
     {...props}
   >
     {/* max-h-[inherit]: a root sized only by max-h (e.g. max-h-[280px]) left the h-full viewport as tall as its
-        content, so the root clipped the overflow and nothing scrolled. The viewport now takes the same cap. */}
-    <ScrollAreaPrimitive.Viewport className="h-full max-h-[inherit] w-full rounded-[inherit]">
+        content, so the root clipped the overflow and nothing scrolled. The viewport now takes the same cap.
+        [&>div]:block!: Radix makes the content a table, which grows with a long name instead of cutting it. These
+        areas scroll up and down only, so what stood to the right of the name was out of reach. */}
+    <ScrollAreaPrimitive.Viewport className="h-full max-h-[inherit] w-full rounded-[inherit] [&>div]:block!">
       {children}
     </ScrollAreaPrimitive.Viewport>
     <ScrollBar />

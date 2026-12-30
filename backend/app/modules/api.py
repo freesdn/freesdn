@@ -12,10 +12,11 @@ API endpoints for managing modules:
 """
 
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_user, get_db
@@ -24,8 +25,9 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     org_scope_or_platform,
 )
+from app.core.redaction import mask_config
 from app.core.url_secrets import reply_text
-from app.models.core import User
+from app.models.core import Organization, User
 from app.modules.registry import module_registry
 from app.modules.schemas import (
     FeatureFlagRead,
@@ -80,6 +82,31 @@ def _verify_org_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin privileges required to manage modules",
         )
+
+
+async def _verify_org_change(
+    db: AsyncSession, current_user: User, organization_id: UUID, module_id: str | None = None
+) -> None:
+    """The rights to change an organization's modules, and 404 for what does not exist: a
+    feature of an unknown organization was an error 500, and switching off an unknown
+    module stored a row for it (E1685)."""
+    _verify_org_access(current_user, organization_id, require_admin=True)
+    known = await db.scalar(
+        select(Organization.id).where(
+            Organization.id == organization_id, Organization.deleted_at.is_(None)
+        )
+    )
+    if known is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if module_id is not None and module_registry.get_module_or_none(module_id) is None:
+        raise HTTPException(status_code=404, detail=f"Module '{module_id}' not found")
+
+
+def _shown(stored: Any) -> Any:
+    """Settings, a feature's value and the history of both as anybody in the organization
+    reads them. They are free text: what may be a login is hidden whole, under any key
+    (E1685). A hidden value that is sent back keeps the stored one."""
+    return mask_config(stored, "***REDACTED***")
 
 
 # ==========================================
@@ -199,7 +226,7 @@ async def get_module_events(
                 event_type=e.event_type,
                 timestamp=e.timestamp,
                 user_id=str(e.user_id) if e.user_id else None,
-                details=e.details,
+                details=_shown(e.details),
                 error_message=reply_text(e.error_message),
             )
             for e in events
@@ -270,7 +297,7 @@ async def list_org_modules(
                 is_enabled=om.module_id in running,
                 enabled_at=om.enabled_at,
                 disabled_at=om.disabled_at,
-                settings=om.settings,
+                settings=_shown(om.settings),
                 manifest=ModuleManifestResponse(**manifest.manifest.to_dict()),
             )
         )
@@ -306,7 +333,7 @@ async def enable_module(
 
     Optionally provide initial settings.
     """
-    _verify_org_access(current_user, organization_id, require_admin=True)
+    await _verify_org_change(db, current_user, organization_id)
 
     service = ModuleService(db)
 
@@ -325,10 +352,12 @@ async def enable_module(
             is_enabled=org_module.is_enabled,
             enabled_at=org_module.enabled_at,
             disabled_at=org_module.disabled_at,
-            settings=org_module.settings,
+            settings=_shown(org_module.settings),
             manifest=ModuleManifestResponse(**manifest.manifest.to_dict()) if manifest else None,
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to enable module: %s", e, exc_info=True)
         raise HTTPException(
@@ -357,7 +386,7 @@ async def disable_module(
     runs. Enabling it again restores all three. Nothing on the devices changes.
     Cannot disable core modules.
     """
-    _verify_org_access(current_user, organization_id, require_admin=True)
+    await _verify_org_change(db, current_user, organization_id, data.module_id)
     service = ModuleService(db)
 
     try:
@@ -378,7 +407,7 @@ async def disable_module(
             is_enabled=org_module.is_enabled,
             enabled_at=org_module.enabled_at,
             disabled_at=org_module.disabled_at,
-            settings=org_module.settings,
+            settings=_shown(org_module.settings),
         )
 
     except ValueError as e:
@@ -404,9 +433,11 @@ async def update_module_settings(
     """
     Update settings for an enabled module.
 
-    They are kept and returned. In this release nothing in FreeSDN acts on them.
+    They are kept and returned. In this release nothing in FreeSDN acts on them. A key
+    left out keeps its value; one sent as null is removed. What may be a login is shown as
+    ``***REDACTED***`` and kept when that is sent back.
     """
-    _verify_org_access(current_user, organization_id, require_admin=True)
+    await _verify_org_change(db, current_user, organization_id)
 
     service = ModuleService(db)
 
@@ -425,10 +456,12 @@ async def update_module_settings(
             is_enabled=org_module.is_enabled,
             enabled_at=org_module.enabled_at,
             disabled_at=org_module.disabled_at,
-            settings=org_module.settings,
+            settings=_shown(org_module.settings),
             manifest=ModuleManifestResponse(**manifest.manifest.to_dict()) if manifest else None,
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to update module settings: %s", e, exc_info=True)
         raise HTTPException(
@@ -522,7 +555,7 @@ async def get_feature_flags(
                 module_id=f.module_id,
                 feature_key=f.feature_key,
                 is_enabled=f.is_enabled,
-                value=f.value,
+                value=_shown(f.value),
             )
             for f in flags
         ]
@@ -545,7 +578,7 @@ async def set_feature_flag(
     """
     Set a feature flag value for a module.
     """
-    _verify_org_access(current_user, organization_id, require_admin=True)
+    await _verify_org_change(db, current_user, organization_id, module_id)
 
     service = ModuleService(db)
 
@@ -561,5 +594,5 @@ async def set_feature_flag(
         module_id=flag.module_id,
         feature_key=flag.feature_key,
         is_enabled=flag.is_enabled,
-        value=flag.value,
+        value=_shown(flag.value),
     )

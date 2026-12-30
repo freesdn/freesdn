@@ -623,6 +623,59 @@ async def test_a_port_switched_by_hand_since_is_left_alone(lab, switches) -> Non
     assert row.last_action_at is not None
 
 
+async def test_a_change_by_hand_counts_from_when_it_was_made(lab, switches) -> None:
+    """E1558: staged before the schedule's time and applied after it, a power on counted as
+    older than the schedule. Its next try switched the port off again."""
+    await lab.ports(EAST, 3)
+    await lab.schedule(device_group_id=None, device_id=lab.devices[EAST].id)
+    switches.refused = {(EAST, 3)}
+    await lab.at("Mon 22:00")
+    switches.refused = set()
+    await lab.by_hand(EAST, 3, True)
+    made = await lab.db.scalar(
+        select(AdapterPendingChange).where(AdapterPendingChange.status == "applied")
+    )
+    made.created_at = datetime(2026, 11, 2, 21, 55, tzinfo=UTC)
+    await lab.db.commit()
+
+    await lab.at("Mon 22:03")
+
+    assert switches.power == {(EAST, 3): True}
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["answer lost", "stopped before 22:00"])
+async def test_a_change_by_hand_without_an_answer_counts_from_when_it_was_sent(
+    lab, switches, stopped
+) -> None:
+    """E1582: staged at 21:50 and sent after 22:00, a power on whose answer was lost counted as
+    older than the schedule, whose next try took the port off again. One whose task was stopped
+    is closed by the sweep, five minutes later: it was sent before the schedule's time."""
+    await lab.ports(EAST, 3)
+    await lab.schedule(device_group_id=None, device_id=lab.devices[EAST].id)
+    switches.refused = {(EAST, 3)}
+    await lab.at("Mon 22:00")
+    switches.refused, switches.lost = set(), {(EAST, 3)}
+    with pytest.raises(HTTPException, match="the answer was lost"):
+        await lab.by_hand(EAST, 3, True)
+    switches.lost = set()
+    sent = await lab.db.scalar(
+        select(AdapterPendingChange).where(
+            AdapterPendingChange.status == "reconciliation_required"
+        )
+    )
+    assert sent.applied_at is None
+    sent.created_at = datetime(2026, 11, 2, 21, 50, tzinfo=UTC)
+    if stopped:
+        sent.updated_at = datetime(2026, 11, 2, 22, 1, tzinfo=UTC)
+        sent.failure_reason = "apply timed out in the 'applying' state: the outcome is UNKNOWN."
+    await lab.db.commit()
+    calls = len(switches.calls)
+
+    await lab.at("Mon 22:03")
+
+    assert switches.calls[calls:] == ([(EAST, 3, False)] if stopped else [])
+
+
 async def test_a_port_that_gives_no_clear_answer_does_not_stop_the_others(lab, switches) -> None:
     """E244: the write itself raises when the answer was lost, and the ports after that
     one were never tried."""
@@ -864,7 +917,7 @@ async def test_a_switch_on_by_hand_without_an_answer_ends_no_retry(lab, switches
     )
     assert by_hand.status == "reconciliation_required"
     # The rows of a test are of one transaction, so of one time: this one came last.
-    by_hand.created_at += timedelta(seconds=1)
+    by_hand.updated_at = datetime.now(UTC)
     await lab.db.commit()
 
     await lab.through("Tue 06:00", 5)

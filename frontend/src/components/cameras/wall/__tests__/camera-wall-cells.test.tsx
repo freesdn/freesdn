@@ -33,7 +33,7 @@ describe('changing one tile of the auto-filled wall', () => {
     const onIds = vi.fn();
     wall({ onCameraIdsChange: onIds });
     expect(names()).toEqual(range(1, 16));
-    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove Camera \d\d from the wall$/ })[0]);
     expect(names()).toEqual(range(2, 16));
     expect(onIds).toHaveBeenLastCalledWith(range(2, 16).map((n) => `cam-${Number(n.slice(-2))}`));
   });
@@ -42,7 +42,7 @@ describe('changing one tile of the auto-filled wall', () => {
     wall();
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     expect(names()).toEqual(range(17, 21));
-    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove Camera \d\d from the wall$/ })[0]);
     expect(names()).toEqual(range(18, 21));
   });
 
@@ -84,7 +84,7 @@ describe('pages', () => {
     expect(names()).toEqual(range(1, 4));
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     expect(names()).toEqual(['Camera 09', 'Camera 08']);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove Camera \d\d from the wall$/ })[0]);
     expect(names()).toEqual(['Camera 08']);
   });
 });
@@ -99,7 +99,7 @@ it('tells the page which cameras are on the wall without making them a fixed lis
 
 it('Enlarge opens the live view when the page has no view of its own', async () => {
   wall({ onOpenLiveView: undefined });
-  fireEvent.click(screen.getAllByRole('button', { name: 'Enlarge' })[1]);
+  fireEvent.click(screen.getByRole('button', { name: 'Enlarge Camera 02' }));
   const dialog = await screen.findByRole('dialog');
   expect(within(dialog).getAllByText('Camera 02').length).toBeGreaterThan(0);
 });

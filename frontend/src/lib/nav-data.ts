@@ -178,7 +178,7 @@ export function buildSections(
         { name: L('items.Phones'), href: '/voip/phones', icon: Phone, moduleId: 'voip', keywords: ['handsets', 'sip'] },
         { name: L('items.Extensions'), href: '/voip/extensions', icon: Users, moduleId: 'voip', keywords: ['users', 'sip ext'] },
         { name: L('items.Call History'), href: '/voip/calls', icon: PhoneCall, moduleId: 'voip', keywords: ['cdr', 'log'] },
-        { name: L('items.Voicemail'), href: '/voip/voicemail', icon: Voicemail, moduleId: 'voip', keywords: ['vm', 'inbox'] },
+        { name: L('items.Voicemail'), href: '/voip/voicemail', icon: Voicemail, moduleId: 'voip', keywords: ['vm', 'mailbox', 'messages'] },
         { name: L('items.Phone Templates'), href: '/voip/templates', icon: FileCode2, moduleId: 'voip', keywords: ['provisioning'] },
         { name: L('items.Phone Discovery'), href: '/voip/discovery', icon: Radar, moduleId: 'voip', keywords: ['scan'] },
       ],
@@ -226,12 +226,12 @@ export function buildSections(
         { name: L('items.Gateway Firmware'), href: '/gateway/firmware', icon: HardDrive, moduleId: 'firewall', keywords: ['controller firmware', 'omada firmware'] },
         { name: L('items.Gateway Bulk Ops'), href: '/gateway/bulk', icon: Layers, moduleId: 'firewall', keywords: ['site clone', 'templates', 'bulk adopt', 'bulk reboot'] },
         { name: L('items.Gateway System'), href: '/gateway/system', icon: Server, moduleId: 'firewall', keywords: ['controller system', 'smtp', 'ssl', 'admins', 'backup'] },
-        { name: L('items.Gateway Routing'), href: '/gateway/routing', icon: Route, moduleId: 'firewall', keywords: ['vrrp', 'bgp', 'ipv6', 'static routes'] },
+        { name: L('items.Gateway Routing'), href: '/gateway/routing', icon: Route, moduleId: 'firewall', keywords: ['vrrp', 'ipv6', 'static routes', 'routing table'] },
         { name: L('items.Gateway Firewall'), href: '/gateway/firewall', icon: Shield, moduleId: 'firewall', keywords: ['dmz', 'upnp', 'attack defense', 'alg', 'ids ips'] },
-        { name: L('items.Gateway Hotspot'), href: '/gateway/hotspot', icon: Wifi, moduleId: 'firewall', keywords: ['captive portal', 'operators', 'sms gateway', 'free auth'] },
+        { name: L('items.Gateway Hotspot'), href: '/gateway/hotspot', icon: Wifi, moduleId: 'firewall', keywords: ['captive portal', 'operators', 'free auth'] },
         { name: L('items.Gateway Profiles'), href: '/gateway/profiles', icon: FileCode2, moduleId: 'firewall', keywords: ['mac groups', 'domain groups', 'time ranges', 'rate limit', 'radius', 'ldap', 'ppsk'] },
-        { name: L('items.Gateway Diagnostics'), href: '/gateway/diagnostics', icon: Gauge, moduleId: 'firewall', keywords: ['speed test', 'session stats', 'active sessions', 'wan'] },
-        { name: L('items.Gateway Insights'), href: '/gateway/insights', icon: TrendingUp, moduleId: 'firewall', keywords: ['top talkers', 'anomalies', 'ai suggestions', 'mesh topology'] },
+        { name: L('items.Gateway Diagnostics'), href: '/gateway/diagnostics', icon: Gauge, moduleId: 'firewall', keywords: ['speed test', 'wan'] },
+        { name: L('items.Gateway Insights'), href: '/gateway/insights', icon: TrendingUp, moduleId: 'firewall', keywords: ['anomalies', 'mesh topology'] },
         { name: L('items.Pending Changes'), href: '/gateway/pending', icon: Clock, keywords: ['staged', 'apply', 'discard', 'omada changes'] },
       ],
     },
@@ -275,6 +275,13 @@ export function buildSections(
       ],
     },
   ];
+}
+
+/**
+ * The address as the menu knows it: VLANs and WiFi also open under /network/, which marked "Network Overview".
+ */
+export function navPath(pathname: string): string {
+  return pathname.replace(/^\/network\/(vlans|wifi)(?=\/|$)/, '/$1');
 }
 
 /** Flatten all sections to a single array of items, with sectionId/sectionTitle attached. */

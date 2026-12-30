@@ -8,19 +8,24 @@ Real PostgreSQL.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, text
+from fastapi import HTTPException
+from sqlalchemy import delete, event, text
 from sqlalchemy.exc import DBAPIError
 
+from app.api.v1.endpoints import analytics as analytics_api
 from app.db.session import get_logdb_celery_factory
 from app.models.alert_rules import Alert, AlertRule
 from app.models.analytics import AlertStatus, AnalyticsAlert, MetricDataPoint
 from app.models.core import Organization, Site
+from app.schemas.analytics import MetricQueryRequest
 from app.services.analytics import PersistentAnalyticsService
 from app.tasks.analytics import _open_threshold_series
 from tests.tasks.test_metric_thresholds_per_series import _ensure_metric_table
@@ -150,6 +155,66 @@ async def test_the_totals_of_a_window_are_of_its_readings(readings):
             "last": 9.0,
         }
         assert await totals(logdb, readings, filters={"site_id_in": []}) is None
+
+
+async def test_the_last_reading_is_of_the_same_window_and_site(readings):
+    """E1566: it is looked up by itself, so it needs every condition the totals have. And no
+    query gathers all readings for it."""
+    here, there, org = uuid4(), uuid4(), uuid4()
+    now = datetime.now(UTC)
+    asked: list[str] = []
+    async with get_logdb_celery_factory()() as logdb:
+        for n, (site, minutes, value) in enumerate(
+            [(here, 30, 1.0), (here, 20, 2.0), (there, 10, 3.0), (here, 5, 4.0)]
+        ):
+            logdb.add(
+                MetricDataPoint(
+                    time=now - timedelta(minutes=minutes),
+                    metric_name=readings,
+                    labels_hash=f"last{n}",
+                    value=value,
+                    organization_id=org,
+                    site_id=site,
+                )
+            )
+        await logdb.flush()
+        connection = (await logdb.connection()).sync_connection
+        event.listen(connection, "before_cursor_execute", lambda *call: asked.append(call[2]))
+        window = {"start_time": now - timedelta(hours=1), "end_time": now - timedelta(minutes=7)}
+        filters = {"organization_id": str(org)}
+        totals = PersistentAnalyticsService.metric_window_totals
+        everywhere = await totals(logdb, readings, **window, filters=filters)
+        only_here = await totals(
+            logdb, readings, **window, filters=filters | {"site_id_in": [str(here)]}
+        )
+        await logdb.rollback()
+
+    assert everywhere is not None and only_here is not None
+    assert (everywhere["count"], everywhere["last"]) == (3, 3.0)
+    assert (only_here["count"], only_here["last"]) == (2, 2.0)
+    assert len(asked) == 2 and not any("ARRAY_AGG" in query.upper() for query in asked)
+
+
+async def test_a_chart_that_takes_too_long_is_ended_and_says_so(
+    db_session, readings, monkeypatch: pytest.MonkeyPatch
+):
+    """E1566: the database went on with it after the web server had given up."""
+    monkeypatch.setattr(analytics_api, "_QUERY_TIMEOUT", "300ms", raising=False)
+    user = SimpleNamespace(organization_id=uuid4(), is_superuser=False)
+    monkeypatch.setattr(analytics_api, "site_ids_for_request", lambda _user: None)
+    asked = MetricQueryRequest(metric_name=readings, granularity="raw")
+    async with get_logdb_celery_factory()() as holder, get_logdb_celery_factory()() as logdb:
+        await holder.execute(text("LOCK TABLE analytics.metric_data IN ACCESS EXCLUSIVE MODE"))
+        with pytest.raises(HTTPException) as ended:
+            async with asyncio.timeout(10):
+                await analytics_api.query_metrics(asked, db_session, logdb, user)
+        await holder.rollback()
+
+        assert ended.value.status_code == 422
+        assert "choose a shorter one" in ended.value.detail
+        # The connection is good for the next chart.
+        answer = await analytics_api.query_metrics(asked, db_session, logdb, user)
+        assert answer.data_points == [] and answer.aggregations is None
 
 
 async def test_a_critical_alert_is_the_first_of_the_top_issues(db_session):

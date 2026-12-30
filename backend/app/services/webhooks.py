@@ -25,6 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.url_secrets import exception_text, reply_text
+from app.services.webhook_events import refuse_events_that_never_fire
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +262,7 @@ class PersistentWebhookService:
         url = data.get("url")
         if url:
             _validate_webhook_target(url)  # raises ValueError on SSRF
+        refuse_events_that_never_fire(data.get("event_types") or [])
 
         # D-4: explicit field allowlist prevents mass-assignment of internal counters
         _CREATE_FIELDS = {
@@ -321,6 +323,9 @@ class PersistentWebhookService:
             else:
                 _validate_webhook_target(data["url"])
                 data["url"] = seal_url(data["url"])
+        # What was saved before this check stays: only what this edit adds is looked at.
+        kept = wh.event_types or []
+        refuse_events_that_never_fire(e for e in data.get("event_types") or [] if e not in kept)
 
         # D-3: use key-presence check (not `v is not None`) so callers can
         # explicitly clear nullable fields like `secret` by passing None.

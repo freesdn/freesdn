@@ -342,7 +342,7 @@ export function PortsTab({
           {port.poe_power_draw !== undefined && port.poe_power_draw > 0 ? (
             // The PoE class (802.3af/at/bt) is in the tooltip: as a badge it
             // pushed the actions column out of view at desktop width.
-            <span className="text-sm font-medium whitespace-nowrap" title={getPoeClassLabel(port.poe_class) || undefined}>{formatDecimal(port.poe_power_draw, 1)}W</span>
+            <span className="text-sm font-medium whitespace-nowrap" title={getPoeClassLabel(port.poe_class) || undefined}>{formatDecimal(port.poe_power_draw, 1)} W</span>
           ) : (
             <span className="text-xs text-muted-foreground">{t('PortsTab.poe.enabled')}</span>
           )}
@@ -524,7 +524,7 @@ export function PortsTab({
                             <div className="font-medium">{port.port_name}{SFP_NAMES[port.port_type] ? ` (${SFP_NAMES[port.port_type]})` : ''}</div>
                             <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, portState(port))}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
                             <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${t(port.vlan_mode === 'trunk' ? 'PortsTab.table.trunk' : 'PortsTab.table.access')})`}</div>
-                            <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
+                            <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)} W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
                             {SFP_NAMES[port.port_type] && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">
@@ -586,7 +586,7 @@ export function PortsTab({
                             <div className="font-medium">{port.port_name}{SFP_NAMES[port.port_type] ? ` (${SFP_NAMES[port.port_type]})` : ''}</div>
                             <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, portState(port))}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
                             <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${t(port.vlan_mode === 'trunk' ? 'PortsTab.table.trunk' : 'PortsTab.table.access')})`}</div>
-                            <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
+                            <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)} W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
                             {SFP_NAMES[port.port_type] && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">

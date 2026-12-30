@@ -31,7 +31,8 @@
 #   1  generic failure
 #   2  prerequisite missing (docker, python3)
 #   3  configuration invalid (bad --tier, --ha without --tier max), or this run
-#      would replace the running FreeSDN by another one (nothing was changed)
+#      would replace the running FreeSDN by another one (nothing was changed),
+#      or the Prometheus file uses a search that is not built in any more
 #   4  health check did not pass within the timeout
 # ============================================================================
 
@@ -163,6 +164,18 @@ while IFS= read -r file; do
     fi
 done <<< "$COMPOSE_FILE_LIST"
 
+# Before the build: the images copy these files with the rights they have here.
+python3 "$SCRIPT_DIR/scripts/install_config.py" --open-release-files
+
+# A search for targets that our Prometheus no longer has: it would not start after the update.
+GONE_SEARCHES="$({ docker compose "${COMPOSE_ARGS[@]}" config --format json 2>/dev/null || true; } \
+    | python3 "$SCRIPT_DIR/scripts/install_config.py" --removed-target-searches)"
+if [[ -n "$GONE_SEARCHES" ]]; then
+    while IFS= read -r note; do err "$note"; done <<< "$GONE_SEARCHES"
+    err "Nothing was built or restarted."
+    exit 3
+fi
+
 # ── Build + run ──────────────────────────────────────────────────────────────
 hdr "Building images"
 # A plain build reuses each image's cached OS-upgrade layer, so Debian and
@@ -177,7 +190,46 @@ if [[ -f backend/pyproject.toml ]]; then
     OS_REFRESH="${OS_REFRESH:-unversioned}"
 fi
 info "Refreshing OS packages for FreeSDN $OS_REFRESH (first build of a version takes longer)"
-docker compose "${COMPOSE_ARGS[@]}" build --pull --build-arg "FREESDN_OS_REFRESH=$OS_REFRESH"
+# Each image once: Compose writes the name of the service into what it builds, so the last of
+# several services with one image changed it, and a run with nothing new restarted them all.
+# Without a list (an old Compose) it builds all.
+BUILD_SERVICES=()
+while IFS= read -r service; do
+    [[ -n "$service" ]] && BUILD_SERVICES+=("$service")
+done < <(docker compose "${COMPOSE_ARGS[@]}" config --format json 2>/dev/null \
+    | python3 "$SCRIPT_DIR/scripts/install_config.py" --services-to-build)
+# Compose builds all images at once, five of them Go programs. An update on Pro with 8 GB of
+# memory ran out of it that way, and the running FreeSDN was killed (E1782).
+SHORT_OF="$({ docker info --format '{{.DockerRootDir}}' 2>/dev/null || true; } \
+    | python3 "$SCRIPT_DIR/scripts/install_config.py" "${CONFIG_ARGS[@]}" --room-to-build)"
+warn_each_line "$SHORT_OF"
+BUILD=(docker compose "${COMPOSE_ARGS[@]}" build --pull --build-arg "FREESDN_OS_REFRESH=$OS_REFRESH")
+if [[ "$SHORT_OF" == *"one compiler at a time"* ]]; then BUILD+=(--build-arg "GOFLAGS=-p=1"); fi
+# A power cut during a build leaves layers whose files are empty, and Docker keeps them in
+# its cache as finished: each later build took them from there, and the API ended at once
+# without a word (E1827). The note says in which run of this machine the build began.
+BUILDING="$SCRIPT_DIR/$ENV_NAME.building"
+BOOT="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+if [[ -s "$BUILDING" && "$(cat "$BUILDING")" != "$BOOT" ]]; then
+    warn "This machine was restarted before the last build of the images had ended. What Docker"
+    warn "kept of that build may be damaged, so all images are built from the start: this takes longer"
+    BUILD+=(--no-cache)
+elif [[ -n "$BOOT" ]]; then
+    printf '%s\n' "$BOOT" > "$BUILDING" && sync "$BUILDING" 2>/dev/null || true
+fi
+if [[ "$SHORT_OF" == *"one image after another"* ]]; then
+    for service in ${BUILD_SERVICES[@]+"${BUILD_SERVICES[@]}"}; do
+        info "Building the image of $service"
+        "${BUILD[@]}" "$service"
+    done
+    # Without a list: an old Compose, which keeps to this limit when it builds.
+    if [[ ${#BUILD_SERVICES[@]} -eq 0 ]]; then COMPOSE_PARALLEL_LIMIT=1 "${BUILD[@]}"; fi
+else
+    "${BUILD[@]}" ${BUILD_SERVICES[@]+"${BUILD_SERVICES[@]}"}
+fi
+# The images are on the disk before the note goes and the stack starts. A network drive that
+# does not answer must not hold this up: then the note stays.
+if [[ -e "$BUILDING" ]] && timeout 300 sync; then rm -f "$BUILDING"; fi
 ok "Images built"
 
 if ! $START; then

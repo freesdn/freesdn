@@ -50,6 +50,9 @@ _OFFLINE_ALERT_WINDOW = timedelta(days=2)
 #: How long a task waits for an agent that fetches its tasks over HTTP.
 _PENDING_TASK_LIFETIME = timedelta(days=1)
 
+#: What a scan has beyond its own limit, to reach the agent and to be reported.
+_SCAN_REPORT_MINUTES = 10
+
 
 def _api_uptime() -> Any:
     """Since when agents can connect (``ApiUptime``); None while the API is down, or when
@@ -573,7 +576,8 @@ def cleanup_stuck_tasks(
     """
     Mark running tasks as failed if they have been running
     longer than the timeout period, and pending ones that nobody
-    fetched for a day.
+    fetched for a day. A scan has the longest time a scan may take,
+    and some more to reach the agent and to be reported.
 
     Runs on Celery Beat schedule (default: every 10 minutes).
 
@@ -582,25 +586,30 @@ def cleanup_stuck_tasks(
     """
 
     async def _run() -> dict[str, Any]:
-        from app.models.agents import AgentTask
+        from app.models.agents import AgentTask, AgentTaskType
+        from app.schemas.agents import SCAN_LONGEST_SECONDS
 
-        cutoff = datetime.now(UTC) - timedelta(minutes=timeout_minutes)
         now = datetime.now(UTC)
+        is_scan = AgentTask.task_type == AgentTaskType.SCAN_NETWORK.value
+        scan_minutes = max(timeout_minutes, SCAN_LONGEST_SECONDS // 60 + _SCAN_REPORT_MINUTES)
+        count = 0
 
         async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                update(AgentTask)
-                .where(
-                    AgentTask.status == "running",
-                    AgentTask.started_at < cutoff,
+            for tasks, minutes in ((~is_scan, timeout_minutes), (is_scan, scan_minutes)):
+                result = await session.execute(
+                    update(AgentTask)
+                    .where(
+                        tasks,
+                        AgentTask.status == "running",
+                        AgentTask.started_at < now - timedelta(minutes=minutes),
+                    )
+                    .values(
+                        status="failed",
+                        error_message=f"Task timed out after {minutes} minutes",
+                        completed_at=now,
+                    )
                 )
-                .values(
-                    status="failed",
-                    error_message=f"Task timed out after {timeout_minutes} minutes",
-                    completed_at=now,
-                )
-            )
-            count = result.rowcount or 0  # type: ignore[attr-defined]
+                count += result.rowcount or 0  # type: ignore[attr-defined]
             # A task refused because its agent was not connected, or lost with the agent,
             # stayed "pending" for good: nothing sends it later.
             result = await session.execute(

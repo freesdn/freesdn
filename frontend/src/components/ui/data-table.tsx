@@ -16,6 +16,7 @@
 
 import React, { useState, useMemo, ReactNode, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useIsPhone } from '@/hooks/useIsPhone';
 import { textMatches } from '@/lib/search';
 import { compareCells } from '@/lib/compareCells';
 import {
@@ -130,6 +131,11 @@ export interface DataTableColumn<T> {
   defaultHidden?: boolean;
   /** Plain-text name for the column picker, and for a screen reader, when `header` is empty or not a string. */
   menuLabel?: string;
+  /**
+   * On a phone this column stands in front of the ones without it (several keep their order). For lists whose name
+   * comes after other columns: two badges in front of it filled the screen, and no row said what it was about.
+   */
+  phoneLead?: boolean;
   /**
    * Horizontal alignment of the header and every cell. Right-align numeric
    * columns (counts, ports, throughput, uptime) so digits line up; the table
@@ -580,6 +586,7 @@ export function DataTable<T extends Record<string, any>>({
   onRetry,
 }: DataTableProps<T>) {
   const { t } = useTranslation('common');
+  const isPhone = useIsPhone();
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('DataTable.searchPlaceholder');
   // The noun in "No items found" and "Showing 1 to 10 of 31 items": an English default read
   // "No se encontraron items" in Spanish.
@@ -675,8 +682,9 @@ export function DataTable<T extends Record<string, any>>({
 
     // Add data columns · only include accessorKey/accessorFn/cell when defined
     // to avoid overriding TanStack Table defaults with undefined
-    columnDefs.forEach((col, index) => {
-      const key = rendererKey(col, index);
+    const placed = columnDefs.map((col, index) => ({ col, key: rendererKey(col, index) }));
+    if (isPhone) placed.sort((a, b) => Number(!!b.col.phoneLead) - Number(!!a.col.phoneLead));
+    placed.forEach(({ col, key }) => {
       // A column sorts only when it has a value to sort by. One with just a
       // `cell` renderer (actions, badges built from several fields) used to
       // get a sort button that did nothing when clicked; TanStack itself
@@ -711,7 +719,7 @@ export function DataTable<T extends Record<string, any>>({
     });
 
     return cols;
-  }, [columnDefs, selectable, renderersFor, selectionRenderers]);
+  }, [columnDefs, selectable, renderersFor, selectionRenderers, isPhone]);
 
   const table = useTable({
     features: dataTableFeatures,

@@ -121,6 +121,7 @@ describe('a failed read is not "none"', () => {
     open('agent');
     expect((await screen.findAllByText('The server failed')).length).toBeGreaterThan(0);
     expect(screen.queryByText('No agents deployed')).not.toBeInTheDocument();
+    expect(screen.getByText('Site agents')).toHaveTextContent(/^Site agents$/);
   });
 
   it('on the agent card of the overview', async () => {
@@ -280,7 +281,7 @@ it('offers no change to an account that may only look', async () => {
     expect(await screen.findByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
     for (const button of screen.getAllByRole('button', { name: 'Edit' })) expect(button).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Add subnet' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Remove subnet' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Remove subnet/ })).toBeDisabled();
     page.unmount();
     page = at('vpn');
     expect(await screen.findByRole('button', { name: 'Test' })).toBeEnabled();

@@ -1,14 +1,14 @@
 {
   "name": "freesdn-frontend",
   "private": true,
-  "version": "27.01.0-beta.8",
+  "version": "27.01.0-beta.9",
   "description": "FreeSDN Unified Network Management Platform, React Frontend",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "node scripts/gen-build-info.mjs && vite build && node scripts/check-build-budget.mjs",
-    "build:demo": "node scripts/gen-build-info.mjs && vite build --mode demo && node scripts/verify-demo-build.mjs && node scripts/check-build-budget.mjs",
+    "build:demo": "node scripts/gen-build-info.mjs && vite build --mode demo --assetsDir demo-files && node scripts/verify-demo-build.mjs && node scripts/check-build-budget.mjs",
     "build:strict": "node scripts/gen-build-info.mjs && tsc -b && vite build && node scripts/check-build-budget.mjs",
     "preview": "vite preview",
     "lint": "eslint .",

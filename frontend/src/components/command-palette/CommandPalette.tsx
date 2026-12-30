@@ -74,6 +74,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const isOpen = open ?? internalOpen;
   const setIsOpen = onOpenChange ?? setInternalOpen;
 
+  // The next search starts empty, however this one was closed: Escape left its text behind.
+  React.useEffect(() => {
+    if (!isOpen) setSearch('');
+  }, [isOpen]);
+
   const setTheme = useUIStore((s) => s.setTheme);
   const { logout, user, hasPermission } = useAuthStore();
   const { isModuleEnabled, enabledModules } = useModuleStore();
@@ -86,7 +91,6 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const runCommand = React.useCallback(
     (command: () => void | Promise<void>) => {
       setIsOpen(false);
-      setSearch('');
       void command();
     },
     [setIsOpen],

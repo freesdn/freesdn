@@ -56,7 +56,10 @@ class _Device:
     def __init__(self, box: SimpleNamespace, name: str) -> None:
         self.box, self.name = box, name
         # With a history entry to go back to, as an OPNsense's alias step needs one.
-        self.client = getattr(box, "client", None) or _Kea([])
+        # ``box.clients``: one of its own, by name; two with the same history and the same
+        # items are one box to FreeSDN (E879).
+        own = getattr(box, "clients", {}).get(name)
+        self.client = own or getattr(box, "client", None) or _Kea([])
 
     async def __aenter__(self) -> _Device:
         if self.name in self.box.unreachable:
@@ -321,6 +324,157 @@ async def test_each_controller_limb_gets_its_own_vendors_call_shape(
     # The gateway limb: its adapter's own create_vlan, by keyword (the fake records the
     # positional arguments only).
     assert gateway == ("gw0", ())
+
+
+async def _missing(db_session, w, role_map: Any) -> set[str]:
+    from app.modules.gateway.services.reconciliation_service import ReconciliationService
+
+    svc, name = ReconciliationService(db_session), {str(c.id): c.name for c in w.ctrls}
+    said: set[str] = set()
+    for assignment in role_map.assignments:
+        for item in await svc._check_device_alignment(assignment, {40: w.vlan}, []):
+            if item.status == "missing":
+                said.add(name[str(item.device_id)])
+    return said
+
+
+async def test_a_controller_limb_has_the_vlan_as_soon_as_it_took_it(
+    db_session, world, mode, monkeypatch
+) -> None:
+    """E1693, lab 12-29: after "created" the alignment went on saying "missing" until the
+    next sync of the UniFi console, and a second distribution failed there."""
+    from app.modules.network.models import Network
+    from app.services import vlan_records
+
+    limbs = _role_map(
+        world,
+        _assignment(NetworkRole.LIMB, ctrl=world.ctrls[0]),
+        _assignment(NetworkRole.LIMB, ctrl=world.ctrls[1]),
+    )
+
+    async def get_vlans(self: Any) -> list[dict[str, Any]]:
+        if self.name == "ctrl1":
+            raise ConnectionError("the list was not read")
+        return [{"id": "n-40", "vlan": 40}, {"id": "n-1", "vlan": 1}]
+
+    monkeypatch.setattr(_Device, "get_vlans", get_vlans, raising=False)
+    assert await _missing(db_session, world, limbs) == {"ctrl0", "ctrl1"}
+
+    out = await _distribute(db_session, world, limbs)
+
+    assert out.distributed == 2 and out.failed == 0
+    # Without the controller's own id a record would stand beside the sync's own.
+    assert await _missing(db_session, world, limbs) == {"ctrl1"}
+    (record,) = (await db_session.execute(select(Network))).scalars().all()
+    assert (record.controller_id, record.external_id) == (world.ctrls[0].id, "n-40")
+    assert (record.site_id, record.vlan_id, record.name) == (world.site.id, 40, "iot")
+    assert vlan_records.reaches_controller(record) and not vlan_records.not_created(record)
+
+    # A second run leaves the one record: a sync may have made it meanwhile, too.
+    await _distribute(db_session, world, limbs)
+    assert len((await db_session.execute(select(Network))).scalars().all()) == 1
+
+
+async def _listed_as(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    async def get_vlans(self: Any) -> list[dict[str, Any]]:
+        return [{"id": key, "vlan": 40}]
+
+    monkeypatch.setattr(_Device, "get_vlans", get_vlans, raising=False)
+
+
+async def test_the_record_belongs_to_the_site_a_sync_would_give_it(
+    db_session, world, mode, monkeypatch
+) -> None:
+    """Review of 12-29: a role map can name a controller of another site. Its VLAN was kept
+    at the role map's site, where no sync looks for it."""
+    from app.modules.network.models import Network
+
+    other = Site(name="o", slug=uuid4().hex, organization_id=world.org.id)
+    db_session.add(other)
+    await db_session.flush()
+    for ctrl in world.ctrls:
+        ctrl.site_id = other.id
+    world.ctrls[1].site_mappings = {"upstream": str(world.site.id)}
+    await db_session.commit()
+    await _listed_as(monkeypatch, "n-40")
+    limbs = [_assignment(NetworkRole.LIMB, ctrl=c) for c in world.ctrls]
+
+    await _distribute(db_session, world, _role_map(world, *limbs))
+
+    kept = (await db_session.execute(select(Network))).scalars().all()
+    assert {r.controller_id: r.site_id for r in kept} == {
+        world.ctrls[0].id: other.id,
+        world.ctrls[1].id: world.site.id,
+    }
+
+
+async def test_one_record_changes_a_vlan_that_was_distributed(
+    db_session, world, mode, monkeypatch
+) -> None:
+    """D4: a record FreeSDN made whose id was never read writes by the tag. Deleting it
+    deleted the VLAN of the new record."""
+    from app.modules.network.models import Network
+    from app.services import vlan_records
+
+    older = Network(controller_id=world.ctrls[0].id, site_id=world.site.id, name="x", vlan_id=40)
+    vlan_records.mark(older, vlan_records.CREATED)
+    db_session.add(older)
+    await db_session.commit()
+    await _listed_as(monkeypatch, "n-40")
+
+    await _distribute(
+        db_session, world, _role_map(world, _assignment(NetworkRole.LIMB, ctrl=world.ctrls[0]))
+    )
+
+    new = (await db_session.execute(select(Network).where(Network.external_id == "n-40"))).scalar()
+    assert vlan_records.not_created(new) and vlan_records.reaches_controller(older)
+
+
+async def test_a_record_that_cannot_be_kept_does_not_undo_the_answer(
+    db_session, world, mode, monkeypatch
+) -> None:
+    """The VLANs are on the controllers by then: a database error answered "Distribution
+    failed", without a word on which of them took it."""
+    from app.modules.network.models import Network
+    from app.services import vlan_records
+
+    asked: list[Any] = []
+
+    async def _lock(_session: Any, controller_id: Any) -> None:
+        asked.append(controller_id)
+        if len(asked) > 1:
+            raise RuntimeError("deadlock detected")
+
+    monkeypatch.setattr(vlan_records, "lock_controller", _lock)
+    await _listed_as(monkeypatch, "n-40")
+    limbs = [_assignment(NetworkRole.LIMB, ctrl=c) for c in world.ctrls]
+    ids = sorted((c.id for c in world.ctrls), key=str)
+    if [c.id for c in world.ctrls] == ids:
+        limbs.reverse()
+
+    out = await _distribute(db_session, world, _role_map(world, *limbs))
+
+    assert (out.distributed, out.failed, out.errors) == (2, 0, [])
+    assert asked == ids  # one order, whatever the role map's is
+    assert (await db_session.execute(select(Network))).scalars().all() == []
+
+
+async def test_a_vlan_the_controller_already_had_gets_no_record(
+    db_session, world, mode, monkeypatch
+) -> None:
+    from app.modules.network.models import Network
+
+    async def get_vlans(self: Any) -> list[dict[str, Any]]:
+        return [{"id": "n-40", "vlan": 40}]
+
+    monkeypatch.setattr(_Device, "get_vlans", get_vlans, raising=False)
+    world.box.existed = {("ctrl0", "create_vlan")}
+
+    await _distribute(
+        db_session, world, _role_map(world, _assignment(NetworkRole.LIMB, ctrl=world.ctrls[0]))
+    )
+
+    assert (await db_session.execute(select(Network))).scalars().all() == []
 
 
 async def test_a_limb_that_cannot_answer_stops_the_whole_distribution(
@@ -888,6 +1042,54 @@ async def test_a_rollback_removes_what_the_distribution_created(db_session, worl
     assert len(rows) == 4 and len({r.group_id for r in rows}) == 1
 
 
+async def _in_the_way(world, monkeypatch: pytest.MonkeyPatch, on: str) -> None:
+    async def vlan_removal_problem(self: Any, **params: Any) -> str | None:
+        assert params["vlan_id"] == 40
+        theirs = getattr(self.box, "theirs", None) if self.name == on else None
+        return f"the DHCP server {theirs} is not FreeSDN's" if theirs else None
+
+    monkeypatch.setattr(_Device, "vlan_removal_problem", vlan_removal_problem, raising=False)
+
+
+@pytest.mark.parametrize("on", ["gw0", "gw1"])
+async def test_an_undo_asks_for_somebodys_dhcp_server_before_its_first_write(
+    db_session, world, mode, monkeypatch, on: str
+) -> None:
+    """Review of 12-29: only the interface's delete asked, the undo's last step. The alias
+    and the VLANs of the other gateways were gone by then, "nothing was deleted" was said,
+    and that server's clients were cut off."""
+    svc, first = await _first(db_session, world)
+    await _in_the_way(world, monkeypatch, on)
+    world.box.theirs = "office"
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+
+    assert undo.status == DistributionStatus.FAILED and world.box.calls == []
+    assert f"VLAN 40 stays on {on}: the DHCP server office" in undo.error_message
+
+    world.box.theirs = None
+    undo = await svc.retry_removal(undo, triggered_by=None)
+    assert undo.status == DistributionStatus.COMPLETED and world.box.calls == _EVERY_UNDO
+    assert first.status == DistributionStatus.ROLLED_BACK
+
+
+async def test_somebodys_dhcp_server_made_during_an_undo_keeps_its_interface(
+    db_session, world, mode, monkeypatch
+) -> None:
+    svc, first = await _first(db_session, world)
+    await _in_the_way(world, monkeypatch, "gw0")
+
+    async def _made_now() -> None:
+        world.box.theirs = "office"
+
+    world.box.during = {("gw1", "delete_vlan"): _made_now}
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+
+    assert undo.status == DistributionStatus.FAILED
+    assert world.box.calls == _EVERY_UNDO[:-1]
+    assert "Tier 4 failed on delete_vlan_interface: VLAN 40 stays on gw0" in undo.error_message
+
+
 class _Dnsmasq:
     """The client of an OPNsense whose Dnsmasq serves DHCP; ``holds``: its rules, by id."""
 
@@ -917,6 +1119,9 @@ class _Dnsmasq:
 
     async def each_load_fills_the_tables(self) -> bool:
         return False
+
+    async def last_loads(self) -> None:
+        return None
 
 
 class _Kea(_Dnsmasq):
@@ -967,14 +1172,14 @@ async def test_a_limbs_dhcp_suppression_does_not_start_a_rule_that_cuts_freesdn_
     held = left_behind(world.org.id, world.gws[1].id, resolved=True)
     db_session.add(held)
     await db_session.commit()
-    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+    world.box.clients = {"gw1": _Dnsmasq([held.payload["cut_off"]["uuid"]])}
     svc = DistributionService(db_session)
 
     record = await svc.distribute_vlan(world.vlan, role_map, triggered_by=None)
 
     assert record.status == DistributionStatus.FAILED and world.box.calls == []
     assert HELD_RULE in record.error_message
-    world.box.client.holds.clear()
+    world.box.clients["gw1"].holds.clear()
     record = await svc.distribute_vlan(world.vlan, role_map, triggered_by=None)
     assert record.status == DistributionStatus.COMPLETED, record.error_message
     assert ("gw1", "suppress_dhcp") in world.box.calls
@@ -1018,7 +1223,7 @@ async def test_a_limb_without_a_scope_of_freesdns_is_not_refused(db_session, wor
     held = left_behind(world.org.id, world.gws[1].id, resolved=True)
     db_session.add(held)
     await db_session.commit()
-    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+    world.box.clients = {"gw1": _Dnsmasq([held.payload["cut_off"]["uuid"]])}
     world.box.scopes = set()
 
     record = await DistributionService(db_session).distribute_vlan(

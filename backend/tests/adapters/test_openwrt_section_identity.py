@@ -165,9 +165,10 @@ async def test_a_stale_id_does_not_reach_the_next_row() -> None:
     adapter = _adapter(fake)
     ids = await _ids_by_name(adapter)
     assert (await adapter.delete_port_forward(ids["a"])).success
-    # a again (a second tab, a retry): b stays.
+    # a again (a second tab, a retry): b stays. The id does not say that a is gone, only
+    # that no row is as a was (E1596).
     again = await adapter.delete_port_forward(ids["a"])
-    assert again.success and again.data["already_absent"] is True
+    assert not again.success and again.error_code == "NOT_FOUND"
     assert _names(fake) == ["b"]
     update = await adapter.update_port_forward(ids["a"], {"src_dport": "9999"})
     assert not update.success and update.error_code == "NOT_FOUND"
@@ -238,7 +239,7 @@ async def test_a_rule_is_deleted_by_its_id_or_its_own_name() -> None:
     assert (await adapter.delete_firewall_rule("allow_ssh")).success
     assert _names(fake) == ["c"]
     gone = await adapter.delete_firewall_rule(ids["a"])
-    assert gone.success and gone.data["already_absent"] is True
+    assert not gone.success and gone.error_code == "NOT_FOUND"
 
 
 async def test_the_staged_path_refuses_a_positional_name_as_target() -> None:
@@ -327,7 +328,7 @@ async def test_wireguard_peers_keep_their_identity() -> None:
     ids = {p["public_key"]: p["id"] for p in _rows(await adapter.get_wireguard_peers())}
     assert (await adapter.delete_wireguard_peer(ids["k1"])).success
     again = await adapter.delete_wireguard_peer(ids["k1"])
-    assert again.success and again.data["already_absent"] is True
+    assert not again.success and again.error_code == "NOT_FOUND"
     assert [s.get("public_key") for s in fake.packages["network"]] == [None, "k2"]
 
 
@@ -364,7 +365,7 @@ async def test_a_stale_domain_override_id_changes_nothing() -> None:
     )
     assert not update.success and update.error_code == "NOT_FOUND"
     again = await adapter.delete_dns_domain_override(ids["a.invalid"])
-    assert again.success and again.data["already_absent"] is True
+    assert not again.success and again.error_code == "NOT_FOUND"
     assert fake.packages["dhcp"][0]["server"] == ["/b.invalid/192.0.2.2"]
 
 
@@ -458,7 +459,7 @@ async def test_a_wireguard_server_is_deleted_by_its_id_and_only_a_wireguard_one(
     edit = await adapter.update_wireguard_server(lan_id, {"listen_port": 51821})
     assert not edit.success and edit.error_code == "NOT_FOUND"
     gone = await adapter.delete_wireguard_server(lan_id)
-    assert gone.success and gone.data["already_absent"]
+    assert not gone.success and gone.error_code == "NOT_FOUND"
     assert fake.packages["network"][0] == {
         ".type": "interface",
         ".name": "lan",

@@ -33,6 +33,7 @@ import contextlib
 import ipaddress
 import logging
 import math
+import re
 from collections.abc import AsyncIterator, Collection
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -290,6 +291,15 @@ def _name_refusal(exc: BaseException) -> str | None:
             break
         link = link.__cause__ or link.__context__
     return str(link) if isinstance(link, OnvifNameRefused) else None
+
+
+def _says_login_refused(exc: BaseException, host: str) -> bool:
+    """Whether onvif-zeep's error, which has no code of its own, words a refused login.
+
+    Read without the camera's own name and without its port: a closed port 40193, or a
+    camera called room-401, was told as a wrong password (E1787)."""
+    said = str(exc).lower().replace(host.strip().lower(), "")
+    return re.search(r"auth|credential|(?<![\d=:])401(?!\d)", said) is not None
 
 
 def _on_camera_host(url: str, host: str) -> str:
@@ -647,7 +657,7 @@ class ONVIFAdapter(BaseAdapter):
             if isinstance(exc, (TimeoutError, OSError, ConnectionError)):
                 return AdapterResult.fail("Connection timed out", error_code="TIMEOUT")
             err_str = str(exc).lower()
-            if "auth" in err_str or "credential" in err_str or "401" in err_str:
+            if _says_login_refused(exc, self.host):
                 return AdapterResult.fail("Authentication failed", error_code="AUTH_FAILED")
             if "timeout" in err_str or "timed out" in err_str:
                 return AdapterResult.fail("Connection timed out", error_code="TIMEOUT")
@@ -727,8 +737,7 @@ class ONVIFAdapter(BaseAdapter):
                     "ONVIF authentication failed",
                     adapter_id="onvif",
                 )
-            err_str = str(exc).lower()
-            if "auth" in err_str or "credential" in err_str or "401" in err_str:
+            if _says_login_refused(exc, self.host):
                 raise AdapterAuthenticationError(
                     "ONVIF authentication failed",
                     adapter_id="onvif",

@@ -21,6 +21,7 @@ import { flagOn } from '@/lib/vendorFlag';
 import { vendorWord } from './vendorWords';
 import { deviceTime, deviceTimeOrder } from '@/lib/zonedTime';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { reservationName } from './gatewayRowNames';
 
 /** Kea's lease states: 0 default (active), 1 declined, 2 expired-reclaimed. */
 const KEA_LEASE_STATES: Record<string, string> = { '0': 'active', '1': 'declined', '2': 'expired' };
@@ -89,7 +90,7 @@ export function GatewayDhcpTab({
       return <Badge variant={active ? 'default' : 'secondary'}>{vendorWord(t, 'lease', r.status || r.binding_state) || t('GatewayDhcpTab.leases.unknownStatus')}</Badge>;
     }},
     // OPNsense 26.x sends a lease end as a UTC ISO time (_lease_end), OpenWrt as epoch seconds: shown as a date.
-    { id: 'ends', header: t('GatewayDhcpTab.leases.columns.expires'), accessorFn: (r: any) => deviceTimeOrder(r.ends || r.expires), cell: (r: any) => deviceTime(r.ends || r.expires) },
+    { id: 'ends', header: t('GatewayDhcpTab.leases.columns.expires'), accessorFn: (r: any) => deviceTimeOrder(r.ends || r.expires), className: 'min-w-36', cell: (r: any) => deviceTime(r.ends || r.expires) },
   ];
 
   const dhcpStaticColumns: DataTableColumn<any>[] = [
@@ -103,8 +104,8 @@ export function GatewayDhcpTab({
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditStatic(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteStatic(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: reservationName(r) || vid })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditStatic(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: reservationName(r) || vid })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteStatic(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -121,8 +122,8 @@ export function GatewayDhcpTab({
       </Card>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('GatewayDhcpTab.static.title')}</CardTitle>
               <CardDescription>{t('GatewayDhcpTab.static.description')}</CardDescription>
             </div>
@@ -263,7 +264,7 @@ export function GatewayDhcpTab({
                             return <Badge variant={state === 'active' ? 'default' : 'secondary'}>{t(`GatewayDhcpTab.keaLeases.states.${state}`)}</Badge>;
                           })()}</td>
                           {/* Kea's expire is epoch seconds; valid_lifetime is a length, not a time, so it is not shown as one. */}
-                          <td className="px-3 py-2 text-xs">{deviceTime(l.expire)}</td>
+                          <td className="min-w-28 px-3 py-2 text-xs">{deviceTime(l.expire)}</td>
                           <td className="px-3 py-2">{l.subnet_id || '-'}</td>
                         </tr>
                       ))}

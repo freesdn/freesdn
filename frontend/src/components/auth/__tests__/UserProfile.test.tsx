@@ -233,6 +233,8 @@ describe('UserProfile password', () => {
     expect(screen.getByText('At least 12 characters')).toBeInTheDocument();
     expect(screen.getByText('A special character')).toBeInTheDocument();
     expect(screen.queryByText('Lowercase letter')).toBeNull();
+    // Read out with the field, not only drawn below it.
+    expect(screen.getByLabelText('New password')).toHaveAccessibleDescription(/At least 12 characters/);
     expect(post).not.toHaveBeenCalled();
   });
 

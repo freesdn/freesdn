@@ -284,6 +284,106 @@ async def test_a_new_value_typed_in_an_edit_is_taken(stored) -> None:
     assert reply.actions[0]["params"]["operation_params"]["url"] == _mask(TYPED, rule_id, 0, "url")
 
 
+def _to(url: Any, rule_id: Any, **changed: Any) -> dict[str, Any]:
+    """The webhook operation as the reply showed it, with ``url`` as its address."""
+    webhook = _shown(rule_id)[0]
+    webhook["params"]["operation_params"].update({"url": url, **changed})
+    return webhook
+
+
+@pytest.mark.parametrize("sealed", [False, True], ids=["written plain", "sealed"])
+async def test_a_hidden_header_does_not_follow_a_changed_address(stored, sealed) -> None:
+    """E1575: the edit kept the stored Authorization header by its mask and named another
+    host, which the rule's next run then sent the header to."""
+    rule_id = uuid4()
+    held = _webhook_op()
+    if sealed:
+        inner = held["params"]["operation_params"]
+        held["params"]["operation_params"] = seal_channels(inner)
+
+    with pytest.raises(HTTPException) as refused:
+        await _edit(rule_id, [held], [_to(TYPED, rule_id)])
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail == (
+        "Changing this webhook's url needs its headers.Authorization again in the same "
+        "request; a stored secret is never sent to a new address."
+    )
+    assert "updated" not in stored, "nothing was stored"
+
+
+async def test_a_slash_at_the_end_of_the_path_is_another_receiver(stored) -> None:
+    """A server can answer ``/in/`` and ``/in`` in two places (review of 2026-12-29)."""
+    rule_id = uuid4()
+
+    with pytest.raises(HTTPException) as refused:
+        await _edit(rule_id, [_webhook_op(HOOK)], [_to(HOOK + "/", rule_id)])
+
+    assert refused.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("new", "old", "same"),
+    [
+        ("https://h.example", "https://H.example/", True),
+        ("https://h.example/in", "https://h.example/in", True),
+        ("https://h.example/in", "https://h.example/in/", False),
+        ("https://h.example/in/?a=1", "https://h.example/in?a=1", False),
+        ("https://h.example/In", "https://h.example/in", False),
+    ],
+)
+def test_when_a_webhook_address_is_the_same(new: str, old: str, same: bool) -> None:
+    from app.core import kept_secrets
+
+    assert kept_secrets.same_receiver(new, old) is same
+
+
+async def test_a_hidden_value_of_the_payload_does_not_follow_either(stored) -> None:
+    """E1575: the payload is sent to the address too."""
+    rule_id = uuid4()
+    payload = {"api_token": "r23-payload-hidden"}
+    masked = {"api_token": _mask("r23-payload-hidden", rule_id, 0, "payload", "api_token")}
+    sent = _to(TYPED, rule_id, headers={"Authorization": "Bearer typed"}, payload=masked)
+
+    with pytest.raises(HTTPException) as refused:
+        await _edit(rule_id, [_webhook_op(payload=payload)], [sent])
+
+    assert refused.value.status_code == 409
+    assert "needs its payload.api_token again" in refused.value.detail
+
+
+async def test_an_address_taken_away_first_does_not_free_the_header(stored) -> None:
+    """E1575: a rule saved without its address, then given another one."""
+    rule_id = uuid4()
+
+    with pytest.raises(HTTPException) as refused:
+        await _edit(rule_id, [_webhook_op("")], [_to(TYPED, rule_id)])
+
+    assert refused.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("url", "headers"),
+    [
+        (HOOK, None),
+        (HOOK.replace("https://hooks", "HTTPS://Hooks"), None),
+        (TYPED, {"Authorization": "Bearer typed"}),
+        (TYPED, {}),
+    ],
+    ids=["typed as it is", "another spelling", "header again", "header removed"],
+)
+async def test_an_edit_that_sends_no_kept_header_elsewhere_goes(stored, url, headers) -> None:
+    """E1575."""
+    rule_id = uuid4()
+    changed = {} if headers is None else {"headers": headers}
+
+    await _edit(rule_id, [_webhook_op()], [_to(url, rule_id, **changed)])
+
+    inner = open_channels(stored["updated"]["actions"][0]["params"]["operation_params"])
+    assert inner["url"] == url
+    assert inner["headers"] == ({"Authorization": BEARER} if headers is None else headers)
+
+
 async def test_a_mask_sent_under_another_operation_is_refused(stored) -> None:
     """An editor that swaps only the operation sends the masked parameters back: the
     other operation may send the hidden value elsewhere."""

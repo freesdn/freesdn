@@ -68,3 +68,11 @@ it('schedules that could not be read are not "0 active schedules", and a failed 
   expect(await screen.findByText(/The database is busy/)).toBeInTheDocument();
   expect(screen.queryByText('0 active schedules')).not.toBeInTheDocument();
 });
+
+it.each([['completed', 'text-warning'], ['failed', 'text-destructive']])('a note on a %s backup has its own colour', async (status, colour) => {
+  const note = 'Kept although it has expired: the newer full backup could not be read.';
+  state.customAnswer = (config) =>
+    config.url!.startsWith('/backups?') ? reply(config, { items: [{ ...row(false), status, error_message: note }], total: 1 }) : undefined;
+  mount();
+  for (const text of await screen.findAllByText(note)) expect(text).toHaveClass(colour);
+});

@@ -47,8 +47,8 @@ afterEach(() => {
 });
 
 const deleteFirst = (region: RegExp) => async (user: UserEvent) => {
-  const row = (await screen.findAllByRole('row')).find((r) => region.test(r.textContent ?? '') && within(r).queryByRole('button', { name: 'Delete' }));
-  await user.click(within(row!).getByRole('button', { name: 'Delete' }));
+  const row = (await screen.findAllByRole('row')).find((r) => region.test(r.textContent ?? '') && within(r).queryByRole('button', { name: /^Delete / }));
+  await user.click(within(row!).getByRole('button', { name: /^Delete / }));
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
 };
 
@@ -58,8 +58,8 @@ it.each([
 ])('%s: the delete question names the row', async (tab, row, name) => {
   const user = userEvent.setup();
   renderWithProviders(<GatewayDetailPage />, { initialPath: `/firewall/gateways/${demoIds.opnsense}/${tab}`, routePath: '/firewall/gateways/:id/:tab' });
-  const line = (await screen.findAllByRole('row')).find((r) => row.test(r.textContent ?? '') && within(r).queryByRole('button', { name: 'Delete' }));
-  await user.click(within(line!).getByRole('button', { name: 'Delete' }));
+  const line = (await screen.findAllByRole('row')).find((r) => row.test(r.textContent ?? '') && within(r).queryByRole('button', { name: /^Delete / }));
+  await user.click(within(line!).getByRole('button', { name: /^Delete / }));
   const dialog = await screen.findByRole('dialog');
   expect(dialog).toHaveTextContent(name);
   expect(dialog).not.toHaveTextContent('undefined');

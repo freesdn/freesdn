@@ -5,10 +5,10 @@ import { GatewayDiagnosticsTab } from '../GatewayDiagnosticsTab';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts && 'shown' in opts ? `${key}:${String(opts.shown)}/${String(opts.count)}` : opts && 'address' in opts ? `${key}:${String(opts.address)}` : key,
+      opts && 'shown' in opts ? `${key}:${String(opts.shown)}/${String(opts.total)}` : opts && 'total' in opts ? `${key}:${String(opts.total)}` : opts && 'address' in opts ? `${key}:${String(opts.address)}` : key,
   }),
 }));
-vi.mock('../useGatewayNotSupported', () => ({ useGatewayReadNotice: () => () => undefined, useGatewayTableEmpty: () => () => undefined }));
+vi.mock('../useGatewayNotSupported', () => ({ useGatewayReadNotice: () => () => undefined, useGatewayTableEmpty: () => () => 'returned none' }));
 
 const idle = { isPending: false, mutate: vi.fn() };
 const row = { protocol: 'tcp', source: '10.20.0.31:51544', destination: '198.51.100.40:443', state: 'ESTABLISHED', direction: 'out', bytes: 1 };
@@ -21,12 +21,25 @@ function show(data: Record<string, unknown>) {
 describe('gateway diagnostics state table', () => {
   it('says the list was cut when the read stopped at its row limit', () => {
     show({ connections: [row, row], count: 51234, truncated: true });
-    expect(screen.getByRole('status')).toHaveTextContent('GatewayDiagnosticsTab.connections.truncated:2/51234');
+    expect(screen.getByRole('status')).toHaveTextContent('GatewayDiagnosticsTab.connections.truncated:2/51,234');
   });
 
   it.each([false, undefined, 'true'])('shows no cut note when truncated is %s', (truncated) => {
     show({ connections: [row], count: 1, truncated });
     expect(screen.queryByText(/connections\.truncated/)).not.toBeInTheDocument();
+  });
+
+  // An OpenWrt login without the right to read the list still gets the number (live_reads.connections).
+  it('does not call the list empty when the gateway gave only the number of connections', () => {
+    show({ connections: [], count: 1812, truncated: true });
+    expect(screen.getByText('GatewayDiagnosticsTab.connections.notListed:1,812')).toBeInTheDocument();
+    expect(screen.queryByText(/connections\.truncated/)).toBeNull();
+    expect(screen.queryByText('returned none')).toBeNull();
+  });
+
+  it('says the gateway returned none when there are none', () => {
+    show({ connections: [], count: 0, truncated: false });
+    expect(screen.getByText('returned none')).toBeInTheDocument();
   });
 });
 

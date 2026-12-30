@@ -211,45 +211,48 @@ class _Connection:
         return self.answer
 
 
-class _PushSession:
-    """Answers the schedule query, then the agent query."""
+def _schedule(name, cron="0 2 * * *"):
+    return SimpleNamespace(
+        id=uuid4(),
+        name=name,
+        scan_type="quick",
+        cron=cron,
+        targets=["10.0.0.0/30"],
+        interface="",
+        enabled=True,
+        agent_id=None,
+    )
 
-    def __init__(self, schedules, agents) -> None:
-        self.answers = [
-            SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: schedules)),
-            SimpleNamespace(all=lambda: agents),
-        ]
 
-    async def execute(self, _stmt):
-        return self.answers.pop(0)
+class _Database:
+    """One site with an agent: ``schedules`` is what is saved there now. It is every
+    session, the request's and the push's own."""
+
+    def __init__(self, monkeypatch, connection, *schedules) -> None:
+        from app.api.v1.endpoints import agents as agents_api
+
+        self.site, self.agent = uuid4(), uuid4()
+        self.schedules = list(schedules)
+        self.registry = SimpleNamespace(find_connection=lambda *_a, **_k: connection)
+        monkeypatch.setattr(agents_api, "get_agent_registry", self.get_registry)
+        monkeypatch.setattr("app.db.async_session_factory", lambda: contextlib.nullcontext(self))
+
+    async def get_registry(self, _session):
+        return self.registry
+
+    async def execute(self, stmt):
+        rows = list(self.schedules)
+        if stmt.column_descriptions[0]["entity"] is agent_schedules.AgentSchedule:
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+        return SimpleNamespace(all=lambda: [(self.agent, "online")])
+
+    async def push(self) -> None:
+        await agent_schedules.push_schedules_to_agents(self, site_id=self.site)
 
 
 async def _push(monkeypatch, connection) -> list:
-    from app.api.v1.endpoints import agents as agents_api
-
-    site, agent = uuid4(), uuid4()
-    rows = [
-        SimpleNamespace(
-            id=uuid4(),
-            name=name,
-            scan_type="quick",
-            cron=cron,
-            targets=["10.0.0.0/30"],
-            interface="",
-            enabled=True,
-            agent_id=None,
-        )
-        for name, cron in (("nightly", "0 2 * * *"), ("legacy", "* * * * *"))
-    ]
-    registry = SimpleNamespace(find_connection=lambda *_a, **_k: connection)
-
-    async def _registry(_session):
-        return registry
-
-    monkeypatch.setattr(agents_api, "get_agent_registry", _registry)
-    await agent_schedules.push_schedules_to_agents(
-        _PushSession(rows, [(agent, "online")]), site_id=site
-    )
+    rows = [_schedule("nightly"), _schedule("legacy", "* * * * *")]
+    await _Database(monkeypatch, connection, *rows).push()
     await asyncio.gather(*list(agent_schedules._ANSWER_READS))
     return rows
 
@@ -319,36 +322,61 @@ async def test_quick_edits_reach_the_agent_in_order(monkeypatch) -> None:
     """Sent from the background, a later set must not overtake an earlier one: the
     agent ends with the newest set, and a set already superseded is not sent."""
     connection = _SlowConnection()
-    agent = uuid4()
-    registry = SimpleNamespace(find_connection=lambda *_a, **_k: connection)
-
-    async def _registry(_session):
-        return registry
-
-    from app.api.v1.endpoints import agents as agents_api
-
-    monkeypatch.setattr(agents_api, "get_agent_registry", _registry)
-    site = uuid4()
+    database = _Database(monkeypatch, connection)
     for name in ("first", "second", "third"):
-        row = SimpleNamespace(
-            id=uuid4(),
-            name=name,
-            scan_type="quick",
-            cron="0 2 * * *",
-            targets=[],
-            interface="",
-            enabled=True,
-            agent_id=None,
-        )
-        await agent_schedules.push_schedules_to_agents(
-            _PushSession([row], [(agent, "online")]), site_id=site
-        )
+        database.schedules = [_schedule(name)]
+        await database.push()
         await asyncio.sleep(0)
     connection.release.set()
     await asyncio.gather(*list(agent_schedules._ANSWER_READS))
 
-    sent = [c.payload["schedules"][0]["name"] for c in connection.sent]
-    assert sent == ["first", "third"]
+    assert _names(connection) == ["first", "third"]
+
+
+def _names(connection) -> list[str]:
+    return [c.payload["schedules"][0]["name"] for c in connection.sent]
+
+
+async def test_a_save_that_was_overtaken_does_not_send_the_older_schedules(monkeypatch) -> None:
+    """E1236: the first request had read the schedules and was still looking for the agent
+    when the second one saved and sent; then it sent what it had read."""
+    connection = _SlowConnection()
+    connection.release.set()
+    database = _Database(monkeypatch, connection, _schedule("older"))
+    looking, go_on, registry = asyncio.Event(), asyncio.Event(), database.registry
+
+    async def _slow_registry(_session):
+        if not looking.is_set():
+            looking.set()
+            await asyncio.wait_for(go_on.wait(), 5)
+        return registry
+
+    monkeypatch.setattr("app.api.v1.endpoints.agents.get_agent_registry", _slow_registry)
+    first = asyncio.create_task(database.push())
+    await asyncio.wait_for(looking.wait(), 5)
+    database.schedules = [_schedule("newer")]
+    await database.push()
+    await asyncio.gather(*list(agent_schedules._ANSWER_READS))
+    go_on.set()
+    await first
+    await asyncio.gather(*list(agent_schedules._ANSWER_READS))
+
+    assert _names(connection)[-1] == "newer"
+
+
+async def test_schedules_saved_by_another_process_meanwhile_are_sent_after_all(
+    monkeypatch,
+) -> None:
+    """E1236: its push may reach the agent before this one, which then has the older ones."""
+    connection = _SlowConnection()
+    database = _Database(monkeypatch, connection, _schedule("older"))
+    await database.push()
+    await asyncio.sleep(0)
+    database.schedules = [_schedule("newer")]
+    connection.release.set()
+    await asyncio.gather(*list(agent_schedules._ANSWER_READS))
+
+    assert _names(connection) == ["older", "newer"]
 
 
 async def test_a_disconnected_agent_costs_the_save_nothing(monkeypatch) -> None:

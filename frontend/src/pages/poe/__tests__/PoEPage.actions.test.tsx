@@ -57,7 +57,7 @@ const open = (tab: string) => renderWithProviders(<PoEPage />, { initialPath: `/
 const row = async (name: string) => (await screen.findByRole('cell', { name })).closest('tr') as HTMLElement;
 
 async function openPort(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(within(await row('Port 1')).getByRole('button', { name: 'More actions' }));
+  await user.click(within(await row('Port 1')).getByRole('button', { name: 'Actions for Port 1 Core' }));
   await user.click(await screen.findByRole('menuitem', { name: 'Configure' }));
   return screen.findByRole('dialog');
 }
@@ -66,10 +66,35 @@ it('lets go of the ports the switch page read, after PoE was switched', async ()
   const user = userEvent.setup();
   const { queryClient } = open('ports');
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
-  await user.click(within(await row('Port 1')).getByRole('button', { name: 'More actions' }));
+  await user.click(within(await row('Port 1')).getByRole('button', { name: 'Actions for Port 1 Core' }));
   await user.click(await screen.findByRole('menuitem', { name: /Disable PoE|Turn PoE off|Turn off/i }));
   await waitFor(() => expect(poe.updatePort).toHaveBeenCalledWith('p-1', { poe_enabled: false }));
   await waitFor(() => expect(invalidate.mock.calls.map(([filter]) => filter?.queryKey?.[0]).sort()).toEqual(['poe-ports', 'poe-switches', 'switch-ports']));
+}, 20_000);
+
+/** What the server answers when it cannot give a list. */
+const refused = (message: string) => Object.assign(new Error('Request failed'), { isAxiosError: true, response: { status: 503, data: { detail: message } } });
+
+// "Something went wrong" stood there instead of the server's reason.
+it.each([
+  ['devices', () => poe.listSwitches],
+  ['ports', () => poe.listPorts],
+  ['schedules', () => poe.listSchedules],
+])('%s: a list that fails says why', async (tab, list) => {
+  list().mockRejectedValue(refused('The controller is in maintenance.'));
+  open(tab);
+  expect(await screen.findByText('The controller is in maintenance.')).toBeInTheDocument();
+  expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
+}, 20_000);
+
+// In the middle of a table wider than a phone, the words were cut off at the edge of the screen.
+it.each([
+  ['no port', () => poe.listPorts.mockResolvedValue({ data: [] } as never), 'No ports found'],
+  ['a failed list', () => poe.listPorts.mockRejectedValue(refused('The controller is in maintenance.')), 'The controller is in maintenance.'],
+])('says %s beside the table, not inside it', async (_what, answer, text) => {
+  answer();
+  open('ports');
+  expect((await screen.findByText(text)).closest('table')).toBeNull();
 }, 20_000);
 
 describe('PoE port dialog', { timeout: 20_000 }, () => {
@@ -101,8 +126,8 @@ describe('PoE port dialog', { timeout: 20_000 }, () => {
     poe.listPorts.mockResolvedValue({ data: [port(1, { power_limit })] } as never);
     const user = userEvent.setup();
     open('ports');
-    expect(await row('Port 1')).toHaveTextContent(`/ ${power_limit}W`);
-    expect(within(await openPort(user)).getByText('Power limit').parentElement).toHaveTextContent(`${power_limit}W`);
+    expect(await row('Port 1')).toHaveTextContent(`/ ${power_limit} W`);
+    expect(within(await openPort(user)).getByText('Power limit').parentElement).toHaveTextContent(`${power_limit} W`);
   });
 });
 
@@ -123,16 +148,16 @@ describe('PoE values the switch did not report', { timeout: 20_000 }, () => {
     poe.listSwitches.mockResolvedValue({ data: [SWITCH, { ...SILENT, device_id: 'sw-2', device_name: 'Edge', power_used: 50 }] } as never);
     open('devices');
     await screen.findByText('Edge');
-    expect(total()).toHaveTextContent('140.0W');
+    expect(total()).toHaveTextContent('140.0 W');
     expect(total()).not.toHaveTextContent('%');
   });
 
-  // One of three left out: "90.0W" under "Total power" read as the use of all three.
+  // One of three left out: "90.0 W" under "Total power" read as the use of all three.
   it('says when the total leaves out a switch that did not answer', async () => {
     poe.listSwitches.mockResolvedValue({ data: [SWITCH, { ...SILENT, device_id: 'sw-2', device_name: 'Edge' }] } as never);
     open('devices');
     await screen.findByText('Edge');
-    expect(total()).toHaveTextContent('90.0W');
+    expect(total()).toHaveTextContent('90.0 W');
     expect(total()).toHaveTextContent('1 of 2 PoE switches read');
   });
 
@@ -140,7 +165,7 @@ describe('PoE values the switch did not report', { timeout: 20_000 }, () => {
     poe.listPorts.mockResolvedValue({ data: [port(1, { power_draw: null, power_limit: null, poe_mode: null, power_class: null, voltage: null })] } as never);
     open('ports');
     const cells = await row('Port 1');
-    expect(cells).not.toHaveTextContent(/0\.0W|null/);
+    expect(cells).not.toHaveTextContent(/0\.0 ?W|null/);
     expect(within(cells).getAllByText('-').length).toBeGreaterThanOrEqual(2);
     act(() => within(cells).getAllByText('-').forEach((el) => (el.closest('[tabindex="0"]') as HTMLElement | null)?.focus()));
     expect(screen.queryByText(/^Class:|^Voltage:/)).toBeNull();
@@ -208,7 +233,7 @@ describe('PoE schedules', { timeout: 20_000 }, () => {
   it('keeps the stored zone on edit, under its own title', async () => {
     const user = userEvent.setup();
     open('schedules');
-    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('button', { name: 'Actions for Night' }));
     await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
     const dialog = await screen.findByRole('dialog', { name: 'Edit PoE schedule' });
     expect(within(dialog).getByText(/time zone UTC/)).toBeInTheDocument();
@@ -246,20 +271,41 @@ it('counts switches over budget as budget warnings', { timeout: 20_000 }, async 
   expect(tile.textContent).toMatch(/^2Budget warnings/);
 });
 
-it('offers no change to an account that is no organization admin', async () => {
+it('a site administrator changes ports, and only the organization changes schedules', async () => {
   const before = useAuthStore.getState().user;
   const user = userEvent.setup();
   useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['network:*', 'device:*'] }) });
   try {
     const { unmount } = open('ports');
-    await user.click(within(await row('Port 1')).getByRole('button', { name: 'More actions' }));
-    for (const item of await screen.findAllByRole('menuitem')) expect(item).toHaveAttribute('data-disabled');
-    expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+    await user.click(within(await row('Port 1')).getByRole('button', { name: 'Actions for Port 1 Core' }));
+    for (const item of await screen.findAllByRole('menuitem')) expect(item).not.toHaveAttribute('data-disabled');
+    expect(screen.queryByText('Your access lets you view this page, but not change anything on it.')).not.toBeInTheDocument();
     unmount();
     open('schedules');
+    expect(await screen.findByText(/Only administrators of the organization can change schedules/)).toBeInTheDocument();
     expect(await screen.findByText('Night')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create schedule' })).toBeDisabled();
     expect(screen.getByRole('switch')).toBeDisabled();
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+}, 20_000);
+
+it('offers no change without the right to write, or where the site gives only read', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  try {
+    for (const account of [
+      { role: 'operator', is_org_admin: false, permissions: ['network:read'] },
+      { role: 'site_admin', is_org_admin: false, permissions: ['network:*'], site_access: { 's-1': 'read' as const } },
+    ]) {
+      useAuthStore.setState({ user: makeUser(account) });
+      const { unmount } = open('ports');
+      await user.click(within(await row('Port 1')).getByRole('button', { name: 'Actions for Port 1 Core' }));
+      for (const item of await screen.findAllByRole('menuitem')) expect(item).toHaveAttribute('data-disabled');
+      expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+      unmount();
+    }
   } finally {
     act(() => useAuthStore.setState({ user: before }));
   }

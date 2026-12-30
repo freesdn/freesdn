@@ -139,8 +139,8 @@ async def _authenticate(
     """The real LDAP sign-in; what it hands to the account step."""
     got: dict[str, Any] = {}
 
-    async def provision(_provider: Any, attrs: Any, claims: Any, **_kw: Any) -> None:
-        got.update(attrs=attrs, claims=claims)
+    async def provision(_provider: Any, attrs: Any, claims: Any, **kw: Any) -> None:
+        got.update(attrs=attrs, claims=claims, account=kw)
 
     async def issue(*_a: Any) -> str:
         return "signed in"
@@ -898,3 +898,37 @@ GUID = bytes(range(16))
 def test_the_id_a_directory_gives_for_good(raw: dict[str, Any], lasting: str | None) -> None:
     assert sso._directory_id(SimpleNamespace(entry_raw_attributes=raw)) == lasting
     assert sso._directory_id(SimpleNamespace()) is None
+
+
+MADE = datetime(2026, 3, 1, 8, 15, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("raw", "since"),
+    [
+        ({"createTimestamp": [b"20260301081530Z"]}, MADE),
+        ({"whenCreated": [b"20260301081530.0Z"]}, MADE),
+        ({"createTimestamp": ["20260301081530Z"]}, MADE),
+        ({"createTimestamp": [b"20260301081530+0100"]}, None),
+        ({"createTimestamp": [b"20260301081530"]}, None),
+        ({"createTimestamp": [b"yesterday"]}, None),
+        ({"createTimestamp": []}, None),
+        ({}, None),
+    ],
+)
+def test_when_the_directory_made_an_entry(raw: dict[str, Any], since: datetime | None) -> None:
+    assert sso._in_directory_since(SimpleNamespace(entry_raw_attributes=raw)) == since
+    assert sso._in_directory_since(SimpleNamespace()) is None
+
+
+async def test_the_sign_in_hands_both_to_the_account_step(
+    directory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = {
+        "entryUUID": [b"597ae2f6-16a6-1027-98f4-d28b5365dc14"],
+        "createTimestamp": [b"20260301081530Z"],
+    }
+    monkeypatch.setattr(_Entry, "entry_raw_attributes", raw, raising=False)
+    account = (await _authenticate(monkeypatch, _provider()))["account"]
+    assert account["lasting_subject"] == "entryuuid=597ae2f6-16a6-1027-98f4-d28b5365dc14"
+    assert account["in_directory_since"] == MADE

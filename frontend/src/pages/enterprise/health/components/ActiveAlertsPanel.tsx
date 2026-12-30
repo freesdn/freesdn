@@ -71,30 +71,27 @@ export function ActiveAlertsPanel({ siteId }: ActiveAlertsPanelProps) {
         ) : (
           <div className="space-y-2">
             {data.alerts.map((alert) => (
-              <div
-                key={alert.id}
-                className="flex items-start gap-3 rounded-lg border p-3"
-              >
-                <Badge
-                  variant="outline"
-                  className={severityStyles[alert.severity] ?? severityStyles.info}
-                >
-                  {statusText(t, alert.severity)}
-                </Badge>
-                <div className="min-w-0 flex-1">
-                  <p title={alert.title ?? alert.message ?? t('ActiveAlertsPanel.fallbackTitle')} className="text-sm font-medium truncate">
-                    {alert.title ?? alert.message ?? t('ActiveAlertsPanel.fallbackTitle')}
-                  </p>
-                  {alert.device_id && (
-                    // The alert carries only the device's id; its page has the name.
-                    <Link to={`/devices/${alert.device_id}`} className="mt-0.5 inline-block text-xs text-primary hover:underline">
-                      {t('ActiveAlertsPanel.viewDevice')}
-                    </Link>
-                  )}
+              <div key={alert.id} className="space-y-1.5 rounded-lg border p-3">
+                {/* The text has the whole width below: beside the two, a narrow card showed "[WARNING]…". */}
+                <div className="flex items-center justify-between gap-3">
+                  <Badge variant="outline" className={severityStyles[alert.severity] ?? severityStyles.info}>
+                    {statusText(t, alert.severity)}
+                  </Badge>
+                  <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                    {alert.fired_at ? timeAgo(alert.fired_at, t) : ''}
+                  </span>
                 </div>
-                <span className="text-xs text-muted-foreground whitespace-nowrap flex-shrink-0">
-                  {alert.fired_at ? timeAgo(alert.fired_at, t) : ''}
-                </span>
+                <p className="text-sm font-medium break-words">
+                  {alert.title ?? alert.message ?? t('ActiveAlertsPanel.fallbackTitle')}
+                </p>
+                {alert.title && alert.message && (
+                  <p className="text-xs text-muted-foreground break-words">{alert.message}</p>
+                )}
+                {alert.device_id && (
+                  <Link to={`/devices/${alert.device_id}`} className="inline-block text-xs text-primary hover:underline">
+                    {t('ActiveAlertsPanel.viewDevice')}
+                  </Link>
+                )}
               </div>
             ))}
 

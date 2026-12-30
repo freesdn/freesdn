@@ -10,6 +10,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { useConfigValueFormatter } from '@/lib/format-value';
 import { hostUrl } from '@/lib/hostUrl';
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -126,6 +127,7 @@ const ringGroupDescription = (rg: RingGroup) => rg.description || rg.settings?.s
 
 export default function PBXDetailPage() {
   const { t } = useTranslation('voip');
+  const formatValue = useConfigValueFormatter();
   // The server's own rule for every change here (modules/voip/api.py).
   const mayWrite = useMayWrite('voip.manage_phones');
   const { id: pbxId, tab: urlTab } = useParams<{ id: string; tab?: string }>();
@@ -816,7 +818,7 @@ export default function PBXDetailPage() {
   if (!pbx && !dash && pbxError && isNotFoundError(pbxLoadError)) {
     return (
       <div className="flex flex-col items-center justify-center h-64 gap-4">
-        <p className="text-muted-foreground">{t('PBXDetailPage.notFound.title')}</p>
+        <h1 className="text-muted-foreground">{t('PBXDetailPage.notFound.title')}</h1>
         <Button variant="outline" onClick={() => navigate('/voip/pbx')}>
           <ArrowLeft className="h-4 w-4 mr-2" /> {t('PBXDetailPage.notFound.back')}
         </Button>
@@ -827,12 +829,12 @@ export default function PBXDetailPage() {
   if (!pbx && !dash && pbxError && dashError) {
     return (
       <ErrorState
-        variant="card"
         error={pbxLoadError}
         onRetry={() => {
           void refetchPbx();
           void refetchDash();
         }}
+        back={{ label: t('PBXDetailPage.notFound.back'), to: '/voip/pbx' }}
       />
     );
   }
@@ -914,7 +916,8 @@ export default function PBXDetailPage() {
               <span className={cn(
                 'h-1.5 w-1.5 rounded-full',
                 isOnline ? 'bg-success' : 'bg-muted-foreground/40',
-              )} />
+              )} title={t(isOnline ? 'common:statusValues.online' : 'common:statusValues.offline')} />
+              <span className="sr-only">{t(isOnline ? 'common:statusValues.online' : 'common:statusValues.offline')}</span>
               <span className="font-mono text-xs">{bound.ip_address}</span>
             </div>
             <span className="text-[10px] text-muted-foreground">
@@ -1079,6 +1082,9 @@ export default function PBXDetailPage() {
     }] : []),
   ];
 
+  /** Both ends of a call: what tells one call from another. */
+  const callName = (row: ActiveCall) => `${row.caller_id_name || row.caller_id_num || '-'} / ${row.connected_line_name || row.connected_line_num || '-'}`;
+
   const callColumns: DataTableColumn<ActiveCall>[] = [
     {
       id: 'channel',
@@ -1132,16 +1138,14 @@ export default function PBXDetailPage() {
       id: 'actions',
       header: '',
       cell: (row) => (
-        <Button aria-label={t('common:hangUp')} title={callsBlocked ?? t('common:hangUp')}
+        <Button aria-label={t('rowAction', { action: t('common:hangUp'), row: callName(row) })} title={callsBlocked ?? t('common:hangUp')}
           variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive"
           onClick={async () => {
             // Hanging up ends a live call on the PBX at once and cannot be undone, so it asks first.
-            const caller = row.caller_id_name || row.caller_id_num || '-';
-            const other = row.connected_line_name || row.connected_line_num || '-';
             const ok = await confirm({
               title: t('PBXDetailPage.confirm.hangUpTitle'),
               description: t('PBXDetailPage.confirm.hangUpBody'),
-              items: [`${caller} / ${other}`, row.channel],
+              items: [callName(row), row.channel],
               confirmLabel: t('common:hangUp'),
               destructive: true,
             });
@@ -1189,6 +1193,8 @@ export default function PBXDetailPage() {
     value == null || value === '' ? '-'
       : [true, 1, '1', 'on', 'yes', 'true'].includes(value as never) ? t('PBXDetailPage.common.yes') : t('PBXDetailPage.common.no');
 
+  const routeName = (row: any) => String(row.extension || row.description || row.cidnum || t('PBXDetailPage.common.any'));
+
   const didColumns: DataTableColumn<any>[] = [
     {
       id: 'extension',
@@ -1228,10 +1234,10 @@ export default function PBXDetailPage() {
           variant="ghost"
           size="sm"
           className="h-7 w-7 p-0 text-destructive"
-          aria-label={t('PBXDetailPage.common.delete')} title={t('PBXDetailPage.common.delete')}
+          aria-label={t('common:deleteNamed', { name: routeName(row) })} title={t('common:deleteNamed', { name: routeName(row) })}
           onClick={async () => {
             const ext = String(row.extension ?? '');
-            const route = String(ext || row.description || row.cidnum || t('PBXDetailPage.common.any'));
+            const route = routeName(row);
             const ok = await confirm({
               title: t('PBXDetailPage.confirm.deleteInboundRouteTitle', { route }),
               description: t('PBXDetailPage.editExt.description'),
@@ -2396,7 +2402,7 @@ export default function PBXDetailPage() {
                       {Object.entries(extensionDetail.live as Record<string, unknown>).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
                           <span className="text-muted-foreground">{keyLabel(key)}</span>
-                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span title={formatValue(val)} className="font-mono text-xs truncate max-w-[200px]">{formatValue(val)}</span>
                         </div>
                       ))}
                     </div>
@@ -2635,7 +2641,7 @@ export default function PBXDetailPage() {
                           {Object.entries(trunkObj.settings).map(([key, val]) => (
                             <div key={key} className="flex justify-between">
                               <span className="text-muted-foreground">{keyLabel(key)}</span>
-                              <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                              <span title={formatValue(val)} className="font-mono text-xs truncate max-w-[200px]">{formatValue(val)}</span>
                             </div>
                           ))}
                         </div>
@@ -2967,7 +2973,7 @@ export default function PBXDetailPage() {
                       {Object.entries(selectedQueue.settings).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
                           <span className="text-muted-foreground">{keyLabel(key)}</span>
-                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span title={formatValue(val)} className="font-mono text-xs truncate max-w-[200px]">{formatValue(val)}</span>
                         </div>
                       ))}
                     </div>
@@ -3194,7 +3200,7 @@ export default function PBXDetailPage() {
                       {Object.entries(selectedIVR.settings).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
                           <span className="text-muted-foreground">{keyLabel(key)}</span>
-                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span title={formatValue(val)} className="font-mono text-xs truncate max-w-[200px]">{formatValue(val)}</span>
                         </div>
                       ))}
                     </div>
@@ -3268,7 +3274,7 @@ export default function PBXDetailPage() {
                       {Object.entries(selectedVoicemail.settings).map(([key, val]) => (
                         <div key={key} className="flex justify-between">
                           <span className="text-muted-foreground">{keyLabel(key)}</span>
-                          <span title={String(val ?? '-')} className="font-mono text-xs truncate max-w-[200px]">{String(val ?? '-')}</span>
+                          <span title={formatValue(val)} className="font-mono text-xs truncate max-w-[200px]">{formatValue(val)}</span>
                         </div>
                       ))}
                     </div>

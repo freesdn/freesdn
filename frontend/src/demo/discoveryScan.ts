@@ -50,7 +50,8 @@ function hosts(scan: DemoScan): S['DiscoveredHostSchema'][] {
       device_type: d.device_type,
       device_type_confidence: 90,
       open_ports: [443],
-      is_manageable: false,
+      // The server says so when a driver fits the host.
+      is_manageable: d.manufacturer != null,
       discovered_via: ['tcp_scan'],
     }));
 }
@@ -112,7 +113,7 @@ export function demoScanRead(path: string): unknown {
   }
   const results: S['ScanResultsSchema'] = {
     scan_id: scan.id, status, started_at, completed_at: status === 'running' ? null : new Date(scan.startedAt + elapsed * 1000).toISOString(),
-    elapsed_seconds: elapsed, total_targets: scan.targets.length, total_discovered: found.length, total_manageable: 0, devices: found, errors: [],
+    elapsed_seconds: elapsed, total_targets: scan.targets.length, total_discovered: found.length, total_manageable: found.filter((h) => h.is_manageable).length, devices: found, errors: [],
   };
   return results;
 }

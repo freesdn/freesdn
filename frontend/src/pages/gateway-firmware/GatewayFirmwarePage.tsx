@@ -322,8 +322,8 @@ function FirmwareTable({ items }: { items: Array<Record<string, unknown>> }) {
             <TableCell>
               <Badge variant="outline">{String(it.version ?? '-')}</Badge>
             </TableCell>
-            <TableCell>{controllerTime(it.releaseDate)}</TableCell>
-            <TableCell className="max-w-md truncate">
+            <TableCell className="whitespace-nowrap">{controllerTime(it.releaseDate)}</TableCell>
+            <TableCell className="min-w-[16rem] max-w-md whitespace-normal break-words">
               {String(it.releaseNotes ?? '')}
             </TableCell>
           </TableRow>
@@ -331,6 +331,12 @@ function FirmwareTable({ items }: { items: Array<Record<string, unknown>> }) {
       </TableBody>
     </Table>
   );
+}
+
+/** A schedule without a cron line has a recurrence (daily, weekly, monthly) and a time of day. */
+function scheduleTime(t: (key: string, options: { defaultValue: string }) => string, it: Record<string, unknown>): string {
+  const often = it.recurrence ? t(`GatewayFirmwarePage.schedulesTable.recurrence.${String(it.recurrence)}`, { defaultValue: String(it.recurrence) }) : '';
+  return [often, it.timeOfDay].filter(Boolean).join(' ');
 }
 
 function SchedulesTable({ items }: { items: Array<Record<string, unknown>> }) {
@@ -364,12 +370,14 @@ function SchedulesTable({ items }: { items: Array<Record<string, unknown>> }) {
                 : '-'}
             </TableCell>
             <TableCell>
-              {String(it.cron ?? it.timeOfDay ?? '-')}
+              {String(it.cron ?? (scheduleTime(t, it) || '-'))}
             </TableCell>
             <TableCell>
-              {it.stableOnly
-                ? t('GatewayFirmwarePage.common.yes')
-                : t('GatewayFirmwarePage.common.no')}
+              {it.stableOnly == null
+                ? '-'
+                : it.stableOnly
+                  ? t('GatewayFirmwarePage.common.yes')
+                  : t('GatewayFirmwarePage.common.no')}
             </TableCell>
           </TableRow>
         ))}
@@ -406,7 +414,7 @@ function HistoryTable({ items }: { items: Array<Record<string, unknown>> }) {
           const tone = status === 'success' ? 'default' : /fail|error/.test(status) ? 'destructive' : 'secondary';
           return (
             <TableRow key={i}>
-              <TableCell className="font-mono text-xs">
+              <TableCell className="whitespace-nowrap font-mono text-xs">
                 {String(it.deviceMac ?? '-')}
               </TableCell>
               <TableCell>
@@ -420,7 +428,7 @@ function HistoryTable({ items }: { items: Array<Record<string, unknown>> }) {
                   {statusText(t, word ?? (it.status == null ? null : String(it.status)))}
                 </Badge>
               </TableCell>
-              <TableCell className="text-xs text-muted-foreground">
+              <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                 {controllerTime(it.completedAt ?? it.startedAt)}
               </TableCell>
             </TableRow>

@@ -533,6 +533,16 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset(
+        {
+            "mikrotik.system.firmware.channel",
+            "mikrotik.system.identity",
+            "mikrotik.system.neighbor.settings",
+            "mikrotik.system.ntp",
+        }
+    )
+    ACTS_ON_TARGET = frozenset({"mikrotik.system.backup.restore"})
+    TARGET_IN_PAYLOAD = {"mikrotik.system.backup.restore": "name"}
 
     def prepare_staged_change(
         self,

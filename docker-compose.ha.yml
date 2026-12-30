@@ -298,6 +298,9 @@ services:
       pgbouncer:
         condition: service_healthy
         required: false
+      pgbouncer-logdb:
+        condition: service_healthy
+        required: false
     ports:
       - "127.0.0.1:${API_2_HOST_PORT:-18001}:8000"
 

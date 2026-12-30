@@ -99,6 +99,7 @@ from app.adapters.omada.models import (
 )
 from app.adapters.omada.utils import normalize_mac
 from app.core.device_slot import begin_cooldown, end_cooldown
+from app.core.redaction import REDACTED_MARK, mask_config
 from app.core.url_host import url_host
 from app.core.url_secrets import exception_text, reply_text
 
@@ -123,6 +124,57 @@ _LAG_WRITES = (
     "FreeSDN cannot make or change a LAG on an Omada switch yet: it is a mode of its "
     "ports, and all settings of each port have to go along. Nothing was sent. "
     "Do it on the controller."
+)
+
+#: What names the account at a provider beside its password, in the WAN ports and the dynamic
+#: DNS accounts of 5.15.24.18 and 6.3.0.111; and an update address of one's own, which can hold
+#: its key anywhere, and a DHCP option, in which some providers take the login.
+_PROVIDER_LOGIN = frozenset({"username", "userName", "merUsername", "updateUrl", "dhcpOptions"})
+
+
+def _without_logins(value: Any) -> Any:
+    """``value``, of the WAN or dynamic DNS settings, with every login in it hidden: it goes
+    into a stored configuration (E1616). By the rule for every stored configuration, which
+    knows passwords, PINs and addresses with a login in them, and ``_PROVIDER_LOGIN``."""
+
+    def hide(part: Any) -> Any:
+        if isinstance(part, dict):
+            return {
+                key: REDACTED_MARK if item and key in _PROVIDER_LOGIN else hide(item)
+                for key, item in part.items()
+            }
+        return [hide(item) for item in part] if isinstance(part, list) else part
+
+    return mask_config(hide(value), REDACTED_MARK)
+
+
+#: What the site's WAN answer holds of its settings; the rest is what each model can do, and
+#: whether its ports are up.
+_WAN_SETTINGS = (
+    "enable",
+    "portUuids",
+    "interval",
+    "unit",
+    "wanPortSettings",
+    "usbLteSettings",
+    "lteWanSettings",
+    "wanLoadBalance",
+)
+#: Of ``wanLoadBalance``: which WAN port steps in for which. The rest shares the load.
+_WAN_BACKUP = ("linkBackup", "primaryWan", "backupWan", "method", "mode", "timeRangeId")
+
+_NO_DDNS_WRITE = (
+    "FreeSDN cannot change the dynamic DNS accounts of an Omada controller. Nothing was sent. "
+    "Change them on the controller."
+)
+
+#: What FreeSDN sent for the WAN settings, the failover and the load balancing went to
+#: addresses that neither 5.15.24.18 nor 6.3.0.111 has. The controller's own page sends the
+#: settings of all WAN ports at once (``PATCH wan/networks``), and a part of them could cut
+#: a site off (E1127).
+_NO_WAN_WRITE = (
+    "FreeSDN cannot change the WAN settings of an Omada controller. Nothing was sent. "
+    "Change them on the controller."
 )
 
 #: The controller's numbers for a port's speed and duplex.
@@ -820,6 +872,8 @@ class OmadaAdapter(BaseAdapter):
                 if known is None or controller_gone(exc) or isinstance(exc, OmadaRefusedError):
                     raise
                 found = None
+            if found is None and known is not None and self.on_site_found is not None:
+                await self.on_site_found(target, known)  # may refuse this one, too (E1618)
             site_id = found[0] if found else known
         if site_id is not None and (site_id == known or not names_ids):
             return site_id
@@ -3134,12 +3188,15 @@ class OmadaAdapter(BaseAdapter):
             return self._fail_from_exception(e, default_error_code="PORT_PROFILE_DELETE_FAILED")
 
     async def get_wan_status(self) -> dict[str, Any]:
-        """Get WAN settings for active site."""
+        """Get WAN settings for active site, without the logins at the provider."""
         site_id = await self._ensure_site_id()
         if not site_id:
             return {}
         try:
-            return await self._client.get_wan_config(site_id)
+            wan = await self._client.get_wan_config(site_id)
+            settings = {key: wan[key] for key in _WAN_SETTINGS if key in wan}
+            hidden: dict[str, Any] = _without_logins(settings)
+            return hidden
         except Exception as e:
             logger.error("Failed to get WAN status: %s", e)
             return {}
@@ -4025,68 +4082,46 @@ class OmadaAdapter(BaseAdapter):
     # =========================================================================
 
     async def get_ddns_config(self) -> dict[str, Any]:
+        """The dynamic DNS accounts of the active site, without their logins."""
         site_id = await self._ensure_site_id()
         if not site_id:
             return {}
         try:
-            return await self._client.get_ddns_config(site_id)
+            return {"accounts": _without_logins(await self._client.get_ddns_accounts(site_id))}
         except Exception as e:
             logger.error("Failed to get DDNS config: %s", e)
             return {}
 
     async def update_ddns_config(self, config: dict[str, Any]) -> AdapterResult:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_ddns_config(site_id, config)
-            return AdapterResult.ok(data, message="DDNS config updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="DDNS_FAILED")
+        """Refused, see ``_NO_DDNS_WRITE``: they went to a path that no controller has, and
+        the lab one takes none without a gateway, so that no write could be tried (E1616)."""
+        return AdapterResult.fail(
+            _NO_DDNS_WRITE, error_code="NOT_SUPPORTED", message=_NO_DDNS_WRITE
+        )
 
     # =========================================================================
     # Enterprise: WAN Failover / Load Balancing
     # =========================================================================
 
+    async def _get_wan_load_balance(self) -> dict[str, Any]:
+        """``wanLoadBalance`` of the WAN settings; a site with one WAN port has none."""
+        return (await self.get_wan_status()).get("wanLoadBalance") or {}
+
     async def get_wan_failover_config(self) -> dict[str, Any]:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return {}
-        try:
-            return await self._client.get_wan_failover_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get WAN failover config: %s", e)
-            return {}
+        shared = await self._get_wan_load_balance()
+        return {key: shared[key] for key in _WAN_BACKUP if key in shared}
 
     async def update_wan_failover_config(self, config: dict[str, Any]) -> AdapterResult:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_wan_failover_config(site_id, config)
-            return AdapterResult.ok(data, message="WAN failover config updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="WAN_FAILOVER_FAILED")
+        """Refused, see ``_NO_WAN_WRITE``."""
+        return AdapterResult.fail(_NO_WAN_WRITE, error_code="NOT_SUPPORTED", message=_NO_WAN_WRITE)
 
     async def get_wan_load_balance_config(self) -> dict[str, Any]:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return {}
-        try:
-            return await self._client.get_wan_load_balance_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get WAN load balance config: %s", e)
-            return {}
+        shared = await self._get_wan_load_balance()
+        return {key: item for key, item in shared.items() if key not in _WAN_BACKUP}
 
     async def update_wan_load_balance_config(self, config: dict[str, Any]) -> AdapterResult:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_wan_load_balance_config(site_id, config)
-            return AdapterResult.ok(data, message="WAN load balance config updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="WAN_LB_FAILED")
+        """Refused, see ``_NO_WAN_WRITE``."""
+        return AdapterResult.fail(_NO_WAN_WRITE, error_code="NOT_SUPPORTED", message=_NO_WAN_WRITE)
 
     async def get_switch_clients(self, device_mac: str) -> list[dict[str, Any]]:
         """Get clients connected to a specific switch.
@@ -4571,12 +4606,12 @@ class OmadaAdapter(BaseAdapter):
                     band=r.get("band") or r.get("radioType"),
                     channel=r.get("channel"),
                     channel_width=r.get("channelWidth"),
-                    utilization_percent=r.get("utilization", 0.0),
-                    interference_percent=r.get("interference", 0.0),
+                    utilization_percent=r.get("utilization"),
+                    interference_percent=r.get("interference"),
                     noise_floor_dbm=r.get("noiseFloor"),
-                    client_count=r.get("clientNum", 0),
-                    tx_utilization=r.get("txUtil", 0.0),
-                    rx_utilization=r.get("rxUtil", 0.0),
+                    client_count=r.get("clientNum"),
+                    tx_utilization=r.get("txUtil"),
+                    rx_utilization=r.get("rxUtil"),
                     timestamp=r.get("timestamp"),
                 ).model_dump()
                 for r in rows
@@ -4727,11 +4762,14 @@ class OmadaAdapter(BaseAdapter):
                 f"This Omada controller's firmware does not serve events: {e}"
             ) from e
 
-    async def get_alerts(self, limit: int = 100, *, strict: bool = False) -> list[dict[str, Any]]:
+    async def get_alerts(
+        self, limit: int = 100, *, strict: bool = False, counted: list[int] | None = None
+    ) -> list[dict[str, Any]]:
         """Get active alerts from the controller. ``strict``: a site that cannot be
         resolved is an error, not an empty log (the alert monitor: an empty log
         announced the alerts it held and forgot the ones it knew, which came back
-        announced again)."""
+        announced again; piece OM). ``counted`` gets the controller's own
+        number of alerts."""
         site_id = await self._ensure_site_id()
         if not site_id:
             if strict:
@@ -4741,7 +4779,7 @@ class OmadaAdapter(BaseAdapter):
                 )
             return []
         try:
-            rows = await self._client.get_alerts(site_id, limit=limit)
+            rows = await self._client.get_alerts(site_id, limit=limit, counted=counted)
             return [
                 NormalizedEvent(
                     id=r.get("id"),
@@ -5263,15 +5301,8 @@ class OmadaAdapter(BaseAdapter):
     # =========================================================================
 
     async def update_wan_config(self, config: dict[str, Any]) -> AdapterResult:
-        """Update WAN settings for the active site."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_wan_config(site_id, config)
-            return AdapterResult.ok(data, message="WAN configuration updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="WAN_CONFIG_FAILED")
+        """Refused, see ``_NO_WAN_WRITE``."""
+        return AdapterResult.fail(_NO_WAN_WRITE, error_code="NOT_SUPPORTED", message=_NO_WAN_WRITE)
 
     # =========================================================================
     # Enterprise: Switch Port Advanced Controls

@@ -41,8 +41,10 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import wraps
+from itertools import product
 from typing import Any, ClassVar, cast
 
+from app.adapters import dhcp_scope_notes
 from app.adapters.base import (
     OUTCOME_UNKNOWN,
     AdapterManifest,
@@ -57,8 +59,9 @@ from app.adapters.capabilities import Capability
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
+    connection_test_code,
 )
-from app.adapters.openwrt import dhcp_scopes
+from app.adapters.openwrt import dhcp_hosts, dhcp_scopes, live_reads
 from app.adapters.openwrt.client import (
     OpenWRTAPIError,
     OpenWRTBatchRefusedError,
@@ -223,6 +226,23 @@ _WG_IFACE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 #: The services FreeSDN reaches an OpenWrt through: the web server, the login and calls
 #: behind it, and the network.
 _CARRIES_FREESDN = frozenset({"uhttpd", "rpcd", "network"})
+
+#: The services FreeSDN starts, restarts and stops; the list on the page has all of them.
+_CONTROLLED = frozenset(
+    {
+        "network",
+        "firewall",
+        "dnsmasq",
+        "odhcpd",
+        "uhttpd",
+        "dropbear",
+        "cron",
+        "sysntpd",
+        "wireguard",
+        "openvpn",
+        "sqm",
+    }
+)
 
 
 # fw4's ``identifier`` (``parse_identifier`` in /usr/share/ucode/fw4.uc). fw4
@@ -751,6 +771,32 @@ def _snat_refusal(values: dict[str, Any], *, create: bool) -> AdapterResult | No
 
 _KBIT_PER = {"Kbit": 1, "Mbit": 1000, "Gbit": 1_000_000}
 
+#: What the pages call the rows of a UCI section type.
+_ROW_NAMES = {
+    "rule": "firewall rule",
+    "redirect": "port forward",
+    "ipset": "alias",
+    "host": "DHCP reservation",
+    "domain": "DNS override",
+    "route": "static route",
+    "route6": "static route",
+    "interface": "WireGuard interface",
+    "openvpn": "OpenVPN instance",
+}
+
+
+def _row_changed(what: str, *, deleting: bool = False) -> AdapterResult:
+    """The answer to an edit or delete of a row by an id the router has no longer. The id
+    is made from what the row holds, so the row may as well have been changed as deleted: a
+    delete said "nothing to delete", and a rule somebody had changed on the router stayed
+    active (E1596)."""
+    done, then = ("deleted", "delete it there") if deleting else ("changed", "change it there")
+    return AdapterResult.fail(
+        f"This {what} was changed or deleted on the router since the list was loaded; nothing "
+        f"was {done}. Load the list again, and {then} if it is still in it",
+        error_code="NOT_FOUND",
+    )
+
 
 def _sqm_kbit(pipe: dict[str, Any]) -> str:
     """SQM's download/upload are kbit/s; the API's pipe bandwidth comes with a
@@ -1009,6 +1055,7 @@ class OpenWRTAdapter(BaseAdapter):
         *,
         uci_name: str | None = None,
         id_type: str | None = None,
+        what: str | None = None,
     ) -> AdapterResult:
         """Generic: find UCI section by stable ID → set values → commit → restart.
 
@@ -1025,10 +1072,7 @@ class OpenWRTAdapter(BaseAdapter):
                 raw = await self._api.uci_get_all(config)
                 uci_name = self._find_uci_section(raw, section_type, stable_id, id_type=id_type)
             if not uci_name:
-                return AdapterResult.fail(
-                    f"{section_type} with id {stable_id} not found",
-                    error_code="NOT_FOUND",
-                )
+                return _row_changed(what or _ROW_NAMES.get(section_type, section_type))
             await self._api.uci_set(config, uci_name, values)
             await self._api.uci_commit(config)
             if service == "network":
@@ -1073,23 +1117,34 @@ class OpenWRTAdapter(BaseAdapter):
         *,
         uci_name: str | None = None,
         id_type: str | None = None,
+        raw: dict[str, Any] | None = None,
+        what: str | None = None,
     ) -> AdapterResult:
-        """Generic: find UCI section by stable ID → delete → commit → restart.
+        """Generic: find UCI section by stable ID → delete → commit → look → restart.
 
-        ``uci_name`` (kw-only): pre-resolved section name from the
-        caller, skips the redundant fetch. See ``_uci_update`` docstring.
+        ``uci_name`` (kw-only): the section name the caller resolved the id to, and
+        ``raw`` the configuration it read for that. An id that finds nothing is refused
+        (:func:`_row_changed`).
         """
+        what = what or _ROW_NAMES.get(section_type, section_type)
         try:
-            if uci_name is None:
+            if raw is None:
                 raw = await self._api.uci_get_all(config)
+                if uci_name and is_positional_uci_name(uci_name):
+                    uci_name = None  # may be another row by now: found again by its id
+            if uci_name is None:
                 uci_name = self._find_uci_section(raw, section_type, stable_id, id_type=id_type)
-            if not uci_name:
-                return AdapterResult.ok(
-                    data={"id": stable_id, "already_absent": True},
-                    message=f"{section_type} not found — nothing to delete",
-                )
+            section = dict(self._uci_sections(raw)).get(uci_name or "")
+            if not uci_name or section is None:
+                return _row_changed(what, deleting=True)
             await self._api.uci_delete(config, uci_name)
             await self._api.uci_commit(config)
+            if await self._still_there(config, raw, section):
+                return AdapterResult.fail(
+                    f"The router answered that this {what} is deleted, and its configuration "
+                    "still has it: it stays active. Load the list again and look",
+                    error_code="UCI_DELETE_FAILED",
+                )
             if service == "network":
                 await self._reload("network")
             elif service == "firewall":
@@ -1100,18 +1155,15 @@ class OpenWRTAdapter(BaseAdapter):
                 await self._reload(service)
             return AdapterResult.ok(
                 data={"uci_name": uci_name},
-                message=f"Deleted {section_type} {uci_name}",
+                message=f"{what[0].upper()}{what[1:]} deleted",
             )
         except (AdapterConnectionError, AdapterAuthenticationError):
             # Let middleware map transport/auth failures (conn → 502,
             # auth → 401) instead of flattening them into a 502 here.
             raise
         except OpenWRTAPIError as exc:
-            if exc.code == 4:  # NOT_FOUND — section already gone
-                return AdapterResult.ok(
-                    data={"id": stable_id, "already_absent": True},
-                    message=f"{section_type} not found — nothing to delete",
-                )
+            if exc.code == 4:  # NOT_FOUND: gone, or moved, since the read just before
+                return _row_changed(what, deleting=True)
             if exc.code in (1, 2):  # INVALID_COMMAND / INVALID_ARGUMENT
                 return AdapterResult.fail(
                     f"invalid {section_type} delete request",
@@ -1123,6 +1175,23 @@ class OpenWRTAdapter(BaseAdapter):
                 f"failed to delete {section_type}",
                 error_code="UCI_DELETE_FAILED",
             )
+
+    async def _still_there(self, config: str, raw: dict[str, Any], section: dict[str, Any]) -> bool:
+        """Whether ``config`` holds as many sections like ``section`` as before its delete
+        (``raw``). Counted by what they hold: an anonymous section's name is a position, and
+        of two alike the one left takes the other's id. A read that fails says nothing
+        against the router's own answers."""
+        try:
+            now = await self._api.uci_get_all(config)
+        except Exception as exc:  # noqa: BLE001 - see above
+            logger.warning("OpenWrt %s: not read after a delete: %s", self.host, failure_name(exc))
+            return False
+        body = _section_body(section)
+        before, after = (
+            sum(_section_body(other) == body for _, other in self._uci_sections(read))
+            for read in (raw, now)
+        )
+        return after >= before
 
     # ═══════════════════════════════════════════════════════════════════════
     # BaseAdapter — required methods
@@ -1166,12 +1235,12 @@ class OpenWRTAdapter(BaseAdapter):
                     "capabilities": self._capabilities,
                 }
             )
-        except AdapterAuthenticationError as exc:
-            return AdapterResult.fail(exception_text(exc))
-        except AdapterConnectionError as exc:
-            return AdapterResult.fail(exception_text(exc))
+        except (AdapterAuthenticationError, AdapterConnectionError) as exc:
+            return AdapterResult.fail(exception_text(exc), error_code=connection_test_code(exc))
         except Exception as exc:
-            return AdapterResult.fail(f"Connection failed: {exception_text(exc)}")
+            return AdapterResult.fail(
+                f"Connection failed: {exception_text(exc)}", error_code=connection_test_code(exc)
+            )
 
     async def _detect_capabilities(self) -> None:
         """Probe for installed packages to determine capabilities; none of them when the
@@ -1507,15 +1576,11 @@ class OpenWRTAdapter(BaseAdapter):
     ) -> AdapterResult:
         try:
             # Accept either a UCI section name, a stable UUID, or a
-            # caller-resolved UCI name (skips the lookup fetch).
+            # caller-resolved UCI name.
             if resolved_uci_name:
-                target = resolved_uci_name
-                await self._api.uci_delete("firewall", target)
-                await self._api.uci_commit("firewall")
-                refused = await self._restart_firewall()
-                if refused:
-                    return refused
-                return AdapterResult.ok(message="Firewall rule deleted")
+                return await self._uci_delete_section(
+                    "firewall", "rule", uci_name, "firewall", uci_name=resolved_uci_name
+                )
             raw = await self._api.uci_get_all("firewall")
             target = self._find_uci_section(raw, "rule", uci_name)
             if target is None and is_positional_uci_name(uci_name):
@@ -1531,16 +1596,10 @@ class OpenWRTAdapter(BaseAdapter):
             ):
                 target = uci_name  # a named section, by its name
             if target is None:
-                return AdapterResult.ok(
-                    data={"id": uci_name, "already_absent": True},
-                    message="Firewall rule not found — nothing to delete",
-                )
-            await self._api.uci_delete("firewall", target)
-            await self._api.uci_commit("firewall")
-            refused = await self._restart_firewall()
-            if refused:
-                return refused
-            return AdapterResult.ok(message="Firewall rule deleted")
+                return _row_changed("firewall rule", deleting=True)
+            return await self._uci_delete_section(
+                "firewall", "rule", uci_name, "firewall", uci_name=target, raw=raw
+            )
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
 
@@ -1779,6 +1838,7 @@ class OpenWRTAdapter(BaseAdapter):
                 values,
                 "firewall",
                 uci_name=uci_name,
+                what="source NAT rule",
             )
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
@@ -1796,6 +1856,7 @@ class OpenWRTAdapter(BaseAdapter):
                 uuid,
                 "firewall",
                 uci_name=uci_name,
+                what="source NAT rule",
             )
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
@@ -1920,6 +1981,9 @@ class OpenWRTAdapter(BaseAdapter):
             }
             if "dns" in mapping:
                 values["dns"] = "1" if mapping["dns"] else "0"
+            raw = await self._api.uci_get_all("dhcp")
+            if refused := await self._reservation_refusal(raw, None, values):
+                return refused
 
             result = await self._api.uci_add("dhcp", "host", values=values)
             await self._api.uci_commit("dhcp")
@@ -1927,6 +1991,29 @@ class OpenWRTAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message="DHCP static mapping created")
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
+
+    async def _reservation_refusal(
+        self, dhcp: dict[str, Any], name: str | None, values: dict[str, Any]
+    ) -> AdapterResult | None:
+        """Why a reservation is not written (``dhcp_hosts.problem``), or None, with the MAC
+        address in ``values`` put in dnsmasq's form. ``name``: the section an edit changes."""
+        hosts = self._uci_sections(dhcp, "host")
+        nets = []
+        if values.get("ip") or values.get("mac"):
+            network = await self._api.uci_get_all("network")
+            live: Any = None
+            with contextlib.suppress(Exception):  # the configured networks are enough
+                live = await self._api.get_network_interfaces()
+            nets = dhcp_hosts.networks(self._uci_sections(network, "interface"), live)
+        found = dhcp_hosts.problem(
+            values, dict(hosts).get(name or "", {}), [s for n, s in hosts if n != name], nets
+        )
+        if found is not None:
+            code, why = found
+            return AdapterResult.fail(f"{why}. Nothing was changed", error_code=code)
+        if values.get("mac"):
+            values["mac"] = dhcp_hosts.mac_form(values["mac"])
+        return None
 
     async def update_dhcp_static_mapping(
         self,
@@ -1945,6 +2032,13 @@ class OpenWRTAdapter(BaseAdapter):
                 values["name"] = mapping.get("hostname", mapping.get("name"))
             if "dns" in mapping:
                 values["dns"] = "1" if mapping["dns"] else "0"
+            raw = await self._api.uci_get_all("dhcp")
+            if not uci_name or is_positional_uci_name(uci_name):
+                uci_name = self._find_uci_section(raw, "host", uuid)
+            if not uci_name:
+                return _row_changed("DHCP reservation")
+            if refused := await self._reservation_refusal(raw, uci_name, values):
+                return refused
             return await self._uci_update(
                 "dhcp",
                 "host",
@@ -2202,9 +2296,7 @@ class OpenWRTAdapter(BaseAdapter):
             match = [idx for idx, sid, _, _ in found if sid == uuid]
             if section is None or not match:
                 # Before, a stale id rewrote the list unchanged and said "updated".
-                return AdapterResult.fail(
-                    f"domain override {uuid} not found", error_code="NOT_FOUND"
-                )
+                return _row_changed("DNS domain override")
             servers[match[0]] = entry
             await self._set_servers(section, servers)
             return AdapterResult.ok(message="DNS domain override updated")
@@ -2218,12 +2310,16 @@ class OpenWRTAdapter(BaseAdapter):
             section, servers, found = self._server_overrides(raw)
             match = [idx for idx, sid, _, _ in found if sid == uuid]
             if section is None or not match:
-                return AdapterResult.ok(
-                    data={"id": uuid, "already_absent": True},
-                    message="DNS domain override not found — nothing to delete",
-                )
-            del servers[match[0]]
+                return _row_changed("DNS domain override", deleting=True)
+            entry = servers.pop(match[0])
             await self._set_servers(section, servers)
+            now = self._server_overrides(await self._api.uci_get_all("dhcp"))[1]
+            if now.count(entry) > servers.count(entry):
+                return AdapterResult.fail(
+                    "The router answered that this DNS domain override is deleted, and its "
+                    "configuration still has it: it stays active. Load the list again and look",
+                    error_code="UCI_DELETE_FAILED",
+                )
             return AdapterResult.ok(message="DNS domain override deleted")
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
@@ -2389,7 +2485,7 @@ class OpenWRTAdapter(BaseAdapter):
             raw = await self._api.uci_get_all("network")
             kind, uci_name = self._find_route(raw, uuid)
             if not uci_name:
-                return AdapterResult.fail(f"route with id {uuid} not found", error_code="NOT_FOUND")
+                return _row_changed("static route")
             current = dict(self._uci_sections(raw, kind)).get(uci_name, {})
             if values.get("target") and _route_type(values["target"]) != kind:
                 return AdapterResult.fail(
@@ -2423,12 +2519,9 @@ class OpenWRTAdapter(BaseAdapter):
             raw = await self._api.uci_get_all("network")
             kind, uci_name = self._find_route(raw, uuid)
             if not uci_name:
-                return AdapterResult.ok(
-                    data={"id": uuid, "already_absent": True},
-                    message="route not found, nothing to delete",
-                )
+                return _row_changed("static route", deleting=True)
             return await self._uci_delete_section(
-                "network", kind, uuid, "network", uci_name=uci_name
+                "network", kind, uuid, "network", uci_name=uci_name, raw=raw
             )
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
@@ -2497,48 +2590,24 @@ class OpenWRTAdapter(BaseAdapter):
 
     async def get_services(self) -> AdapterResult:
         try:
-            raw = await self._api.get_services()
-            services = []
-            for svc_name, svc_data in raw.items():
-                if not isinstance(svc_data, dict):
-                    continue
-                instances = svc_data.get("instances", {})
-                running = (
-                    any(
-                        inst.get("running", False)
-                        for inst in instances.values()
-                        if isinstance(inst, dict)
-                    )
-                    if instances
-                    else False
-                )
-                services.append(
-                    {
-                        "name": svc_name,
-                        "status": "running" if running else "stopped",
-                        "running": running,
-                        "instances": len(instances),
-                    }
-                )
+            listed = await self._api.get_services()
+            try:
+                scripts: Any = await self._api.get_init_scripts()
+            except Exception as exc:  # noqa: BLE001 - a login without ``rc list`` sees procd's
+                logger.debug("OpenWrt %s: init scripts not read: %s", self.host, exc)
+                scripts = None
+            services = live_reads.services(listed, scripts)
+            for row in services:
+                # What its buttons may do: of the others each one could only fail (E1625).
+                can = row["name"] in _CONTROLLED
+                stays = row["name"] in _CARRIES_FREESDN
+                row["actions"] = ["start", "restart", *([] if stays else ["stop"])] if can else []
             return AdapterResult.ok(data={"services": services, "count": len(services)})
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
 
     async def restart_service(self, service_name: str) -> AdapterResult:
-        _ALLOWED_SERVICES = {
-            "network",
-            "firewall",
-            "dnsmasq",
-            "odhcpd",
-            "uhttpd",
-            "dropbear",
-            "cron",
-            "sysntpd",
-            "wireguard",
-            "openvpn",
-            "sqm",
-        }
-        if service_name not in _ALLOWED_SERVICES:
+        if service_name not in _CONTROLLED:
             return AdapterResult.fail(
                 f"Service '{service_name}' not in allowed list",
                 error_code="SERVICE_NOT_ALLOWED",
@@ -2579,20 +2648,7 @@ class OpenWRTAdapter(BaseAdapter):
         return AdapterResult.ok(message=f"Restarted {service_name}")
 
     async def start_service(self, service_name: str) -> AdapterResult:
-        _ALLOWED_SERVICES = {
-            "network",
-            "firewall",
-            "dnsmasq",
-            "odhcpd",
-            "uhttpd",
-            "dropbear",
-            "cron",
-            "sysntpd",
-            "wireguard",
-            "openvpn",
-            "sqm",
-        }
-        if service_name not in _ALLOWED_SERVICES:
+        if service_name not in _CONTROLLED:
             return AdapterResult.fail(
                 f"Service '{service_name}' not in allowed list",
                 error_code="SERVICE_NOT_ALLOWED",
@@ -2612,20 +2668,7 @@ class OpenWRTAdapter(BaseAdapter):
                 f"or run '/etc/init.d/{service_name} stop' on the router",
                 error_code="SERVICE_NOT_ALLOWED",
             )
-        _ALLOWED_SERVICES = {
-            "network",
-            "firewall",
-            "dnsmasq",
-            "odhcpd",
-            "uhttpd",
-            "dropbear",
-            "cron",
-            "sysntpd",
-            "wireguard",
-            "openvpn",
-            "sqm",
-        }
-        if service_name not in _ALLOWED_SERVICES:
+        if service_name not in _CONTROLLED:
             return AdapterResult.fail(
                 f"Service '{service_name}' not in allowed list",
                 error_code="SERVICE_NOT_ALLOWED",
@@ -2765,15 +2808,13 @@ class OpenWRTAdapter(BaseAdapter):
 
     async def get_firewall_log(self, limit: int = 100) -> AdapterResult:
         try:
-            result = await self.get_system_log(limit=500)
+            # Far back: on a router whose other programs write much, the last 500 lines held
+            # none of the firewall's while its log had them (E1599).
+            result = await self.get_system_log(limit=2000)
             if not result.success:
                 return result
             logs = result.data.get("logs", []) if result.data else []
-            fw_logs = []
-            for entry in logs:
-                msg = entry.get("message", "")
-                if any(kw in msg for kw in ("DROP", "REJECT", "ACCEPT", "fw3", "nft", "iptables")):
-                    fw_logs.append(entry)
+            fw_logs = [entry for entry in logs if live_reads.is_firewall_line(entry)]
             # The log runs from old to new: the newest ``limit`` lines, not the oldest.
             fw_logs = fw_logs[-limit:]
             return AdapterResult.ok(data={"logs": fw_logs, "count": len(fw_logs)})
@@ -3005,6 +3046,12 @@ class OpenWRTAdapter(BaseAdapter):
                         "enabled": _uci_bool(section.get("disabled", "0")) == "0",
                         "listen_port": int(section.get("listen_port", 0) or 0),
                         "addresses": addrs,
+                        # The public keys, as pfSense's and RouterOS's rows: the brain's
+                        # VPN list showed every server without a peer (E1604).
+                        "peers": [
+                            str(peer.get("public_key", ""))
+                            for _, peer in self._uci_sections(raw, f"wireguard_{name}")
+                        ],
                         # Derived from the interface's key (UCI keeps only the private
                         # one); it was "***", so the page and the brain import had none.
                         "public_key": _public_key_of(section.get("private_key")),
@@ -3137,10 +3184,7 @@ class OpenWRTAdapter(BaseAdapter):
             raw = await self._api.uci_get_all("network")
             name = self._wireguard_interface(raw, uuid)
             if name is None:
-                return AdapterResult.fail(
-                    f"no WireGuard interface with id {uuid} on this router",
-                    error_code="NOT_FOUND",
-                )
+                return _row_changed("WireGuard interface")
             return await self._uci_update(
                 "network", "interface", uuid, values, "network", uci_name=name
             )
@@ -3162,10 +3206,7 @@ class OpenWRTAdapter(BaseAdapter):
             raw = await self._api.uci_get_all("network")
             name = self._wireguard_interface(raw, uuid)
             if name is None:
-                return AdapterResult.ok(
-                    data={"id": uuid, "already_absent": True},
-                    message="WireGuard interface not found, nothing to delete",
-                )
+                return _row_changed("WireGuard interface", deleting=True)
             peers = [
                 peer
                 for peer, section in self._uci_sections(raw)
@@ -3179,7 +3220,7 @@ class OpenWRTAdapter(BaseAdapter):
                     error_code="CONFLICT",
                 )
             return await self._uci_delete_section(
-                "network", "interface", uuid, "network", uci_name=name
+                "network", "interface", uuid, "network", uci_name=name, raw=raw
             )
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
@@ -3223,6 +3264,8 @@ class OpenWRTAdapter(BaseAdapter):
             iface, problem = self._peer_interface(raw, _pick(peer, "server", "interface"))
             if iface is None:
                 return AdapterResult.fail(problem, error_code="INVALID_CONFIG")
+            if twice := self._peer_twice(raw, iface, values["public_key"]):
+                return twice
 
             result = await self._api.uci_add(
                 "network",
@@ -3237,6 +3280,22 @@ class OpenWRTAdapter(BaseAdapter):
             return AdapterResult.ok(data=result, message="WireGuard peer created")
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
+
+    def _peer_twice(
+        self, raw: dict[str, Any], iface: str, key: Any, *, but: str | None = None
+    ) -> AdapterResult | None:
+        """Refused: a second peer with this public key on one interface. WireGuard knows a
+        peer by its key, so the two are one peer to it, with the networks of the last
+        (E1605). The same key on another interface is right."""
+        for name, section in self._uci_sections(raw, f"wireguard_{iface}"):
+            if name != but and str(section.get("public_key", "")).strip() == str(key).strip():
+                return AdapterResult.fail(
+                    f"{iface} already has a peer with this public key "
+                    f"({section.get('description') or name}): WireGuard would take the two for "
+                    "one. Change that peer instead. Nothing was changed",
+                    error_code="CONFLICT",
+                )
+        return None
 
     def _peer_interface(self, raw: dict[str, Any], server: Any) -> tuple[str | None, str]:
         """The WireGuard interface a new peer goes on: the one ``server`` names
@@ -3294,6 +3353,11 @@ class OpenWRTAdapter(BaseAdapter):
                                 f"{iface} and delete this one",
                                 error_code="NOT_SUPPORTED",
                             )
+                    before = dict(self._uci_sections(raw)).get(name, {}).get("public_key")
+                    if values.get("public_key") not in (None, before):
+                        iface = types[name].removeprefix("wireguard_")
+                        if twice := self._peer_twice(raw, iface, values["public_key"], but=name):
+                            return twice
                     await self._api.uci_set("network", name, values)
                     await self._api.uci_commit("network")
                     await self._reload("network")
@@ -3303,7 +3367,7 @@ class OpenWRTAdapter(BaseAdapter):
                     if not_running is not None:
                         return not_running
                     return AdapterResult.ok(message=f"WireGuard peer {name} updated")
-            return AdapterResult.fail("Peer not found", error_code="NOT_FOUND")
+            return _row_changed("WireGuard peer")
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
 
@@ -3319,6 +3383,13 @@ class OpenWRTAdapter(BaseAdapter):
                 if sid == uuid:
                     await self._api.uci_delete("network", name)
                     await self._api.uci_commit("network")
+                    if await self._still_there("network", raw, dict(self._uci_sections(raw))[name]):
+                        return AdapterResult.fail(
+                            "The router answered that this WireGuard peer is deleted, and its "
+                            "configuration still has it: it stays active. Load the list again "
+                            "and look",
+                            error_code="UCI_DELETE_FAILED",
+                        )
                     await self._reload("network")
                     not_running = await self._peers_take_effect(
                         types[name].removeprefix("wireguard_")
@@ -3326,10 +3397,7 @@ class OpenWRTAdapter(BaseAdapter):
                     if not_running is not None:
                         return not_running
                     return AdapterResult.ok(message=f"WireGuard peer {name} deleted")
-            return AdapterResult.ok(
-                data={"id": uuid, "already_absent": True},
-                message="Peer not found — nothing to delete",
-            )
+            return _row_changed("WireGuard peer", deleting=True)
         except Exception as exc:
             return AdapterResult.fail(exception_text(exc))
 
@@ -3378,13 +3446,33 @@ class OpenWRTAdapter(BaseAdapter):
             )
         return None
 
-    #: For the tunnel health check: the empty answer below does not say that the router has
-    #: no peer (E1387).
-    shows_wireguard_handshakes = False
-
     async def get_wireguard_handshakes(self) -> AdapterResult:
-        # Not available via ubus
-        return AdapterResult.ok(data={"handshakes": [], "count": 0})
+        """The running peers' last handshakes, from the router's ``wg``. It answered an empty
+        list, so a working tunnel looked like one that never came up (E1604)."""
+        if await self._has("wireguard") is False:
+            return AdapterResult.ok(data={"handshakes": [], "count": 0})
+        try:
+            shown = await self._api.get_wireguard_shown()
+        except (AdapterAuthenticationError, OpenWRTAPIError) as exc:
+            # The login's rpcd ACL does not list the command, or the tools are not there: the
+            # tunnel health check then judges nothing by it (E1387).
+            return AdapterResult.fail(
+                f"OpenWrt did not show its WireGuard handshakes ({exception_text(exc)}): "
+                "FreeSDN reads them with /usr/bin/wg, which the login's rpcd ACL file has to "
+                "allow, as in FreeSDN's OpenWrt adapter docs",
+                error_code="NOT_SUPPORTED",
+            )
+        except Exception as exc:
+            return AdapterResult.fail(exception_text(exc))
+        names: dict[tuple[str, str], str] = {}
+        with contextlib.suppress(Exception):  # without them a row is named by its key
+            for _, section in self._uci_sections(await self._api.uci_get_all("network")):
+                kind = str(section.get(".type", ""))
+                if kind.startswith("wireguard_") and section.get("description"):
+                    peer = (kind.removeprefix("wireguard_"), str(section.get("public_key", "")))
+                    names[peer] = str(section["description"])
+        now = datetime.now(UTC).timestamp()
+        return AdapterResult.ok(data=live_reads.handshakes(shown, names, now))
 
     # ═══════════════════════════════════════════════════════════════════════
     # VPN — OpenVPN
@@ -3449,9 +3537,7 @@ class OpenWRTAdapter(BaseAdapter):
             sections = dict(self._uci_sections(raw, "openvpn"))
             name = next((n for n, sid in ids.items() if sid == uuid), None)
             if name is None:
-                return AdapterResult.fail(
-                    f"no OpenVPN instance with id {uuid} on this router", error_code="NOT_FOUND"
-                )
+                return _row_changed("OpenVPN instance")
             values, problem = _openvpn_values({**sections[name], ".name": name}, config)
             if problem is not None:
                 return AdapterResult.fail(
@@ -3727,22 +3813,26 @@ class OpenWRTAdapter(BaseAdapter):
                         target_section = sec_name
                         break
             if not target_section:
-                if name or uuid:
-                    # Idempotent delete: already gone is the desired state.
+                if name:
+                    # By the name it was given (a distribution's undo): gone is what was
+                    # asked for. An id says only that the set is not as it was (E1596).
                     return AdapterResult.ok(
                         data={"name": name, "uuid": uuid, "already_absent": True},
-                        message=f"ipset {name or uuid!r} not found",
+                        message=f"ipset {name!r} not found",
                     )
+                if uuid:
+                    return _row_changed("alias", deleting=True)
                 return AdapterResult.fail("Either uuid or name required")
             if refused := self._alias_in_use(raw, target_section, "deleting it"):
                 return refused
-
-            await self._api.uci_delete("firewall", target_section)
-            await self._api.uci_commit("firewall")
-            refused = await self._restart_firewall()
-            if refused:
-                return refused
-            return AdapterResult.ok(message=f"ipset {name or uuid!r} deleted")
+            return await self._uci_delete_section(
+                "firewall",
+                "ipset",
+                uuid or name,
+                "firewall",
+                uci_name=target_section,
+                raw=raw,
+            )
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
@@ -3831,9 +3921,14 @@ class OpenWRTAdapter(BaseAdapter):
     async def get_connections(self) -> AdapterResult:
         try:
             raw = await self._api.get_conntrack_count()
+            try:
+                listed: Any = await self._api.get_conntrack_list()
+            except Exception as exc:  # noqa: BLE001 - a login that may read only their number
+                logger.debug("OpenWrt %s: connections not listed: %s", self.host, exc)
+                listed = None
             return AdapterResult.ok(
                 data={
-                    "count": raw.get("count", 0),
+                    **live_reads.connections(listed, raw.get("count", 0)),
                     "max": raw.get("limit", 0),
                 }
             )
@@ -4335,6 +4430,24 @@ class OpenWRTAdapter(BaseAdapter):
                     raise
         return removed
 
+    async def vlan_removal_problem(self, vlan_id: int | None = None, **_: Any) -> str | None:
+        """Why the interface a distribution made for ``vlan_id`` has to stay, else None: a DHCP
+        section somebody made hands out addresses on it, and serves nobody without it. The undo
+        asks before its first write, and again right before it deletes the interface."""
+        interface = f"vlan{vlan_id}"
+        sections, _target, ours = await self._dhcp_sections_of(interface)
+        theirs = sorted(n for n, s in sections.items() if n != ours and dhcp_scopes.answers(s))
+        if not theirs or not await self._has_interface(interface):
+            return None
+        return (
+            f"the router's own DHCP section for {interface} ({', '.join(theirs)}) hands out "
+            "addresses there. Remove it on the router, then retry this removal"
+        )
+
+    async def _has_interface(self, name: str) -> bool:
+        network = await self._api.uci_get_all("network")
+        return name in dict(self._uci_sections(network, "interface"))
+
     @_reports_unloaded
     async def delete_vlan_interface(
         self,
@@ -4354,9 +4467,26 @@ class OpenWRTAdapter(BaseAdapter):
                 "firewall", f"fsdn_dhcp_{iface_name}", f"fsdn_{iface_name}"
             )
             if not network and not firewall:
+                # ``vlan<id>`` is the name FreeSDN gives, so its VLAN is gone. The router may
+                # have the tag on an interface of another name, which is not FreeSDN's to
+                # delete: said, not passed over as "nothing" (E1596).
+                raw = await self._api.uci_get_all("network")
+                others = dhcp_scopes.interfaces_on_vlan(
+                    vlan_id, self._uci_sections(raw, "interface"), self._uci_sections(raw, "device")
+                )
+                left = (
+                    f"the router's own interface {', '.join(others)} on VLAN {vlan_id} was left"
+                    if others
+                    else ""
+                )
                 return AdapterResult.ok(
-                    data={"vlan_id": vlan_id, "already_absent": True},
-                    message=f"VLAN {vlan_id} not found — nothing to delete",
+                    data={
+                        "vlan_id": vlan_id,
+                        "already_absent": True,
+                        **({"left_in_place": left, "not_its_own": True} if left else {}),
+                    },
+                    message=f"FreeSDN's VLAN {vlan_id} is not on the router"
+                    + (f"; {left}" if left else ", nothing to delete"),
                 )
             if network:
                 await self._api.uci_commit("network")
@@ -4395,6 +4525,8 @@ class OpenWRTAdapter(BaseAdapter):
         ntp_servers: list[str] | None = None,
         domain_name: str | None = None,
         lease_time: int | None = None,
+        own_range: str | None = None,
+        own_subnet: str | None = None,
     ) -> AdapterResult:
         """
         Create a DHCP scope on OpenWRT via dnsmasq UCI config.
@@ -4409,6 +4541,11 @@ class OpenWRTAdapter(BaseAdapter):
         day. An empty list or name clears it. A lease time has no empty value: a day clears
         it. ``cleared`` in the answer names those of the three that were to be cleared and
         that the scope does not have now.
+
+        ``own_range`` ("first-last", "-" for the usual one): what FreeSDN set last in its own
+        section, which gets the range asked for now as long as it still has that one, as this
+        version or an older one counted it (E1495). ``own_subnet``: the subnet it was in, when
+        that was another one than ``subnet``.
         """
         try:
             # Calculate start offset and limit from IP range
@@ -4441,14 +4578,27 @@ class OpenWRTAdapter(BaseAdapter):
                 if name == section_name or section.get("interface") == interface
             ]
             present = [section for _, section in named]
+            wanted = (str(start_offset), str(limit))
             if present:
                 only = present[0] if len(present) == 1 else None
+                has = (str(present[0].get("start")), str(present[0].get("limit")))
+                first, _, last = (own_range or "").partition("-")
+                net = own_subnet or subnet
+                counts = [
+                    tuple(map(str, self._ip_range_to_offset(first, last, net, up_to_beta_7=older)))
+                    for older in (False, True)
+                ]
+                moved = (
+                    own_range is not None
+                    and named[0][0] == section_name
+                    and has != wanted
+                    and has in counts
+                )
                 if (
                     only is not None
                     and only.get("interface") == interface
                     and dhcp_scopes.serves(only)
-                    and (str(only.get("start")), str(only.get("limit")))
-                    == (str(start_offset), str(limit))
+                    and (has == wanted or moved)
                 ):
                     # The scope is there; the rule letting DHCP in from a zone that
                     # refuses input may not be (removed by hand, or the zone changed
@@ -4463,13 +4613,33 @@ class OpenWRTAdapter(BaseAdapter):
                     if lease_time:
                         asked["leasetime"] = dhcp_scopes.lease_text(lease_time)
                     before, after = dhcp_scopes.answers_of(only), dhcp_scopes.answers_of(asked)
+                    if moved:
+                        # A range edited in FreeSDN was refused by its own scope (E1603).
+                        asked["start"], asked["limit"] = wanted
+                        before["range"] = f"{first}-{last}" if first else "the usual one"
+                        if has != counts[0]:  # an older version's: it ends a little later
+                            offsets = (int(counts[0][0]), int(counts[0][1]))
+                            before["range"] = str(dhcp_scopes.other_range(only, net, offsets))
+                        after["range"] = (
+                            f"{range_start}-{range_end}" if range_start else "the usual one"
+                        )
+                        if after["range"] == before["range"]:
+                            # Kept, in a subnet that begins elsewhere now: what is there is
+                            # an offset, so other addresses of the new subnet go out.
+                            offsets = (start_offset, limit)
+                            before["range"] = str(dhcp_scopes.other_range(only, subnet, offsets))
                     differs = [part for part in after if after[part] != before[part]]
                     ours = named[0][0] == section_name
                     if differs and ours:
+                        parts = ("start", "limit") if moved else ()
                         await self._api.uci_set(
                             "dhcp",
                             section_name,
-                            {k: asked[k] for k in ("dhcp_option", "leasetime") if k in asked},
+                            {
+                                k: asked[k]
+                                for k in (*parts, "dhcp_option", "leasetime")
+                                if k in asked
+                            },
                         )
                         await self._api.uci_commit("dhcp")
                         await self._reload("dnsmasq")
@@ -4584,29 +4754,83 @@ class OpenWRTAdapter(BaseAdapter):
         return sections, ours if ours in sections else next(iter(sections), None), ours
 
     @_reports_unloaded
-    async def delete_dhcp_scope(self, interface: str) -> AdapterResult:
+    async def delete_dhcp_scope(
+        self, interface: str, *, range: str | None = None, subnet: str | None = None
+    ) -> AdapterResult:
+        """Delete FreeSDN's DHCP scope on ``interface``. A distribution's undo names the
+        range its create set (``range``, "first-last", in ``subnet``; "-" for the usual one;
+        several, each with its subnet or all in one, are joined by " or "):
+        the scope goes only while it still hands out that one, as on pfSense. One changed by
+        hand on the router was deleted and nothing said (E1608). It takes no section but
+        FreeSDN's own, the only one a create makes: one made by hand has the usual range too.
+        """
         try:
             # FreeSDN's own section for this interface, or the only one there is. Of two,
             # the first was deleted, whoever's it was, and the other kept serving while
             # the step said the scope was gone.
             sections, target, ours = await self._dhcp_sections_of(interface)
+            if range and target != ours:
+                target = None
             others = [name for name in sections if name != target]
-            if others and target != ours:
+            if others and target not in (None, ours):
                 return AdapterResult.fail(
                     f"The router has {len(sections)} DHCP sections for {interface} and none is "
                     "FreeSDN's; nothing was changed",
                     error_code="DHCP_NOT_OURS",
                 )
             serving = sorted(name for name in others if dhcp_scopes.answers(sections[name]))
-            left = (
-                f"the router's own DHCP section for {interface} ({', '.join(serving)}) was left "
-                "and still hands out addresses"
-                if serving
-                else ""
-            )
+            if range and serving and not await self._has_interface(interface):
+                serving = []  # they serve nobody without it
+            left = ""
+            note: dict[str, Any] = {}
+            rule_name = f"fsdn_dhcp_{interface}"
+            if serving:
+                left = (
+                    f"the router's own DHCP section for {interface} ({', '.join(serving)}) was "
+                    "left and still hands out addresses"
+                )
+                # That section needs the rule that lets DHCP in, whoever made it.
+                rules = self._uci_sections(await self._api.uci_get_all("firewall"), "rule")
+                if rule_name in dict(rules):
+                    left += "; FreeSDN's firewall rule that lets DHCP in stays for it"
+                    note = {"left_in_place": left}
+                else:
+                    note = {"left_in_place": left, "not_its_own": True}
 
-            rule = await self._delete_sections("firewall", f"fsdn_dhcp_{interface}")
-            if rule:
+            if left and target is None:
+                return AdapterResult.ok(
+                    data={"interface": interface, "already_absent": True, **note},
+                    message=f"FreeSDN's DHCP scope for {interface} is not on the router; {left}",
+                )
+
+            if range and target and dhcp_scopes.answers(sections[target]):
+                ranges = dhcp_scope_notes.ranges_set(range)
+                nets = dhcp_scope_notes.ranges_set(subnet or "")
+                if len(nets) != len(ranges):
+                    nets = nets[:1] * len(ranges)
+                now: str | None = "addresses to its static hosts only"
+                sets = list(zip(ranges, nets, strict=True))
+                if not dhcp_scopes.serves(sections[target]):
+                    sets = []
+                for (one, of), older in product(sets, (False, True)):
+                    first, _, last = one.partition("-")
+                    net = of if "/" in of else f"{first}/24"
+                    asked = self._ip_range_to_offset(first, last, net, up_to_beta_7=older)
+                    now = dhcp_scopes.other_range(sections[target], net, asked)
+                    if now is None:
+                        break
+                if now is not None:
+                    made = " or ".join(
+                        one if one != "-" else "the router's usual range"
+                        for one in dict.fromkeys(ranges)
+                    )
+                    return AdapterResult.fail(
+                        f"DHCP on {interface} hands out {now}, not {made} which this change "
+                        "set; nothing was changed",
+                        error_code="CONFLICT",
+                    )
+
+            if not left and await self._delete_sections("firewall", rule_name):
                 await self._api.uci_commit("firewall")
                 refused = await self._restart_firewall()
                 if refused:
@@ -4622,7 +4846,7 @@ class OpenWRTAdapter(BaseAdapter):
             await self._reload("dnsmasq")
 
             return AdapterResult.ok(
-                data={"interface": interface, **({"left_in_place": left} if left else {})},
+                data={"interface": interface, **note},
                 message=f"Deleted DHCP scope for {interface}" + (f"; {left}" if left else ""),
             )
         except (AdapterConnectionError, AdapterAuthenticationError):
@@ -4713,6 +4937,8 @@ class OpenWRTAdapter(BaseAdapter):
         start: str,
         end: str,
         subnet: str,
+        *,
+        up_to_beta_7: bool = False,
     ) -> tuple[int, int]:
         """Convert IP range to dnsmasq offset + limit.
 
@@ -4720,6 +4946,7 @@ class OpenWRTAdapter(BaseAdapter):
         is the offset from the network address: 2 at the least, which leaves the
         first address to the router. The end stays the one asked for: the count was
         not lowered with it, and a range from .1 to .50 handed out .51 (E1495).
+        ``up_to_beta_7``: as 27.01.0-beta.7 and older set it, for a scope they made.
         """
         import ipaddress
 
@@ -4735,7 +4962,8 @@ class OpenWRTAdapter(BaseAdapter):
                 net_addr = int(start_ip) & 0xFFFFFF00
 
             offset = max(int(start_ip) - net_addr, 2)
-            limit = int(end_ip) - net_addr - offset + 1
+            first = int(start_ip) if up_to_beta_7 else net_addr + offset
+            limit = int(end_ip) - first + 1
             return offset, max(limit, 1)
         except Exception:
             return 100, 150  # sensible defaults

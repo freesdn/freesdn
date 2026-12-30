@@ -274,6 +274,7 @@ async def test_service_event_preserves_system_or_human_attribution(monkeypatch, 
         extra_metadata={},
         severity="warning",
         title="Owned alert",
+        message="owned",
     )
     # The delivery claims the pending announcement on the row, then marks it made.
     claimed = SimpleNamespace(scalar_one_or_none=lambda: alert.id)

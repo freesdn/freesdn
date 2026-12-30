@@ -62,6 +62,7 @@
     "Name is required": "必须填写名称",
     "Not a valid IP address or network.": "不是有效的 IP 地址或网络。",
     "Omada Controller ID is required for cloud mode": "云模式下必须填写 Omada 控制器 ID",
+    "API secret is required": "必须填写 API 密钥（Secret）",
     "Password is required": "必须填写密码",
     "Please select a controller type": "请选择控制器类型",
     "Please select a site": "请选择站点",

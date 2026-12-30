@@ -55,7 +55,9 @@
       "customizeTooltip": "Agregar o quitar widgets del panel"
     },
     "customize": {
-      "allWidgetsAdded": "Todos los widgets ya están en tu panel."
+      "allWidgetsAdded": "Todos los widgets ya están en tu panel.",
+      "added": "{{widget}} se agregó al final de la página.",
+      "removed": "{{widget}} se quitó del panel."
     },
     "error": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -89,7 +91,8 @@
     "empty": {
       "title": "Tu panel está vacío",
       "description": "Haz clic en Personalizar arriba para agregar widgets o restaurar el diseño predeterminado.",
-      "restoreButton": "Restaurar diseño predeterminado"
+      "restoreButton": "Restaurar diseño predeterminado",
+      "descriptionEditing": "Haz clic en Agregar widget arriba para elegir widgets o restaura el diseño predeterminado."
     },
     "traffic": {
       "downloadMbps": "Descarga (Mbps)",

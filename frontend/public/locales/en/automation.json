@@ -13,8 +13,7 @@
       "allTriggers": "All triggers",
       "allStatus": "All statuses",
       "enabled": "Enabled",
-      "disabled": "Disabled",
-      "refresh": "Refresh"
+      "disabled": "Disabled"
     },
     "triggerTypes": {
       "event": "Event",
@@ -43,7 +42,10 @@
       "notifySlack": "Notify Slack",
       "notifyInApp": "In-app notification",
       "scriptRun": "Run script",
-      "apiCall": "API call"
+      "apiCall": "API call",
+      "llmClassify": "Classify with AI",
+      "llmExtract": "Extract data with AI",
+      "llmSummarize": "Summarize with AI"
     },
     "status": {
       "active": "Active",
@@ -64,11 +66,12 @@
         "edit": "Edit",
         "runNow": "Run now",
         "delete": "Delete"
-      }
+      },
+      "moreActionsNamed": "More actions for {{name}}"
     },
     "executionRow": {
-      "success": "success",
-      "failed": "failed",
+      "success": "Success",
+      "failed": "Failed",
       "deletedRule": "Deleted rule",
       "actionsCount_one": "{{n}} action",
       "actionsCount_other": "{{n}} actions"
@@ -103,7 +106,7 @@
       "fields": {
         "name": {
           "label": "Rule name *",
-          "placeholder": "e.g. Reboot offline APs"
+          "placeholder": "e.g. Tell the team when an AP goes offline"
         },
         "description": {
           "label": "Description",
@@ -122,7 +125,7 @@
           "label": "Cooldown (seconds)"
         },
         "eventPattern": {
-          "label": "Trigger event",
+          "label": "Trigger event *",
           "placeholder": "Choose the event that fires this rule",
           "advanced": "Advanced",
           "all": "* (every event, high volume)"
@@ -137,7 +140,7 @@
         "add": "Add action",
         "target": {
           "url": "Webhook URL",
-          "to": "Send to (email)",
+          "to": "Send to (email) *",
           "channel": "Slack channel"
         },
         "placeholder": {
@@ -149,10 +152,11 @@
         "hiddenHint": "The stored value is hidden because it works like a key. Type a new one to replace it.",
         "inAppHint": "Notifies the rule's author in FreeSDN.",
         "optionalHint": {
-          "url": "Optional. Left empty, the webhook channel set up under Notifications is used.",
-          "channel": "Optional. Left empty, the Slack channel set up under Notifications is used."
+          "url": "Optional. The message goes to this address as it is, without the headers and the signature of a provider. Left empty, the webhook set up under Notification Providers is used.",
+          "channel": "Optional. Left empty, the Slack channel set up under Notification Providers is used."
         }
-      }
+      },
+      "editTitle": "Edit automation rule"
     },
     "toast": {
       "runFailed": "The rule ran, but an action failed",

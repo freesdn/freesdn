@@ -14,7 +14,7 @@
       "threshold": "Threshold:"
     },
     "summary": {
-      "totalVMs": "Total VMs",
+      "totalVMs": "Total guests",
       "backedUpOk": "Backed up (OK)",
       "stale": "Stale",
       "neverBackedUp": "Never backed up",
@@ -35,14 +35,13 @@
       "unknown": "Unknown"
     },
     "empty": {
-      "noVMs": "No VMs found in backup age report.",
+      "noVMs": "No guests found in the backup age report.",
       "noBackups": "No backups found for the selected criteria."
     },
     "errors": {
       "notRead": "Could not be read: {{places}}",
       "storageOnNode": "{{storage}} on {{node}}",
       "nodeList": "the list of nodes",
-      "loadBanner": "Failed to load the backup-age report. The data below may be stale or empty.",
       "loadReport": "Failed to load backup age report",
       "selectNodeStorage": "Select node and storage",
       "incomplete": "Some backup storage could not be read. Missing or stale backups cannot be confirmed until all storage is reachable. Recent observed backups remain visible.",
@@ -66,7 +65,7 @@
       "keepMonthly": "Keep monthly",
       "keepYearly": "Keep yearly",
       "vmidFilter": "VMID filter (optional)",
-      "allVMs": "All VMs",
+      "allVMs": "All guests",
       "keepRange": "Each keep value is a whole number from 1 to 365.",
       "loadingStorage": "Loading…",
       "noStorage": "This node has no storage for backups."
@@ -92,7 +91,7 @@
       "pruneFailed": "Prune failed",
       "pruneStaged": {
         "title": "Prune staged",
-        "description": "Review and apply it from Pending Changes. Pruning deletes backup archives permanently."
+        "description": "Review and apply it from Pending changes. Pruning deletes backup archives permanently."
       }
     }
   },
@@ -301,7 +300,7 @@
       "failedLabel": "Connection failed",
       "failed": "Connection test failed",
       "latency": "Latency",
-      "latencyValue": "{{value}}ms",
+      "latencyValue": "{{value}} ms",
       "version": "Version"
     },
     "validation": {
@@ -595,7 +594,7 @@
       "pending": "pending"
     },
     "cloudInit": {
-      "ipConfigHint": "The parts you leave out stay as they are, for example the gateway. Write gw= without a value to remove it.",
+      "ipConfigHint": "Leave blank to keep it all. The parts you leave out stay as they are, for example the gateway. Write gw= without a value to remove it.",
       "heading": "Cloud-init configuration",
       "loadError": "Failed to load Cloud-Init config.",
       "user": "User",
@@ -604,7 +603,7 @@
       "sshKeys": "SSH public keys",
       "sshKeysPlaceholder": "Leave blank to keep current, paste new keys to replace",
       "ipConfig": "IP config (ipconfig0)",
-      "ipConfigPlaceholder": "Leave blank to keep, or: ip=dhcp / ip=10.0.0.1/24,gw=10.0.0.1",
+      "ipConfigPlaceholder": "ip=dhcp, or ip=10.0.0.10/24,gw=10.0.0.1",
       "nameserver": "Nameserver",
       "searchDomain": "Search domain",
       "save": "Save",
@@ -1074,7 +1073,8 @@
       "delete": "Delete",
       "cancel": "Cancel",
       "close": "Close",
-      "creating": "Creating…"
+      "creating": "Creating…",
+      "menuFor": "Actions for {{name}}"
     },
     "tabs": {
       "fleet": "Fleet overview",
@@ -1559,6 +1559,7 @@
       "newVmid": "New VMID",
       "vmidPlaceholder": "e.g. 200",
       "fullClone": "Full clone (independent copy)",
+      "fullOnly": "This makes a full, independent copy. Only a template can have linked clones.",
       "cloning": "Cloning…"
     },
     "migrateDialog": {
@@ -1608,7 +1609,8 @@
     },
     "taskLogDialog": {
       "title": "Task log",
-      "empty": "No log entries."
+      "empty": "No log entries.",
+      "cut": "The log is longer: only its first {{lines}} lines are shown."
     },
     "createDialog": {
       "titleVm": "Create virtual machine",
@@ -1683,7 +1685,8 @@
       "priorityHint": "Optional, 0 to {{max}}; the higher number wins.",
       "strict": "Strict: never run these guests on any other node",
       "disabled": "Disabled: Proxmox keeps the rule but does not apply it"
-    }
+    },
+    "rowAction": "{{action}}: {{name}}"
   },
   "DeleteGuestDialog": {
     "title": "Review guest deletion",
@@ -1813,11 +1816,11 @@
     "vmid": "Guest IDs (comma-separated, no spaces)",
     "snapshot": "Reviewed configuration, retention and guest selection",
     "confirm": "Type the exact job ID: {{id}}",
-    "error": "The review or request could not be verified. Check Pending Changes before retrying or starting a new request. Advanced native options may require native management.",
+    "error": "The review or request could not be verified. Check Pending Changes before retrying or starting a new request. A job with advanced options may have to be changed in Proxmox itself.",
     "review": "Review backup schedule",
     "submit": "Submit reviewed schedule",
     "inherited": "Inherited",
-    "nativeSelection": "Native selection",
+    "nativeSelection": "Set in Proxmox",
     "deleteWarning": "Deleting a schedule does not delete its backups or stop a run already in progress. The guests it covers get no more scheduled backups from it."
   },
   "TaskStop": {
@@ -1863,7 +1866,8 @@
       "log": "Log"
     },
     "toggle": "Review toggle",
-    "first": "Review move to first"
+    "first": "Review move to first",
+    "ruleNumber": "rule {{pos}}"
   },
   "SdnInspection": {
     "title": "SDN configuration inspection",
@@ -1921,7 +1925,7 @@
     "parents": "Selected {{selected}} visible VNet parents (limit {{limit}}); {{omitted}} additional visible parents were omitted by the limit. Hidden or unavailable parents may also exist.",
     "limited": "The answer became too large. Some lists were not read; do not treat them as empty.",
     "unobserved": "Still unverified: {{resources}}.",
-    "resource": "Dependency family",
+    "resource": "What to read",
     "view": "Configuration view",
     "noCollection": "Nothing was read for this selection. That does not prove that nothing exists.",
     "parent": "VNet: {{name}}",
@@ -1929,7 +1933,7 @@
     "identitiesOnly": "Names only. The rules inside are not part of this list; select the matching rules or entries to read them.",
     "displayLimit": "Showing the first {{limit}} of {{total}} returned entries.",
     "references": "Visible object references",
-    "referenceBoundary": "Not visible can mean absent, hidden by permissions, or changed between reads. A visible target is not proof of a valid configuration. Running references to IPAM/DNS use their configured-only catalogue. Pending-field overlays are not resolved into a dependency graph.",
+    "referenceBoundary": "\"Not visible\" can mean that the object does not exist, that the account may not see it, or that it changed between two reads. A target that was found does not prove that the configuration is valid. For IPAM and DNS, Proxmox shows only the saved configuration, also in the running view. Pending changes are not followed here.",
     "noReferences": "No known references were found for this selection. There may be some that FreeSDN did not read.",
     "resources": {
       "zones": "Zones",
@@ -1940,21 +1944,21 @@
       "dns": "DNS providers",
       "fabrics": "Fabrics",
       "fabric-nodes": "Fabric nodes",
-      "prefix-lists": "Prefix-list catalogue",
-      "route-maps": "Route-map catalogue",
+      "prefix-lists": "Prefix lists",
+      "route-maps": "Route maps",
       "prefix-list-entries": "Prefix-list rules",
       "route-map-entries": "Route-map entries"
     },
     "reasons": {
-      "view_not_exposed": "This native collection does not expose this configuration view.",
-      "inspection_deadline": "The inspection deadline was reached before this read completed.",
-      "response_limit": "This collection exceeded the aggregate response budget.",
-      "parent_inventory_unavailable": "At least one VNet inventory view was unavailable; subnet enumeration is incomplete."
+      "view_not_exposed": "Proxmox does not offer this view for this kind of object.",
+      "inspection_deadline": "The time for this check ran out before this part was read.",
+      "response_limit": "There was more to read than one check allows, so this part is missing.",
+      "parent_inventory_unavailable": "At least one list of VNets could not be read, so subnets may be missing."
     },
     "referenceStatus": {
       "visible": "Target found",
-      "not_visible": "Target not visible; existence is unverified",
-      "target_unavailable": "Target collection unavailable"
+      "not_visible": "Target not visible; it may not exist",
+      "target_unavailable": "Target could not be read"
     },
     "unobservedNames": {
       "guest_nic_references": "guest NIC references",
@@ -1962,30 +1966,30 @@
       "route_map_entries": "route-map entries",
       "prefix_list_entries": "prefix-list entries",
       "fabric_interface_and_peer_details": "fabric interface and peer details",
-      "provider_version_and_plugin_support": "provider version and plugin support",
-      "withheld_or_unobserved_policy_fields": "withheld or unobserved policy fields",
-      "policy_evaluation_and_enforcement": "policy evaluation and live enforcement",
-      "fabric_runtime_and_withheld_fields": "fabric runtime and withheld configuration fields"
+      "provider_version_and_plugin_support": "the version of Proxmox and what its plugins support",
+      "withheld_or_unobserved_policy_fields": "policy fields that are hidden or were not read",
+      "policy_evaluation_and_enforcement": "what the policies really do on the running network",
+      "fabric_runtime_and_withheld_fields": "the running state of the fabric and hidden fields"
     },
-    "unobservedFallback": "Additional dependencies remain unverified; coverage details are unavailable.",
-    "policyBoundary": "Parsed policy configuration only; FRR evaluation and live enforcement are unverified. Native pending rows can carry identities in their overlay, and deletion markers are preserved. Unknown fields and unsupported peer text are withheld. Catalogue and entry reads may have different native permission filters. Pending overlays are not merged into an executable policy.",
+    "unobservedFallback": "There may be more dependencies. Which ones were not read is not known.",
+    "policyBoundary": "This is the saved policy, not what the router (FRR) does with it. Pending rows and rows marked for deletion are shown as Proxmox lists them; they are not merged into the result. Fields that FreeSDN does not know are left out. Lists and their entries can have different permissions, so one can show more than the other.",
     "nestedDisplayLimit": "{{field}}: showing the first {{limit}} of {{total}} returned items.",
-    "fabricBoundary": "Fabric configuration only. Node keys include both fabric and node; a node can belong to multiple fabrics. Interface and peer matches stay in the same observed configuration view and fabric. They do not prove host interface existence, active sessions, a WireGuard handshake, routing validity or connectivity. Keys, endpoints, addresses and unsupported fields are withheld; pending overlays are not resolved into a graph.",
-    "unsupportedFabricProtocol": "This fabric protocol is not supported by this reader. Identities remain visible; protocol-specific details are withheld."
+    "fabricBoundary": "This is the saved fabric configuration. A node can belong to several fabrics. Interfaces and peers are matched only inside the same view and the same fabric. A match does not prove that the interface exists on the host, that a session or a WireGuard tunnel is up, or that the routing works. Keys, endpoints, addresses and unknown fields are left out, and pending changes are not followed.",
+    "unsupportedFabricProtocol": "FreeSDN does not know this fabric protocol. Names are shown, details of the protocol are not."
   },
   "SdnAttachments": {
     "title": "Network interfaces of guests and hosts",
     "boundary": "Read-only and incomplete. A matching name does not prove that the connection works, and not everything that a change would affect is shown. SDN changes cannot be applied from FreeSDN.",
-    "inspect": "Inspect guest and host attachments",
+    "inspect": "Read interfaces of guests and hosts",
     "refresh": "Read interfaces again",
-    "guest_inventory": "Visible guest inventory",
-    "node_inventory": "Visible node inventory",
-    "selection": "Selected {{selected}} of {{total}} visible entries (limit {{limit}}); {{omitted}} omitted by the selection limit.",
-    "selection_one": "Selected {{selected}} of {{total}} visible entry (limit {{limit}}); {{omitted}} omitted by the selection limit.",
-    "coverage": "Hidden or unselected guests and nodes, snapshots, passthrough devices, host pending diffs, management paths, nested SDN policies, provider versions and live connectivity remain unverified.",
+    "guest_inventory": "Guests",
+    "node_inventory": "Nodes",
+    "selection": "{{selected}} of {{total}} read (at most {{limit}}); {{omitted}} left out.",
+    "selection_one": "{{selected}} of {{total}} read (at most {{limit}}); {{omitted}} left out.",
+    "coverage": "Not checked: guests and nodes that are hidden or were not read, snapshots, passthrough devices, pending changes of the host, management paths, nested SDN policies, the version of Proxmox and whether the network really works.",
     "vnets": "VNets · {{view}}",
-    "visibleVnets": "Visible VNet identities: {{count}}",
-    "guestBoundary": "Current configuration is not a live guest-network probe. The pending-merged view includes pending edits and removals. The two views are read independently and may race with migration or native changes.",
+    "visibleVnets": "Visible VNets: {{count}}",
+    "guestBoundary": "This is the saved configuration; the network of the guest itself is not tested. The view with pending changes includes edits and removals that wait for a restart. The two views are read one after the other, so a migration or a change in Proxmox in between can make them differ.",
     "guest": "Selected guest",
     "view": "Guest configuration view",
     "views": {
@@ -1997,8 +2001,8 @@
     "noBridge": "No bridge set",
     "tag": "VLAN tag: {{tag}}",
     "trunks": "VLAN trunks: {{trunks}}",
-    "link_down": "Configured link down: {{value}}",
-    "firewall": "Configured firewall flag: {{value}}",
+    "link_down": "Link disconnected in the configuration: {{value}}",
+    "firewall": "Firewall switched on: {{value}}",
     "yes": "Yes",
     "no": "No",
     "targets": {
@@ -2007,18 +2011,18 @@
       "host_interface": "Interface name on the guest node"
     },
     "match": {
-      "visible": "Name visible; connectivity unverified",
-      "not_visible": "Name not visible; may be absent, hidden or changed",
+      "visible": "Name found; connection not tested",
+      "not_visible": "Name not found; it may not exist, be hidden or have changed",
       "target_unavailable": "Target could not be read",
       "not_observed": "Target not read or not selected",
       "no_bridge": "No bridge set"
     },
-    "omittedOptions": "Other NIC options withheld: {{count}}",
-    "hostBoundary": "Host reports combine configuration and runtime flags and may include staged settings. Active or existing interfaces do not prove reachability. Host pending diffs and result metadata are not inspected.",
+    "omittedOptions": "Other options of this interface that are not shown: {{count}}",
+    "hostBoundary": "For hosts, Proxmox mixes the saved configuration with the running state, and settings that are not applied yet can be among them. Pending changes of the host are not read separately. An interface that is active or exists does not prove that it can be reached.",
     "node": "Selected host",
     "noHost": "No host was read",
-    "active": "Native active flag: {{value}}",
-    "exists": "Native exists flag: {{value}}",
+    "active": "Active: {{value}}",
+    "exists": "Exists: {{value}}",
     "noMembers": "No members listed"
   },
   "DashboardObservation": {
@@ -2032,8 +2036,7 @@
       "partial": "Some numbers are missing",
       "unavailable": "No usable numbers"
     },
-    "collected": "Read at {{time}}, {{age}} seconds ago",
-    "collected_one": "Read at {{time}}, {{age}} second ago",
+    "collected": "Read at {{time}}, {{ago}}",
     "visibleScope": "Counts only what the stored Proxmox account may see. The values can come from slightly different moments.",
     "storageScope": "Disk means the nodes' own file systems, not the storages that hold virtual machines. Do not use it to decide where a virtual machine fits.",
     "registrationScope": "Totals count every controller added here: a cluster that was added twice is counted twice. Nodes of a controller that could not be read are not counted.",

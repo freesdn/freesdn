@@ -37,13 +37,15 @@ export function PBXRingGroupsTab({
   const { t } = useTranslation('voip');
   // The server's own rule for every change here (modules/voip/api.py).
   const mayWrite = useMayWrite('voip.manage_phones');
+  // A list that is not read yet, or could not be, has no count to give.
+  const groupCount = !ringGroups.length && (rgLoading || !!loadError) ? ('-' as unknown as number) : ringGroups.length;
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t('PBXRingGroupsTab.heading')}</h2>
           <p className="text-sm text-muted-foreground">
-            {t('PBXRingGroupsTab.configuredCount', { count: ringGroups.length, n: ringGroups.length })}
+            {t('PBXRingGroupsTab.configuredCount', { count: groupCount, n: groupCount })}
           </p>
         </div>
         {onCreate && (

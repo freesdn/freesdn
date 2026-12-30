@@ -303,8 +303,9 @@ export const firmwareApi = {
   deleteSchedule: (id: string) =>
     api.delete(`/firmware/schedules/${id}`),
 
-  toggleSchedule: (id: string) =>
-    api.post(`/firmware/schedules/${id}/toggle`),
+  /** Names the state it wants: a bare toggle, sent by two people at once, asks to switch the schedule on again. */
+  toggleSchedule: (id: string, enabled: boolean) =>
+    api.post(`/firmware/schedules/${id}/toggle`, { is_enabled: enabled }),
 
   runScheduleNow: (id: string) =>
     api.post(`/firmware/schedules/${id}/run-now`),

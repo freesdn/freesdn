@@ -27,6 +27,7 @@ from app.core.crypto import encrypt_credential
 from app.core.security_utils import encrypt_field
 from app.core.startup import SUBSYSTEM_STATUS
 from app.db.base import Base
+from app.models.alert_rules import AlertRule
 from app.models.core import Controller, Organization, Site
 from app.models.sso import SSOProtocol, SSOProvider
 from app.modules.cameras.models import NVR, Camera
@@ -99,7 +100,9 @@ async def test_a_changed_key_is_noticed_without_a_controller(
 
     await cameras(encrypt_credential("a camera password"))
     result = await check.check_credential_key(db_session)
-    assert (result["status"], result["ok"], result["failed"]) == ("unreadable", 1, stored)
+    assert (result["status"], result["ok"]) == ("unreadable", 1)
+    # With one that opens a few rows of each kind are enough, and which is up to the database.
+    assert 0 < result["failed"] <= stored
 
 
 async def test_rows_of_every_kind_count_together(db_session, cameras) -> None:
@@ -400,3 +403,27 @@ def test_no_encrypted_column_is_forgotten() -> None:
     }
     assert len(named_so) >= 10
     assert named_so - asked == set()
+
+
+async def test_text_that_only_looks_sealed_does_not_stop_the_server(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1550: with no other credential stored, three alert rules with such a text in a
+    channel were enough, and any administrator of a site can write them."""
+    site = await _only(db_session, monkeypatch, "AlertRule")
+    for number in range(4):
+        db_session.add(
+            AlertRule(
+                organization_id=site.organization_id,
+                name=f"Rule {number}",
+                notification_channels={"email": {"note": _sealed_by_another_key()}},
+            )
+        )
+    await db_session.flush()
+
+    assert (await check.check_credential_key(db_session))["status"] == "empty"
+
+    for rule in (await db_session.scalars(select(AlertRule))).all():
+        rule.notification_channels = {"webhook": {"url": "fernet:" + _sealed_by_another_key()}}
+    await db_session.flush()
+    assert (await check.check_credential_key(db_session))["status"] == "mismatch"
