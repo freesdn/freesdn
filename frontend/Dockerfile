@@ -6,7 +6,7 @@
 # Stage 1: Base Node image (Trixie)
 # ============================================
 # Release policy: stay on Node 24 LTS; qualify LTS major migrations explicitly.
-FROM node:24.22.2-trixie-slim@sha256:0820eaa85e07d0490446dd01d14707e17e6108a36988cf374899cd057eb3812d AS base
+FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS base
 # npm (and pnpm) come from registry tarballs pinned by sha256, so a build never takes
 # whatever the registry serves that day (SORT bug 143); a bump changes URL and checksum.
 ADD --checksum=sha256:07fecbf753e2c3bc10ebeb3e9ed8738f6a0cc1292998b79e2e9f1dd2a5525e0c \
