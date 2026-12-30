@@ -121,7 +121,7 @@
   },
   "overrides": {
     "source-map-js": ">=1.2.2 <2",
-    "minimatch": ">=11.0.10",
+    "minimatch": ">=11.0.31",
     "cross-spawn": ">=7.1.2 <8",
     "glob": ">=14.0.7 <15",
     "rollup": ">=4.59.0",
